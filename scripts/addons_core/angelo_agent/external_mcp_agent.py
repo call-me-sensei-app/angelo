@@ -148,6 +148,7 @@ class AgentTools:
             for row in result.get("rows") or ():
                 rows[row["i"]] = row
             cursor, answers = result.get("cursor") or cursor, answers + 1
-            if result.get("turn") in SETTLED or time.monotonic() >= deadline or result.get("more"):
+            if (result.get("turn") in SETTLED or "result" in result or result.get("expired")
+                    or time.monotonic() >= deadline or result.get("more")):
                 return _agent_result(value, rows, sent)
             self._progress(params, answers, "Angelo's agent: %s, %d rows" % (result.get("turn"), len(rows)))

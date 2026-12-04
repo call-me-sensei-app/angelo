@@ -22,8 +22,9 @@ UNVERIFIED = "Angelo did not certify edits in this task: read its tool rows and 
 def changes(messages, row):
     """The verified account rows after the task's own message, up to the next task's message."""
     texts, used, cut = [], 0, False
+    from .external_status import is_next_task
     for message in messages[row + 1:]:
-        if message.get("role") == "user" and message.get("request_kind") in {None, "external_task"}:
+        if is_next_task(message):
             break
         if message.get("role") == "system" and message.get("host_summary") is True:
             text = str(message.get("text") or "")

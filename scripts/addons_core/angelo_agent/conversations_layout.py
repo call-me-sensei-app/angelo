@@ -32,8 +32,8 @@ ACTIONS = {"new": "popup_conversations_new", "chat": "popup_conversations_open",
 
 
 def shown_title(record):
-    """A chat's title as the popover draws it: its name or first request as written (the canvas shapes it), or
-    "New chat" in the interface language."""
+    """A chat's title as the popover draws it: its own name (Rename) or the automatic one its first request gives
+    (``conversation_name``), as written, or "New chat" in the interface language."""
     from .sessions import UNTITLED
     return iface_(UNTITLED) if record.get("title") == UNTITLED else record.get("title") or ""
 

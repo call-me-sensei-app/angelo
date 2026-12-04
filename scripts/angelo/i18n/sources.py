@@ -573,6 +573,7 @@ NON_UI_MODULES = {
     "chrome_guard": "keeps Angelo's own editors without stock header, sidebar and toolbar; no interface text",
     "top_bar_anchor": "where the top bar's Chat button is drawn, for the hint, the Flows popup and GUI suites; no interface text",
     "layout_after": "runs Studio and Flows entries once a layout change has settled; it only prints English log lines",
+    "conversation_name": "a chat's automatic name derived from its first request (data, never translated); no interface text",
     "conversation_title": "a chat's own name, cleaned (the person's data, never translated); no interface text",
     "conversation_search": "searches chat titles and requests (the person's and the model's words); no interface text",
     "pdf_text": "reads an attached PDF's text in a child process: its codes are model-facing English, and the chip's "
