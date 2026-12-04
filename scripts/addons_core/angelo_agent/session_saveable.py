@@ -55,9 +55,9 @@ import os
 UNSAVEABLE = (ValueError, TypeError, RecursionError, OverflowError)
 # The state's keys a save writes (``SessionStore._fields`` and ``session_journal.STRUCTURED``); pinned by
 # ``test_native_unsaveable_state_recovers``, so a field saved from now on is cleaned too.
-SAVED = ("version", "id", "provider", "native_id", "connection_id", "model", "updated", "options", "approval_version",
-         "toolset_version", "runtime_sessions", "context_slot", "next_route", "task_memory", "document_file",
-         "messages", "results", "invocations")
+SAVED = ("version", "id", "provider", "native_id", "connection_id", "model", "updated", "title", "options",
+         "approval_version", "toolset_version", "runtime_sessions", "context_slot", "next_route", "task_memory",
+         "document_file", "messages", "results", "invocations")
 DEEPEST = 200        # Levels of containers kept when the stack ran out: far past any value a tool or a model sends.
 SHORT_BITS = 2000    # An integer of this many bits is under every digit limit Python allows (640 digits at least).
 BYTES = (bytes, bytearray, memoryview)

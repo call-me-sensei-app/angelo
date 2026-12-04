@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 from .chat_settings import APPROVAL_VERSION, migrate_saved_approval, migrated, stored_options
-from . import approval_modes, external_app_names, owned_paths, state_paths
+from . import approval_modes, conversation_name, conversation_title, owned_paths, state_paths
 from .provider_registry import is_coding_mode
 from .routing import CONTEXT_SEPARATOR, RENAMED_TOOLSET, TOOLSET_VERSION, valid_slot
 from .task_memory import new_memory, clean_memory
@@ -31,7 +31,7 @@ UNKEPT_NOTICE = n_("This build could not read all of this chat's saved history a
                    "so it will not save this chat over it. Start a new chat to continue.")
 # Top-level fields of the saved document this build understands; a later build's other fields mean "keep the file".
 KNOWN_FIELDS = frozenset({"version", "id", "provider", "native_id", "connection_id", "model", "messages", "results",
-                          "updated", "options", "approval_version", "toolset_version", "runtime_sessions",
+                          "updated", "title", "options", "approval_version", "toolset_version", "runtime_sessions",
                           "context_slot", "next_route", "task_memory", "invocations", "document_file", "external_app"})
 # Chats whose journal a worker Blender writes (worker_journal_owner, design A'): session id -> (hosted now, hand-offs so
 # far). This process never writes one while hosted, nor from a store loaded before its latest hand-off.
@@ -214,6 +214,7 @@ class SessionStore:
                 raw = dict(raw, native_id=None, runtime_sessions={})
                 state["native_id"] = None
             state["messages"], verified_messages = self._rows(raw["messages"])
+            state["title"] = conversation_title.custom_title(raw.get("title"))
             state["results"] = raw.get("results", {})
             external = any(isinstance(m, dict) and m.get("request_kind") == "external_session" for m in state["messages"][:2])
             options, state["approval_version"] = migrate_saved_approval(raw.get("options"), raw.get("approval_version"),
@@ -263,7 +264,7 @@ class SessionStore:
 
         Explicit whitelist: never serialize runtime objects, environment, auth events or keys."""
         fields = [(key, state[key]) for key in ("version", "id", "provider", "native_id", "connection_id", "model",
-                                                "updated")]
+                                                "updated")] + conversation_title.title_field(state)
         fields.append(("options", approval_modes.as_held(state)))  # Never a policy-forced Ask; Auto only as C holds it.
         if migrated(state.get("approval_version")):
             fields.append(("approval_version", state["approval_version"]))
@@ -426,7 +427,7 @@ class SessionCollection:
         self.records = {}
         self.active = None
         # A noted change not yet written, when the index last was, and when its last save was refused (``save``).
-        self._dirty, self._saved_at, self._refused_at = False, 0.0, None
+        self._dirty, self._saved_at, self._refused_at, self._names = False, 0.0, None, {}
         # A list it can't use is never written over as if empty (kept_state); the chats on disk are listed again.
         raw, self._state = kept_state.read(self.path)
         self.records, self.active, self._state = session_kept.index_records(self.directory, raw, self._state)
@@ -455,9 +456,8 @@ class SessionCollection:
         return state["id"]
 
     def update(self, state):
-        first_user = external_app_names.conversation_title(next((m for m in state["messages"] if isinstance(m, dict)
-                                                                 and m.get("role") == "user" and isinstance(m.get("text"), str)), None))
-        title = " ".join(first_user.split())[:64] or UNTITLED
+        title = (conversation_title.custom_title(state.get("title"))
+                 or conversation_name.automatic_name(self._names, state) or UNTITLED)
         record = {"id": state["id"], "title": title, "provider": state["provider"], "updated": state["updated"]}
         changed = self.records.get(state["id"]) != record
         self.records[state["id"]] = record

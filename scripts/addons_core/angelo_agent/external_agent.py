@@ -23,6 +23,7 @@ from . import external_send_facts as send_facts, external_status as status
 from .external_look import AgentLooks
 from . import external_visibility as visibility
 from .external_settings import WAITS_FOR_PERSON, choose
+from .external_status import EXPIRED_TASK, NOT_SENT_NEXT, NOT_SENT_WHY, not_sent_why
 from . import external_transcript as transcript
 from .external_app_names import display_name
 
@@ -33,12 +34,6 @@ GOAL_LINE = "\n\nKeep working until this is done (a goal): %s"
 # The goal an app sent, in its state until the agent holds one (then the held goal's summary): never invisible.
 GOAL_WITH_TASK = ("Sent with the task's message. Angelo's agent holds it as a goal (rounds, budget, score) when the "
                   "work needs more than one round; the state then shows that goal")
-# Paused messages (steering.PAUSED: "Not sent" in the chat's tray): Angelo sends none of them by itself.
-NOT_SENT_WHY = {"stopped": "the person stopped the turn before them", "failed": "the turn before them ended with a "
-                "problem", "not_started": "they did not reach Angelo's agent", "relaunch": "Angelo closed before "
-                "they were sent"}
-NOT_SENT_NEXT = ("Angelo never sends them by itself: the person sends or removes them in the chat's tray in Angelo, "
-                 "or send yours again with angelo_send")
 MAX_TASKS = 64   # Task ids an app's status can name (its newest); an older one reads as the conversation's.
 MAX_MESSAGE = 32000
 # A parked read answers a change no sooner than this after it was parked, so a reply streaming every tick costs the
@@ -286,19 +281,30 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
 
     def _read(self, work, label, payload):
         controller = self._named(label, payload.get("conversation"))
+        is_status, asked = payload.get("action") == "status", payload.get("task") or ""
+        if is_status and asked:
+            controller = self._task_conversation(label, asked, controller)
         if controller is None:
-            return self._reply(work, None, "ok", "No conversation yet",
-                               result=dict(self._state(None, label), rows=[], cursor=None, more=False))
+            result = dict(self._state(None, label), rows=[], cursor=None, more=False)
+            if is_status and asked:
+                result.update(task=asked, expired=True, why=EXPIRED_TASK % MAX_TASKS)
+            return self._reply(work, None, "ok", "No conversation yet", result=result)
         after, wait = payload.get("after"), payload.get("wait", 0)
-        extra = {"task": payload.get("task") or ""} if payload.get("action") == "status" else None
+        extra = {"task": asked} if is_status else None
         if wait and not transcript.changed_since(after, controller.state["id"], controller.version) \
-                and self._live(controller):
+                and self._live(controller) and not (is_status and self._task_settled(controller, label, asked)):
             return self._park(work, controller, label, after, wait, payload.get("detail", "brief"), extra)
         return self._answer_read(work, controller, label, after, payload.get("detail", "brief"), extra)
 
+    def _task_conversation(self, label, task, controller):
+        return status.task_conversation(task, controller, self._owned.get(label, ()), self.env.controllers)
+
     def _live(self, controller):
-        """Whether anything can still change without the app: a turn, a pending call, a queued message."""
-        return bool(controller.turn_running() or controller.pending or len(getattr(controller, "inbox", ()) or ()))
+        return status.is_live(controller)
+
+    def _task_settled(self, controller, label, task):
+        return status.task_settled(controller, self._tasks.get(label, {}), self._held.get(label, {}),
+                                   task, live=self._live(controller))
 
     def _park(self, work, controller, label, after, wait, detail, extra=None):
         now = time.monotonic()
@@ -326,34 +332,25 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
         return self._reply(work, controller, "ok", result["turn"], result=result)
 
     def _task_status(self, controller, label, task):
-        """The ``status`` fields of ``task`` (this app's latest when unnamed) in ``controller``."""
-        tasks, held = self._tasks.get(label, {}), self._held.get(label, {})
-        status.settle(tasks, held, controller)   # Held messages delivered since: bound to their request's row.
-        mine = [name for name in tasks if status.belongs(name, controller.state["id"])]
-        task = task if task in tasks else (mine[-1] if mine and not task else None)
-        now = status.usage(controller)
-        from .external_result import completed, cost   # Ends at the next task's start: the result's own figure (P2-4).
-        mine_tasks = {name: tasks[name] for name in mine}
-        found = {"task": task, "step": status.step(controller), "elapsed_seconds": status.elapsed(controller),
-                 "usage": cost(mine_tasks, task, now) if task else None, "conversation_usage": now}
-        row = status.task_row(task, controller, held) if task else None
-        if row is not None and not self._live(controller):
-            found["result"] = completed(status.result(controller.state["messages"], row), controller.state["messages"],
-                                        row, mine_tasks, task, now)
-        return found
+        return status.task_status(controller, self._tasks.get(label, {}), self._held.get(label, {}), task,
+                                  live=self._live(controller), max_tasks=MAX_TASKS,
+                                  expired_why=EXPIRED_TASK, not_sent_why=not_sent_why)
 
     def pump_agents(self):
         """Main thread, each tick: answer parked reads whose conversation changed, ended or timed out."""
         now = time.monotonic()
         for waiter in list(self._agent_waiters):
-            controller, work = waiter["controller"], waiter["work"]
-            settled = not self._live(controller) or self._state(controller, waiter["label"])["turn"] != waiter["turn"]
+            controller, work, extra = waiter["controller"], waiter["work"], waiter["extra"]
+            task_done = (extra is not None and "task" in extra
+                         and self._task_settled(controller, waiter["label"], extra.get("task") or ""))
+            settled = (not self._live(controller) or task_done
+                       or self._state(controller, waiter["label"])["turn"] != waiter["turn"])
             changed = settled or (controller.version != waiter["version"] and now - waiter["parked"] >= MIN_WAKE)
             if changed or now >= waiter["deadline"] or work.response is not None:
                 self._agent_waiters.remove(waiter)
                 if work.response is None:
-                    after = waiter["extra"].get("cursor", waiter["after"]) if waiter["extra"] else waiter["after"]
-                    self._answer_read(work, controller, waiter["label"], after, waiter["detail"], waiter["extra"])
+                    after = extra.get("cursor", waiter["after"]) if extra else waiter["after"]
+                    self._answer_read(work, controller, waiter["label"], after, waiter["detail"], extra)
 
     def close_agents(self, why):
         """Access turned off: every parked read is answered now (its work is the app's to read again later)."""
@@ -418,13 +415,6 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
         if controller is not None and ended(controller.state["id"]):
             state["live_page_ended"] = ended(controller.state["id"])
         return send_facts.with_live_page(state, controller) if controller is not None else state
-
-
-def not_sent_why(reasons):
-    """Why paused messages were not sent, in words (a refused send's own notice reads as not sent)."""
-    words = sorted({NOT_SENT_WHY.get(reason, "they were not sent") if isinstance(reason, str) else "they were not sent"
-                    for reason in reasons})
-    return "; ".join(words)
 
 
 def conversation_state(controller, asked_goal=None):

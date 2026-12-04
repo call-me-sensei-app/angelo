@@ -237,9 +237,9 @@ State
 * ``approval``: ``{"tool"}`` of the card the person sees, information only; ``needs`` says the person's decision in
   Angelo is awaited. The app can neither approve nor decline.
 * ``queued``: messages that will be sent once the turn ends (steered ones go into the turn). A message Angelo will
-  never send by itself (the tray's *Not sent*: after a Stop, a failed turn, a send that never reached the agent or a
-  relaunch) is never counted there: ``not_sent`` (``count``, ``why``, ``next``) says how many, why, and that the
-  person sends or removes them in the tray, or the app sends its message again.
+  never send by itself (the tray's *Not sent*: after a Stop, a failed turn, a send that never reached the agent, a
+  relaunch, or an access that ended) is never counted there: ``not_sent`` (``count``, ``why``, ``next``) says how
+  many, why, and that the person sends or removes them in the tray, or the app sends its message again.
 * ``conversation``, ``connection`` (``runtime``, ``billing``: subscription, API key or team, ``model``; never an
   account identifier). Before its first turn, a conversation no connection is bound to yet (a new chat) says
   ``decided: false`` with an empty runtime and a ``note``: its first message picks the person's connection, or the
@@ -259,8 +259,9 @@ A **task** is the turn an ``angelo_send`` started; its id is ``<conversation>:<r
 ``<conversation>:h<n>`` (``external_status.track``), and is bound when it goes: a queued one to its request's row and
 spend from then (``chat_pending.dispatch_due`` stamps the message; ``settle``), a steer the turn took to the task it
 joined; until then it has no ``usage`` and no ``result``. Messages joined into one request share its row (2.0.1
-audit: two queued sends got the same id from the transcript's length). Each app's 64 newest task ids are kept (``MAX_TASKS``); an id Angelo never returned, or
-one evicted, names no task (``task: null``). ``angelo_status`` returns the state and the rows since ``cursor``, plus:
+audit: two queued sends got the same id from the transcript's length). Each app's 64 newest task ids are kept
+(``MAX_TASKS``); a task outside them is answered as ``expired`` (below), never as silence. ``angelo_status`` returns
+the state and the rows since ``cursor``, plus:
 
 * ``step``: the step in progress while the turn runs, ``{"tool", "status"}`` of the running tool call, else
   ``{"activity"}`` (``thinking``, the controller's own status line, or the person's viewport tool); ``null`` between
@@ -272,12 +273,25 @@ one evicted, names no task (``task: null``). ``angelo_status`` returns the state
   lower bounds while ``live``). The task's is what the conversation spent from its start up to the next task's start
   (the latest's up to now), the same figure as ``result.cost`` (``external_usage.tasks``; 2.0.1 audit: a finished
   task's status counted later tasks' tokens).
-* ``result``, once the turn has ended: ``summary`` (the agent's last reply after the task's row, before the next
-  task's message; 4,000 characters, ``truncated`` when cut), ``images`` (every picture id its tools got),
-  ``tools`` (each tool it ran with its status), ``changes`` (Angelo's verified account of the task's edits, the
-  ``host_summary`` rows its turn ended with; at most 4,000 characters, ``changes_truncated`` when cut), ``verified``
-  (whether it had one; without one ``changes_note`` says to read the tool rows and reply) and ``cost`` (the task's
-  spend from its send to the next task's, so a later task's tokens are never this one's; ``external_result``).
+* ``result``, once the task's own turn has ended: ``summary`` (the agent's last reply after the task's row, before the
+  next task's message, a steer excluded: it is part of this request; 4,000 characters, ``truncated`` when cut),
+  ``images`` (every picture id its tools got), ``tools`` (each tool it ran with its status), ``changes`` (Angelo's
+  verified account of the task's edits, the ``host_summary`` rows its turn ended with; at most 4,000 characters,
+  ``changes_truncated`` when cut), ``verified`` (whether it had one; without one ``changes_note`` says to read the
+  tool rows and reply) and ``cost`` (the task's spend from its send to the next task's, so a later task's tokens are
+  never this one's; ``external_result``). Its own turn is over once a later task request follows the task's row
+  (``external_status.finished``) or nothing runs: a task sent while the app queued another message has its result as
+  soon as its own turn ends, never after the whole queue drains.
+* ``expired`` (with ``why``): no turn will ever finish this task, so stop following it. It is set for a task Angelo no
+  longer holds (sent before Angelo's last restart, or older than its newest ``MAX_TASKS``), and for one whose message
+  was never sent: a paused "Not sent" message (after a Stop, a failed turn, or an access that ended) or a removed
+  queued message has a ``not_sent`` (``why``, ``next``) saying so and that ``angelo_send`` can send it again. ``task``
+  names what was asked for in both cases, never ``null``: an app that follows a task is always told how following it
+  ends.
+
+A task names its own conversation (``<conversation>:<row>``), so an app that keeps following it across a move (a file
+or scene change, when Angelo's own chat moved to a new conversation) reads it from the conversation it belongs to, and
+the answer's ``conversation`` says which: it never reads as a task Angelo does not know.
 
 Goals
 -----
@@ -605,8 +619,10 @@ conversation is never a keyless client's under its name.
 continuity, not a new app: it reads its conversations at once (``angelo_read``, ``angelo_status``) and its next
 message continues the latest one, which restamps it on the new connection. What ended with the old connection stays
 ended: the running turn, parked reads, queued commands, the live page links, a held goal (the app's next goal is
-only proposed, as after the person's Stop), messages it left waiting (``not_sent`` in the state, never sent by
-Angelo), and the conversation's **Trust scripts for this chat** (``trusted_scripts._revoke_if_app_changed``, revoked
+only proposed, as after the person's Stop), messages it left waiting (``chat_pending.dispatch_due`` says them
+**Not sent** with ``revoked`` as the reason the moment access ends, so the state's ``not_sent`` and a task's
+``expired`` say so; never sent by Angelo), and the conversation's **Trust scripts for this chat**
+(``trusted_scripts._revoke_if_app_changed``, revoked
 in C too, never only suspended), so its next script asks again. Two settings are the person's, not the app's, and
 stay as the person left them: the conversation's approval mode (it only narrows for the app, ``external_settings``)
 and the person's own **Always allow scripts** (``always_allow``: per user, every Auto chat). The 2.0.1 acceptance
@@ -873,10 +889,13 @@ Validation
   updates and long-poll wake; picture ids; scene and viewport add no row; settings choose a connected model and only
   narrow the approval; new chat; goals from the app's words; no connection answers ``needs_connection`` and sets the
   prompt; untrusted framing; rate limits; moves; not open), ``test_native_external_mcp.py`` (registry and keys, the
-  handshake's proof and revocation, no tool call reaches Angelo's tools), ``test_native_external_setup.py`` and
+  handshake's proof and revocation, no tool call reaches Angelo's tools), ``test_native_external_setup.py``,
   ``test_native_external_setup_windows.py`` (Windows settings files including Claude Desktop's MSIX folder, installed
   apps, CLIs beyond PATH, Claude Code's npm shim started as ``node.exe`` and its script, UTF-8 stdio on a cp1252
-  locale).
+  locale), and ``test_native_external_task_end.py`` (how a task ends: ``finished`` at a later task request but never
+  at a steer or internal goal/event continuation, the result released immediately while the chat works on a later
+  message, ``expired`` for a task Angelo no longer holds or one whose message a Stop, a failure, a removal or an ended
+  access left unsent, ``_live`` never waiting on a paused message, and a task followed across a move).
 * Visibility: ``test_native_external_window.py`` (the window picture's layout and composition, every look result,
   the budget, the bounded facts, the Rendered refusal); ``test_native_external_visibility.py`` (the real launcher and
   host: a read that raises answers alone, a compiling look answers busy and is cancelled, the budget across apps,

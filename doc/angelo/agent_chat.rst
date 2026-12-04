@@ -43,6 +43,26 @@ Editor and conversations
   history, native runtime sessions and draft. Histories and settings live in the
   state folder, outside the .blend file; unsent drafts and attachments are kept
   in memory only.
+* A chat is named by the person (Rename in the Conversations list) or, without a name of its own, by the first
+  request it worked on (``conversation_name``): that request's first sentence, then its first clause, cut to 44
+  columns with an ellipsis where the words had to be cut. The name is data, never translated and never sent to a
+  model, and it is worked out again from that same request, so it never moves between saves. A chat a connected app
+  drives is named by the app's first task, not by the "Message from …" frame Angelo puts around it, so two sessions
+  of one app are told apart; one that has sent nothing yet keeps "External: <app>". Angelo's own requests never name
+  a chat (a goal round, a worker-done event, a continuation, an accepted preview, a plan card's Go, whose text is
+  the plan), and neither does a steer. The person's name is saved in the chat's own file as ``title``
+  (``conversation_title``), so it survives a restart and a chat list rebuilt from the chat files; an empty name
+  brings the automatic one back. A chat with nothing to name yet reads "New chat". ``test_native_conversation_name``
+  holds these rules for each kind of first request (the person's, an app's task, a worker's brief, a fenced paste, a
+  long paragraph, a plan card's Go).
+* More than one Angelo window can share one state folder (``session_lease``: the window that has a chat open owns its
+  file, every other window reads it as a view), and each ``ANGELO_STATE_DIR`` profile has its own chat list and names.
+  A chat another window has open is named in that window and refused here, saying which one holds it; one open here
+  is named at once, and its chat's file gets the name when the window or worker that holds it lets go
+  (``conversations.owed``, written by ``conversations.write_pending`` from a timer for up to two minutes). Two windows
+  write the whole list each holds (one temporary file, one replace: never a torn list), so the last write wins for the
+  chats a window does not have open, and that window shows the name it last read until the chat is opened there; the
+  chat's own file still holds the person's name, and the automatic one is the same request's, so nothing is lost.
 * The conversation menu's search finds a chat by its title, the person's requests and (2.1.0) Angelo's replies
   (``conversation_search``: the newest replies within the same budget as requests). Without a search the list is
   grouped by when each chat was last used: Today, Yesterday, Previous 7 days, Previous 30 days, Earlier (local

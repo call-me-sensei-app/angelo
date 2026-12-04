@@ -455,8 +455,11 @@ class AppTests(AgentFixture):
         self.assertIsNone(value["step"])
         latest = self.call("angelo_status")["structuredContent"]
         self.assertEqual(latest["task"], task, "unnamed, status follows the app's latest task")
-        unknown = self.call("angelo_status", {"task": sent["conversation"] + ":999"})["structuredContent"]
-        self.assertIsNone(unknown["task"], "a task id Angelo never returned names no task")
+        unknown_id = sent["conversation"] + ":999"
+        unknown = self.call("angelo_status", {"task": unknown_id})["structuredContent"]
+        self.assertEqual(unknown["task"], unknown_id, "unknown task id is echoed with expired so clients stop waiting")
+        self.assertTrue(unknown.get("expired"), unknown)
+        self.assertIn("no longer follows", unknown.get("why", ""))
         self.assertNotIn(self.state, json.dumps(value), "no private path reaches the app")
 
     def test_an_idle_read_with_a_wait_answers_at_once(self):

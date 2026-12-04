@@ -25,7 +25,7 @@ import os
 import time
 
 from . import edit_tool_hold, owned_paths, owned_replace, session_lease, shared_replace
-from .steering import DELIVERING, EDITABLE, PAUSED, QUEUE, SENDING, STEER
+from .steering import DELIVERING, EDITABLE, PAUSED, QUEUE, SENDING, STEER, WAITING
 from .ui_text import iface_, n_
 
 NOW, AFTER, SEND, EDIT, REMOVE = n_("Now", "Angelo"), n_("After this turn"), n_("Send"), n_("Edit"), n_("Remove")
@@ -45,6 +45,7 @@ PAUSED_TEXT = {
     "failed": n_("The turn above ended with a problem, so this wasn't sent."),
     "not_started": n_("This message didn't reach Angelo. Send it again when you're ready."),
     "relaunch": n_("Angelo closed before this was sent."),
+    "revoked": n_("Access for the app this came from ended, so this wasn't sent. Send it again once it is back."),
 }
 MORE = n_("{count} more waiting")
 STEER_CAPTION = n_("Sent while Angelo worked")   # Under a delivered steer's bubble in the transcript.
@@ -146,14 +147,18 @@ def give_back(chat):
 
 
 def dispatch_due(controller):
-    """Main thread: every waiting message as one request, once the chat is idle. True when it went out."""
-    from . import console
-    from .display_text import error_notice
+    """Main thread: every waiting message as one request, once idle; revokes pause waiting app items as Not sent."""
     if controller.turn_running() or not len(controller.inbox) or edit_tool_hold.running():   # Then the tool's end.
         return False
     from .external_access import revoked
-    if revoked(controller):   # The app lost its access: nothing it left waiting, no goal round, starts a turn.
+    if revoked(controller):   # Ended app access: pause waiting items so status/not_sent settle instead of hanging.
+        waiting = [item for item in controller.inbox.items() if item.phase == WAITING]
+        if waiting:
+            controller.inbox.not_sent(waiting, "revoked")
+            controller.version += 1
         return False
+    from . import console
+    from .display_text import error_notice
     due = controller.inbox.next_due()
     if not due:
         return False

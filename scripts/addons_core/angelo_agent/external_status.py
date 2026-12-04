@@ -13,6 +13,20 @@ import time
 from . import external_transcript as transcript
 
 RESULT_TEXT = 4000
+NOT_SENT_WHY = {"stopped": "the person stopped the turn before them", "failed": "the turn before them ended with a "
+                "problem", "not_started": "they did not reach Angelo's agent", "relaunch": "Angelo closed before "
+                "they were sent", "revoked": "access for this app ended before they were sent"}
+NOT_SENT_NEXT = ("Angelo never sends them by itself: the person sends or removes them in the chat's tray in Angelo, "
+                 "or send yours again with angelo_send")
+EXPIRED_TASK = ("Angelo no longer follows this task: it was sent before Angelo's last restart, or more than %d newer "
+                "tasks came since. Read the conversation, or send the work again.")
+
+
+def not_sent_why(reasons):
+    """Why paused messages were not sent, in words (a refused send's own notice reads as not sent)."""
+    words = sorted({NOT_SENT_WHY.get(reason, "they were not sent") if isinstance(reason, str) else "they were not sent"
+                    for reason in reasons})
+    return "; ".join(words)
 
 
 def task_id(conversation, row):
@@ -132,13 +146,106 @@ def elapsed(controller):
     return round(time.monotonic() - started, 1) if started is not None else None
 
 
+def is_next_task(message):
+    """Whether ``message`` starts a later task (the person's or app's request; never a steer or Angelo's own
+    internal continuation such as a goal round or worker event)."""
+    return (isinstance(message, dict) and message.get("role") == "user"
+            and not message.get("steer") and message.get("request_kind") in {None, "external_task"})
+
+
+def finished(messages, row):
+    """Whether the request at ``row`` has ended: a later task request follows it (a steer or an internal goal/event
+    continuation belongs to the running task), so its reply is final even while the chat works on that later one."""
+    return any(is_next_task(message) for message in messages[row + 1:])
+
+
+def is_live(controller):
+    """Whether anything can still change without the app: a turn, a pending call, or a non-paused queued message.
+
+    A paused one ("Not sent": after a Stop, a failed turn, an access that ended or a relaunch) waits for the person
+    or the app's next send, so it is never what a parked read waits on.
+    """
+    from .steering import PAUSED
+    inbox = getattr(controller, "inbox", None)
+    items = inbox.items() if hasattr(inbox, "items") else list(inbox or ())
+    return bool(controller.turn_running() or controller.pending
+                or any(getattr(item, "phase", None) != PAUSED for item in items))
+
+
+def task_conversation(task, controller, owned, controllers):
+    """The conversation ``task`` names when it is another of this app's than ``controller`` (a task followed across a
+    move), else ``controller``."""
+    conversation = task.rsplit(":", 1)[0] if isinstance(task, str) and ":" in task else ""
+    if not conversation or (controller is not None and controller.state["id"] == conversation):
+        return controller
+    if conversation in owned:
+        return controllers().get(conversation) or controller
+    return controller
+
+
+def _held_not_sent(item, controller, not_sent_why):
+    """If a held task's message will never run (paused as Not sent, or removed from the queue), return its
+    ``not_sent`` dict (``count``, ``why``, ``next`` — same shape as ``conversation_state``); else None."""
+    from .steering import DELIVERING, PAUSED
+    inbox = getattr(controller, "inbox", None)
+    items = inbox.items() if hasattr(inbox, "items") else list(inbox or ())
+    if item.phase == PAUSED:
+        paused = sum(1 for other in items if getattr(other, "phase", None) == PAUSED)
+        return {"count": max(1, paused), "why": not_sent_why([item.reason]), "next": NOT_SENT_NEXT}
+    if item.phase != DELIVERING and item.id not in {other.id for other in items}:
+        return {"count": 1, "why": "it was removed from the queue before it was sent", "next": NOT_SENT_NEXT}
+    return None
+
+
+def task_settled(controller, tasks, held, asked, *, live):
+    """Whether ``asked`` (or this conversation's latest task) already has a final ``result`` or ``expired``, so a
+    waiting status read answers at once instead of parking behind a later turn."""
+    settle(tasks, held, controller)
+    mine = [name for name in tasks if belongs(name, controller.state["id"])]
+    task = asked if asked in tasks else (mine[-1] if mine and not asked else None)
+    if asked and task is None:
+        return True
+    if not task:
+        return not live
+    row = task_row(task, controller, held)
+    if row is not None:
+        return not live or finished(controller.state["messages"], row)
+    if task in held:
+        return _held_not_sent(held[task][0], controller, lambda _r: "") is not None
+    return not live
+
+
+def task_status(controller, tasks, held, asked, *, live, max_tasks, expired_why, not_sent_why):
+    """Build the ``angelo_status`` task fields: always resolves to ``result`` once finished or ``expired`` when no
+    turn will ever finish it."""
+    settle(tasks, held, controller)
+    mine = [name for name in tasks if belongs(name, controller.state["id"])]
+    task = asked if asked in tasks else (mine[-1] if mine and not asked else None)
+    now = usage(controller)
+    from .external_result import completed, cost
+    mine_tasks = {name: tasks[name] for name in mine}
+    found = {"task": task, "step": step(controller), "elapsed_seconds": elapsed(controller),
+             "usage": cost(mine_tasks, task, now) if task else None, "conversation_usage": now}
+    row = task_row(task, controller, held) if task else None
+    if row is not None and (not live or finished(controller.state["messages"], row)):
+        found["result"] = completed(result(controller.state["messages"], row), controller.state["messages"],
+                                    row, mine_tasks, task, now)
+    if asked and task is None:
+        found.update(task=asked, expired=True, why=expired_why % max_tasks)
+    elif task and row is None and task in held:
+        unsent = _held_not_sent(held[task][0], controller, not_sent_why)
+        if unsent is not None:
+            found.update(expired=True, not_sent=unsent)
+    return found
+
+
 def result(messages, row):
     """The finished task's result: the agent's last reply after ``row``, every picture id its tools got and which
-    tools it ran (their names and statuses)."""
+    tools it ran (their names and statuses). A steer row is not the next task: it is part of this request."""
     reply, images, tools = "", [], []
     for message in messages[row + 1:]:
         role = message.get("role")
-        if role == "user" and message.get("request_kind") in {None, "external_task"}:
+        if is_next_task(message):
             break   # The next task's message: what follows is the next task's.
         found = transcript.app_row(0, message) if role in {"assistant", "activity"} else None
         if found is None:

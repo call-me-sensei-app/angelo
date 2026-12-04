@@ -109,6 +109,8 @@ TIMERS_NONE = {
                        ('library_overlay_ghost.py', 'edit_tool_hold.guarded(lambda: library_o')},
     'redraws the chat when a timed cover lapses': {('chat_covers.py', 'timer')},
     'popover redraw': {('conversations_popover.py', '_tick')},
+    "retries saving a deferred chat rename once another window or worker releases the chat file; no scene change": {
+        ('conversations_ui.py', '_retry')},
     "the preview note's redraw": {('preview_preparing.py', '_redraw_due')},
     'quits a crashed copy': {('crash_gpu.py', 'quit_this_one')},
     'records binding digests': {('export_baked.py', '_record')},
