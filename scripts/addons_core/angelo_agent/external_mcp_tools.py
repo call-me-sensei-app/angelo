@@ -24,7 +24,8 @@ would a subagent. It works in the open Angelo window with Angelo's own tools, ch
 connection.
 angelo_send gives Angelo's agent a message in this app's "External" conversation: it starts a turn, or, while a turn \
 runs, steers it or waits after it (the result says which). It returns a task id at once while Angelo's agent keeps working; angelo_status follows that task (the step in \
-progress, elapsed time, tokens and cost so far, and its result once the turn ends). angelo_read returns that \
+progress, elapsed time, tokens and cost so far, and its result once the task's own turn ends, or expired when no turn \
+will finish it: then stop following it). angelo_read returns that \
 conversation as the agent sees \
 it (its replies, each tool call with its result and picture ids for angelo_image) and its state; with wait_seconds it \
 returns once the turn ends or needs the person, so read again with the cursor it returns rather than polling \
@@ -83,8 +84,12 @@ AGENT_TOOLS = [
      "description": ("How a task angelo_send started is going: the turn's state (and what the person is needed for), "
                      "the step in progress, elapsed seconds, the task's usage so far (input, cache and output tokens, "
                      "requests, cost in USD; live while a request runs) and the conversation's, its goal, the rows "
-                     "since cursor and, once the turn has ended, its result: the agent's final reply, the picture ids "
-                     "its tools got and the tools it ran. With wait_seconds it returns as soon as anything changes."),
+                     "since cursor and, once the task's own turn has ended, its result: the agent's final reply, the "
+                     "picture ids its tools got and the tools it ran. A task ends with result, or with expired when no "
+                     "turn will finish it (Angelo restarted since it was sent, more than 64 tasks came after it, or "
+                     "the message was never sent: not_sent says why and that angelo_send can send it again). Stop "
+                     "following a task on either, and never wait for a new answer to mean done. With wait_seconds it "
+                     "returns as soon as anything changes."),
      "inputSchema": {"type": "object", "properties": {
          "task": {"type": "string", "description": "The task id angelo_send returned (default: this app's latest)."},
          "cursor": {"type": "string", "description": "The cursor the last call returned, for the rows since then."},

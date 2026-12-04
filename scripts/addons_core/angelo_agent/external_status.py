@@ -132,13 +132,26 @@ def elapsed(controller):
     return round(time.monotonic() - started, 1) if started is not None else None
 
 
+def finished(messages, row):
+    """Whether the request at ``row`` has ended: a later request of the person's or the app's follows it (a steer is
+    part of the request it joined), so its reply is final even while the chat works on that later one.
+
+    A turn that is still running has no later request, so its task has no result yet (``external_agent``). Without
+    this a task sent while the app also queued another message waited for the whole queue to drain, and an app
+    following it waited for a result its own turn had already produced.
+    """
+    return any(isinstance(message, dict) and message.get("role") == "user" and not message.get("steer")
+               for message in messages[row + 1:])
+
+
 def result(messages, row):
     """The finished task's result: the agent's last reply after ``row``, every picture id its tools got and which
-    tools it ran (their names and statuses)."""
+    tools it ran (their names and statuses). A steer row is not the next task: it is part of this request."""
     reply, images, tools = "", [], []
     for message in messages[row + 1:]:
         role = message.get("role")
-        if role == "user" and message.get("request_kind") in {None, "external_task"}:
+        if (role == "user" and not message.get("steer")
+                and message.get("request_kind") in {None, "external_task"}):
             break   # The next task's message: what follows is the next task's.
         found = transcript.app_row(0, message) if role in {"assistant", "activity"} else None
         if found is None:
