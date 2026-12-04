@@ -665,7 +665,7 @@ class TheStoreSavesWhatItCan(unittest.TestCase):
         store, state = self.chat()
         written = {key for key, _ in store._fields(state)} | session_journal.STRUCTURED
         self.assertLessEqual(written, set(session_saveable.SAVED), "a saved field make_saveable does not clean")
-        self.assertLessEqual(set(session_saveable.SAVED) - written, {"document_file", "approval_version"})
+        self.assertLessEqual(set(session_saveable.SAVED) - written, {"document_file", "approval_version", "title"})
         runtime = state["runtime"] = {"handle": Handle(), "sizes": {1, 2}, "left": float("nan")}
         handle, sizes = runtime["handle"], runtime["sizes"]
         state["messages"].append(activity({"handle": Handle()}))

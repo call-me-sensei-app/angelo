@@ -7,6 +7,12 @@ Angelo is renamed through its controller, under its lock, so the name and its ro
 is read, named and saved (``SessionStore``: never over a file another writer changed, never while a worker Blender
 writes it). The rename never moves the chat in the list: its time (``updated``) stays.
 
+**More than one Angelo window** reads the same state folder (``session_lease``): the one that has a chat open owns
+its file, so a name set here for that chat would be lost with its next save. A chat open in *this* window takes the
+name at once - the list shows it, and ``_PENDING`` holds the controller whose state has it until ``write_pending``
+writes the chat's file, which ``conversations_ui`` drives from a timer while the writer that holds it lets go. A chat
+open in *another* window is refused here (``JournalLeased``), saying so: that window holds its file.
+
 **Delete** moves the chat to Recently Deleted, ``<state>/recently-deleted/<id>/``: its file and every copy kept
 beside it (``sessions/<id>.json*``) and its attachments (``references/<id>/``), with ``entry.json`` (its chat-list
 record, when it was deleted, whether it was the chat shown). Undo (``restore``) moves them back and lists the chat
@@ -33,6 +39,8 @@ from pathlib import Path
 from . import owned_paths, shared_replace
 from .conversation_title import set_name
 from .display_text import Text
+from .session_journal import JournalHosted
+from .session_lease import JournalLeased
 from .ui_text import n_
 
 TRASH = "recently-deleted"
@@ -62,10 +70,20 @@ def _identity(value):
 
 # Rename -------------------------------------------------------------------------------------------------------------
 
+# Names this process keeps but cannot write yet, session id -> the controller whose state holds the name: another
+# live Angelo has that chat open (``session_lease``), or a worker Blender writes it (``sessions.HOSTED``). The list
+# shows the name at once (it is this window's), and ``write_pending`` writes the chat's own file when the writer that
+# holds it lets go. Only a chat open in this process can wait so: one it does not hold has no state here to write.
+_PENDING = {}
+
+
 def rename(directory, collection, session_id, text, controller=None):
     """Name the chat ``session_id`` ``text`` (cleaned; "" brings the automatic title back) and save it; returns the
-    title the list shows now. Raises ``OSError`` (``session_journal.JournalHosted`` while a worker writes it) and
-    ``ValueError`` for a chat the list does not hold."""
+    title the list shows now. Raises ``OSError`` and ``ValueError`` for a chat the list does not hold.
+
+    A chat another live Angelo has open, or a worker writes, is named all the same when it is open here (``owed``
+    then says its file still waits: ``write_pending`` writes it). Without ``controller`` such a chat raises: the
+    process that has it open owns its file, and a name written here would be lost with this chat's next save."""
     if session_id not in collection.records:
         raise ValueError(Text(NOT_LISTED))
     if controller is not None:
@@ -74,9 +92,13 @@ def rename(directory, collection, session_id, text, controller=None):
             set_name(controller.state, text)
             try:
                 controller.store.save(controller.state)   # Not the controller's save: the chat keeps its time.
+            except (JournalHosted, JournalLeased):
+                _PENDING[session_id] = controller   # Shown now; its file is written when that writer lets go.
             except BaseException:
                 _put_back(controller.state, previous)
                 raise
+            else:
+                _PENDING.pop(session_id, None)
             state = controller.state
     else:
         from .sessions import SessionStore
@@ -87,6 +109,30 @@ def rename(directory, collection, session_id, text, controller=None):
     collection.update(state)
     collection.save()
     return collection.records[session_id]["title"]
+
+
+def owed(session_id=None):
+    """Whether a name waits for its chat's file: one chat's (``session_id``), or any of them."""
+    return bool(_PENDING) if session_id is None else session_id in _PENDING
+
+
+def write_pending():
+    """Write the names that waited for their chat's file where another live Angelo or a worker held it (a timer calls
+    this while ``owed``); returns how many were written. A chat still held keeps waiting; one whose file cannot be
+    written for another reason is said and stopped."""
+    written = 0
+    for session_id, controller in list(_PENDING.items()):
+        try:
+            with controller.lock:
+                controller.store.save(controller.state)
+        except (JournalHosted, JournalLeased):
+            continue
+        except OSError as error:   # Its name stays in this window's list; the file says why it is not in the chat.
+            print("Angelo: a chat's name could not be saved with the chat: %s" % error)
+        else:
+            written += 1
+        _PENDING.pop(session_id, None)
+    return written
 
 
 def _put_back(state, previous):

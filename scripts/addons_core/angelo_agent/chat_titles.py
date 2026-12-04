@@ -292,7 +292,8 @@ def studio_title(name, message):
 
 
 def session_title(record):
-    """A conversation's title as shown: the person's first request, or "New chat" in the interface language.
+    """A conversation's title as shown: its own name, or the automatic one its first request gives
+    (``conversation_name``), or "New chat" in the interface language.
 
     Blender's menus draw left to right without shaping: a request typed in Arabic is shaped and put in visual order.
     """
