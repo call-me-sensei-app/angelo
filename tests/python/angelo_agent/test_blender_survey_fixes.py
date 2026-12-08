@@ -71,12 +71,15 @@ class Commit(bpy.types.Operator):
         return {'FINISHED'} if result.get('success') else {'CANCELLED'}
 
 
-def run_program(operations, writes=(), reads=(), checks=(), controller=None):
-    """(result, job): staged, then committed through the Undo operator when it gets ready."""
+def run_program(operations, writes=(), reads=(), checks=(), controller=None, store=None):
+    """(result, job): staged, then committed through the Undo operator when it gets ready. ``store``: the revision
+    store bindings and observations agree on (default ``FullStore``; ``queries``, the production one, where a case
+    observes revisions as a turn does)."""
+    store = FullStore() if store is None else store
     # validate_call normalizes like a model-submitted plan, so derived checks run too.
     value = validate_call('angelo_scene_program', args_for(window(), operations, writes=writes, reads=reads,
-                                                           checks=checks, store=FullStore()))
-    job = native.begin(window(), 'angelo_scene_program', value, controller=controller, store=FullStore())
+                                                           checks=checks, store=store))
+    job = native.begin(window(), 'angelo_scene_program', value, controller=controller, store=store)
     for _ in range(400):
         result = job.poll()
         if result.get('final') or result.get('ready_to_commit'):
@@ -228,7 +231,11 @@ def typed_torus():
 
 
 def observed_dependencies_bind():
-    """donut turn: unparenting the table legs was refused until their observed parent was "declared"."""
+    """donut turn: unparenting the table legs was refused until their observed parent was "declared". Run as a turn
+    runs it: the production store (``queries``), whose object revisions are what an observation shows, since
+    ``FullStore``'s program closure fingerprint is another kind of digest that no observation carries, whatever its
+    form (``xxh3c:`` from a native closure read, which the identifier table rightly doesn't take as an object
+    revision: the R2 Mac GUI red, 12-04; a 64-hex digest from the Python path, which it would take wrongly)."""
     scene = window().scene
     top = bpy.data.objects.new('Table Top', bpy.data.meshes.new('Table Top Mesh'))
     leg = bpy.data.objects.new('Table Leg', bpy.data.meshes.new('Table Leg Mesh'))
@@ -245,14 +252,15 @@ def observed_dependencies_bind():
         table.observe({'objects': [{'handle': handle(scene.objects['Table Top']), 'object_revision': revision}]})
         return NS(_identifiers=table)
 
-    result, _job = run_program(unparent(), writes=[scene.objects['Table Leg']])
+    result, _job = run_program(unparent(), writes=[scene.objects['Table Leg']], store=queries)
     check('an_unobserved_parent_is_still_refused', not result.get('success')
           and 'Declare every existing parent' in (result.get('error') or ''))
-    result, _job = run_program(unparent(), writes=[scene.objects['Table Leg']], controller=context_seeing('0' * 64))
+    result, _job = run_program(unparent(), writes=[scene.objects['Table Leg']], controller=context_seeing('0' * 64),
+                               store=queries)
     check('a_parent_changed_since_the_observation_fails_closed', not result.get('success')
           and 'changed since your latest observation' in (result.get('error') or ''))
-    seen = context_seeing(FullStore.object_revision(window(), scene.objects['Table Top']))
-    result, _job = run_program(unparent(), writes=[scene.objects['Table Leg']], controller=seen)
+    seen = context_seeing(queries.object_revision(window(), scene.objects['Table Top']))
+    result, _job = run_program(unparent(), writes=[scene.objects['Table Leg']], controller=seen, store=queries)
     report['cases']['observed_parent'] = {'status': result.get('status'), 'error': result.get('error')}
     check('an_observed_parent_binds_and_the_leg_unparents', result.get('success')
           and window().scene.objects['Table Leg'].parent is None and window().scene.objects['Table Top'] is not None)

@@ -23,6 +23,7 @@
 
 #include "bpy_angelo_guard_confine_changes.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
+#include "bpy_angelo_guard_confine_test_names.hh"
 
 namespace blender::angelo_guard::tests {
 
@@ -39,7 +40,7 @@ class ConfinementChangesTest : public testing::Test {
     if (!base.empty() && base.back() != '/' && base.back() != '\\') {
       base += '/';
     }
-    root_ = *resolve(base) + "/angelo-confine-changes-" + std::to_string(std::rand());
+    root_ = *resolve(base) + "/angelo-confine-changes-" + unique_test_name();
     secret_ = root_ + "/State Folder";
     plain_ = root_ + "/plain";
     trusted_ = root_ + "/installed";
@@ -253,6 +254,22 @@ TEST_F(ConfinementChangesTest, forget_follows_no_link)
   std::filesystem::create_symlink(elsewhere, project + "/link.py"); /* The person's folder holds only a link. */
   changes_forget(key(project));
   EXPECT_TRUE(made(elsewhere)); /* Forgetting a folder never reaches a file a link in it names. */
+}
+
+TEST_F(ConfinementChangesTest, a_link_a_script_put_on_the_way_is_known_by_its_name)
+{
+  /* What `register_writable` asks of each folder on the way (bpy_angelo_guard_confine_writable.cc): the record knows a
+   * link by its own name, and resolving it would follow it to a target nobody recorded (the review of 9533c52a698,
+   * NIT-1). */
+  const std::string target = plain_ + "/persons-folder";
+  std::filesystem::create_directories(target);
+  const std::string link = plain_ + "/library";
+  ASSERT_EQ(folders_.judge(link, true, -1, false, Change::Linked), Refusal::None);
+  std::filesystem::create_directory_symlink(target, link);
+  changes_settle();
+  EXPECT_TRUE(folders_.script_changed(link));
+  EXPECT_FALSE(folders_.script_changed(target));            /* The person's folder it names stays theirs. */
+  EXPECT_FALSE(folders_.script_changed(plain_));
 }
 #endif
 

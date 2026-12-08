@@ -49,13 +49,12 @@ and status. Edits in both directions would need conflict resolution.
 The person
 ==========
 
-* **Turning it on** (off until then): the chat bar's + menu, Game engine live link >
-  Turn on the live link, or File > Export > Turn on the live link. A link the person
-  turned on starts again with Angelo until they turn it off
+* **Turning it on** (off until then): chat bar :menuselection:`+ --> Game engine live link --> Turn on the live link`,
+  or File > Export > Turn on the live link. A link the person turned on starts again with Angelo until they turn it off
   (``engine-link-settings.json`` in the state folder). Never in a background or
   automation session.
-* **Adding the plugin** to a project: + menu > Game engine live link > Add Angelo
-  Link to a Godot project…, or the same row in File > Export.
+* **Adding the plugin** to a project: :menuselection:`+ --> Game engine live link --> Add Angelo
+  Link to a Godot project…`, or the same row in File > Export.
   A folder browser picks the folder that holds ``project.godot``; the plugin is
   copied into ``addons/angelo_link`` (an older copy is replaced in one step), and
   the link turns on. The person then enables Angelo Link in Godot's Project
@@ -88,10 +87,13 @@ The person
   the person links again or dismisses it from the menu), or plain Angelo. The plugin
   counts the connection lost when the socket closes or Angelo has answered nothing
   for 60 s (it pings every 10 s); Angelo counts an editor gone when its socket
-  closes or it has sent nothing for 45 s. The + menu and
-  File > Export offer Stop Editing for Godot (Godot then shows the asset as last
-  saved). The link ends by itself when another file is opened, when the file is
-  saved under another name, or when Godot asks.
+  closes or it has sent nothing for 45 s. While an asset is linked, chat bar
+  :menuselection:`+ --> Share --> Game engine live link` offers a **Stop editing**
+  row whose label Angelo builds from the active asset and engine ("Stop editing
+  crate.glb for Godot"), and File's Export menu **Stop Editing for Godot** (Godot
+  then shows the asset as last saved).
+  The link ends by itself when another file is opened, when the file is saved under
+  another name, or when Godot asks.
 
 Assets
 ======

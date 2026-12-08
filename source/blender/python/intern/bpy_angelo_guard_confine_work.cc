@@ -19,6 +19,7 @@
 #include <Python.h>
 
 #include "bpy_angelo_guard_confine_intern.hh"
+#include "bpy_angelo_guard_confine_paths.hh"
 
 namespace blender::angelo_guard {
 
@@ -28,6 +29,7 @@ struct WorkItem {
   PyObject *args;   /* tuple */
   PyObject *kwargs; /* dict or null */
   bool made_confined;
+  int chat; /* The chat its maker's region ran for (`run_chat`): it runs for that chat, as a trampoline does. */
 };
 
 static PyObject *work_new(PyTypeObject *type, PyObject *args, PyObject *kwargs)
@@ -65,6 +67,7 @@ static PyObject *work_new(PyTypeObject *type, PyObject *args, PyObject *kwargs)
   self->args = tuple;
   self->kwargs = dict;
   self->made_confined = confined_now();
+  self->chat = self->made_confined ? code_run_chat() : 0;
   return (PyObject *)self;
 }
 
@@ -138,6 +141,7 @@ PyObject *run_work(PyObject * /*self*/, PyObject *args)
   }
   PyObject *result;
   if (item->made_confined) {
+    const RunChat chat_scope(run_chat_for(item->chat, confined_now()));
     const RegionMark mark = region_enter(); /* As a trampoline: a region, its leftovers confined. */
     result = PyObject_Call(item->function, call_args, item->kwargs);
     region_leave(mark, nullptr);

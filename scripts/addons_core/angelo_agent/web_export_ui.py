@@ -12,7 +12,7 @@ Esc cancels (``web_export.pending_export``); an export written without its World
 import bpy
 from bpy_extras.io_utils import ExportHelper
 
-from . import input_policy, web_export, web_export_spec, web_export_wait, web_preview, edit_tool_hold
+from . import file_place, input_policy, web_export, web_export_spec, web_export_wait, web_preview, edit_tool_hold
 from .ui_text import iface_, n_, rpt_
 
 MESH_ITEMS = (("AUTO", n_("Automatic"), n_("Meshopt when this build has it, else Draco, else uncompressed")),
@@ -155,11 +155,17 @@ class ANGELO_OT_web_preview(bpy.types.Operator):
 def approval_message(name, args):
     """The approval card of the agent's web export and preview calls (``approvals.approval_message``)."""
     if name == "angelo_web_export":
+        taken = file_place.taken(args["output"])   # Named when it exists: a new file goes next to it (FX-2).
+        counts = dict(meshes=args["meshes"], textures=args["textures"],
+                      merge=iface_("Yes") if args["merge"] else iface_("No"))
         return {"title": iface_("Export {output} for the web", output=args["output"]),
-                "body": iface_("One .glb for Three.js in the file workspace: {meshes} meshes, {textures} textures, "
-                               "draw calls merged: {merge}.", meshes=args["meshes"], textures=args["textures"],
-                               merge=iface_("Yes") if args["merge"] else iface_("No")),
-                "warning": iface_("Writes under a free name, never over a file. The scene doesn't change.")}
+                "body": iface_("One .glb for Three.js in your .blend file's folder: {meshes} meshes, {textures} "
+                               "textures, draw calls merged: {merge}.", **counts) if file_place.in_blend_folder() else
+                iface_("One .glb for Three.js in this chat's own folder: {meshes} meshes, {textures} textures, "
+                       "draw calls merged: {merge}.", **counts),
+                "warning": iface_("{output} already exists: this writes a new file next to it, never over it. The "
+                                  "scene doesn't change.", output=args["output"]) if taken else
+                iface_("Nothing is overwritten. The scene doesn't change.")}
     if args.get("action") == "STOP":
         return {"title": iface_("Stop the live web preview"), "body": "", "warning": ""}
     return {"title": iface_("Open the live web preview"),
@@ -184,11 +190,11 @@ def _destinations():
     from . import chat_destinations as cd
     return (cd.Feature("web_export", n_("Web export"), n_("A web-ready .glb for Three.js, with its size budget"),
                        glyph="web", order=50, section=n_("Share"), operator=ANGELO_OT_web_export.bl_idname,
-                       owner="web_export_ui"),
+                       owner="web_export_ui", opens="files"),
             cd.Feature("web_preview", n_("Live browser preview"),
                        n_("The scene in your browser as Three.js draws it, updated as you work"),
-                       glyph="web", order=51, section=n_("Share"), operator=ANGELO_OT_web_preview.bl_idname,
-                       owner="web_export_ui"))
+                       glyph="web_preview", order=51, section=n_("Share"), operator=ANGELO_OT_web_preview.bl_idname,
+                       owner="web_export_ui", opens=("web", "done")))
 
 
 def register():

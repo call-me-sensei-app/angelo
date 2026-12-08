@@ -1,0 +1,181 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Personal AI connection specs (coding agents and media generation).
+
+Split from ``provider_registry`` (500-line module cap), which builds ``SPECS``
+from ``BASE_SPECS`` plus the derived team routes. Metadata checked against
+primary documentation on 2026-10-06 and updated per model/plan citation below.
+"""
+
+from . import byteplus_models, fal_3d, fal_image, fal_models, gemini_subscription
+from .ui_text import n_
+
+CODING = "CODING"
+GENAI = "GENAI"
+# Kimi Code membership context limits (kimi.com/code/docs/en/kimi-code/models.html, /membership.html, checked
+# 2026-12-04): Plus and Moderato are capped at 262,144 tokens; Pro / Max / Ultra / Allegretto / Allegro / Vivace
+# unlock 1,048,576 tokens. Unknown tiers default to 262,144 so Plus/Moderato sessions never overshoot their limit.
+KIMI_CODE_DEFAULT_WINDOW = 262144
+KIMI_CODE_PRO_WINDOW = 1048576
+
+
+def _model(identity, name, *, efforts=(), images=False, fast=None, context=0, default=False, kind=None):
+    # No default effort here: ``chat_settings.default_effort`` decides it for every model, from ``efforts``.
+    model = {"id": identity, "name": name, "description": "", "efforts": list(efforts),
+             "images": images, "fast_tier": fast,
+             "context_window": context, "default": default, "runtime_default_alias": False}
+    if kind:   # A model of another kind than its connection's (fal: video, and TRELLIS 3D).
+        model["kind"] = kind
+    return model
+
+
+BASE_SPECS = {
+    "codex_subscription": {"group": CODING, "provider": "OPENAI", "method": "SUBSCRIPTION", "runtime": "codex", "name": "ChatGPT"},
+    "codex_api": {"group": CODING, "provider": "OPENAI", "method": "API_KEY", "runtime": "codex", "name": "OpenAI API"},
+    "claude_subscription": {"group": CODING, "provider": "ANTHROPIC", "method": "SUBSCRIPTION", "runtime": "claude", "name": "Claude"},
+    "claude_api": {"group": CODING, "provider": "ANTHROPIC", "method": "API_KEY", "runtime": "claude", "name": "Anthropic API"},
+    # Grok 4.7 and 4.6 (docs.grok.com/developers/grok-4-7, docs.grok.com/developers/pricing,
+    # docs.grok.com/developers/model-capabilities/text/reasoning, checked 2026-12-04): 500K context, text + image,
+    # reasoning low/medium/high/xhigh (none -> HTTP 400). Grok 4.7 is default; 4.6 remains selectable.
+    "grok_api": {"group": CODING, "provider": "XAI", "method": "API_KEY", "runtime": "codex", "name": "Grok API",
+                 "base_url": "https://api.x.ai/v1", "probe": "/models", "env_key": "ANGELO_XAI_API_KEY",
+                 "docs": "https://docs.grok.com/developers/grok-4-7", "web_search": True,
+                 "models": [_model("grok-4.7", "Grok 4.7", efforts=("low", "medium", "high", "xhigh"),
+                                   images=True, context=500000, default=True),
+                            _model("grok-4.6", "Grok 4.6", efforts=("low", "medium", "high", "xhigh"),
+                                   images=True, context=500000)]},
+    "minimax_api": {"group": CODING, "provider": "MINIMAX", "method": "API_KEY", "runtime": "codex", "name": "MiniMax API",
+                    "base_url": "https://api.minimax.io/v1", "probe": "/models", "env_key": "ANGELO_MINIMAX_API_KEY",
+                    "forbidden_key_prefixes": ("sk-cp-",),
+                    "docs": "https://platform.minimax.io/docs/api-reference/responses-create",
+                    # M4 (2026-12-03): always-on adaptive thinking (none -> HTTP 400); sole selectable MiniMax model
+                    # (saved MiniMax-M3 choices migrate transparently to MiniMax-M4).
+                    # Do not advertise Fast until Codex's tier mapping is verified.
+                    "models": [_model("MiniMax-M4", "MiniMax M4", efforts=("low", "medium", "high", "xhigh", "max"),
+                                      images=True, context=1000000, default=True)]},
+    # MiniMax M Plan flat-rate subscription (platform.minimax.io/docs/m-plan/codex, /intro, /faq, /usage-rules,
+    # terms: platform.minimax.io/protocol/terms-of-service, checked 2026-12-04): same Responses endpoint
+    # https://api.minimax.io/v1, MiniMax-M4 only, separate subscription key (sk-cp-… from Plan Details, distinct from
+    # pay-as-you-go sk-api-… keys). Plan entitlement is verified via key prefix (sk-cp-) and non-billable GET
+    # /v1/token_plan/remains before marking the connection ready or labelling usage as included.
+    # Listed after minimax_api so minimax_api stays first for registry_model("MiniMax-M4").
+    "minimax_plan": {"group": CODING, "provider": "MINIMAX", "method": "SUBSCRIPTION", "key_auth": True,
+                     "runtime": "codex", "name": "MiniMax M Plan",
+                     "base_url": "https://api.minimax.io/v1", "probe": "/models",
+                     "plan_probe": "/token_plan/remains", "key_prefix": "sk-cp-",
+                     "env_key": "ANGELO_MINIMAX_PLAN_KEY",
+                     "key_url": "https://platform.minimax.io/console/plan",
+                     "docs": "https://platform.minimax.io/docs/m-plan/codex",
+                     "plan_terms": {"note": n_("Uses your M Plan subscription quota; for personal interactive use"),
+                                    "url": "https://platform.minimax.io/protocol/terms-of-service"},
+                     "models": [_model("MiniMax-M4", "MiniMax M4", efforts=("low", "medium", "high", "xhigh", "max"),
+                                       images=True, context=1000000, default=True)]},
+    # Kimi K3.1 Pro and K3 (platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart, platform.kimi.ai/docs/pricing/chat,
+    # checked 2026-12-04): 1,048,576 context, text + image, reasoning low/high/max (always-on; thinking cannot be
+    # disabled). Kimi K3.1 (kimi-k3.1-pro) is default; Kimi K3 remains selectable (-highspeed is intentionally omitted).
+    "kimi_api": {"group": CODING, "provider": "KIMI", "method": "API_KEY", "runtime": "codex", "name": "Kimi API",
+                 "base_url": "https://api.moonshot.ai/v1", "probe": "/models", "env_key": "ANGELO_KIMI_API_KEY",
+                 "docs": "https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart", "web_search": True,
+                 "models": [_model("kimi-k3.1-pro", "Kimi K3.1", efforts=("low", "high", "max"),
+                                   images=True, context=1048576, default=True),
+                            _model("kimi-k3", "Kimi K3", efforts=("low", "high", "max"),
+                                   images=True, context=1048576)]},
+    # Kimi Code flat-rate subscription (kimi.com/code/docs/en/third-party-tools/codex, /kimi-code/models.html,
+    # /kimi-code/membership.html, checked 2026-12-04): natively serves OpenAI Responses API at
+    # https://api.kimi.ai/coding/v1 (overseas; mainland China uses api.kimi.com/coding/v1) with web_search="live",
+    # Bearer env_key auth, and model IDs k3.1-pro (default) and k3 (-highspeed omitted). Base context defaults to
+    # 262,144 (Plus / Moderato / unknown tier); verified Pro / Allegretto+ tiers widen to 1,048,576 via /usages.
+    "kimi_code_plan": {"group": CODING, "provider": "KIMI", "method": "SUBSCRIPTION", "key_auth": True,
+                       "runtime": "codex", "name": "Kimi Code",
+                       "base_url": "https://api.kimi.ai/coding/v1", "probe": "/models", "usage_probe": "/usages",
+                       "env_key": "ANGELO_KIMI_CODE_KEY",
+                       "key_url": "https://www.kimi.ai/code/console",
+                       "docs": "https://www.kimi.com/code/docs/en/third-party-tools/codex", "web_search": True,
+                       "plan_terms": {"note": n_("Uses your Kimi Code subscription quota (overseas api.kimi.ai accounts only); for personal interactive use"),
+                                      "url": "https://www.kimi.com/code/docs/en/kimi-code/membership.html"},
+                       "models": [_model("k3.1-pro", "Kimi K3.1", efforts=("low", "high", "max"),
+                                         images=True, context=KIMI_CODE_DEFAULT_WINDOW, default=True),
+                                  _model("k3", "Kimi K3", efforts=("low", "high", "max"),
+                                         images=True, context=KIMI_CODE_DEFAULT_WINDOW)]},
+    # Gemini 4 Carbon and Gemini 4 Neon through the agent runtime's native Gemini wire (doc/angelo/ai_providers.rst,
+    # "Gemini 4 Carbon", "Gemini 4 Neon"): they are the Gemini coding models Angelo offers (maintainer 2026-11-23; Argon stays
+    # out). Carbon stays the connection's default, at medium (chat_settings.DEFAULT_EFFORT_EXCEPTIONS); Neon runs at
+    # the common default, high. Listed only when the pinned runtime declares the wire (``runtime_wire``,
+    # ``available``) and run only by that runtime, never the person's own Codex (``runtime_launch.codex_command``).
+    # Facts read 2026-11-12: aistudio.google.com/docs/whats-new-gemini-4-carbon (1,048,576-token window shared by
+    # input, thinking and output; thinking low, medium or high, not off; images in). Read 2026-11-23:
+    # aistudio.google.com/docs/whats-new-gemini-4-neon (the same Gemini 4 API, no request schema changes; the same
+    # shared 1,048,576-token window; thinking low, medium, high (its default) or xhigh, not minimal; images in) and
+    # aistudio.google.com/docs/models. Neon's xhigh is not offered: the bundled runtime's Gemini wire sends xhigh
+    # and above as "high" (codex-api gemini/request.rs thinking_level), so the choice would silently run at high
+    # (next release: the runtime's mapping first).
+    "gemini_api": {"group": CODING, "provider": "GOOGLE", "method": "API_KEY", "runtime": "codex", "name": "Gemini API",
+                   "base_url": "https://generativelanguage.googleapis.com/v1beta", "probe": "/models?pageSize=1000",
+                   "auth_header": "x-goog-api-key", "env_key": "ANGELO_GEMINI_API_KEY", "wire_api": "gemini",
+                   "key_family": "google_ai_studio",
+                   # The wire's stream rules (a silent stream's limit and re-send) are STREAM_SETTINGS["gemini"].
+                   "key_url": "https://aistudio.google.com/app/api-keys",
+                   "docs": "https://aistudio.google.com/docs/whats-new-gemini-4-carbon",
+                   "models": [_model("gemini-4-carbon", "Gemini 4 Carbon", efforts=("low", "medium", "high"),
+                                     images=True, context=1048576, default=True),
+                              _model("gemini-4-neon", "Gemini 4 Neon", efforts=("low", "medium", "high"),
+                                     images=True, context=1048576)]},
+    # Gemini through the person's own Google plan, run by Google's official Antigravity CLI over ACP
+    # (doc/angelo/ai_providers.rst, "Gemini subscription"): individuals only (gemini_subscription.eligibility), the
+    # feed's switch can turn it off without a release, Carbon is its only model, and it is connected only from its
+    # own Connect Gemini row ("connect_only": never the New connection form's generic subscription path). Listed after
+    # gemini_api, whose entry stays the first for Carbon's registry lookups (registry_model, registry_wire).
+    "gemini_subscription": {"group": CODING, "provider": "GOOGLE", "method": "SUBSCRIPTION", "runtime": "antigravity",
+                            "name": gemini_subscription.NAME, "remote_switch": gemini_subscription.MODE,
+                            "connect_only": True, "person_turns_only": True,
+                            "docs": "https://antigravity.google/docs/ide/extensions/acp",
+                            "plan_terms": {"note": gemini_subscription.INDIVIDUAL_ONLY, "url": gemini_subscription.TERMS},
+                            "models": [_model("gemini-4-carbon", "Gemini 4 Carbon", efforts=("low", "medium", "high"),
+                                              images=True, context=1048576, default=True)]},
+    "openai_images_api": {"group": GENAI, "provider": "OPENAI", "method": "API_KEY", "runtime": None, "name": "OpenAI Images",
+                          "base_url": "https://api.openai.com/v1", "probe": "/models", "kind": "IMAGE",
+                          "docs": "https://developers.openai.com/api/docs/guides/image-generation",
+                          "models": [_model("gpt-image-2.5-flare", "GPT Image 2.5 Flare", default=True),
+                                     _model("gpt-image-2.5-sunburst", "GPT Image 2.5 Sunburst")]},
+    "gemini_images_api": {"group": GENAI, "provider": "GOOGLE", "method": "API_KEY", "runtime": None, "name": "Gemini Images",
+                          "base_url": "https://generativelanguage.googleapis.com/v1beta", "probe": "/models?pageSize=1000",
+                          "auth_header": "x-goog-api-key", "kind": "IMAGE", "key_family": "google_ai_studio",
+                          "docs": "https://ai.google.dev/gemini-api/docs/image-generation",
+                          # Google recommends 2.1 for new projects. A key whose
+                          # catalog doesn't list it keeps 2 as its default.
+                          "models": [_model("gemini-nano-banana-2.1", "Nano Banana 2.1", default=True),
+                                     _model("gemini-3.1-flash-image", "Nano Banana 2"),
+                                     _model("gemini-3-pro-image", "Nano Banana Pro")]},
+    "seedream_api": {"group": GENAI, "provider": "BYTEPLUS", "method": "API_KEY", "runtime": None, "name": "BytePlus ModelArk",
+                     "base_url": "https://ark.ap-southeast.bytepluses.com/api/v3", "probe": None, "kind": "IMAGE",
+                     "docs": "https://docs.byteplus.com/en/docs/modelark/seedream-5-0-pro",
+                     # Seedream images and Seedance video on the same ModelArk key, defaults first.
+                     "models": [_model("dola-seedream-5-5-261028", "Seedream 5.5", default=True),
+                                _model("dola-seedream-5-0-pro-260628", "Seedream 5.0 Pro"),
+                                _model("dola-seedream-5-0-flash-260915", "Seedream 5.0 Flash")]
+                     + sorted((_model(identity, entry["name"], kind="VIDEO", default=identity == byteplus_models.DEFAULT_MODEL)
+                               for identity, entry in byteplus_models.MODELS.items()), key=lambda m: not m["default"])},
+    "tripo_api": {"group": GENAI, "provider": "TRIPO", "method": "API_KEY", "runtime": None, "name": "Tripo 3D",
+                  "base_url": "https://openapi.tripo3d.ai/v3", "probe": "/account/balance", "kind": "3D",
+                  "docs": "https://developers.tripo3d.ai/en/docs/changelog",
+                  "models": [_model("P2-20260801", "Tripo P2", default=True),
+                             _model("v3.1-20260211", "Tripo 3.1")]},
+    "meshy_api": {"group": GENAI, "provider": "MESHY", "method": "API_KEY", "runtime": None, "name": "Meshy 3D",
+                  "base_url": "https://api.meshy.ai", "probe": "/openapi/v1/balance", "kind": "3D",
+                  "docs": "https://docs.meshy.ai/en/api/changelog",
+                  "models": [_model("meshy-7.1", "Meshy 7.1", default=True), _model("meshy-7", "Meshy 7")]},
+    # fal: one queue API for video (fal_models), 3D (fal_3d) and image (fal_image). Its key is sent as
+    # "Authorization: Key <key>" (auth_scheme). The free check reads one entry of fal's model list on api.fal.ai
+    # (an absolute probe URL: the queue host has no such endpoint); it proves the key, not model access. Inputs
+    # are uploaded through fal's storage API on rest.fal.ai (service_hosts admits it for the key).
+    "fal_api": {"group": GENAI, "provider": "FAL", "method": "API_KEY", "runtime": None, "name": "fal Video",
+                "base_url": "https://queue.fal.run", "probe": "https://api.fal.ai/v1/models?limit=1",
+                "auth_scheme": "Key", "kind": "VIDEO", "service_hosts": ("queue.fal.run", "rest.fal.ai"),
+                "storage_url": "https://rest.fal.ai", "key_url": "https://fal.ai/dashboard/keys",
+                "docs": "https://fal.ai/docs/api-reference/inference-api/index",
+                # The default first: Media Studio selects a connection's first ready model of a kind.
+                "models": sorted((_model(identity, entry["name"], default=identity == fal_models.DEFAULT_MODEL)
+                                  for identity, entry in fal_models.MODELS.items()), key=lambda m: not m["default"])
+                + [_model(identity, entry["name"], kind="3D") for identity, entry in fal_3d.MODELS.items()]
+                + [_model(identity, entry["name"], kind="IMAGE") for identity, entry in fal_image.MODELS.items()]},
+}

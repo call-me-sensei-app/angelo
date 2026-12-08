@@ -44,8 +44,12 @@ ccl_device_inline float area_light_rect_sample(const float3 P,
   const float y0 = yc - 0.5f * len_v;
   const float y1 = yc + 0.5f * len_v;
   /* Compute predefined constants. */
+  const float z0_sq = z0 * z0;
   float4 nz = make_float4(-y0, x1, y1, -x0);
-  nz /= sqrt(nz * nz + z0 * z0);
+  nz = make_float4(nz.x * inversesqrtf(nz.x * nz.x + z0_sq),
+                   nz.y * inversesqrtf(nz.y * nz.y + z0_sq),
+                   nz.z * inversesqrtf(nz.z * nz.z + z0_sq),
+                   nz.w * inversesqrtf(nz.w * nz.w + z0_sq));
   /* The original paper uses `acos()` to compute the internal angles here, and then computes the
    * solid angle as their sum minus 2*pi. However, for very small rectangles, this results in
    * excessive cancellation error since the sum will be almost 2*pi as well.
@@ -68,15 +72,15 @@ ccl_device_inline float area_light_rect_sample(const float3 P,
      * of cos(au) and sin(au), which also cancels if we flip the sign of b1 in the fu term. */
     const float au = rand.x * S + g2 + g3;
     const float fu = safe_divide(cosf(au) * b0 + b1, sinf(au));
-    float cu = copysignf(1.0f / sqrtf(fu * fu + b0sq), fu);
+    float cu = copysignf(inversesqrtf(fu * fu + b0sq), fu);
     cu = clamp(cu, -1.0f, 1.0f);
     /* Compute xu. */
     float xu = -(cu * z0) / max(sqrtf(1.0f - cu * cu), 1e-7f);
     xu = clamp(xu, x0, x1);
     /* Compute yv. */
-    const float d2 = sqr(xu) + sqr(z0);
-    const float h0 = y0 / sqrtf(d2 + sqr(y0));
-    const float h1 = y1 / sqrtf(d2 + sqr(y1));
+    const float d2 = sqr(xu) + z0_sq;
+    const float h0 = y0 * inversesqrtf(d2 + sqr(y0));
+    const float h1 = y1 * inversesqrtf(d2 + sqr(y1));
     const float hv = h0 + rand.y * (h1 - h0);
     const float hv2 = hv * hv;
     const float yv = (hv2 < 1.0f - 1e-6f) ? hv * sqrtf(d2 / (1.0f - hv2)) : y1;
@@ -516,36 +520,68 @@ ccl_device_forceinline bool area_light_tree_parameters(const ccl_global KernelLi
                                                        const float3 P,
                                                        const float3 N,
                                                        const float3 bcone_axis,
+                                                       const bool has_transmission,
                                                        ccl_private float &cos_theta_u,
                                                        ccl_private float2 &distance,
                                                        ccl_private float3 &point_to_centroid)
 {
+  const float3 to_centroid = centroid - P;
+  const float3 extentu = klight->area.axis_u * klight->area.len_u;
+  const float3 extentv = klight->area.axis_v * klight->area.len_v;
+
+  const bool front_facing = dot(bcone_axis, to_centroid) < 0.0f;
+  const bool shape_above_surface = dot(N, to_centroid) + fabsf(dot(N, extentu)) +
+                                       fabsf(dot(N, extentv)) >
+                                   0.0f;
+  const bool is_visible = front_facing && shape_above_surface;
+  if (!is_visible && !has_transmission) {
+    return false;
+  }
+
   /* TODO: a cheap substitute for minimal distance between point and primitive. Does it worth the
    * overhead to compute the accurate minimal distance? */
   float min_distance;
-  point_to_centroid = safe_normalize_len(centroid - P, &min_distance);
-  distance = make_float2(min_distance, min_distance);
+  point_to_centroid = safe_normalize_len(to_centroid, &min_distance);
+  float max_dist_sq = min_distance * min_distance;
 
   cos_theta_u = FLT_MAX;
 
-  const float3 extentu = klight->area.axis_u * klight->area.len_u;
-  const float3 extentv = klight->area.axis_v * klight->area.len_v;
-  for (int i = 0; i < 4; i++) {
-    const float3 corner = ((i & 1) - 0.5f) * extentu + 0.5f * ((i & 2) - 1) * extentv + centroid;
-    float distance_point_to_corner;
-    const float3 point_to_corner = safe_normalize_len(corner - P, &distance_point_to_corner);
-    cos_theta_u = fminf(cos_theta_u, dot(point_to_centroid, point_to_corner));
-    if (!in_volume_segment) {
-      distance.x = fmaxf(distance.x, distance_point_to_corner);
-    }
+  const float3 half_u = 0.5f * extentu;
+  const float3 half_v = 0.5f * extentv;
+  const float dot_u = dot(point_to_centroid, half_u);
+  const float dot_v = dot(point_to_centroid, half_v);
+
+  /* Evaluate the 4 rectangle corners using inversesqrtf and precomputed centroid/axis dots. */
+  const float3 c0 = to_centroid - half_u - half_v;
+  const float3 c1 = to_centroid + half_u - half_v;
+  const float3 c2 = to_centroid - half_u + half_v;
+  const float3 c3 = to_centroid + half_u + half_v;
+
+  const float d0_sq = len_squared(c0);
+  const float d1_sq = len_squared(c1);
+  const float d2_sq = len_squared(c2);
+  const float d3_sq = len_squared(c3);
+
+  const float inv_d0 = (d0_sq > 0.0f) ? inversesqrtf(d0_sq) : 0.0f;
+  const float inv_d1 = (d1_sq > 0.0f) ? inversesqrtf(d1_sq) : 0.0f;
+  const float inv_d2 = (d2_sq > 0.0f) ? inversesqrtf(d2_sq) : 0.0f;
+  const float inv_d3 = (d3_sq > 0.0f) ? inversesqrtf(d3_sq) : 0.0f;
+
+  cos_theta_u = fminf(fminf((min_distance - dot_u - dot_v) * inv_d0,
+                            (min_distance + dot_u - dot_v) * inv_d1),
+                      fminf((min_distance - dot_u + dot_v) * inv_d2,
+                            (min_distance + dot_u + dot_v) * inv_d3));
+
+  if (!in_volume_segment) {
+    const float corners_max_sq = fmaxf(fmaxf(d0_sq, d1_sq), fmaxf(d2_sq, d3_sq));
+    max_dist_sq = fmaxf(max_dist_sq, corners_max_sq);
+    distance = make_float2(sqrtf(max_dist_sq), min_distance);
+  }
+  else {
+    distance = make_float2(min_distance, min_distance);
   }
 
-  const bool front_facing = dot(bcone_axis, point_to_centroid) < 0;
-  const bool shape_above_surface = dot(N, centroid - P) + fabsf(dot(N, extentu)) +
-                                       fabsf(dot(N, extentv)) >
-                                   0;
-
-  return front_facing && shape_above_surface;
+  return is_visible;
 }
 
 CCL_NAMESPACE_END

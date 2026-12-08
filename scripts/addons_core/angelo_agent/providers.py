@@ -16,11 +16,12 @@ from .tool_deadlines import await_host, await_native
 from .tool_specs import READ_ONLY_TOOLS, CODEX_DEFERRED_NAMESPACE, codex_tools, cube_batch, dynamic_tools, note_reports
 from .plan_schema import CLAUDE_CORE_ACTIONS, PlanRejected, rejection_prompt
 from .chat_settings import normalize_models, clean_options, codex_turn_options, selected_model
+from .model_profiles import migrate_model
 from .routing import TOOLSET_VERSION
 from .provider_usage import (CodexThreadUsage, record_interrupted, record_runtime_round as _record_runtime_round,
                              record_accepted_input as _record_accepted_input)
 from .provider_registry import TEAM_MODES, custom_provider, is_endpoint, runtime_kind, spec_for
-from .api_connections import check_connection
+from .api_connections import check_connection, latest_verified_limits, model_windows, schedule_limits_refresh
 from .runtime_launch import child_environment, codex_command, launch_binding, profile_environment  # noqa: F401 (re-exported)
 from . import agent_runtime, codex_bases, codex_connect, codex_runtime, request_path, runtime_environment, runtime_prewarm, steering_delivery, unsent_loss
 from . import codex_attempts, codex_retry, debug_thinking, model_results, pump_guard, query_observations, team_runtime
@@ -29,8 +30,9 @@ from . import claude_direct, claude_transport, plan_patch, recovery_reads, turn_
 from .claude_transport import claude_session  # noqa: F401  (re-exported: the launch is built there)
 from .provider_errors import codex_error_text as _codex_error_text
 from .codex_connect import ContextLost  # noqa: F401  (re-exported to the controller)
-from .codex_plan import NOT_CERTIFIED, PLAN_GUIDANCE, PlanTurns, emit_summary, finish as plan_finish, output_schema, plan_mode
+from .codex_plan import PLAN_GUIDANCE, PlanTurns, emit_summary, finish as plan_finish, output_schema, plan_mode
 from .ui_text import notice
+from . import plan_notice
 from .claude_evidence import (CLAUDE_SCULPT_IMAGE_LIMIT, VISUAL_IMAGE_TOOLS as _VISUAL_IMAGE_TOOLS,  # noqa: F401
                               ClaudeVisualEvidence as _ClaudeSculptEvidence)
 from .agent_guidance import NO_WEB_SEARCH, lead_guidance
@@ -102,7 +104,10 @@ class CodexProvider:
         # An app-server started before the chat's first message (runtime_prewarm): (process, event token, launch).
         self._launch = runtime_prewarm.Launch()
         self._prewarmed = None
+        self._prewarmed_windows = None
         self._prewarm_lock = threading.Lock()
+        self._launched_windows = None
+        self._pending_models = None
 
     def has_warm_runtime(self):
         return bool(self.rpc and not self.rpc.closed.is_set() and self.thread_id)
@@ -112,12 +117,14 @@ class CodexProvider:
         """Whether the chat's app-server and thread are not open yet (a prewarm starts only the process)."""
         return self.rpc is None
 
-    def _command(self, executable, controller):
+    def _command(self, executable, controller, models=None):
         """The app-server's command and environment for ``controller``'s connection (``codex_command``)."""
+        extra = {"models": models} if models else {}
         command, env = codex_command(executable, controller.state["provider"],
                                      self.settings.get("auth_directory", controller.store.directory),
                                      self.settings.get("reuse_codex_login", True), self.settings.get("connection_id"),
-                                     controller.api_key, self.settings.get("native_profile"))
+                                     controller.api_key, self.settings.get("native_profile"),
+                                     extended_context_1m=(self.settings.get("extended_context_1m") is True), **extra)
         if getattr(controller, "text_only", False):
             command += ["-c", 'web_search="disabled"']
         # Steering needs Angelo's runtime: it holds a cell while Angelo answers a call, so a steer is read only
@@ -148,7 +155,10 @@ class CodexProvider:
         if mode in TEAM_MODES:
             team_runtime.coding_models(mode, context.api_key)  # Signed in, or nothing starts.
         executable = find_executable("codex", chosen("codex"))   # Preferences' pick, never one from settings.
-        command, env = self._command(executable, context)
+        prewarm_models = getattr(context, "models", None) or None
+        usage_probed = (custom_provider(mode) and not is_endpoint(mode) and mode not in TEAM_MODES
+                        and bool(spec_for(mode).get("usage_probe")))
+        command, env = self._command(executable, context, models=prewarm_models)
         token = object()
         rpc = JsonRpcProcess(command, env=env, cwd=str(context.workspace), spawn=launch,
                              on_event=lambda method, params: self._event(method, params, transport=token),
@@ -159,22 +169,53 @@ class CodexProvider:
             with self._prewarm_lock:
                 if owner.owns_request() and self.rpc is None and self._prewarmed is None:
                     self._prewarmed, rpc = (rpc, token, launch_binding(command, env, context.workspace)), None
+                    self._prewarmed_windows = (model_windows(prewarm_models or spec_for(mode)["models"])
+                                               if usage_probed else None)
         finally:
             if rpc is not None:
                 rpc.close()  # Released, replaced or failed: never left running.
 
-    def _adopt_prewarmed(self, command, env):
+    def _adopt_prewarmed(self, command, env, models=None):
         """``(process, token)`` of the app-server a prewarm started, when it matches this connect; any other is closed."""
         self._launch.settle()
         with self._prewarm_lock:
             prewarmed, self._prewarmed = self._prewarmed, None
+            prewarmed_windows, self._prewarmed_windows = self._prewarmed_windows, None
         if prewarmed is None:
             return None
         rpc, token, binding = prewarmed
-        if binding == launch_binding(command, env, self.controller.workspace) and not rpc.closed.is_set():
+        if (binding == launch_binding(command, env, self.controller.workspace)
+                and (prewarmed_windows is None or prewarmed_windows == model_windows(models))
+                and not rpc.closed.is_set()):
             return rpc, token
         rpc.close()
         return None
+
+    def refresh_limits(self):
+        """Between turns on a warm usage-probed runtime (e.g. Kimi Code): read the latest credential-scoped
+        verified limits without blocking on /models or /usages, schedule a bounded background refresh, and return
+        True only when verified limits changed from the running app-server's."""
+        if not self.has_warm_runtime():
+            return False
+        mode = self.controller.state["provider"]
+        if not custom_provider(mode) or is_endpoint(mode) or mode in TEAM_MODES or not spec_for(mode).get("usage_probe"):
+            return False
+        from . import runtime_relay
+        if not self.controller.api_key and runtime_relay.relayed():
+            try:
+                latest = list(runtime_relay.probe("verified_limits", refresh=True).get("models") or []) or None
+            except Exception:  # noqa: BLE001 - transient metadata error never closes a usable warm runtime.
+                return False
+        else:
+            latest = latest_verified_limits(mode, self.controller.api_key)
+            schedule_limits_refresh(mode, self.controller.api_key)
+        if not latest:
+            return False
+        if self._launched_windows is not None and model_windows(latest) == self._launched_windows:
+            self.controller.models = latest
+            return False
+        self._pending_models = latest
+        return True
 
     def bind_request(self, controller):
         """Rebind a connection, never revive its previous request context."""
@@ -192,6 +233,7 @@ class CodexProvider:
         ``opening`` (``codex_opening``) opens none: it readies the base the context's next new thread would fork.
         """
         mode, models = self.controller.state["provider"], None
+        pending, self._pending_models = self._pending_models, None
         external = custom_provider(mode)
         if runtime_kind(mode) != "codex":
             raise RpcError("This connection cannot use the Codex runtime")
@@ -206,15 +248,20 @@ class CodexProvider:
                 return models
         elif external:
             # Credential-scoped non-billable catalog, never OpenAI's catalog.
-            check = check_connection(mode, self.controller.api_key)
-            models = check.models
-            if not models:
-                raise RpcError(check.message)
+            if pending and not catalog_only:
+                models = pending
+            else:
+                check = check_connection(mode, self.controller.api_key)
+                models = check.models
+                if not models:
+                    raise RpcError(check.message)
+                if not check.tier_verified and spec_for(mode).get("usage_probe"):
+                    models = latest_verified_limits(mode, self.controller.api_key) or models
             if catalog_only:
                 return models
         executable = find_executable("codex", chosen("codex"))
         self._runtime_kind = agent_runtime.kind(executable)  # Bundled, override or the person's own: receipts.
-        command, env = self._command(executable, self.controller)
+        command, env = self._command(executable, self.controller, models=models)
         self._scope.new_transport()
         plan = plan_mode(self.controller, not team_runtime.openai_service(mode))
         if plan and not catalog_only:
@@ -223,15 +270,20 @@ class CodexProvider:
                              daemon=True, name="AngeloPlanSchema").start()
         shared = codex_runtime.eligible(self.controller, mode, external, plan, catalog_only)
         # The app-server a prewarm started for this connect (runtime_prewarm): its process and event token.
-        adopted = None if shared or catalog_only or opening else self._adopt_prewarmed(command, env)
+        adopted = None if shared or catalog_only or opening else self._adopt_prewarmed(command, env, models=models)
         token = self._transport_token = adopted[1] if adopted else object()
+        if catalog_only:
+            codex_runtime.invalidate_checks(self.settings.get("connection_id"), mode=mode, codex_home=env.get("CODEX_HOME"))
         if opening and not shared:
             return None  # Only a shared app-server's base can serve another chat (codex_opening checks the mode first).
-        if isinstance(self.rpc, codex_runtime.Lease):
-            self.rpc.close()  # A reconnect (a new native context) lets go of its earlier lease.
+        reconnecting = isinstance(self.rpc, codex_runtime.Lease)
+        if self.rpc is not None:
+            self.rpc.close()  # A reconnect (new context or updated tier limits) closes its earlier runtime.
+            self.rpc = None
+            self._launched_windows = None
         connected = False   # ``transport`` reports a runtime lost under it itself; after it, the except below does.
         try:
-            # A ChatGPT plan chat leases its connection's shared app-server; any other keeps one of its own.
+            # Eligible OpenAI plan chats (subscription and API key) lease their connection's shared app-server.
             self.rpc, models = codex_runtime.transport(
                 (lambda on_event, on_request: adopted[0]) if adopted else
                 (lambda on_event, on_request: JsonRpcProcess(command, env=env, cwd=str(self.controller.workspace),
@@ -239,12 +291,14 @@ class CodexProvider:
                 lambda method, params: self._event(method, params, transport=token),
                 lambda identity, method, params: self._request(identity, method, params, transport=token),
                 (lambda rpc: None) if adopted else (lambda rpc: codex_connect.initialize(rpc, self.controller, executable)),
-                lambda rpc: codex_connect.checks(rpc, self.controller, mode, external, models),
-                codex_runtime.pool_key(self.settings.get("connection_id"), mode, command, env) if shared else None,
+                lambda rpc: codex_connect.checks(rpc, self.controller, mode, external, models, force=reconnecting),
+                codex_runtime.pool_key(self.settings.get("connection_id"), mode, command, env,
+                                       api_key=self.controller.api_key) if shared else None,
                 self.settings.get("connection_id"), codex_bases.BaseStore(self.controller.store.directory) if shared
-                else None, mode, codex_runtime.login_file(env) if shared else None,
+                else None, mode, codex_runtime.login_file(env) if shared and mode == "codex_subscription" else None,
                 self._runtime_kind != "own")  # Pinned and keyed (agent_runtime).
             connected = True
+            self._launched_windows = model_windows(models)
             if catalog_only:
                 return models
             self.controller.models = models
@@ -257,6 +311,8 @@ class CodexProvider:
             if self.controller.state.get("toolset_version", 1) < TOOLSET_VERSION:
                 # The old native thread contains only the initial four tools.
                 # Preserve local history, but start with the expanded toolset.
+                from . import turn_context_delta
+                turn_context_delta.reset(self.controller.state.get("id"))
                 self.controller.state["native_id"] = None
                 self.controller.state["toolset_version"] = TOOLSET_VERSION
                 self.controller.emit("message", {"role": "system", **notice("Angelo capabilities upgraded. Starting a fresh native context; your previous chat history is preserved.")})
@@ -284,7 +340,7 @@ class CodexProvider:
     def _thread_parameters(self, models, *, voice=False):
         mode = self.controller.state["provider"]
         external = custom_provider(mode)
-        selected = ((self.controller.turn_options or clean_options(self.controller.state.get("options")))["model"] or self.settings.get("model", "")).strip()
+        selected = migrate_model(((self.controller.turn_options or clean_options(self.controller.state.get("options"), mode))["model"] or self.settings.get("model", "")).strip(), mode)
         if not selected:
             default = next((m for m in models if m["default"]), models[0] if models else {})
             selected = default.get("id") or ""
@@ -367,6 +423,9 @@ class CodexProvider:
         with self._scope.lock:
             self._turn_model = turn_options.get("model") or None
         params = {"threadId": native_id, "input": inputs, "summary": "auto", **turn_options}
+        turn_key = codex_connect.turn_affinity_key(self, native_id, turn_options, retry_attempt=0)
+        if turn_key:
+            params["cacheAffinityKey"] = turn_key
         return codex_attempts.run(self, context, native_id, turns, params, attempt)
 
     def _emit_host_summary(self, context, fence):
@@ -550,8 +609,11 @@ class CodexProvider:
     def close(self):
         with self._prewarm_lock:
             prewarmed, self._prewarmed = self._prewarmed, None
+            self._prewarmed_windows = None
         if prewarmed is not None:
             prewarmed[0].close()
+        self._launched_windows = None
+        self._pending_models = None
         self._scope.new_transport()
         self._transport_token = None
         if self.turn_status is None:
@@ -1028,7 +1090,8 @@ class ClaudeProvider:
                 plan = dict(plan, verify=True)
             # Check the complete plan before its first mutation. Eviction or a
             # tail slice here would make a requested verification view vanish.
-            evidence.check_plan(screened.dispatched())
+            from .program_run import budget_calls
+            evidence.check_plan(budget_calls(screened.dispatched()))   # Post views count, as the screen counted them.
             executed = True
             batch = cube_batch(plan["operations"])   # A worker's progress never costs the batch.
             run, unchanged = PlanRun(), None
@@ -1060,7 +1123,8 @@ class ClaudeProvider:
             failed = checks.read(plan["operations"], [] if batch else run.results)
             if failure:
                 fix = correction(plan["operations"], run, unchanged, rejections - 1 if prepaid else failed_edits, scripts, CLAUDE_PLAN_REJECTIONS if prepaid else None)   # Prepaid: a rejection; else the failed-edit budget.
-                row = ended_row(plan["operations"], run, failure[0]) if fix is None else fix.row
+                row = (ended_row(plan["operations"], run, failure[0], self.controller, [applied] if batch else None)
+                       if fix is None else fix.row)   # A cube batch's one result stands for its steps.
                 if row:
                     self._emit(owner, "message", row)
                 if fix is None or not self._current(owner):
@@ -1093,17 +1157,21 @@ class ClaudeProvider:
             summary = None if batch or note else certified_completion(
                 plan["operations"], applied["operations"], completions=run.completions,
                 read_only=lambda name: name in READ_ONLY_TOOLS)
+            # What the operations' own results say they did, never "applied" blindly (plan_notice); a batch by its own
+            # result, whose read-back holds the scene's changes (its child rows and left-out reports do not).
+            ended = (plan_notice.completed(["angelo_apply_batch"], [applied]) if batch else
+                     plan_notice.completed([op.get("tool") for op in plan["operations"]], applied.get("operations", ())))
             settled = None if note or _lookups_only(plan["operations"]) else (
                 {"role": "system", "text": summary, "host_summary": True}
                 if summary is not None and set(evidence.feedback) <= run.program_images else
-                {"role": "system", **notice(NOT_CERTIFIED)})
+                {"role": "system", **notice(ended)})
             if not plan["verify"] and not note and not failing:
                 if summary is not None and set(evidence.feedback) <= run.program_images:
                     # host_summary: the handoff compacts the rows this certifies.
                     self._emit(owner, "message", {"role": "system", "text": summary, "host_summary": True})
                     return endings.done(self._emit, owner, self._current(owner))
                 if not evidence.feedback:
-                    self._emit(owner, "message", {"role": "system", **notice(NOT_CERTIFIED)})
+                    self._emit(owner, "message", {"role": "system", **notice(ended)})
                     return endings.done(self._emit, owner, self._current(owner))
             snapshot = self._continuation_observation(owner, batch)
             if not self._current(owner):
@@ -1289,3 +1357,16 @@ class ClaudeProvider:
 
     def close(self):
         self._close_transport(self._transport)
+
+
+def provider_type(mode, codex=None, claude=None):
+    """The provider class that runs coding connection ``mode`` (its registry runtime: ``runtime_kind``). A caller
+    passes its own module's ``CodexProvider`` and ``ClaudeProvider`` names, read at the call, so a test that replaces
+    them there is obeyed."""
+    runtime = runtime_kind(mode)
+    if runtime == "codex":
+        return codex or CodexProvider
+    if runtime == "antigravity":
+        from .antigravity_provider import AntigravityProvider
+        return AntigravityProvider
+    return claude or ClaudeProvider

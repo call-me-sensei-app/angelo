@@ -82,30 +82,36 @@ _register_legend()
 class UVCheckerCard(kit.BaseCard):
     kind, priority, modal, cancel_action, outside_dismisses = KIND, 40, False, "close", False
 
-    def __init__(self, space_pointer, uv_map_names=(), count_missing=None):
-        """``space_pointer``: the 3D view's ``as_pointer()``; ``uv_map_names``: the Named choices (visible meshes');
+    def __init__(self, space_key, uv_map_names=(), count_missing=None):
+        """``space_key``: the 3D view's own session number (Space.session_uid); ``uv_map_names``: the Named choices (visible meshes');
         ``count_missing(settings)``: ``(count, first names)`` of the visible meshes without the chosen map
         (``uv_checker.meshes_without_map``), counted as the card opens and after each change made in it."""
-        self.space_pointer = space_pointer
+        self.space_key = space_key
         self.names = list(uv_map_names)
         self.count_missing = count_missing
         self.missing = (0, [])
         self._recount()
         self.select_open = False
+        self._uv_can_open = False   # Cached from layout/version/action settings (O(1) on nav hot path).
         self._version = 0
 
     def target_area(self, window):
         """The 3D view the card was opened for, while it exists; ``card_host`` falls back to the largest."""
         from . import live_windows
         return next((area for area in live_windows.areas(window)
-                     if area.type == 'VIEW_3D' and area.spaces.active.as_pointer() == self.space_pointer), None)
+                     if area.type == 'VIEW_3D' and area.spaces.active.session_uid == self.space_key), None)
 
     @property
     def settings(self):
         """The view's ``uv_checker``, found again each time: the card never holds screen data a layout change frees."""
         import bpy
-        from . import live_windows
+        from . import card_scene, live_windows
+        scene = card_scene.scene_of(self)   # Only while its view draws the card's scene (W-20): never another's.
+        if scene is None and getattr(self, "opened_scene", None) is not None:
+            return None   # Its scene was deleted: a closed target, never the view that now shows another (W-20 r2).
         for window in live_windows.windows(bpy.context.window_manager):
+            if scene is not None and window.scene != scene:
+                continue
             area = self.target_area(window)
             if area is not None:
                 return area.spaces.active.uv_checker
@@ -113,6 +119,7 @@ class UVCheckerCard(kit.BaseCard):
 
     def version(self):
         s = self.settings
+        self._cache_uv_available(s)
         if s is None:
             return (self._version, None)
         return (self._version, self.select_open, self.missing[0], s.show, s.pattern, s.scale, s.uv_map, s.uv_map_name,
@@ -124,8 +131,20 @@ class UVCheckerCard(kit.BaseCard):
         return kit.fit(lambda size: corner_plan(self._build(view, size, region_w, ui), region_w, region_h),
                        region_w, region_h, scale)
 
+    def _cache_uv_available(self, settings):
+        self._uv_can_open = bool(settings and settings.show)
+        return self._uv_can_open
+
+    def _uv_available(self):
+        return self._uv_can_open
+
+    def _uv_open(self):
+        return self.select_open and self._uv_can_open
+
     def _build(self, view, scale, region_w, ui):
-        s = self.settings or _Defaults()
+        live = self.settings
+        enabled = self._cache_uv_available(live)
+        s = live or _Defaults()
         b = kit.Builder(view, scale, min(WIDTH * scale, region_w - 40 * scale), ui, padding=22)
         top = b.y
         b.icon("uv_checker", b.pad, b.y, 40)
@@ -136,7 +155,6 @@ class UVCheckerCard(kit.BaseCard):
         b.y = max(b.y, top + 40 * scale) + 10 * scale
         b.toggle("show", None, iface_(SHOW), bool(s.show))
         b.gap(10)
-        enabled = bool(s.show)
         self._label(b, iface_(PATTERN))
         b.segmented("pattern", [(value, iface_(label)) for value, label in PATTERNS], s.pattern, width=b.inner,
                     enabled=enabled)
@@ -157,8 +175,9 @@ class UVCheckerCard(kit.BaseCard):
                       enabled)
         self._row(b, iface_(OBJECTS), "objects", [("ALL", iface_(EVERY)), ("SELECTED", iface_(SELECTED))],
                   "SELECTED" if s.use_selected_only else "ALL", enabled)
-        b.select("uv_open", None, self.uv_options(), self.uv_choice(), open=self.select_open, label=iface_(UV_MAP),
-                 option_action="uv_map", enabled=enabled)
+        b.select("uv_open", None, self.uv_options(), self.uv_choice(), open=self._uv_open,
+                 available=self._uv_available, label=iface_(UV_MAP), option_action="uv_map",
+                 enabled=enabled, close_action="uv_close")
         b.gap(6)
         count, names = self.missing
         if count and enabled:   # Where the hatching comes from, so a missing map is never a mystery.
@@ -176,9 +195,16 @@ class UVCheckerCard(kit.BaseCard):
 
     @staticmethod
     def _row(b, label, action, segments, selected, enabled):
-        """A label at the start and its segmented control beside it, one row (taller when the label wraps)."""
-        from . import ui_tokens as tk
+        """A label at the start and its segmented control beside it, one row (taller when the label wraps); on a card
+        too narrow for both (a large interface scale: cards never shrink), the label above its control."""
+        from . import ui_kit_controls as controls, ui_tokens as tk
         height, column = tk.SEGMENTED_HEIGHT * b.s, LABEL_WIDTH * b.s
+        if b.inner - column < controls.segmented_width(b.view, b.s, segments):
+            b.paragraph(label, 12.5, x=b.pad + 2 * b.s, leading=1.45)
+            b.y += 4 * b.s
+            b.segmented(action, segments, selected, width=b.inner, enabled=enabled)
+            b.y += 8 * b.s
+            return
         top = b.y
         b.y = top + max(0.0, (height - 12.5 * 1.45 * b.s) / 2)
         b.paragraph(label, 12.5, x=b.pad + 2 * b.s, width=column - 10 * b.s, leading=1.45)
@@ -199,12 +225,17 @@ class UVCheckerCard(kit.BaseCard):
 
     # -- input ---------------------------------------------------------------------------------------------
     def key_event(self, event, host):
-        if self.select_open and event.type == 'ESC':
+        if self._uv_open() and event.type == 'ESC':
             self.select_open = False
             return True
         return False
 
     def act(self, action, value, host):
+        if action == "uv_close":
+            self.select_open = False
+            self._version += 1
+            host.redraw()
+            return
         s = self.settings
         if s is None and action not in {"close", "dismiss"}:   # Its view was closed: nothing left to set.
             host.close("lost")
@@ -212,6 +243,8 @@ class UVCheckerCard(kit.BaseCard):
         try:
             if action == "show":
                 s.show = not s.show
+                self._cache_uv_available(s)
+                self.select_open = False
             elif action == "pattern":
                 s.pattern = value
             elif action == "scale":
@@ -223,8 +256,13 @@ class UVCheckerCard(kit.BaseCard):
             elif action == "objects":
                 s.use_selected_only = value == "SELECTED"
             elif action == "uv_open":
-                self.select_open = not self.select_open
+                self.select_open = (not self.select_open) and self._cache_uv_available(s)
             elif action == "uv_map":
+                if not s.show:   # Turned off since its row was drawn (the view's header): nothing to set (r11).
+                    self.select_open = False
+                    self._version += 1
+                    host.redraw()
+                    return
                 if value.startswith("named:"):
                     s.uv_map_name, s.uv_map = value[len("named:"):], "NAMED"
                 else:
@@ -312,6 +350,31 @@ def _redraw_views():
         if area.type == 'VIEW_3D':
             area.tag_redraw()
     chat_toggle.redraw_top_bars()
+
+
+def checker_disabled(space_key):
+    """Clear UV Map picker state on open or queued cards for the 3D view ``space_key`` (Space.session_uid) when the
+    checker is turned off outside the card (viewport header, Director top bar, or View menu), keeping action
+    dispatch out of draw."""
+    import sys
+    host = sys.modules.get(__package__ + ".card_host")
+    active = getattr(host, "_active", None) if host is not None else None
+    targets = list(_open_cards)
+    if active is not None and isinstance(active.card, UVCheckerCard) and active.card not in targets:
+        targets.append(active.card)
+    for item in getattr(host, "_queue", ()) if host is not None else ():
+        if isinstance(item[2], UVCheckerCard) and item[2] not in targets:
+            targets.append(item[2])
+    for card in targets:
+        if card.space_key != space_key:
+            continue
+        card._uv_can_open = False
+        if card.select_open:
+            card.select_open = False
+            card._version += 1
+        if active is not None and active.card is card:
+            if kit.invalidate_popover(active.plan, active.ui, action="uv_close", value=None):
+                active.plan_key = None
 
 
 def close():

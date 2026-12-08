@@ -16,9 +16,10 @@ own importers and nodes:
 * **Sprite** (VFX): an upright plane at the sprite's aspect with the picture as colour and alpha.
 
 As with the team library, what the importer created is scrubbed (``team_library_import._scrub``: unpacked images,
-Text datablocks, scripted drivers), the scene's frame rate, range and units are restored, a failure removes
-everything it made, and the whole import is one Undo step. Everything made carries ``angelo_library`` (item id,
-title, source, licence, attribution): ``credits`` lists it for a file's attribution.
+Text datablocks, scripted drivers), the scene's frame rate, range and units are restored, and a successful import
+is one Undo step. Failure cleanup removes new IDs and checks the captured state. A native model import may also
+change selection, the active object or the animation picker outside that snapshot. Everything made carries
+``angelo_library`` (item id, title, source, licence, attribution): ``credits`` lists it for a file's attribution.
 
 bpy is imported by this module; it runs only on the main thread.
 """
@@ -207,6 +208,7 @@ def import_item(context, item, facts, *, point=None, targets=(), set_view=None):
     before, state = base._ids(), base._scene_state(scene)
     previous_active = layer.active_layer_collection
     collection, made, keep = None, [], []
+    existing_data_may_have_changed = False
     try:
         if kind in ("model", "vfx"):
             collection = bpy.data.collections.new("Library · " + item["title"][:50])
@@ -214,8 +216,12 @@ def import_item(context, item, facts, *, point=None, targets=(), set_view=None):
             layer.active_layer_collection = next(c for c in previous_active.children if c.collection == collection)
         if kind == "model":
             from .gltf_morph import import_options
-            result = bpy.ops.import_scene.gltf(filepath=str(facts["model"]), import_pack_images=True,
-                                               import_scene_extras=False, **import_options(str(facts["model"])))
+            path = str(facts["model"])
+            options = import_options(path)
+            # glTF can change selection, the active object and the scene's animation picker outside the snapshot.
+            existing_data_may_have_changed = True
+            result = bpy.ops.import_scene.gltf(filepath=path, import_pack_images=True,
+                                              import_scene_extras=False, **options)
             if result != {'FINISHED'}:
                 raise RuntimeError("Blender didn't finish importing this model.")
             objects = list(collection.all_objects)
@@ -236,6 +242,7 @@ def import_item(context, item, facts, *, point=None, targets=(), set_view=None):
             made = [sprite_plane(item, facts["image"], collection, point)]
         elif kind == "texture":
             material = material_from_maps(item, facts["maps"])
+            existing_data_may_have_changed = True  # Removing new IDs cannot prove the prior slots survived.
             assign([o for o in targets if o.type == 'MESH'], material)
             made = [material]
         else:
@@ -248,19 +255,31 @@ def import_item(context, item, facts, *, point=None, targets=(), set_view=None):
         if kind == "hdri":
             scene.world = made[0]
             if set_view is not None:
+                existing_data_may_have_changed = True  # The scene snapshot does not include viewport shading.
                 _show_world(set_view)
         _tag([d for name in ("objects", "materials", "worlds", "images", "meshes", "collections")
               for d in base._new_ids(before)[name]], item)
     except Exception as error:
-        layer.active_layer_collection = previous_active
-        base._rollback(base._new_ids(before))
-        base._restore_scene(scene, state)
-        unchanged = not any(base._new_ids(before).values()) and base._scene_state(scene) == state
-        raise ImportFailed(base._failure_text(error, unchanged), scene_unchanged=unchanged) from error
+        try:
+            layer.active_layer_collection = previous_active
+            base._rollback(base._new_ids(before))
+            base._restore_scene(scene, state)
+            unchanged = (not existing_data_may_have_changed and not any(base._new_ids(before).values())
+                         and base._scene_state(scene) == state)
+        except Exception:
+            unchanged = False
+        raise ImportFailed(_failure_text(unchanged), scene_unchanged=unchanged) from error
     layer.active_layer_collection = previous_active
     layer.update()
     bpy.ops.ed.undo_push(message="Add “%s” from Angelo Library" % item["title"][:60])
     return _readback(item, kind, made, collection, removed, restored)
+
+
+def _failure_text(unchanged):
+    # Native reports can contain arbitrary paths. Keep them in the cause and fit the outcome in the 160-char notice.
+    return "The Library could not import this item." + (
+        " Nothing from it was kept." if unchanged else
+        " Full rollback could not be confirmed. Check the scene before continuing.")
 
 
 def _show_world(space):

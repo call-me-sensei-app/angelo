@@ -462,20 +462,34 @@ class CanvasTimerLifecycleTests(unittest.TestCase):
             is_registered=lambda callback: callback in timers,
             unregister=lambda callback: timers.pop(callback))
         console = SimpleNamespace(draw_handler_add=Mock(return_value="draw-handler"), draw_handler_remove=Mock())
+        other_binding = object()
+        bindings = [other_binding]
+
+        def new_binding(*args, **kwargs):
+            item = object()
+            bindings.append(item)
+            return item
+
+        keymap = SimpleNamespace(keymap_items=SimpleNamespace(new=Mock(side_effect=new_binding), remove=bindings.remove))
+        keyconfig = SimpleNamespace(keymaps=SimpleNamespace(new=Mock(return_value=keymap)))
         bpy = SimpleNamespace(app=SimpleNamespace(background=False, timers=registry),
                               utils=SimpleNamespace(register_class=Mock(), unregister_class=Mock()),
                               types=SimpleNamespace(SpaceConsole=console),
                               context=SimpleNamespace(preferences=SimpleNamespace(view=SimpleNamespace()),
-                                                      window_manager=SimpleNamespace(windows=[])))
-        from angelo_agent import live_windows
+                                                      window_manager=SimpleNamespace(
+                                                          windows=[], keyconfigs=SimpleNamespace(addon=keyconfig))))
+        from angelo_agent import chat_selection, live_windows
         import module_namespace
         namespace = {**module_namespace.relative_imports(source),   # What chat_view imports, then the stand-ins.
                      "__package__": "angelo_agent", "bpy": bpy, "live_windows": live_windows, "_handler": None,
+                     "chat_selection": chat_selection,
                      "_enabled": False, "composer_input": SimpleNamespace(forget=Mock()),
                      "composer_ime": SimpleNamespace(clear=Mock()),   # Module state another test may leave.
                      "_input_generation": 0, "_views": {}, "_modals": set(), "_scroll": {},
+                     "_shape_batches": {"a closed window": object()},   # The draw's GPU batch cache (Wave 2.5).
                      "reload_fonts": Mock(), "draw": Mock(), "wrap": SimpleNamespace(cache_clear=Mock()),
-                     "ANGELO_OT_chat_input": object, "gpu": SimpleNamespace(shader=SimpleNamespace(from_builtin=Mock()))}
+                     "ANGELO_OT_chat_input": SimpleNamespace(bl_idname="angelo.chat_input"),
+                     "gpu": SimpleNamespace(shader=SimpleNamespace(from_builtin=Mock()))}
         exec(compile(ast.Module(body=functions, type_ignores=[]), str(source), "exec"), namespace)
         marble = SimpleNamespace(poll=Mock(), stop=Mock())  # The marble wait's timer (marble_host).
         voice = SimpleNamespace(prime=Mock())
@@ -484,8 +498,10 @@ class CanvasTimerLifecycleTests(unittest.TestCase):
         with patch.dict(sys.modules, {"angelo_agent.voice": voice, "angelo_agent.marble_host": marble}), \
                 patch.object(package, "voice", voice, create=True), \
                 patch.object(package, "marble_host", marble, create=True), \
+                patch.object(chat_selection, "_keymaps", []), \
                 patch.object(review, "prepare_canvas_reviews", return_value=False) as prepare:
             namespace["register"]()
+            self.assertGreater(len(bindings), 1)
             callback = namespace["animate_popovers"]
             timers_copy = dict(timers)
             timers.clear()
@@ -495,9 +511,13 @@ class CanvasTimerLifecycleTests(unittest.TestCase):
             prepare.assert_called_once_with()
             marble.poll.assert_called_once_with()
             namespace["unregister"]()
+            self.assertEqual(namespace["_shape_batches"], {}, "no GPU batch outlives the add-on")
             namespace["composer_input"].forget.assert_called_once_with()
             marble.stop.assert_called_once_with()
             self.assertNotIn(callback, timers)
+            self.assertEqual(bindings, [other_binding])
+            self.assertEqual(chat_selection._keymaps, [])
+            bpy.utils.unregister_class.assert_called_once_with(namespace["ANGELO_OT_chat_input"])
             console.draw_handler_remove.assert_called_once_with("draw-handler", "WINDOW")
 
 

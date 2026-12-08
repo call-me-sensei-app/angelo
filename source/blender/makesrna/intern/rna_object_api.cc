@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <memory>
 
 #include "BLI_kdopbvh.hh"
 #include "BLI_math_geom_c.hh"
@@ -49,6 +50,8 @@ static const EnumPropertyItem space_items[] = {
 #ifdef RNA_RUNTIME
 
 #  include "BLI_listbase.hh"
+#  include "BLI_listbase_iterator.hh"
+#  include "BLI_vector.hh"
 #  include "BLI_math_matrix_c.hh"
 #  include "BLI_string.hh"
 #  include "BLI_threads.hh"
@@ -56,26 +59,33 @@ static const EnumPropertyItem space_items[] = {
 #  include "BKE_angelo_sculpt.hh"
 #  include "BKE_attribute.hh"
 #  include "BKE_bvhutils.hh"
+#  include "BKE_callbacks.hh"
 #  include "BKE_camera.h"
 #  include "BKE_constraint.h"
 #  include "BKE_context.hh"
 #  include "BKE_crazyspace.hh"
 #  include "BKE_customdata.hh"
+#  include "BKE_editmesh.hh"
 #  include "BKE_global.hh"
 #  include "BKE_key.hh"
 #  include "BKE_layer.hh"
+#  include "BKE_lib_id.hh"
 #  include "BKE_main.hh"
 #  include "BKE_mball.hh"
+#  include "BKE_geometry_set.hh"
 #  include "BKE_mesh.h"
 #  include "BKE_mesh.hh"
 #  include "BKE_mesh_runtime.hh"
+#  include "BKE_mesh_types.hh"
 #  include "BKE_modifier.hh"
 #  include "BKE_multires.hh"
 #  include "BKE_object.hh"
 #  include "BKE_object_types.hh"
 #  include "BKE_paint.hh"
+#  include "BKE_pointcache.h"
 #  include "BKE_paint_bvh.hh"
 #  include "BKE_report.hh"
+#  include "BKE_scene.hh"
 #  include "BKE_subdiv_ccg.hh"
 #  include "BKE_undo_system.hh"
 #  include "BKE_vfont.hh"
@@ -88,7 +98,10 @@ static const EnumPropertyItem space_items[] = {
 #  include "DNA_mesh_types.h"
 #  include "DNA_scene_types.h"
 #  include "DNA_view3d_types.h"
+#  include "DNA_windowmanager_types.h"
 
+#  include "DEG_depsgraph.hh"
+#  include "DEG_depsgraph_build.hh"
 #  include "DEG_depsgraph_query.hh"
 
 #  include "MEM_guardedalloc.h"
@@ -635,6 +648,255 @@ static void rna_Object_angelo_sculpt_vertex(Object *object, bContext *C, ReportL
   copy_v3_v3(location, *point);
 }
 
+static void clear_document_previews(Main *bmain, PointerRNA **, int, void *)
+{
+  if (bmain != nullptr) {
+    for (Object &object : bmain->objects) {
+      object.runtime->angelo_preview = {};
+    }
+  }
+}
+
+static void ensure_preview_document_callbacks()
+{
+  static bool registered = false;
+  if (registered) {
+    return;
+  }
+  static bCallbackFuncStore callbacks[4] = {};
+  const eCbEvent events[] = {
+      BKE_CB_EVT_UNDO_PRE, BKE_CB_EVT_REDO_PRE, BKE_CB_EVT_LOAD_PRE, BKE_CB_EVT_EXIT_PRE};
+  for (int i = 0; i < ARRAY_SIZE(events); i++) {
+    callbacks[i].func = clear_document_previews;
+    BKE_callback_add(&callbacks[i], events[i]);
+  }
+  registered = true;
+}
+
+static bool rna_Object_angelo_preview_mesh_set(Object *object,
+                                               bContext *C,
+                                               Mesh *mesh,
+                                               const bool use_hide)
+{
+  if (!BLI_thread_is_main() || !DEG_is_original(object)) {
+    return false;
+  }
+  bke::AngeloPreviewMesh &preview = object->runtime->angelo_preview;
+  if (mesh != nullptr) {
+    Main *private_main = CTX_data_main(C);
+    Main *document = CTX_data_main_unoverridden(C);
+    const View3D *view = CTX_wm_view3d(C);
+    const ARegion *region = CTX_wm_region(C);
+    Scene *scene = CTX_data_scene(C);
+    const wmWindow *window = CTX_wm_window(C);
+    ViewLayer *layer = scene && window ? BKE_view_layer_find(scene, window->view_layer_name) : nullptr;
+    if (object->type != OB_MESH || object->data == nullptr || object->mode != OB_MODE_OBJECT ||
+        mesh->runtime->edit_mesh || !private_main || !document || private_main == document || !view ||
+        !region || !layer || !BKE_id_is_in_main(document, &object->id) ||
+        !BKE_id_is_in_main(private_main, &mesh->id))
+    {
+      return false;
+    }
+    ensure_preview_document_callbacks();
+    const uint object_uid = object->id.session_uid;
+    /* An expired old lease must not tag a replacement preview. Resolve the owner afresh if the
+     * private Main is released without an explicit clear. The redraw also resets EEVEE sampling. */
+    auto &lease = mesh->runtime->angelo_preview_reference;
+    lease = std::shared_ptr<Mesh *>(new Mesh *{mesh}, [document, object_uid](Mesh **value) {
+      delete value;
+      if (!BLI_thread_is_main() || G_MAIN != document) {
+        return;
+      }
+      for (Object &owner : document->objects) {
+        const bke::AngeloPreviewMesh &active = owner.runtime->angelo_preview;
+        if (owner.id.session_uid == object_uid && active.document == document && active.mesh.expired()) {
+          DEG_id_tag_update(&owner.id, ID_RECALC_GEOMETRY);
+          WM_main_add_notifier(NC_OBJECT | ND_DRAW, nullptr);
+          break;
+        }
+      }
+    });
+    preview = {lease,
+               document,
+               view,
+               region,
+               layer->runtime->lifetime.hash(),
+               scene->id.session_uid,
+               object->data->session_uid,
+               use_hide};
+  }
+  else {
+    preview = {};
+  }
+  DEG_id_tag_update(&object->id, ID_RECALC_GEOMETRY);
+  WM_event_add_notifier(C, NC_OBJECT | ND_DRAW, nullptr);
+  return true;
+}
+
+static bool rna_Object_angelo_bevel_edit_has_displacement(Object *object)
+{
+  if (object->type != OB_MESH || object->data == nullptr) {
+    return false;
+  }
+  const Mesh *mesh = id_cast<const Mesh *>(object->data);
+  const BMesh *bm = BKE_editmesh_bmesh_get(mesh);
+  const auto has_grids = [](const CustomData &data) {
+    return CustomData_has_layer(&data, CD_MDISPS) || CustomData_has_layer(&data, CD_GRID_PAINT_MASK);
+  };
+  return has_grids(mesh->corner_data) || (bm != nullptr && has_grids(bm->ldata));
+}
+
+static Mesh *rna_Object_angelo_insert_detail_stage_result(Object *object, bContext *C, Scene *scene)
+{
+  Main *bmain = CTX_data_main(C);
+  if (!BLI_thread_is_main() || !bmain || bmain == CTX_data_main_unoverridden(C) ||
+      !scene || !BKE_id_is_in_main(bmain, &scene->id) || !BKE_id_is_in_main(bmain, &object->id) ||
+      object->type != OB_MESH || !object->data || !BKE_id_is_in_main(bmain, object->data))
+  {
+    return nullptr;
+  }
+  /* Evaluate a detached graph with no scene update callbacks and no original-ID writeback. The
+   * caller stages two local operands in this scene and takes the resulting mesh in the same Main. */
+  ViewLayer *layer = BKE_view_layer_default_view(scene);
+  BKE_main_view_layers_synced_ensure(bmain);
+  const std::unique_ptr<Depsgraph, decltype(&DEG_graph_free)> graph(
+      DEG_graph_new(bmain, scene, layer, DAG_EVAL_VIEWPORT), DEG_graph_free);
+  DEG_graph_build_from_view_layer(graph.get());
+  DEG_evaluate_on_refresh(graph.get(), DEG_EVALUATE_SYNC_WRITEBACK_NO);
+  Object *evaluated = DEG_get_evaluated(graph.get(), object);
+  if (evaluated == nullptr || evaluated == object || !DEG_object_geometry_is_evaluated(*evaluated)) {
+    return nullptr;
+  }
+  for (const ModifierData &modifier : evaluated->modifiers) {
+    if (modifier.error != nullptr) {
+      return nullptr;
+    }
+  }
+  return BKE_mesh_new_from_object_to_bmain(bmain, graph.get(), evaluated, true);
+}
+
+/* Insert Detail reads both operands as they evaluate when shown, in one scoped call that copies everything out and
+ * frees any graph it made before returning (no graph ever reaches Python, so none outlives its scene, view layer
+ * or file). The live viewport graph is used when it has fully evaluated both. An operand disabled in viewports (its
+ * own or a collection's monitor icon) has no base the viewport graph pulls in, so it is never evaluated there and its
+ * original matrix can be stale: both are then read from a detached graph built from the two operands with the
+ * visibility optimization off (else an indirectly built, never-evaluated object could skip its transform). That graph
+ * is never active, so nothing is written back to originals. It still builds the scene's rigid-body world, whose point
+ * cache the evaluated scene shares; that path is refused for such scenes rather than risk touching the cache. */
+enum {
+  ANGELO_DETAIL_READ_INSTANCES = 1 << 0,     /* Instances: geometry nodes or legacy (verts, faces, collection). */
+  ANGELO_DETAIL_READ_OTHER = 1 << 1,         /* Curves, point clouds, volumes or Grease Pencil beside the mesh. */
+  ANGELO_DETAIL_READ_DETACHED = 1 << 2,      /* Read from a detached graph (an operand disabled in viewports). */
+  ANGELO_DETAIL_READ_RIGID_BODY = 1 << 3,    /* Refused: detached reading in a scene with a rigid-body world. */
+  ANGELO_DETAIL_READ_UNEVALUATED = 1 << 4,   /* Refused: an operand's transform or geometry did not evaluate. */
+  ANGELO_DETAIL_READ_SIMULATION = 1 << 5,    /* Refused: detached reading that would evaluate a point cache. */
+  ANGELO_DETAIL_READ_SIMULATED = 1 << 6,     /* Refused: an operand has its own point cache. */
+};
+
+static bool operands_evaluated(const Depsgraph *graph, Object *target, Object *detail)
+{
+  for (Object *original : {target, detail}) {
+    const Object *evaluated = DEG_get_evaluated(graph, original);
+    if (evaluated == nullptr || evaluated == original || !DEG_object_transform_is_evaluated(*evaluated) ||
+        !DEG_object_geometry_is_evaluated(*evaluated))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+static Mesh *rna_Object_angelo_insert_detail_read(Object *target,
+                                                  bContext *C,
+                                                  Object *detail,
+                                                  float r_target_matrix[16],
+                                                  float r_detail_matrix[16],
+                                                  float r_target_dimensions[3],
+                                                  int *r_flags)
+{
+  *r_flags = 0;
+  /* Called under a temp_override(blend_data=<temporary Main>): that Main owns the returned mesh. */
+  Main *private_main = CTX_data_main(C);
+  Main *document = CTX_data_main_unoverridden(C);
+  Scene *scene = CTX_data_scene(C);
+  ViewLayer *layer = CTX_data_view_layer(C);
+  if (!BLI_thread_is_main() || document == nullptr || private_main == nullptr || private_main == document ||
+      scene == nullptr || layer == nullptr || detail == nullptr || detail == target ||
+      target->type != OB_MESH || detail->type != OB_MESH || target->data == nullptr || detail->data == nullptr ||
+      !DEG_is_original(target) || !DEG_is_original(detail) || !BKE_id_is_in_main(document, &target->id) ||
+      !BKE_id_is_in_main(document, &detail->id) || !BKE_id_is_in_main(document, &scene->id))
+  {
+    return nullptr;
+  }
+  /* Only objects with a base in this view layer: one held only by excluded collections stays refused. */
+  BKE_view_layer_synced_ensure(*document, scene, layer);
+  if (BKE_view_layer_base_find(layer, target) == nullptr || BKE_view_layer_base_find(layer, detail) == nullptr) {
+    return nullptr;
+  }
+  /* An operand that runs a simulation is refused by the caller first (detail_insert_stage.runs_simulation): the
+   * export below re-runs the detail's enabled modifiers. The detached path below also refuses any point cache. */
+  /* The live graph as the caller left it (it brings it up to date first, outside the temporary Main's override, so
+   * update handlers never run while a graph of ours exists). Never evaluated here: that would use the override. */
+  Depsgraph *graph = BKE_scene_get_depsgraph(scene, layer);
+  std::unique_ptr<Depsgraph, decltype(&DEG_graph_free)> detached(nullptr, DEG_graph_free);
+  if (graph == nullptr || DEG_get_input_scene(graph) != scene || DEG_get_input_view_layer(graph) != layer ||
+      !DEG_is_fully_evaluated(graph) || !operands_evaluated(graph, target, detail))
+  {
+    /* Evaluation shares point caches with the originals even on an inactive graph (a rigid-body world in the
+     * scene or a background set scene, cloth, soft body, particles, dynamic paint, fluid on an operand). */
+    for (const Scene *owner = scene; owner != nullptr; owner = owner->set) {
+      if (owner->rigidbody_world != nullptr) {
+        *r_flags = ANGELO_DETAIL_READ_RIGID_BODY;
+        return nullptr;
+      }
+    }
+    detached.reset(DEG_graph_new(document, scene, layer, DAG_EVAL_VIEWPORT));
+    DEG_disable_visibility_optimization(detached.get());
+    const Vector<ID *> ids = {&target->id, &detail->id};
+    DEG_graph_build_from_ids(detached.get(), ids);
+    /* Anything the operands depend on (an Object Info node reading a cloth) is evaluated too: refuse before it is. */
+    bool simulated = false;
+    DEG_foreach_ID(detached.get(), [&](ID *id) {
+      ID *original = DEG_get_original_id(id);
+      simulated |= GS(original->name) == ID_OB &&
+                   BKE_ptcache_object_has(scene, reinterpret_cast<Object *>(original), 0);
+    });
+    if (simulated) {
+      *r_flags = ANGELO_DETAIL_READ_SIMULATION;
+      return nullptr;
+    }
+    DEG_evaluate_on_refresh(detached.get());
+    graph = detached.get();
+    *r_flags |= ANGELO_DETAIL_READ_DETACHED;
+    if (!operands_evaluated(graph, target, detail)) {
+      *r_flags |= ANGELO_DETAIL_READ_UNEVALUATED;
+      return nullptr;
+    }
+  }
+  Object *target_eval = DEG_get_evaluated(graph, target);
+  Object *detail_eval = DEG_get_evaluated(graph, detail);
+  copy_m4_m4(reinterpret_cast<float (*)[4]>(r_target_matrix), target_eval->object_to_world().ptr());
+  copy_m4_m4(reinterpret_cast<float (*)[4]>(r_detail_matrix), detail_eval->object_to_world().ptr());
+  BKE_object_dimensions_get(target_eval, r_target_dimensions);
+  /* Legacy instancing is read from the flags (authored, and those evaluation sets such as particle instancing),
+   * not from a graph that holds only the two operands. */
+  if (((detail->transflag | detail_eval->transflag) & OB_DUPLI) != 0) {
+    *r_flags |= ANGELO_DETAIL_READ_INSTANCES;
+  }
+  if (const bke::GeometrySet *geometry = detail_eval->runtime->geometry_set_eval) {
+    if (geometry->has_instances()) {
+      *r_flags |= ANGELO_DETAIL_READ_INSTANCES;
+    }
+    if (geometry->has_curves() || geometry->has_pointcloud() || geometry->has_volume() ||
+        geometry->has_grease_pencil())
+    {
+      *r_flags |= ANGELO_DETAIL_READ_OTHER;
+    }
+  }
+  /* The evaluated mesh with every layer, owned by the private Main; its materials are the originals. */
+  return BKE_mesh_new_from_object_to_bmain(private_main, graph, detail_eval, true);
+}
+
 static Curve *rna_Object_to_curve(Object *object,
                                   ReportList *reports,
                                   Depsgraph *depsgraph,
@@ -924,6 +1186,13 @@ static bool rna_Object_is_modified(Object *ob, Scene *scene, int settings)
 static bool rna_Object_is_deform_modified(Object *ob, Scene *scene, int settings)
 {
   return BKE_object_is_deform_modified(scene, ob) & settings;
+}
+
+/* Angelo: #BKE_object_angelo_bake_matrix_usable on the object's world matrix, so a bake's
+ * admission refuses on exactly the rule the bake itself applies. */
+static bool rna_Object_angelo_bake_transform_usable(Object *ob, bool inverse)
+{
+  return BKE_object_angelo_bake_matrix_usable(ob->object_to_world().ptr(), inverse);
 }
 
 #  ifndef NDEBUG
@@ -1274,6 +1543,58 @@ void RNA_api_object(StructRNA *srna)
   func = RNA_def_function(srna, "to_mesh_clear", "rna_Object_to_mesh_clear");
   RNA_def_function_ui_description(func, "Clears mesh data-block created by to_mesh()");
 
+  func = RNA_def_function(srna, "angelo_preview_mesh_set", "rna_Object_angelo_preview_mesh_set");
+  RNA_def_function_flag(func, FUNC_USE_CONTEXT);
+  RNA_def_function_ui_description(
+      func, "Draw a mesh from the current temporary Main in the opening viewport, or clear with None");
+  parm = RNA_def_pointer(func, "mesh", "Mesh", "", "Private mesh borrowed until it is freed");
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  RNA_def_boolean(func, "use_hide", false, "", "Respect the private mesh's hidden faces");
+  parm = RNA_def_boolean(func, "success", false, "", "The viewport override was accepted");
+  RNA_def_function_return(func, parm);
+
+  func = RNA_def_function(srna,
+                          "angelo_bevel_edit_has_displacement",
+                          "rna_Object_angelo_bevel_edit_has_displacement");
+  RNA_def_function_ui_description(func, "Whether the mesh or its live edit mesh has multires grids");
+  parm = RNA_def_boolean(func, "has_displacement", false, "", "Has multiresolution displacement");
+  RNA_def_function_return(func, parm);
+
+  func = RNA_def_function(srna,
+                          "angelo_insert_detail_stage_result",
+                          "rna_Object_angelo_insert_detail_stage_result");
+  RNA_def_function_flag(func, FUNC_USE_CONTEXT);
+  RNA_def_function_ui_description(func, "Evaluate an Insert Detail operand in its private scene");
+  parm = RNA_def_pointer(func, "scene", "Scene", "", "Scene in the current temporary Main");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED);
+  parm = RNA_def_pointer(func, "mesh", "Mesh", "", "Result owned by the temporary Main");
+  RNA_def_function_return(func, parm);
+
+  func = RNA_def_function(
+      srna, "angelo_insert_detail_read", "rna_Object_angelo_insert_detail_read");
+  RNA_def_function_flag(func, FUNC_USE_CONTEXT);
+  RNA_def_function_ui_description(
+      func,
+      "Read this Insert Detail target and its detail as they evaluate when shown, even if disabled in viewports. "
+      "Call under a context override whose blend_data is a temporary Main: it owns the returned evaluated mesh. "
+      "None when it cannot be read");
+  parm = RNA_def_pointer(func, "detail", "Object", "", "The detail object");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED);
+  parm = RNA_def_pointer(func, "mesh", "Mesh", "", "The detail's evaluated mesh, or None");
+  RNA_def_function_return(func, parm);
+  parm = RNA_def_float_matrix(func, "target_matrix", 4, 4, nullptr, 0.0f, 0.0f, "", "Target world matrix", 0.0f, 0.0f);
+  RNA_def_parameter_flags(parm, PROP_THICK_WRAP, ParameterFlag(0));
+  RNA_def_function_output(func, parm);
+  parm = RNA_def_float_matrix(func, "detail_matrix", 4, 4, nullptr, 0.0f, 0.0f, "", "Detail world matrix", 0.0f, 0.0f);
+  RNA_def_parameter_flags(parm, PROP_THICK_WRAP, ParameterFlag(0));
+  RNA_def_function_output(func, parm);
+  parm = RNA_def_float_vector(
+      func, "target_dimensions", 3, nullptr, -FLT_MAX, FLT_MAX, "", "Target dimensions", -FLT_MAX, FLT_MAX);
+  RNA_def_parameter_flags(parm, PROP_THICK_WRAP, ParameterFlag(0));
+  RNA_def_function_output(func, parm);
+  parm = RNA_def_int(func, "flags", 0, 0, INT_MAX, "", "What the read found or why it refused", 0, INT_MAX);
+  RNA_def_function_output(func, parm);
+
   func = RNA_def_function(srna, "angelo_sculpt_mesh", "rna_Object_angelo_sculpt_mesh");
   RNA_def_function_ui_description(func, "Read live native Multires grids as a temporary observation mesh without reevaluating the sculpt object; release with to_mesh_clear");
   RNA_def_function_flag(func, FUNC_USE_REPORTS | FUNC_USE_CONTEXT);
@@ -1530,6 +1851,15 @@ void RNA_api_object(StructRNA *srna)
   parm = RNA_def_enum(func, "settings", mesh_type_items, 0, "", "Modifier settings to apply");
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
   parm = RNA_def_boolean(func, "result", false, "", "Whether the object is deform-modified");
+  RNA_def_function_return(func, parm);
+
+  /* Angelo. */
+  func = RNA_def_function(
+      srna, "angelo_bake_transform_usable", "rna_Object_angelo_bake_transform_usable");
+  RNA_def_function_ui_description(
+      func, "Whether a bake can use this object's world matrix, as the bake itself checks it");
+  RNA_def_boolean(func, "inverse", true, "", "Whether the bake needs the matrix's inverse");
+  parm = RNA_def_boolean(func, "result", false, "", "Whether the bake can use the matrix");
   RNA_def_function_return(func, parm);
 
 #  ifndef NDEBUG

@@ -34,6 +34,9 @@ def _browser_error(error, *, phase='transport_observe'):
     return failure
 
 
+from .fab_provider import _reviewed   # noqa: E402  One comparison of the reviewed facts, transport and Session alike.
+
+
 class BrowserTransport:
     @classmethod
     def observe(cls, owner, stop):
@@ -85,6 +88,11 @@ class BrowserTransport:
         stop.check()
         if self._revoked.is_set():
             raise FabError('AUTH_REQUIRED')
+        from .fab_browser_background import restore_layout
+        try:   # A page left in the person's layout (its restore failed) gets Angelo's back before any managed read.
+            restore_layout(self._owner)
+        except Exception:
+            raise FabError('UNAVAILABLE') from None   # Review 53cf900829f MUST 4: never read it in the wrong layout.
         try:
             return current_account(self._owner.current_account, self._account, stop)
         except FabError as error:
@@ -123,7 +131,11 @@ class BrowserTransport:
             raise failure from None
         except Exception as error:
             # A listing whose Download dialog offers no converted GLB (only .blend, FBX, OBJ, a glTF zip): not addable.
-            failure = FabError('UNSUPPORTED' if getattr(error, 'args', ())[:1] == ('LISTING_NO_GLB',) else 'UNAVAILABLE')
+            reason = getattr(error, 'args', ())[:1]
+            # Fab put its own prompt for the person (its licence agreement) in front of the Download dialog: the
+            # license reason at once (before: "Fab couldn't finish" after a long wait, 12-02).
+            failure = FabError('UNSUPPORTED' if reason == ('LISTING_NO_GLB',) else
+                               'TERMS_REQUIRED' if reason == ('LISTING_PERSON_PROMPT',) else 'UNAVAILABLE')
             failure.producer_diagnostic = mapped_failure_details(error, phase='transport_listing')
             raise failure from None
 
@@ -133,6 +145,7 @@ class BrowserTransport:
             raise FabError('INVALID_METADATA')
         if type(limit) is not int or not 1 <= limit <= MAX_RESULTS or type(include_paid) is not bool:
             raise FabError('LIMIT_EXCEEDED')
+        from .fab_browser_background import place
         try:
             public = self._owner.public_search(query, limit, stop)
             self._check(stop)
@@ -158,7 +171,9 @@ class BrowserTransport:
                     _observed, item = self._listing(identity, stop)
                 except FabError as error:
                     # Missing ready facts remain human public discovery; never synthesize license/quality/bytes.
-                    if error.code in ('INVALID_METADATA', 'UNSUPPORTED'):
+                    # TERMS_REQUIRED: Fab asks the person first (its licence agreement) on that listing; it is not
+                    # addable for the agent, and the rest of the batch still is (2.2.0 audit P2: it aborted the batch).
+                    if error.code in ('INVALID_METADATA', 'UNSUPPORTED', 'TERMS_REQUIRED'):
                         continue
                     if error.code == 'PURCHASE_REQUIRED':
                         # A paid listing the person does not own: never an import, but named with its shown price
@@ -171,8 +186,6 @@ class BrowserTransport:
                 if include_paid or not item.needs_purchase_suggestion():
                     found.append(dict(self._metadata(item), thumb=thumbs.get(identity)) if thumbs.get(identity)
                                  else self._metadata(item))
-            from .fab_browser_background import place
-            place(self._owner, False)
             return found
         except FabError:
             raise
@@ -185,6 +198,8 @@ class BrowserTransport:
             failure = FabError('UNAVAILABLE')
             failure.producer_diagnostic = mapped_failure_details(error, phase='transport_search')
             raise failure from None
+        finally:
+            place(self._owner, False)   # Behind Angelo, in Angelo's layout, on success, cancellation or error (as lookup).
 
     @staticmethod
     def _metadata(item):
@@ -194,48 +209,77 @@ class BrowserTransport:
 
     def lookup(self, identity, stop, show=False):
         """Explicit human listing read, separate from paid-suggestion recommendations; never downloads. ``show``:
-        the person acts on the listing next (Add to My Library), so its page comes forward; else it stays behind."""
-        from .fab_browser_background import place
+        ('add', license), the person pressed Add to scene, whose note says it also adds the listing to their Fab
+        library accepting that license (``_adds``: only while Fab still shows it); 'buy', they pressed Buy on Fab: its
+        page comes forward to buy, it is read again, and nothing is added to their library (review 095d1dd58de MUST).
+        Else it stays behind."""
+        from .fab_browser_background import place, restore_layout
         try:
-            observed, item = self._listing(identity, stop)
-        except FabError as error:
-            if not (show and error.code == 'PURCHASE_REQUIRED' and getattr(self._owner, '_evaluate', None) is not None):
-                raise
-            # Buy on Fab: that listing comes forward for the person to buy (Angelo never pays); once Fab shows it as
-            # theirs, it is read again and the add continues. Not bought in time: the paid reason stands.
-            from .fab_browser_library_add import wait_bought
-            place(self._owner, True, identity)
-            if not wait_bought(self._owner, identity, stop):
-                place(self._owner, False)
-                raise
-            observed, item = self._listing(identity, stop)
-        if show and observed.entitlement != 'download_available':
-            # The person accepted the license in Angelo: add it hidden. A page that needs more of them (a purchase,
-            # a further confirmation) comes forward instead, and Angelo continues once Fab shows it saved.
-            from .fab_browser_library_add import add_to_library, wait_saved
-            managed = getattr(self._owner, '_evaluate', None) is not None
-            added = managed and add_to_library(self._owner, identity, stop)
-            if managed and not added:
-                place(self._owner, True, identity)
-                added = wait_saved(self._owner, identity, stop)
-            if added:
+            try:
                 observed, item = self._listing(identity, stop)
-        place(self._owner, False)
+            except FabError as error:
+                if not (show == 'buy' and error.code == 'PURCHASE_REQUIRED'
+                        and getattr(self._owner, '_evaluate', None) is not None):
+                    raise
+                # Buy on Fab: that listing comes forward for the person to buy (Angelo never pays); once Fab shows it
+                # as theirs, it is read again and its details show. Not bought in time, or it could not be shown in
+                # the person's layout: the paid reason stands (review 39331e99301 MUST 1).
+                from .fab_browser_library_add import wait_bought
+                if not place(self._owner, True, identity):
+                    raise
+                bought = wait_bought(self._owner, identity, stop)
+                restore_layout(self._owner)   # Acknowledged before Angelo reads the page again.
+                if not bought:
+                    raise
+                observed, item = self._listing(identity, stop)
+            if self._adds(show, item) and observed.entitlement != 'download_available':
+                # The person accepted the license in Angelo: add it hidden. A page that needs more of them (a purchase,
+                # a further confirmation) comes forward instead, and Angelo continues once Fab shows it saved.
+                from .fab_browser_library_add import add_to_library, wait_saved
+                managed = getattr(self._owner, '_evaluate', None) is not None
+                added = managed and add_to_library(self._owner, identity, stop)
+                if managed and not added and place(self._owner, True, identity):
+                    added = wait_saved(self._owner, identity, stop)
+                    restore_layout(self._owner)
+                if added:
+                    observed, item = self._listing(identity, stop)
+        finally:
+            place(self._owner, False)   # Behind Angelo, in Angelo's layout, on success, cancellation or error.
         return dict(item=self._metadata(item), download_permission=observed.download_permission,
                     entitlement=observed.entitlement)
 
-    def authorize(self, item, variant, stop):
+    @staticmethod
+    def _adds(show, item):
+        """Add to scene's click carries what the person reviewed: ('add', license, title, author, version id). The
+        listing joins their Fab library only while Fab still shows those facts and that version; anything changed is
+        read and shown for a fresh review, never accepted (reviews f4481aef0f6 MUST 2, e2ccbef71c4 MUST 3)."""
+        return (type(show) is tuple and len(show) == 5 and show[0] == 'add' and type(show[1]) is str
+                and (getattr(item, 'license', None), getattr(item, 'title', None), getattr(item, 'author', None))
+                == show[1:4] and any(getattr(v, 'identity', None) == show[4] for v in getattr(item, 'variants', ())))
+
+    def authorize(self, item, variant, stop, acquire=False):
+        """The approved ``item`` and ``variant`` may be downloaded now. Every fact the person approved is compared with
+        Fab's current listing before anything is pressed; a listing not yet in their Fab library is added only when the
+        approval said so (it showed the item as not theirs, with the note that it adds it accepting its license), and
+        only after those checks: any difference fails closed with nothing added, and they approve again (2.2.0 review
+        f4481aef0f6 MUST 2/3). Download permission is read after the add (Fab shows it only for a saved listing)."""
         observed, current = self._listing(item.identity, stop)
-        if observed.entitlement == 'acquisition_required' and getattr(self._owner, '_evaluate', None) is not None:
-            # A free listing not yet in the person's Fab library: adding it is part of this approved import (the
-            # panel's note and the agent's card say so); a paid one has no Add to My Library and stays refused.
-            from .fab_browser_library_add import add_to_library
-            if add_to_library(self._owner, item.identity, stop):
-                observed, current = self._listing(item.identity, stop)
-            from .fab_browser_background import place
-            place(self._owner, False)
-        if current != item or variant not in current.variants or variant.browser_choice is None:
+        if _reviewed(current) != _reviewed(item) or variant not in current.variants or variant.browser_choice is None:
             raise FabError('EXPIRED')
+        if observed.download_permission == 'terms_required':
+            raise FabError('TERMS_REQUIRED')
+        if observed.entitlement == 'acquisition_required':
+            if not acquire or item.access == 'owned' or getattr(self._owner, '_evaluate', None) is None:
+                raise FabError('ACQUISITION_REQUIRED')   # Approved as theirs (no add disclosed), or no managed page.
+            from .fab_browser_library_add import add_to_library
+            from .fab_browser_background import place
+            try:
+                if add_to_library(self._owner, item.identity, stop):
+                    observed, current = self._listing(item.identity, stop)
+            finally:
+                place(self._owner, False)
+            if _reviewed(current) != _reviewed(item) or variant not in current.variants:
+                raise FabError('EXPIRED')
         if observed.download_permission == 'terms_required':
             raise FabError('TERMS_REQUIRED')
         if observed.download_permission != 'available':
@@ -243,7 +287,7 @@ class BrowserTransport:
         if observed.entitlement != 'download_available':
             raise FabError('PURCHASE_REQUIRED' if observed.entitlement == 'purchase_required'
                            else 'ACQUISITION_REQUIRED')
-        return True
+        return current   # The listing as Fab shows it now (owned, no search-card thumb): what the download checks.
 
     @contextmanager
     def stream(self, item, variant, stop):

@@ -39,13 +39,21 @@ def collect():
         _sink.reset(token)
 
 
-def _record(handle, revision, fields, values):
+def active():
+    """Whether an explicit recovery-evidence collection scope is open on this thread."""
+    return _sink.get() is not None
+
+
+def _record(handle, revision, fields, values, encoding=None):
     records = _sink.get()
     if records is None or not isinstance(handle, str) or not isinstance(revision, str):
         return
     if handle not in records and len(records) >= MAX_RECORDS:
         return
     value = {"handle": handle, "revision": revision, "fields": fields, "values": values}
+    if isinstance(encoding, dict) and isinstance(encoding.get("encoding"), str):   # Readers (field_encodings).
+        value.update(encoding=encoding["encoding"],
+                     encodings={str(k): str(v) for k, v in (encoding.get("encodings") or {}).items()})
     try:
         size = len(_encoded(value))
     except (ValueError, TypeError, OverflowError):
@@ -60,7 +68,8 @@ def merge(records):
     each is bounded again here, and nothing is joined outside a ``collect`` scope."""
     for row in (records.values() if isinstance(records, dict) else ()):
         if isinstance(row, dict):
-            _record(row.get("handle"), row.get("revision"), row.get("fields"), row.get("values"))
+            _record(row.get("handle"), row.get("revision"), row.get("fields"), row.get("values"),
+                    row if "encoding" in row else None)
 
 
 def object_capture(state):
@@ -74,7 +83,8 @@ def object_capture(state):
         return
     summary, captured = state["summary"], state["captured"]
     values = {key: captured[key] for key in ("transform", "camera_light") if key in captured}
-    _record(summary["object"], summary["object_revision"], state["fields"], values)
+    _record(summary["object"], summary["object_revision"], state["fields"], values,
+            {"encoding": state.get("encoding"), "encodings": state.get("encodings")})
 
 
 def scene_capture(scene, revision, values, world, layers, markers, *, proven=None, generic=None):

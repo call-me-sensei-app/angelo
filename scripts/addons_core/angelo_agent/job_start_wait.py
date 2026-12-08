@@ -26,7 +26,7 @@ MAX_HOLD = 10.0      # Never longer; a job estimated past it returns at once.
 ESTIMATE_FACTOR = 1.5   # Over its estimate (render_device's), so a job a little slower than estimated still ends in it.
 EXPIRY_GRACE = 30.0     # The pending call outlives the hold by this much (Controller: call.expires).
 KEPT = ("job", "kind", "cancel", "output", "requested", "if_taken", "device", "device_why", "gpu_available",
-        "estimate_s", "estimate_from")
+        "estimate_s", "estimate_from", "scene_changed")
 
 
 def hold_seconds(record):

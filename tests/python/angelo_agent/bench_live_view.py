@@ -27,7 +27,9 @@ import bpy
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # eval_addon_source, beside this script.
+import eval_addon_source  # noqa: E402  The add-on this app imports: the checkout's, or on another app its own.
+eval_addon_source.install()
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 parser = argparse.ArgumentParser()
 parser.add_argument("--objects", type=int, default=2000)

@@ -159,12 +159,20 @@ class LearnCard(kit.BaseCard):
             bpy.ops.angelo.learn_teach(session_id=self.chat_id)
             self.changes += 1
         elif action == "open" and isinstance(value, int) and value < len(self.rows):
-            row = self.rows[value]
+            row, origin = self.rows[value], host.origin()
             host.close("closed")
             group, name = row["operator"].split(".", 1)
-            # After the card has closed, as a + menu row runs its operator: with its own Undo step.
-            bpy.app.timers.register(lambda: getattr(getattr(bpy.ops, group), name)(
-                'INVOKE_DEFAULT', True, **dict(row.get("properties") or ())) and None, first_interval=0.05)
+
+            def run():   # After the card has closed, as a + menu row runs its operator: with its own Undo step.
+                from . import card_host   # In the card's window and area, never the timer's first window.
+                with bpy.context.temp_override(**card_host.context_of(origin)):
+                    getattr(getattr(bpy.ops, group), name)('INVOKE_DEFAULT', True, **dict(row.get("properties") or ()))
+                return None
+            from . import grant_gestures, grant_guard
+            # A grant operator keeps the click's consent for this later step (grant_gestures.deferred); in a plain
+            # timer it ran outside the press's scope and refused the person. Any other operator runs as it is.
+            step = grant_gestures.deferred(row["operator"], run) if row["operator"] in grant_guard.REGISTRY else run
+            bpy.app.timers.register(step, first_interval=0.05)
         elif action in {"close", "dismiss"}:
             host.close("closed")
 
@@ -196,7 +204,7 @@ def register():
     learn_option.use(_folder)   # The folder the transcript's draw asks about (learn_rows.begin).
     chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
         "learn", TITLE, WHY, glyph="learn", order=89, section=n_("Learn", "Angelo"), operator=ANGELO_OT_learn.bl_idname,
-        placement="footer", owner="learn_ui"))
+        placement="footer", owner="learn_ui", opens="card"))
 
 
 def unregister():

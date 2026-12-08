@@ -678,6 +678,7 @@ const ImplicitSharingInfo *BLO_read_shared(BlendDataReader *reader,
 
 int BLO_read_fileversion_get(BlendDataReader *reader);
 bool BLO_read_data_is_undo(BlendDataReader *reader);
+bool BLO_read_data_preserve_nla_tweakmode(BlendDataReader *reader);
 void BLO_read_data_globmap_add(BlendDataReader *reader, void *oldaddr, void *newaddr);
 void BLO_read_glob_list(BlendDataReader *reader, ListBase *list);
 BlendFileReadReport *BLO_read_data_reports(BlendDataReader *reader);
@@ -725,6 +726,7 @@ ID *BLO_read_get_new_id_address_from_session_uid(BlendLibReader *reader, uint se
 /* Misc. */
 
 bool BLO_read_lib_is_undo(BlendLibReader *reader);
+bool BLO_read_lib_preserve_nla_tweakmode(BlendLibReader *reader);
 Main *BLO_read_lib_get_main(BlendLibReader *reader);
 BlendFileReadReport *BLO_read_lib_reports(BlendLibReader *reader);
 

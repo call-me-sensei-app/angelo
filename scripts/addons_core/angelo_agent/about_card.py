@@ -16,7 +16,7 @@ Contract: doc/angelo/app_identity.rst ("Links").
 import bpy
 from bpy.types import Operator
 
-from . import card_kit as kit, welcome_screen
+from . import app_version, card_kit as kit, welcome_screen
 from .ui_text import iface_, n_
 
 # The About popup's and What's New's wording, so the catalogues already carry it.
@@ -40,9 +40,9 @@ def build_text():
 
 
 def open_link(action):
-    import angelo_identity
     from . import update_card
-    update_card.open_link(angelo_identity.url(LINKS[action]))
+    identity = app_version._identity()
+    update_card.open_link(identity.url(LINKS[action]) if identity is not None else app_version.link(LINKS[action]))
 
 
 class AboutCard(kit.BaseCard):
@@ -56,26 +56,23 @@ class AboutCard(kit.BaseCard):
         def plan(size):
             builder = self._build(view, size, region_w, ui, banner)
             top = min((region_h + builder.height()) / 2, region_h - 10 * builder.s)
-            placed = builder.place((region_w - builder.width) / 2, top, True, (region_w, region_h))
-            if banner:   # Over the card's own fill (``place`` puts it before every content op), under the text.
-                x, y, w, h = placed.card
-                # Inset a little, so the art's smaller corner radius stays inside the card's rounded corners.
-                inset = 3 * placed.scale
-                art_w = w - 2 * inset
-                art = (x + inset, y + h - inset - art_w * BANNER_ASPECT, art_w, art_w * BANNER_ASPECT)
-                index = next(i for i, op in enumerate(placed.ops) if op[0] == "shape" and op[1] == placed.card) + 1
-                placed.ops.insert(index, ("paint", _draw_banner, art))
-            return placed
+            return builder.place((region_w - builder.width) / 2, top, True, (region_w, region_h))
         return kit.fit(plan, region_w, region_h, scale)
 
     def _build(self, view, scale, region_w, ui, banner):
-        import angelo_identity
+        identity = app_version._identity()
         width = min(WIDTH * scale, region_w - 40 * scale)
         b = kit.Builder(view, scale, width, ui, padding=30)
-        name = angelo_identity.PRODUCT_NAME + " " + angelo_identity.APP_VERSION_DISPLAY
+        width = b.width   # A side strip over the view may narrow it (card_room).
+        name = (identity.PRODUCT_NAME + " " + identity.APP_VERSION_DISPLAY if identity is not None
+                else "Angelo " + app_version.display(app_version.current()))
         based_on = iface_(BASED_ON, version=bpy.app.version_string)
         if banner:
-            # The banner's left half is dark and text-free; the raven sits on its right (mirrored in Arabic).
+            # The banner's left half is dark and text-free; the raven sits on its right (mirrored in Arabic). Over
+            # the card's own fill, under the text, inset a little so the art's smaller corner radius stays inside the
+            # card's rounded corners; an item of the card, so it scrolls with it (card_kit_fit.picture).
+            inset = 3 * scale
+            b.picture(_draw_banner, inset, inset, width - 2 * inset, (width - 2 * inset) * BANNER_ASPECT, first=True)
             banner_h = width * BANNER_ASPECT
             b.y = banner_h * 0.30
             b.paragraph(name, 32, kit.TEXT, width=width * 0.52, leading=1.2)

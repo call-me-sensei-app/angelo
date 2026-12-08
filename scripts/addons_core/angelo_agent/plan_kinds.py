@@ -91,6 +91,7 @@ DEFERRED_TOOLS = frozenset(SCULPT_NAMES | STUDIO_NAMES | FLOW_NAMES | TEAM_NAMES
                            | GOAL_NAMES   # A goal is held when the person asks for one (goal_mode.rst): looked up then.
                            | PLAN_NAMES   # Plan mode, when the person asks to plan first (plan_mode.rst).
                            | {"angelo_context_folder", "angelo_context_folder_write"}   # Only a chat with folders attached.
+                           | {"angelo_attachment_file"}   # Only a turn with attached files names it (attachment_file).
                            | (WORKER_NAMES if parallel_agents() else frozenset())   # Listed only when in the build.
                            | {"angelo_memory_update", "angelo_expand_recipe", "angelo_scene_settings", "angelo_script",
                               # A file's hygiene is asked for rarely; the data-path reader stays exact, because

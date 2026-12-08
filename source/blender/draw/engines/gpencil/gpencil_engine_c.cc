@@ -157,7 +157,10 @@ void Instance::init()
   this->camera_z_offset = dot_v3v3(viewmatinv[3], viewmatinv[2]);
 
   if (draw_ctx && draw_ctx->rv3d && v3d) {
-    this->camera = (draw_ctx->rv3d->persp == RV3D_CAMOB) ? v3d->camera : nullptr;
+    /* The view's camera as this graph evaluated it (Angelo autofocus's result lives there). */
+    this->camera = (draw_ctx->rv3d->persp == RV3D_CAMOB) ?
+                       DEG_get_evaluated(draw_ctx->depsgraph, v3d->camera) :
+                       nullptr;
   }
   else {
     this->camera = nullptr;

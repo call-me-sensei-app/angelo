@@ -208,6 +208,8 @@ struct USDImportParams {
   bool import_points;
   bool import_subdivision;
   bool import_volumes;
+  /** The trusted caller has checked the standalone layer before opening a stage. */
+  bool angelo_static_layer = false;
 
   bool import_shapes;
   bool import_skeletons;

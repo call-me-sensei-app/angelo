@@ -105,6 +105,13 @@ void MotionBlurModule::step()
   }
 }
 
+void MotionBlurModule::restore_frame()
+{
+  if (enabled_ && !inst_.sampling.finished()) {
+    RE_engine_frame_set(inst_.render, initial_frame_, initial_subframe_);
+  }
+}
+
 float MotionBlurModule::shutter_time_to_scene_time(float time)
 {
   switch (shutter_position_) {

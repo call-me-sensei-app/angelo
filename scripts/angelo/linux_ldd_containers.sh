@@ -8,12 +8,13 @@
 # any GNOME or KDE desktop has), every library every ELF file of the package needs must resolve, and
 # `angelo --background --factory-startup` must start and exit cleanly without writing anything inside the install.
 #
-# Two kinds of "not found" are not gaps, and are reported apart:
-# - a library the package itself ships under that name: Python extension modules (MaterialX's) name their sibling
-#   modules without a search path and are loaded after them, so the loader finds them by name at run time;
+# One kind of "not found" is not a gap, and is reported apart:
 # - a GPU driver's or GPU runtime's own library (GPU_DRIVER_LIBS): the CUDA driver, ROCm's HIP runtime, Intel's Level
 #   Zero loader. They come with the person's driver and are never bundled; only the GPU device modules that use them
 #   (OpenImageDenoise's CUDA/HIP devices, the oneAPI adapter) need them, and only when that device is used.
+# A library the package ships is never one: every file must reach it through its own search path (MaterialX's Python
+# renderers once named siblings they found only after an earlier import had loaded them; the build now gives them
+# $ORIGIN). And every bundled Python extension module must import alone in a fresh process (python_import_each.py).
 # Needs podman or docker and network for the base images and packages.
 #
 #   linux_ldd_containers.sh Angelo-<v>-linux-x64.tar.xz [REPORT_DIR]
@@ -22,6 +23,7 @@
 set -euo pipefail
 TARBALL="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 REPORTS="${2:-$(dirname "$TARBALL")/ldd-containers}"
+KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"   # python_import_each.py, mounted read-only as /kit
 ENGINE="${ANGELO_CONTAINER_ENGINE:-$(command -v podman || command -v docker || true)}"
 [[ -n "$ENGINE" ]] || { echo "linux_ldd_containers: podman or docker is required" >&2; exit 1; }
 mkdir -p "$REPORTS"
@@ -37,15 +39,10 @@ GPU_DRIVER_LIBS='libcuda.so.* libnvidia-*.so.* libamdhip64.so.* libhsa-runtime64
 INNER='set -e
 mkdir -p /tmp/a && tar -xJf /pkg/'"$(basename "$TARBALL")"' -C /tmp/a
 top=$(ls -d /tmp/a/*/)
-find "$top" -type f -printf "%f\n" | sort -u > /tmp/shipped
 missing=0
 while IFS= read -r -d "" f; do
   if head -c 4 "$f" | grep -q "ELF"; then
     for name in $(ldd "$f" 2>&1 | awk "/not found/ {print \$1}" | sort -u); do
-      if grep -qxF "$name" /tmp/shipped; then
-        echo "SHIPPED ${f#$top}: $name (the package ships it; loaded by name after it)"
-        continue
-      fi
       driver=0
       set -f   # the patterns are globs for case, never file names here
       for pattern in '"$GPU_DRIVER_LIBS"'; do case "$name" in $pattern) driver=1;; esac; done
@@ -60,19 +57,22 @@ while IFS= read -r -d "" f; do
   fi
 done < <(find "$top" -type f -print0)
 echo "unresolved libraries: $missing"
+py=$(ls "$top"*/python/bin/python3.* | grep -E "python3\.[0-9]+$" | head -1)
+imports=0; "$py" -I /kit/python_import_each.py "$top" || imports=1
 touch /tmp/before-launch; sleep 1
 HOME=/tmp/home "$top/angelo" --background --factory-startup --python-expr "import sys; print(\"ANGELO_STARTED\"); sys.exit(0)" 2>&1 | tail -20
 written=$(find "$top" -newer /tmp/before-launch | wc -l)
 echo "entries written inside the install by the launch: $written"
 find "$top" -newer /tmp/before-launch | head -20
-test "$missing" -eq 0 && test "$written" -eq 0'
+test "$missing" -eq 0 && test "$imports" -eq 0 && test "$written" -eq 0'
 failed=0
 RESULTS=()
 for entry in "${DISTROS[@]}"; do
   image="${entry%%|*}"; setup="${entry#*|}"
   name="$(echo "$image" | sed 's#.*/##; s#:#-#')"
   log="$REPORTS/$name.log"
-  if "$ENGINE" run --rm -v "$(dirname "$TARBALL"):/pkg:ro,z" "$image" bash -c "$setup && $INNER" >"$log" 2>&1 \
+  if "$ENGINE" run --rm -v "$(dirname "$TARBALL"):/pkg:ro,z" -v "$KIT:/kit:ro,z" "$image" bash -c "$setup && $INNER" \
+      >"$log" 2>&1 \
       && grep -q ANGELO_STARTED "$log"; then
     echo "$name: ok"; RESULTS+=("\"$image\": \"ok\"")
   else

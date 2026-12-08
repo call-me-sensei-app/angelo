@@ -599,6 +599,34 @@ What differs from the scene tests:
   check. The harness still renders the result from the factory camera's
   position for people to look at.
 
+Decal tests
+-----------
+
+Two requests that put things on surfaces (`decals.rst <decals.rst>`_), run as
+the ``oneshot-decal-tests`` group, like minis (factory scene kept, no still, a few
+closed checks, ten minutes and 5 USD at most). The second was written before
+any run and held out from the feature's development.
+
+=========================  ==================================================================  ======
+Task set                   The whole message                                                   Checks
+=========================  ==================================================================  ======
+``oneshot-decals``         Add warning stickers and panel lines to the cube.                   5
+``oneshot-decals-tank``    Add a cylinder tank 1 m across and 2 m tall, standing on the        3
+                           ground at x = 3 m, y = 0. Put a high-voltage warning sign on the
+                           side that faces the camera, and a ring of eight rivets around the
+                           tank halfway up.
+=========================  ==================================================================  ======
+
+Their checks name no product's tool (``oneshot_decal_checks.py``). An
+**overlay** is a separate mesh object whose every vertex lies within 2 cm,
+or a tenth of its own longer side if more, outside the host's surface (along
+the nearest face's outward normal; a quarter of that inside at most): a plane modelled just off a face counts
+as a projected decal does. Overlays are then matched by what their materials
+draw (a colour image, or relief through a Normal Map or Bump node), by shape
+(a panel line is at least three times as long as it is wide), by the way
+they face, by height and by how far round the host their bearings go. The
+cube's own vertices, UV maps and modifiers must be as they were.
+
 ``--task-set oneshot-minis`` runs all five in turn with one command, each as
 its own one-message run in ``<output>/<task set>/``, and writes one report
 over them (``ONESHOT-GROUP.md``, ``oneshot-group.json``). A group run stops at
@@ -617,6 +645,76 @@ that, every trial keeps its own row: verdict, checks, how the turn ended,
 typed against script calls, each mutation in order, lookups, output tokens,
 seconds and cost. A single test run with several trials gets the same
 over-the-trials table in its own report.
+
+Build-accuracy tests
+--------------------
+
+Twenty minis (``oneshot_accuracy.py``) whose everyday requests name things
+and state their sizes, counts and places, in eight languages and in m, cm and
+mm. Their checks (``oneshot_fact_checks.py``) read back each stated fact, so
+a run says how often a finished scene matches what was asked. Two sets were
+fixed before any measurement: ``oneshot-accuracy-develop`` (ten requests a
+change may be developed and diagnosed on) and ``oneshot-accuracy-held-out``
+(ten never developed on, read only as aggregates of a before/after comparison
+whose arms run the same way; ``oneshot_accuracy_held_out.py``).
+
+Each test declares its graded answer for the eval leak scan in
+``oneshot_accuracy.ANSWERS``, keyed by task set and task id: the names its
+checks look for, then every measurement as the request writes it ("1.6 m",
+"2,2 m", "180 cm"). One rule makes every answer from its request, so none is
+tuned to a prompt. A shipped add-on file holding all of one answer is a
+copied example, and ``test_native_oneshot_accuracy`` fails on it. The answer
+stays out of the task itself, where ``answer`` is a survey question's
+ground-truth spec.
+
+Bevel tests
+-----------
+
+Three requests on objects whose bevels or details were finished long ago
+(`bevel_edit.rst <bevel_edit.rst>`_), run as the ``oneshot-bevel-tests``
+group, like minis (factory scene kept, no still, a few closed checks), but
+each starting from a start file appended before the message
+(``bevel_scenes.py``): ``Housing``, a box whose 1 cm bevels are in its mesh;
+``Bracket``, an L-shaped bracket chamfered 8 mm on every edge; ``Dome``, a
+smooth sphere with a hexagonal ``Bolt`` placed on it. The first is the
+development case; the other two were written before any live run and held
+out from the features' development.
+
+===========================  ===============================================================  ======
+Task set                     The whole message                                                Checks
+===========================  ===============================================================  ======
+``oneshot-bevel-widen``      The 'Housing' at x = 3 m came from a model whose bevels were     2
+                             applied: every edge is bevelled 1 cm with 2 segments, in the
+                             mesh itself. Make all those bevels 3 cm wide with 4 segments
+                             and a round profile, and keep the Housing's outer size.
+``oneshot-bevel-remove``     The 'Bracket' at x = -3 m has every edge chamfered, and the      2
+                             chamfers are part of its mesh. Make all its edges sharp again,
+                             as if it had never been chamfered, keeping its size.
+``oneshot-detail-set``       There is a 'Dome' at y = -3 m with a hexagonal 'Bolt' placed     1
+                             on its surface. Set the bolt into the dome so it becomes part
+                             of the Dome itself (one object, no separate Bolt left), and
+                             keep the Dome's smooth shading around it.
+===========================  ===============================================================  ======
+
+Their checks name no product's tool and read the evaluated geometry in world
+space (``oneshot_bevel_checks.py``), so a modifier counts as applied geometry
+does when a person would see the same. A **box bevel** is measured where each
+flat face ends (its rim's distance from the box's half-size, on every face
+pair, which must agree within the tolerance), its segments from the points of
+one cross-section of a vertical edge's strip, and its roundness as their
+largest distance from a quarter circle, as a share of the width; nothing may
+be open. **Sharp again** is every face within 1 degree of an axis plane, with
+the sharp bracket's size and volume within 1 %. **Set in** is no visible
+separate detail, the surface closed, its volume grown by 0.4 to 2 times the
+detail's part above the surface, the detail standing out of it (its highest
+point at least 0.8 of its height above the sphere, measured radially, so a
+detail bent with the curve counts as a rigid one does), the result one
+connected piece (objects merely joined keep two), and the evaluated corner
+normals of the surface within 25 cm of the seam radial within 3 degrees (a
+plain union leaves the seam's faces their facet normals: 3.6 degrees off on
+this dome). Only visible objects count, so a hidden backup copy is allowed.
+The stand-in answers use stock Blender only (bmesh, an exact Boolean, Data
+Transfer of the old normals), never the features under test.
 
 References and their sources
 ----------------------------
@@ -1332,10 +1430,29 @@ the model-facing text stay the same. So:
   suites' check). A mismatch is refused, naming both folders, their digests
   and the differing files; a checkout that changes after the run began ends
   the run before its next trial. ``--allow-addon-mismatch`` runs anyway, for a
-  deliberate case, and prints a warning first. A Git LFS pointer in the
+  deliberate case (an older app as an A/B's "before" arm), and prints a warning
+  first: such a trial imports the app's own add-on, never the checkout's
+  (``eval_addon_source``: the harness names the source, the session puts only
+  that on ``sys.path`` and stops a trial whose imported ``angelo_agent`` came
+  from elsewhere). Until 2.2.0 the session always imported the checkout's, so a
+  "before" arm run this way tested the change itself. The same holds for every
+  process a launcher starts in an app (suites, drivers, probes, replays,
+  dry runs, parallel trials): each launcher names the add-on in
+  ``ANGELO_EVAL_ADDON`` (``app`` or ``checkout``) and each in-app script
+  imports exactly that one, whatever ``sys.path`` says. With nothing named, a
+  process imports the checkout's only when it is the app's bundled one and
+  otherwise stops, asking which; ``run_native_suites --allow-addon-mismatch``
+  names ``checkout`` unless told ``app``, and its warning says which ran. A
+  live run on that flag imports the app's own unless ``ANGELO_EVAL_ADDON``
+  names ``checkout`` (this checkout's add-on deliberately run on another app's
+  binary); each trial's stamp records it (``imports``). A Git LFS pointer in the
   checkout's add-on is never the file (the trials import its modules): the
   refusal names the pointer files and the operator's fetch, and the override's
-  warning lists them.
+  warning lists them. A launch without ``--factory-startup`` (a first launch,
+  the default chat) has the app enable its bundled add-on at startup, before
+  any script can choose: that copy serves a ``checkout`` run only when it is the
+  checkout's file for file, and any other copy already loaded stops the process
+  with the reason (``eval_addon_source.startup_twin``).
 * **Every trial records what it ran**: the Angelo trial's ``addon`` (the
   imported add-on's digest, the app's bundled digest, whether they match, the
   commit and whether the add-on files had uncommitted changes), in its

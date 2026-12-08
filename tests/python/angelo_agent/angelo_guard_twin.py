@@ -23,6 +23,19 @@ import time
 TICKET_SECONDS = 5.0
 DIALOG_SECONDS = 180.0
 BROWSE_SECONDS = 300.0   # C's: a file browser's pick.
+def standard_defines():
+    """The body of C's ``Authority::define_standard`` (what C defines as it starts), from whichever authority source
+    holds it (bpy_angelo_guard_authority_ledger.cc since Wave 4), for the namespace pins."""
+    from pathlib import Path
+    intern = Path(__file__).resolve().parents[3] / "source/blender/python/intern"
+    for path in sorted(intern.glob("bpy_angelo_guard_authority*.cc")):
+        text = path.read_text(encoding="utf-8")
+        if "void Authority::define_standard()" in text:
+            body = text[text.index("void Authority::define_standard()"):]
+            return body[:body.index("\n}\n") + 3]
+    raise AssertionError("no authority source defines Authority::define_standard")
+
+
 _STANDARD = {"approved_scripts": None, "trusted_scripts": False, "always_allow": False, "chat_clients": None,
              "approved_calls": None, "approval_modes": "ASK",
              "reviewed_scripts": False, "context_folders": None, "rule_decisions": False, "global_rules": None}
@@ -230,7 +243,7 @@ def press(idname, digest):
 
 
 def consent_regions(window, surface, regions, region):
-    if confined():
+    if confined() and regions:   # Clearing only narrows: taken while a script runs too (C, card-rtl review N3).
         raise PermissionError("Not while an agent script is running.")
     if type(regions) is not tuple or any(type(r) is not tuple or len(r) != 7 for r in regions):
         raise TypeError("a region is (x, y, width, height, idname, digest, shield)")
@@ -257,8 +270,8 @@ def cover(window, surface, rect, region=0):
 
 
 def unarmed_press(idname, digest, spot):
-    """A test's press on ``idname``/``digest`` before it armed, at ``spot`` (window, x, y, width, height): C's
-    record of it."""
+    """A test's press (or key) on ``idname``/``digest`` before it armed, at ``spot`` (window, x, y, width, height,
+    and optionally whether it was a key): C's record of it."""
     with _lock:
         _unarmed[:] = [(idname, digest, spot, time.monotonic())]
 

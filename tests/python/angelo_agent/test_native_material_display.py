@@ -12,6 +12,7 @@ use neutral graphs and colours, none of them the recorded one.
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
 import ast
+import itertools
 import sys
 import unittest
 from unittest import mock
@@ -41,8 +42,11 @@ class Link:
 
 
 class Node:
+    names = itertools.count(1)
+
     def __init__(self, kind, inputs=(), outputs=(), **settings):
         self.type, self.mute, self.internal_links = kind, False, []
+        self.name = f"{kind} {next(self.names)}"
         self.inputs, self.outputs = list(inputs), list(outputs)
         self.__dict__.update(settings)
 
@@ -182,20 +186,14 @@ class DeriveTests(Near):
         self.near(shown["roughness"], 0.5)   # What the cycle does not reach is still known.
 
     def test_a_cycle_through_fresh_wrappers_still_ends(self):
-        """Blender hands out a new Python wrapper for a socket on every access: identity is the struct's pointer."""
-        class Wrapped(Socket):
-            def as_pointer(self):
-                return self.pointer
+        """A fresh RNA wrapper for the same socket carries the same identifier."""
         shader, mixed = principled(), mix_rgb((0.1, 0.1, 0.1), (0.2, 0.2, 0.2), 0.5)
         result = mixed.output("Result_Color")
-        result.__class__, result.pointer = Wrapped, 4242
 
         class FreshLink(Link):   # Every read of from_socket is another wrapper of the same output.
             @property
             def from_socket(self):
-                fresh = Wrapped("Result", kind="RGBA", identifier="Result_Color")
-                fresh.pointer = 4242
-                return fresh
+                return Socket("Result", kind="RGBA", identifier="Result_Color")
 
             @from_socket.setter
             def from_socket(self, value):
@@ -205,6 +203,19 @@ class DeriveTests(Near):
         walk = md._Walk(None)
         self.assertIsNone(walk.surface(shaded(shader, "BSDF", mixed))["color"])
         self.assertLess(walk.visits, 12)   # Caught as a cycle at once, not only by the depth bound.
+
+    def test_nested_group_instances_can_share_a_node_name(self):
+        colour = (0.2, 0.5, 0.7)
+        source, source_socket = rgb(colour), "Color"
+        for _ in range(2):
+            group_output = Node("GROUP_OUTPUT", [Socket("Tint", kind="RGBA")])
+            link(source, source_socket, group_output, "Tint")
+            source = Node("GROUP", outputs=[Socket("Tint", kind="RGBA")],
+                          node_tree=Tree(group_output, source), name="Tint group")
+            source_socket = "Tint"
+        shader = principled()
+        link(source, source_socket, shader, "Base Color")
+        self.near(md.derive(shaded(shader, "BSDF", source))["color"], colour)
 
     def test_a_long_chain_is_bounded(self):
         nodes, previous = [], None
@@ -420,7 +431,10 @@ class Pixels:
 
 
 class Image:
+    uids = itertools.count(1)
+
     def __init__(self, values, size=(2, 1), has_data=True, is_float=False, space="sRGB"):
+        self.session_uid = next(self.uids)
         self.pixels, self.size, self.channels, self.has_data, self.is_float = Pixels(values), size, 4, has_data, is_float
         self.colorspace_settings = type("Space", (), {"name": space})()
 
@@ -472,8 +486,12 @@ NO_SYNC = {
     "script_rename_watch.py": "wraps a script's own libraries.load to watch names; the script pass syncs what it brings",
     "engine_reimport.py": "reads an export back for the preflight and removes every data block it made: nothing stays",
     "web_world_bake.py": "renders a copy of the World in another background Blender; the file gets nothing",
+    "fbx_import.py": "the one FBX import Angelo's paths share; each caller syncs what it brings (engine_link_import, "
+                     "team_library_import) or is exempt for its own reason (fab_convert_child)",
     "fab_convert_child.py": "converts a Fab download into a clean .blend in a background child; the app's own append "
                             "(blender_asset_import.apply_item, stamp_created) syncs every material it brings",
+    "pixel_art_bake.py": "a stand-in material only while Pixel Art bakes an empty slot's look, removed when the bake "
+                         "ends: nothing stays; pixel_art's own material is synced (CREATED)",
 }
 
 
@@ -483,7 +501,7 @@ class WriterTests(unittest.TestCase):
             "action_nodes.py": ["display.sync", "display.derived"],
             "node_edit.py": ["display.sync", "display.derived"],
             "worker_materials.py": ["display.sync", "display.derived"],
-            "blender_tools.py": ["ScriptPass", "display.finish"],
+            "blender_tools.py": ["material_display_sync.ScriptPass", "display.finish"],   # Module-qualified since Wave 2.5.
             "studio_assets_mesh.py": ["material_display_sync.sync"],
             "studio_assets_convert.py": ["material_display_sync.sync"],
             "media_place.py": ["display.sync"],

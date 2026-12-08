@@ -9,6 +9,7 @@
 /* Allow using deprecated functionality for .blend file I/O. */
 #define DNA_DEPRECATED_ALLOW
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1093,17 +1094,11 @@ static void object_blend_read_after_liblink(BlendLibReader *reader, ID *id)
      * empty placeholder is created for it by readfile code. Only some serious corruption of data
      * should be able to trigger this code nowadays. */
 
-    ob->type = OB_EMPTY;
-
-    if (ob->pose) {
-      /* This code is now executed after _all_ ID pointers have been lib-linked,so it's safe to do
-       * a proper cleanup. Further more, since user count of IDs is not done in read-code anymore,
-       * `BKE_pose_free_ex(ob->pose, false)` can be called (instead of
-       * `BKE_pose_free_ex(ob->pose)`), avoiding any access to other IDs altogether. */
-      BKE_pose_free_ex(ob->pose, false);
-      ob->pose = nullptr;
-      ob->mode &= ~OB_MODE_POSE;
-    }
+    /* This code is now executed after _all_ ID pointers have been lib-linked, so it's safe to do
+     * a proper cleanup. Further more, since user count of IDs is not done in read-code anymore,
+     * `BKE_pose_free_ex(ob->pose, false)` can be called (instead of
+     * `BKE_pose_free_ex(ob->pose)`), avoiding any access to other IDs altogether. */
+    BKE_object_missing_data_as_empty(ob, false);
 
     if (ob->id.lib) {
       BLO_reportf_wrap(reports,
@@ -1958,6 +1953,18 @@ bool BKE_object_data_is_in_editmode(const Object *ob, const ID *id)
     default:
       BLI_assert_unreachable();
       return false;
+  }
+}
+
+void BKE_object_missing_data_as_empty(Object *ob, const bool do_id_user)
+{
+  BLI_assert(ob->type != OB_EMPTY && !ob->data);
+  ob->type = OB_EMPTY;
+  ob->mode = OB_MODE_OBJECT;
+
+  if (ob->pose) {
+    BKE_pose_free_ex(ob->pose, do_id_user);
+    ob->pose = nullptr;
   }
 }
 
@@ -4908,6 +4915,7 @@ bool BKE_object_shapekey_remove(Main *bmain, Object *ob, KeyBlock *kb)
   }
 
   BKE_animdata_drivers_remove_for_rna_struct(key->id, *RNA_ShapeKey, kb);
+  DEG_relations_tag_update(bmain);
 
   kb_index = BLI_findindex(&key->block, kb);
   BLI_assert(kb_index != -1);
@@ -5289,6 +5297,7 @@ void BKE_object_runtime_reset(Object *object)
 void BKE_object_runtime_reset_on_copy(Object *object, const int /*flag*/)
 {
   bke::ObjectRuntime *runtime = object->runtime;
+  runtime->angelo_preview = {};
   runtime->data_eval = nullptr;
   runtime->curve_cache = nullptr;
   runtime->object_as_temp_mesh = nullptr;
@@ -5724,6 +5733,7 @@ void BKE_object_modifier_update_subframe(Depsgraph *depsgraph,
                                                                                       frame);
 
     ob->id.recalc |= ID_RECALC_ALL;
+    DEG_ids_mark_untracked_recalc(depsgraph);
     if (update_mesh) {
       BKE_animsys_evaluate_animdata(
           &ob->id, ob->adt, &anim_eval_context, ADT_RECALC_ANIM, flush_to_original);
@@ -5849,6 +5859,138 @@ const float4x4 &Object::world_to_object() const
 {
   BLI_assert(!this->runtime->is_draw_dupli_reference_tmp_object);
   return this->runtime->world_to_object;
+}
+
+/* Angelo: the greatest eigenvalue of the Gram matrix of a 3x3 linear map (its largest stretch,
+ * squared), in closed form (Smith 1961): the greatest root is well conditioned (the least is
+ * not). */
+static double angelo_largest_stretch_squared(const double m[3][3])
+{
+  double a[3][3];
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++) {
+      a[i][j] = m[i][0] * m[j][0] + m[i][1] * m[j][1] + m[i][2] * m[j][2];
+    }
+  }
+  const double off = a[0][1] * a[0][1] + a[0][2] * a[0][2] + a[1][2] * a[1][2];
+  if (off == 0.0) {
+    return std::max({a[0][0], a[1][1], a[2][2]});
+  }
+  const double q = (a[0][0] + a[1][1] + a[2][2]) / 3.0;
+  const double d0 = a[0][0] - q, d1 = a[1][1] - q, d2 = a[2][2] - q;
+  const double p = std::sqrt((d0 * d0 + d1 * d1 + d2 * d2 + 2.0 * off) / 6.0);
+  double b[3][3];
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++) {
+      b[i][j] = (a[i][j] - (i == j ? q : 0.0)) / p;
+    }
+  }
+  const double det_b = b[0][0] * (b[1][1] * b[2][2] - b[1][2] * b[2][1]) -
+                       b[0][1] * (b[1][0] * b[2][2] - b[1][2] * b[2][0]) +
+                       b[0][2] * (b[1][0] * b[2][1] - b[1][1] * b[2][0]);
+  const double phi = std::acos(std::clamp(det_b / 2.0, -1.0, 1.0)) / 3.0;
+  return q + 2.0 * p * std::cos(phi);
+}
+
+bool BKE_object_angelo_bake_matrix_usable(const float matrix[4][4], const bool need_inverse)
+{
+  const float *values = &matrix[0][0];
+  for (int i = 0; i < 16; i++) {
+    if (!std::isfinite(values[i])) {
+      return false;
+    }
+  }
+  if (!need_inverse) {
+    return true;
+  }
+  /* The bake sends rays through the inverse Blender computes (single precision; source rays and
+   * extrusion through it, object-space normals through its transpose), so that very inverse is
+   * judged, never one computed here another way:
+   * - It is an inverse of the matrix, both ways: the linear blocks' products in either order, in
+   *   double precision, are within 1e-3 of the identity, and each component of the matrix
+   *   times it applied to the origin is at most 1e-3 * max(1, the matrix's largest absolute
+   *   translation component). Near a singular matrix the single-precision inverse can come out far from
+   *   the true one, and the rays would point the wrong way.
+   * - Its single-precision products keep a ray's direction: rounding moves each component by
+   *   about 6e-8 of its terms' magnitudes, so a ray keeps its direction to within about 1e-3 when
+   *   |inverse| |matrix| and |matrix| |inverse| (elementwise absolute values) stretch by at most
+   *   4096 (Skeel's condition). That is 1 for any scale along the axes, however large or small,
+   *   and grows with a scale mixed by a rotation or shear, whose large terms can cancel.
+   * - A unit ray through it neither vanishes nor overflows. Its squared length is at least
+   *   1 / (the matrix's largest stretch squared), shrunk by the inverse's error (the residual,
+   *   under 0.6% squared) and the multiply's rounding (under 0.15% with the bound above): so that
+   *   stretch squared is at most 9.9e34, 1% under the 1e35 where Blender's normalization zeroes
+   *   a vector (squared length not over 1e-35). The inverse's largest stretch squared is at most
+   *   1e37, a conservative cutoff under single precision's overflow (about 3.4e38).
+   * Each stretch is the largest eigenvalue of a Gram matrix in double precision, well
+   * conditioned. */
+  double a[3][3]; /* Row r, column c: Blender's matrices are column-major ([c][r]). */
+  for (int r = 0; r < 3; r++) {
+    for (int c = 0; c < 3; c++) {
+      a[r][c] = double(matrix[c][r]);
+    }
+  }
+  if (!(angelo_largest_stretch_squared(a) <= 9.9e34)) {
+    return false;
+  }
+  float inverse[4][4];
+  if (!invert_m4_m4(inverse, matrix)) {
+    return false;
+  }
+  for (int col = 0; col < 4; col++) {
+    for (int row = 0; row < 4; row++) {
+      if (!std::isfinite(inverse[col][row])) {
+        return false;
+      }
+    }
+  }
+  double inv[3][3];
+  for (int r = 0; r < 3; r++) {
+    for (int c = 0; c < 3; c++) {
+      inv[r][c] = double(inverse[c][r]);
+    }
+  }
+  double reach = 1.0;
+  for (int r = 0; r < 3; r++) {
+    reach = std::max(reach, std::abs(double(matrix[3][r])));
+  }
+  for (int r = 0; r < 3; r++) {
+    for (int c = 0; c < 3; c++) {
+      double forward = 0.0, backward = 0.0;
+      for (int k = 0; k < 3; k++) {
+        forward += a[r][k] * inv[k][c];
+        backward += inv[r][k] * a[k][c];
+      }
+      const double expected = r == c ? 1.0 : 0.0;
+      if (!(std::abs(forward - expected) <= 1e-3) || !(std::abs(backward - expected) <= 1e-3)) {
+        return false;
+      }
+    }
+    double translation = double(matrix[3][r]);
+    for (int k = 0; k < 3; k++) {
+      translation += a[r][k] * double(inverse[3][k]);
+    }
+    if (!(std::abs(translation) <= 1e-3 * reach)) {
+      return false;
+    }
+  }
+  double skeel_forward[3][3], skeel_backward[3][3];
+  for (int r = 0; r < 3; r++) {
+    for (int c = 0; c < 3; c++) {
+      skeel_forward[r][c] = skeel_backward[r][c] = 0.0;
+      for (int k = 0; k < 3; k++) {
+        skeel_forward[r][c] += std::abs(a[r][k]) * std::abs(inv[k][c]);
+        skeel_backward[r][c] += std::abs(inv[r][k]) * std::abs(a[k][c]);
+      }
+    }
+  }
+  constexpr double skeel_limit = 4096.0 * 4096.0;
+  if (!(angelo_largest_stretch_squared(skeel_forward) <= skeel_limit) ||
+      !(angelo_largest_stretch_squared(skeel_backward) <= skeel_limit))
+  {
+    return false;
+  }
+  return angelo_largest_stretch_squared(inv) <= 1e37;
 }
 
 }  // namespace blender

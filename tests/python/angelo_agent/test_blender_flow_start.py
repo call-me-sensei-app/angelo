@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The start page with no flow open, live, in English and Arabic (1.0.5, ``flow_window`` + ``flow_start``).
+"""The start page with no flow open, live, in English, German, Japanese and Arabic (1.0.5, ``flow_window`` +
+``flow_start``; German and Japanese since uiux CW-5).
 
 Real default startup; no CLI, account, network or inference. For each language, Director's flow window (opened
 through the shared opener ``flow_open.show``, then showing no flow) and Manual's Generation Flows tab draw the start
@@ -38,10 +39,12 @@ OUT.mkdir(parents=True, exist_ok=True)
 REPORT = OUT / "flow-start.json"
 prefs = bpy.context.preferences
 prefs.use_preferences_save = False
+import qa_look  # noqa: E402  The one way a suite changes the look; the run's own is put back.
+START_LOOK = qa_look.current()
 state = {"phase": "boot", "success": False, "checks": {}, "screenshots": [], "measured": {}}
 checks = state["checks"]
 started = time.monotonic()
-LANGUAGES = (("en", "en_US"), ("ar", "ar_EG"))
+LANGUAGES = (("en", "en_US"), ("de", "de_DE"), ("ja", "ja_JP"), ("ar", "ar_EG"))
 PHASES = [(code, where) for code, _ in LANGUAGES for where in ("window", "tab")]
 
 
@@ -86,7 +89,7 @@ def settled():
 
 
 def finish(error=None):
-    prefs.view.language = "en_US"
+    qa_look.restore(START_LOOK)   # The look the run started in, never a fixed English.
     if error:
         state["error"] = "".join(traceback.format_exception(error)).replace("Traceback (most recent", "Trace (most recent")
     state["success"] = not error and state["phase"] == "complete" and bool(checks) and all(checks.values())
@@ -142,7 +145,7 @@ def check_start_page(code, where):
     from angelo_agent import card_kit, flow_menu, flow_open, flow_window
     from angelo_agent.ui_text import iface_, is_rtl
     target, area = start_area(where)
-    bar = flow_window._bars.get(area.as_pointer()) if area is not None else None
+    bar = flow_window._bars.get(area.session_uid) if area is not None else None
     drawn = (bar or {}).get("drawn") or {}
     why = iface_(flow_open.MENU_WHY)
     status = drawn.get("status") or ""
@@ -170,7 +173,7 @@ def check_start_page(code, where):
         flow_open.NEW_ROW} <= set(shown) and any(v.startswith(flow_open.TEMPLATE_ROW) for v in shown)
     checks[name + "_every_row_is_shown_or_counted"] = len(shown) + left == len(rows)
     if code != "en":
-        checks[name + "_is_translated"] = why != flow_open.MENU_WHY and is_rtl()
+        checks[name + "_is_translated"] = why != flow_open.MENU_WHY and is_rtl() == (code == "ar")
     return True
 
 
@@ -178,7 +181,7 @@ def tick():
     from angelo_agent import director, flow_nodes, flow_open, studio_workspaces
     phase = state["phase"]
     try:
-        assert time.monotonic() - started < 240, "Suite timed out"
+        assert time.monotonic() - started < 400, "Suite timed out"
         if phase == "boot":
             if not wait(phase, lambda: settled() and director.is_director(window()) and not studio_workspaces._building
                         and studio_workspaces.tab("flows") is not None, limit=40):
@@ -188,7 +191,7 @@ def tick():
             return .2
         if phase == "open":
             code, where = PHASES[state["step"]]
-            prefs.view.language = dict(LANGUAGES)[code]
+            qa_look.apply(language=dict(LANGUAGES)[code])
             if where == "window":   # Director: the flow window, opened through the shared opener, then emptied.
                 if not wait(phase + str(state["step"]), lambda: settled() and director.is_director(window())):
                     return .3

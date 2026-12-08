@@ -169,7 +169,9 @@ def cold_material(name):
 
 
 def scenario():
-    check("checkout_modules_loaded", str(ROOT) in external_visibility.__file__)
+    from eval_addon_source import verified_module_origin
+    check("checkout_modules_loaded",
+          bool(verified_module_origin(external_visibility, require_checkout_match=True)))
     cube = bpy.data.objects["Cube"]
     cube.data.materials.clear()
     cube.data.materials.append(cold_material("Cold look"))

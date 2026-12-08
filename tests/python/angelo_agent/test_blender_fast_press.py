@@ -93,7 +93,7 @@ def chat_parts():
 
 def chat_view():
     from angelo_agent import chat_view as canvas
-    return canvas._views.get(chat_parts()[1].as_pointer(), {})
+    return canvas._views.get(chat_parts()[1].session_uid, {})
 
 
 def point(action, value=None, popup=False):

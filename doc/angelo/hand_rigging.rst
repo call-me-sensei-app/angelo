@@ -81,8 +81,8 @@ Choosing the hand tools
 
 A model that has the hand tools does not always reach for them: in the trials
 below GPT-6.1 Sol looked them up in 8 of 24 hand-posing tasks, and every task
-it posed by hand failed. The person can choose them for a request: **Work on
-hands** in the composer's **+** menu (``chosen_tools``), a chip until Send. At
+it posed by hand failed. The person can choose them for a request: chat bar
+:menuselection:`+ --> Rig --> Work on hands` (``chosen_tools``), a chip until Send. At
 Send, before the observation is built, ``chosen_tools_host`` reads the selected
 armature's hands (the active armature, the armature of the active skinned mesh,
 or the scene's only armature; otherwise the chat row asks which) exactly as

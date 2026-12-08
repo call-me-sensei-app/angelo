@@ -19,6 +19,9 @@
 #ifndef _FILEIO_H
 #define _FILEIO_H
 
+#include <cstddef>
+#include <cstdio>
+#include <iosfwd>
 #include <string>
 
 #include "manta.h"
@@ -121,6 +124,10 @@ void getUniFileSize(const std::string &name,
                     int *t = nullptr,
                     std::string *info = nullptr);
 void *safeGzopen(const char *filename, const char *mode);
+bool safeGzwrite(void *gzf, const void *buf, size_t len);
+bool safeGzfinish(void *gzf, bool writes_ok);
+bool safeOfstreamFinish(std::ofstream &ofs);
+bool safeFcloseWrite(FILE *fp, bool writes_ok);
 #if OPENVDB == 1
 template<class S, class T> void convertFrom(S &in, T *out);
 template<class S, class T> void convertTo(S *out, T &in);

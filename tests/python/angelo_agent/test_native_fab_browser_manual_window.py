@@ -16,6 +16,9 @@ from angelo_agent import fab_browser_manual_window as window
 from angelo_agent.fab_browser_process import BrowserProcess,BrowserUnavailable
 from fab_fake_clock import use_fake_clock
 
+import fab_posix_facts  # noqa: E402  Linux runs these macOS-fact stand-ins on macOS's readers.
+setUpModule, tearDownModule = fab_posix_facts.module_fixture()
+
 class Number:
  def __init__(self,value):self.value=value
 class FakeCF:

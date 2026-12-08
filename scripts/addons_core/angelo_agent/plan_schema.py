@@ -64,7 +64,14 @@ from .plan_kinds import (CLAUDE_CORE_ACTIONS, CLAUDE_DEFERRED_ACTIONS, CLAUDE_EV
 # fragments inline; below about 100 bytes a reference saves little.
 PLAN_MIN_SHARED_BYTES = 40
 MAX_LOOKUP_NAMES = 32
+LEAN_SCHEMA_ENV = "LEAN_PLAN_SCHEMA"
 _GENERIC_TARGET = {"oneOf": [HANDLE, {"type": "null"}]}
+
+
+def lean_schema_enabled():
+    """v2.3 lean structural plan envelope (default ON; ``ANGELO_LEAN_PLAN_SCHEMA=0`` disables)."""
+    from . import product_env
+    return product_env.current(LEAN_SCHEMA_ENV) != "0"
 
 
 def _check_kind(variant):
@@ -217,6 +224,41 @@ def without_lengths(node):
             for key, value in node.items() if key != "maxLength" or not isinstance(value, int)}
 
 
+def lean_plan_schema(tools, allowed=None):
+    """Opt-in compact structural plan envelope (~1.2 KB vs ~57.4 KB full union).
+
+    Restricts ``tool`` strictly to the request's allowed tool names while moving
+    core parameter shapes into compact TypeScript signatures in the cached system
+    prompt (``claude_plan_guidance.lean_reference``). ``tool_specs.validate_call``
+    still validates every operation identically before anything runs.
+    """
+    usable = [tool["name"] for tool in tools if allowed is None or tool["name"] in allowed]
+    if usable:
+        operations = {
+            "type": "array", "minItems": 0, "maxItems": 64,
+            "items": {
+                "type": "object",
+                "properties": {"tool": {"enum": usable}, "arguments": {"type": "object"}},
+                "required": ["tool", "arguments"],
+                "additionalProperties": False,
+            },
+        }
+    else:
+        operations = {"type": "array", "maxItems": 0, "items": {"type": "object"}}
+    return {
+        "type": "object",
+        "properties": {
+            "reply": {"type": "string"},
+            "operations": operations,
+            "verify": {"type": "boolean"},
+            "conf": {"enum": ["low"]},
+            "patch": copy.deepcopy(PATCH_SCHEMA),
+        },
+        "required": ["operations"],
+        "additionalProperties": False,
+    }
+
+
 def plan_schema(tools, allowed=None):
     """The complete typed-plan schema for ``tools`` filtered by ``allowed``."""
     document = without_lengths(plan_document(tools, allowed, CLAUDE_CORE_ACTIONS))
@@ -261,7 +303,7 @@ def _exact(schema):
     return compact_schema(model_schema(schema))
 
 
-def lookup(family, names, hidden=frozenset(), features_available=None, engines=None):
+def lookup(family, names, hidden=frozenset(), features_available=None, engines=None, see=None):
     """Exact schemas of named tools, action kinds, check kinds, recipes or queries. No Blender access.
 
     Returns the documents ``angelo_agent_capabilities`` adds for ``names``, which it
@@ -270,7 +312,8 @@ def lookup(family, names, hidden=frozenset(), features_available=None, engines=N
     workflow guidance of the sculpt and Media Studio families. ``hidden`` tools
     (the team family while signed out) read as unknown. FEATURES names Angelo's app features
     (``feature_guide``): ``features_available`` the operators this build registers, ``engines`` this computer's
-    engine facts.
+    engine facts. ``see`` (the capabilities tool's): a callable giving the operators this build registers; with it,
+    names a family doesn't know come back with where they do live (``capability_where``, ``see``).
     """
     from .agent_guidance import FAMILY_GUIDANCE
     from .tool_specs import READ_ONLY_TOOLS, TOOL_MAP
@@ -310,7 +353,8 @@ def lookup(family, names, hidden=frozenset(), features_available=None, engines=N
             asked = [name for name in names if family != "QUERIES" or name in SCENE_NAMES]
             answer = lookup(part, asked, hidden) if asked else {}
             known = [name for name in asked if name not in answer.get("unknown_names", ())]
-            result.update({key: value for key, value in answer.items() if key != "unknown_names" and known})
+            result.update({key: value for key, value in answer.items()
+                           if key not in ("unknown_names", "see") and known})
             found += [name for name in known if name not in found]
     elif family == "FEATURES":   # Angelo's app features (feature_guide); capabilities_host adds this build's facts.
         from .feature_guide import lookup as feature_lookup
@@ -321,6 +365,11 @@ def lookup(family, names, hidden=frozenset(), features_available=None, engines=N
     unknown = [name for name in names if name not in found]
     if unknown:
         result["unknown_names"] = unknown
+        if see is not None:
+            from .capability_where import where
+            pointers = where(unknown, family, hidden, see())
+            if pointers:
+                result["see"] = pointers
     return result
 
 
@@ -426,7 +475,6 @@ def _correction_schemas(operations, core=PLAN_CORE_ACTIONS, modifiers=PLAN_CORE_
 def deferred_schemas(name, arguments, core=PLAN_CORE_ACTIONS):
     """Exact correction schemas for one rejected call ({} if none); ``core``: the kinds its model reads exactly."""
     return _correction_schemas([{"tool": name, "arguments": arguments}], core)
-
 
 def rejection_prompt(problems, operations, core=PLAN_CORE_ACTIONS, modifiers=PLAN_CORE_MODIFIERS):
     """The next round's prompt after the host rejected a plan before running it."""

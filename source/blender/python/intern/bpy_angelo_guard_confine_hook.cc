@@ -36,6 +36,10 @@
 
 namespace blender::angelo_guard {
 
+/* The refusal of a path a check can't read as text (bpy_angelo_guard_confine_pipeline.hh declares it with the
+ * pipeline's own names, which this file's `Kind` would clash with). */
+extern const char *const UNREADABLE_PATH;
+
 enum class Kind {
   File,
   Process,
@@ -258,6 +262,189 @@ static std::optional<std::string> path_text(PyObject *value, int *r_fd)
   return std::nullopt;
 }
 
+static int uri_hex_nibble(const char c)
+{
+  if (c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  if (c >= 'a' && c <= 'f') {
+    return 10 + (c - 'a');
+  }
+  if (c >= 'A' && c <= 'F') {
+    return 10 + (c - 'A');
+  }
+  return -1;
+}
+
+static bool uri_valid_utf8(const std::string_view text)
+{
+  size_t i = 0;
+  while (i < text.size()) {
+    const unsigned char b0 = static_cast<unsigned char>(text[i]);
+    if (b0 == 0x00) {
+      return false;
+    }
+    if (b0 <= 0x7F) {
+      i += 1;
+    }
+    else if (b0 >= 0xC2 && b0 <= 0xDF) {
+      if (i + 1 >= text.size()) {
+        return false;
+      }
+      const unsigned char b1 = static_cast<unsigned char>(text[i + 1]);
+      if ((b1 & 0xC0) != 0x80) {
+        return false;
+      }
+      i += 2;
+    }
+    else if (b0 >= 0xE0 && b0 <= 0xEF) {
+      if (i + 2 >= text.size()) {
+        return false;
+      }
+      const unsigned char b1 = static_cast<unsigned char>(text[i + 1]);
+      const unsigned char b2 = static_cast<unsigned char>(text[i + 2]);
+      if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) {
+        return false;
+      }
+      if ((b0 == 0xE0 && b1 < 0xA0) || (b0 == 0xED && b1 >= 0xA0)) {
+        return false;
+      }
+      i += 3;
+    }
+    else if (b0 >= 0xF0 && b0 <= 0xF4) {
+      if (i + 3 >= text.size()) {
+        return false;
+      }
+      const unsigned char b1 = static_cast<unsigned char>(text[i + 1]);
+      const unsigned char b2 = static_cast<unsigned char>(text[i + 2]);
+      const unsigned char b3 = static_cast<unsigned char>(text[i + 3]);
+      if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) {
+        return false;
+      }
+      if ((b0 == 0xF0 && b1 < 0x90) || (b0 == 0xF4 && b1 >= 0x90)) {
+        return false;
+      }
+      i += 4;
+    }
+    else {
+      return false;
+    }
+  }
+  return true;
+}
+
+static std::optional<std::string> uri_percent_decode(const std::string_view raw)
+{
+  std::string out;
+  out.reserve(raw.size());
+  for (size_t i = 0; i < raw.size(); i++) {
+    const char c = raw[i];
+    if (c == '\0') {
+      return std::nullopt;
+    }
+    if (c == '%') {
+      if (i + 2 >= raw.size()) {
+        return std::nullopt;
+      }
+      const int hi = uri_hex_nibble(raw[i + 1]);
+      const int lo = uri_hex_nibble(raw[i + 2]);
+      if (hi < 0 || lo < 0) {
+        return std::nullopt;
+      }
+      const unsigned char decoded = static_cast<unsigned char>((hi << 4) | lo);
+      if (decoded == 0) {
+        return std::nullopt;
+      }
+      out.push_back(static_cast<char>(decoded));
+      i += 2;
+    }
+    else {
+      out.push_back(c);
+    }
+  }
+  if (!uri_valid_utf8(out)) {
+    return std::nullopt;
+  }
+  return out;
+}
+
+static bool ascii_iequals(const std::string_view a, const std::string_view b)
+{
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.size(); i++) {
+    if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** RFC 3986 parser for SQLite `file:` URIs: strips `#fragment` and `?query`, rejects non-localhost authority,
+ * percent-decodes with NUL/UTF-8 validation, and rejects decoded `vfs=` query parameters case-insensitively. */
+static int parse_sqlite_file_uri(const std::string &uri, std::string &r_path)
+{
+  std::string_view rest = std::string_view(uri).substr(5);
+  if (const size_t hash = rest.find('#'); hash != std::string_view::npos) {
+    rest = rest.substr(0, hash);
+  }
+  std::string_view path_part = rest;
+  std::string_view query_part;
+  if (const size_t q = rest.find('?'); q != std::string_view::npos) {
+    path_part = rest.substr(0, q);
+    query_part = rest.substr(q + 1);
+  }
+  size_t pos = 0;
+  while (pos < query_part.size()) {
+    const size_t amp = query_part.find('&', pos);
+    const std::string_view pair = (amp == std::string_view::npos) ? query_part.substr(pos) :
+                                                                    query_part.substr(pos, amp - pos);
+    pos = (amp == std::string_view::npos) ? query_part.size() : amp + 1;
+    if (pair.empty()) {
+      continue;
+    }
+    const size_t eq = pair.find('=');
+    const std::string_view raw_key = (eq == std::string_view::npos) ? pair : pair.substr(0, eq);
+    const std::optional<std::string> key = uri_percent_decode(raw_key);
+    if (!key) {
+      return refuse(PRIVATE, "sqlite3 uri");
+    }
+    if (ascii_iequals(*key, "vfs")) {
+      return refuse(NATIVE, "sqlite3 vfs"); /* Another file system's code, outside every check. */
+    }
+    if (eq != std::string_view::npos && !uri_percent_decode(pair.substr(eq + 1))) {
+      return refuse(PRIVATE, "sqlite3 uri");
+    }
+  }
+  if (path_part.rfind("//", 0) == 0) {
+    const std::string_view after = path_part.substr(2);
+    const size_t slash = after.find('/');
+    const std::string_view raw_auth = (slash == std::string_view::npos) ? after : after.substr(0, slash);
+    const std::optional<std::string> auth = uri_percent_decode(raw_auth);
+    if (!auth) {
+      return refuse(PRIVATE, "sqlite3 uri");
+    }
+    if (!auth->empty() && !ascii_iequals(*auth, "localhost")) {
+      return refuse(NETWORK, "sqlite3 remote uri");
+    }
+    path_part = (slash == std::string_view::npos) ? std::string_view() : after.substr(slash);
+  }
+  const std::optional<std::string> decoded = uri_percent_decode(path_part);
+  if (!decoded || decoded->empty()) {
+    return refuse(PRIVATE, "sqlite3 uri");
+  }
+  r_path = *decoded;
+#ifdef _WIN32
+  if (r_path.size() >= 3 && r_path[0] == '/' &&
+      std::isalpha(static_cast<unsigned char>(r_path[1])) && r_path[2] == ':')
+  {
+    r_path.erase(0, 1);
+  }
+#endif
+  return 0;
+}
+
 static int judge_path(const Event &event, const char *name, PyObject *args, const PathArg &arg)
 {
   const Py_ssize_t count = PyTuple_GET_SIZE(args);
@@ -297,15 +484,14 @@ static int judge_path(const Event &event, const char *name, PyObject *args, cons
       return 0;
     }
     if (path->rfind("file:", 0) == 0) {
-      if (path->find("vfs=") != std::string::npos) {
-        return refuse(NATIVE, "sqlite3 vfs"); /* Another file system's code, outside every check. */
+      std::string parsed;
+      if (parse_sqlite_file_uri(*path, parsed) != 0) {
+        return -1;
       }
-      std::string rest = path->substr(5);
-      rest = rest.substr(0, rest.find('?'));
-      if (rest.rfind("//", 0) == 0) {
-        rest = rest.substr(2);
+      if (parsed == ":memory:") {
+        return 0;
       }
-      path = rest;
+      path = std::move(parsed);
     }
     role = 'w';
   }
@@ -419,12 +605,53 @@ static int link_refused(const char *name, PyObject *args)
   if (source && !source->empty() && last_component_links(*source, dir_fd)) {
     return refuse(GUARD, "a link to, or move of, a symbolic link or junction: Angelo's own writes would follow it");
   }
-  /* A folder holding a link at any depth moves that link to a new path (break-it-confine-reparse-b7d499c head-7 M6):
-   * an open judged before the move, a read Blender or a library makes later, could then go through it. */
-  if (source && !source->empty() && moving) {
-    if (const char *reason = move_tree_refusal(move_tree_verdict(*source, dir_fd))) {
-      return refuse(reason, source->c_str());
-    }
+  return 0;
+}
+
+/** What a move carries (`os.rename`, which `os.replace` raises too, and `shutil.move`'s own event, before its rename
+ * and its copy fallback), judged before its paths, so a refused move records nothing at its destination. A folder
+ * holding a link at any depth moves that link to a new path (break-it-confine-reparse-b7d499c head-7 M6): an open
+ * judged before the move, a read Blender or a library makes later, could then go through it. A folder holding a
+ * protected one would carry it to a path no root names (`Folders::move_refusal`). */
+static int move_refused(const char *name, PyObject *args)
+{
+  const bool moving = strcmp(name, "os.rename") == 0 || strcmp(name, "shutil.move") == 0;
+  if (!moving || PyTuple_GET_SIZE(args) < 1) {
+    return 0;
+  }
+  /* `shutil.move`'s event carries its arguments as given: the wrapper made them text (wrap_move.cc), so anything else
+   * came past it, and a source this check can't read would reach the copy fallback unjudged. */
+  if (name[0] == 's' && !move_argument_readable(PyTuple_GET_ITEM(args, 0))) {
+    return refuse(UNREADABLE_PATH, "shutil.move");
+  }
+  int fd = -1;
+  const std::optional<std::string> source = path_text(PyTuple_GET_ITEM(args, 0), &fd);
+  int dir_fd = -1;
+  if (name[0] == 'o' && PyTuple_GET_SIZE(args) > 2 && PyLong_Check(PyTuple_GET_ITEM(args, 2))) {
+    dir_fd = int(PyLong_AsLong(PyTuple_GET_ITEM(args, 2)));
+    PyErr_Clear();
+  }
+  if (!source || source->empty()) {
+    return 0;
+  }
+  /* The network before any look at the path; then a source that is itself a link (refused here, before the paths
+   * are judged, so nothing is noted at the destination; named as the move names it, past a trailing separator);
+   * then what the move carries. */
+  const std::string entry = move_source_spelling(*source);
+  switch (network_lookup(move_lookup_spelling(entry, dir_fd), dir_fd, false)) {
+    case Refusal::Network:
+      return refuse(NETWORK, nullptr);
+    case Refusal::None:
+      break;
+    default:
+      judged_unreadable = true;
+      return refuse(PRIVATE, source->c_str());
+  }
+  if (last_component_links(entry, dir_fd)) {
+    return refuse(GUARD, "a link to, or move of, a symbolic link or junction: Angelo's own writes would follow it");
+  }
+  if (const char *reason = folders().move_refusal(entry, dir_fd)) {
+    return refuse(reason, source->c_str());
   }
   return 0;
 }
@@ -568,6 +795,9 @@ static int judge(const char *name, const Event &event, PyObject *args)
   }
   switch (event.kind) {
     case Kind::File:
+      if (move_refused(name, args) != 0) {
+        return -1;
+      }
       for (const PathArg &arg : event.paths) {
         if (arg.role != 0 && judge_path(event, name, args, arg) != 0) {
           return -1;

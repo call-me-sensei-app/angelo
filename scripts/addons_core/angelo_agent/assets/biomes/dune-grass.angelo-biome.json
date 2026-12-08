@@ -35,7 +35,8 @@
      "soft": 0.05,
      "relative": true
     }
-   }
+   },
+   "wind": 0.0
   },
   {
    "name": "Beach grass",
@@ -73,7 +74,8 @@
      "scale": 12,
      "amount": 0.6
     }
-   }
+   },
+   "wind": 1.0
   },
   {
    "name": "Shells",
@@ -107,7 +109,8 @@
      "soft": 0.05,
      "relative": true
     }
-   }
+   },
+   "wind": 0.0
   }
  ]
 }

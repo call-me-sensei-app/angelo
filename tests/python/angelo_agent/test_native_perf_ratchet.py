@@ -397,6 +397,27 @@ class GateTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 perf_ratchet.main([str(receipt), "--stamp", "--update"])
 
+    def test_abab_runs_baseline_arm_as_shipped_and_candidate_arm_with_default_guard(self):
+        from unittest import mock
+        import test_blender_perf_ratchet as gate
+        seen = []
+
+        def fake_run(binary, out, script, extra, report, marker, label=None, *, addon_source=None):
+            seen.append((str(binary), label, addon_source))
+            return {"operations": {"op": 100}}, None
+
+        receipt = {"sources": {"op": "benchmark_blender_chat_waiting.py"}}
+        old_bin, new_bin = Path("/old/Angelo"), Path("/new/Angelo")
+        with mock.patch.object(gate, "run_benchmark", side_effect=fake_run):
+            result = gate.abab_for(Path("/tmp/abab"), old_bin, new_bin, receipt, {"op": 0.05})
+        self.assertEqual(result["op"]["verdict"], "pass")
+        self.assertEqual(seen, [
+            (str(old_bin), "abab A0", "app"),
+            (str(new_bin), "abab B1", None),
+            (str(old_bin), "abab A2", "app"),
+            (str(new_bin), "abab B3", None),
+        ])
+
 
 class CheckedInContractsTests(unittest.TestCase):
     def test_checked_in_ceilings_are_valid(self):
@@ -447,7 +468,8 @@ class CheckedInContractsTests(unittest.TestCase):
     def test_new_measurement_files_are_small_and_licensed(self):
         for name in ("perf_counters.py", "perf_ratchet.py", "benchmark_fixtures.py", "benchmark_blender_snapshot_cost.py",
                      "benchmark_blender_stage_compression.py", "benchmark_blender_agent_execution.py",
-                     "eval_live_agent.py", "eval_live_agent_session.py", "eval_live_tasks.py", "eval_live_journeys.py",
+                     "eval_live_agent.py", "eval_live_agent_session.py", "eval_live_endpoints.py", "eval_live_tasks.py",
+                     "eval_live_journeys.py", "eval_live_guards.py",
                      "test_blender_eval_live_agent_dryrun.py", "test_blender_perf_ratchet.py",
                      "benchmark_blender_request_host_time.py", "benchmark_blender_view_scene_check.py",
                      "benchmark_blender_long_session.py", "benchmark_blender_session_journal.py",

@@ -3315,7 +3315,7 @@ static void dynamic_paint_output_surface_image_wetmap_cb(void *__restrict userda
   data->ibuf_float_data[pos + 3] = 1.0f;
 }
 
-void dynamicPaint_outputSurfaceImage(DynamicPaintSurface *surface,
+bool dynamicPaint_outputSurfaceImage(DynamicPaintSurface *surface,
                                      const char *filepath,
                                      short output_layer)
 {
@@ -3328,7 +3328,7 @@ void dynamicPaint_outputSurfaceImage(DynamicPaintSurface *surface,
 
   if (!sData->type_data) {
     setError(surface->canvas, N_("Image save failed: invalid surface"));
-    return;
+    return false;
   }
   STRNCPY(output_file, filepath);
   BKE_image_path_ext_from_imtype_ensure(output_file, sizeof(output_file), format);
@@ -3338,7 +3338,7 @@ void dynamicPaint_outputSurfaceImage(DynamicPaintSurface *surface,
   /* Angelo: judged where it is written, before its folder is made (BLI_angelo_writers.hh). */
   if (const char *refusal = angelo_writers::refusal(output_file)) {
     CLOG_ERROR(&LOG, "%s: '%s'", refusal, output_file);
-    return;
+    return false;
   }
   BLI_file_ensure_parent_dir_exists(output_file);
 
@@ -3347,7 +3347,7 @@ void dynamicPaint_outputSurfaceImage(DynamicPaintSurface *surface,
       surface->image_resolution, surface->image_resolution, ImBufFlags::FloatData);
   if (ibuf == nullptr) {
     setError(surface->canvas, N_("Image save failed: not enough free memory"));
-    return;
+    return false;
   }
 
   DynamicPaintOutputSurfaceImageData data{};
@@ -3439,8 +3439,12 @@ void dynamicPaint_outputSurfaceImage(DynamicPaintSurface *surface,
   }
 
   /* Save image */
-  IMB_save_image(ibuf, output_file, ImBufFlags::FloatData);
+  const bool saved = IMB_save_image(ibuf, output_file, ImBufFlags::FloatData);
   IMB_freeImBuf(ibuf);
+  if (!saved) {
+    angelo_writers::record_failure(N_("Could not write the Dynamic Paint image"), output_file);
+  }
+  return saved;
 }
 
 /** \} */

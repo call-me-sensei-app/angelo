@@ -21,7 +21,6 @@ does not either: ``view_weights`` draws the targets' weights at the same
 cameras (doc/angelo/view_sources.rst).
 """
 
-import concurrent.futures
 import datetime
 import os
 import time
@@ -29,16 +28,17 @@ import time
 import bpy
 from mathutils import Matrix, Vector
 
-from . import object_bounds, scene_queries, view_cache, view_compare, view_free_camera, view_policy, view_warm
+from . import (object_bounds, scene_queries, view_cache, view_capture_pool, view_compare,
+               view_free_camera, view_policy, view_warm)
 from .input_policy import tool_running
 from .view_framing import (AXIS_DIRECTIONS, axis_basis, basis_from_view_matrix, camera_matrix,
                            orthographic_fit, orthographic_projection, output_size, render_aspect, view_matrix)
 from .view_blur import EEVEE_LOOKS, NOT_DRAWN, own_offscreen_per_draw, scene_blurs
 from .view_looks import (BACKGROUND, EEVEE_SHADINGS, OVERLAY, SHADING, UV_CHECKER, UV_CHECKER_OFF,  # noqa: F401
                          display_keys)
-from .view_png import encode_png
-from .view_spec import (ATTRIBUTE, DEPTH, FIT, LIT, MAX_PAIRS, RENDERED, SCENE_CAMERA, TOOL_NAME, WEIGHT,
-                        framing_kind, validate_view)
+from .view_png import encode_png, encode_scanlines, pack_rgb_scanlines
+from .view_spec import (ATTRIBUTE, DEPTH, FIT, LIT, MAX_PAIRS, RENDERED, SCENE_CAMERA, TOOL_NAME,
+                        WEIGHT, framing_kind, validate_view)
 from .refusal_codes import coded
 # The drawing viewport (view_viewport); view_motion, view_warm and web_compare reach these through this module.
 from .view_viewport import DisplayOverrides, _draw_area, _view3d_areas, _viewport_state, window_region
@@ -82,9 +82,25 @@ def _framing_points(window, objects):
     (``object_bounds.InstanceFacts``). Instance iteration is bounded; a truncated
     scan is reported.
     """
+    import numpy as np
     layer = window.view_layer
     wanted = {obj.session_uid for obj in objects}
-    points, truncated, instances = [], False, object_bounds.InstanceFacts(layer.depsgraph)
+    native = view_capture_pool.native_framing_points(layer, wanted, MAX_FRAMING_INSTANCES)
+    if native is not None:
+        raw_bytes, point_count, truncated, contributed = native
+        chunks = []
+        if point_count > 0:
+            chunks.append(np.frombuffer(raw_bytes, dtype=np.float64).reshape(-1, 3))
+        extra = [tuple(obj.matrix_world.translation) for obj in objects
+                 if obj.type not in DRAWABLE and obj.session_uid not in contributed]
+        if extra:
+            chunks.append(np.asarray(extra, dtype=np.float64).reshape(-1, 3))
+        if not chunks:
+            raise coded(RuntimeError("The targets are hidden or have no visible geometry, so there is nothing to frame. "
+                                     "Choose visible targets, or SCENE_CAMERA or an earlier view_id"), "VALIDATION")
+        points = chunks[0] if len(chunks) == 1 else np.vstack(chunks)
+        return points, bool(truncated)
+    boxes, mats, reaches, extra, truncated, instances = [], [], [], [], False, object_bounds.InstanceFacts(layer.depsgraph)
     for index, instance in enumerate(layer.depsgraph.object_instances):
         if index >= MAX_FRAMING_INSTANCES:
             truncated = True
@@ -99,20 +115,31 @@ def _framing_points(window, objects):
                                          or not object_bounds.states_own_box(instances.of(owner))):
             continue
         matrix = instance.matrix_world.copy()
-        corners = [matrix @ Vector(corner) for corner in evaluated.bound_box]
+        boxes.append([tuple(c) for c in evaluated.bound_box])
+        mats.append(matrix if hasattr(matrix, "__len__") else list(matrix))
         reach = 0.0 if instance.is_instance else _hair_reach(evaluated, matrix)
         if reach:   # Particle hair is drawn beyond its emitter's bounds, up to its length away.
-            low = [min(c[axis] for c in corners) - reach for axis in range(3)]
-            high = [max(c[axis] for c in corners) + reach for axis in range(3)]
-            corners = [Vector((x, y, z)) for x in (low[0], high[0]) for y in (low[1], high[1])
-                       for z in (low[2], high[2])]
-        points.extend(tuple(corner) for corner in corners)
+            reaches.append((len(boxes) - 1, reach))
     for obj in objects:   # An empty instancing a collection frames its instances; its origin only if unread.
         if obj.type not in DRAWABLE and not (instances.of(obj) or {}).get("bounds"):
-            points.append(tuple(obj.matrix_world.translation))
-    if not points:
+            extra.append(tuple(obj.matrix_world.translation))
+    if not boxes and not extra:
         raise coded(RuntimeError("The targets are hidden or have no visible geometry, so there is nothing to frame. "
                                  "Choose visible targets, or SCENE_CAMERA or an earlier view_id"), "VALIDATION")
+    chunks = []
+    if boxes:
+        box_arr = np.asarray(boxes, dtype=np.float64)    # (K, 8, 3)
+        mat_arr = np.asarray(mats, dtype=np.float64)     # (K, 4, 4)
+        world = np.einsum("kij,kcj->kci", mat_arr[:, :3, :3], box_arr) + mat_arr[:, None, :3, 3]
+        for idx, reach in reaches:
+            low = world[idx].min(axis=0) - reach
+            high = world[idx].max(axis=0) + reach
+            world[idx] = np.array([[x, y, z] for x in (low[0], high[0]) for y in (low[1], high[1])
+                                   for z in (low[2], high[2])], dtype=np.float64)
+        chunks.append(world.reshape(-1, 3))
+    if extra:
+        chunks.append(np.asarray(extra, dtype=np.float64).reshape(-1, 3))
+    points = chunks[0] if len(chunks) == 1 else np.vstack(chunks)
     return points, truncated
 
 
@@ -171,20 +198,21 @@ def _camera(window, primary, item, points, epoch, resolution):
     return _fitted_camera(points, axis_basis(AXIS_DIRECTIONS[item]), "AXIS:" + item, epoch, scene_uid)
 
 
-def _plan_views(window, primary, checked, objects, targets, epoch, viewport, references):
+def _plan_views(window, primary, checked, objects, targets, epoch, viewport, references, *, explicit_resolution=False):
     """Cameras, sizes, cache keys and cache hits; returns (plans, truncated). Free cameras: view_free_camera."""
     points, truncated, shared = None, False, {}
     if any(framing_kind(item) in ("AXIS", FIT) for item in checked["views"]):
         points, truncated = _framing_points(window, objects)
     plans = []
     for index, item in enumerate(checked["views"]):
-        camera, facts = view_free_camera.plan(window, references, index, item, shared, epoch, checked["resolution"])
+        camera, facts = view_free_camera.plan(window, references, index, item, shared, epoch, checked["resolution"],
+                                              explicit_resolution=explicit_resolution)
         camera = camera or _camera(window, primary, item, points, epoch, checked["resolution"])
-        width, height = output_size(checked["resolution"], camera["aspect"])
+        width, height = output_size(camera.get("output_resolution", checked["resolution"]), camera["aspect"])
         if facts.get("pair") is not None:   # Side by side: halves fitted to a deliverable picture.
             width, height = view_compare.fitted(width, height, item)
         key = None if facts.get("pair") else view_cache.image_key(  # A pair's picture also holds its image.
-            scene_uid=window.scene.session_uid, epoch=epoch, view_layer=window.view_layer.as_pointer(),
+            scene_uid=window.scene.session_uid, epoch=epoch, view_layer=window.view_layer.angelo_lifetime,
             frame=window.scene.frame_current, viewport=viewport, targets=checked["targets"],
             revisions=[target["revision"] for target in targets], shading=checked["shading"],
             size=(width, height), camera=camera)
@@ -199,28 +227,37 @@ def _draw_all(window, area, shading, jobs, pool):
     import gpu
     space, region = area.spaces.active, window_region(area)
     scene, layer = window.scene, window.view_layer
-    overrides, offscreens, futures = DisplayOverrides(), {}, {}
+    overrides, offscreens, futures, failed = DisplayOverrides(), {}, {}, False
+    fresh = own_offscreen_per_draw(scene, layer, shading)  # No earlier draw to blur toward (view_blur).
     try:
         overrides.apply(space.shading, SHADING[shading])
         overrides.apply(space.overlay, OVERLAY.get(shading, (("show_overlays", False),)))
         overrides.apply(space.uv_checker, UV_CHECKER.get(shading, UV_CHECKER_OFF))
         for view_region in (tuple(space.region_quadviews) or (space.region_3d,)):
             overrides.apply(view_region, (("use_clip_planes", False),))
-        fresh = own_offscreen_per_draw(scene, layer, shading)  # No earlier draw to blur toward (view_blur).
         for index, camera, width, height, encode in jobs:
             if fresh and (width, height) in offscreens:
-                offscreens.pop((width, height)).free()  # One EEVEE instance at a time.
+                view_capture_pool.release_offscreen(offscreens.pop((width, height)), width, height, fresh=True)
             offscreen = offscreens.get((width, height))
             if offscreen is None:
-                offscreen = offscreens[(width, height)] = gpu.types.GPUOffScreen(width, height)
+                offscreen = offscreens[(width, height)] = view_capture_pool.acquire_offscreen(
+                    gpu, width, height, fresh=fresh, key=view_capture_pool.pool_key(window, width, height))
             offscreen.draw_view3d(scene, layer, space, region, Matrix(camera["view_matrix"]),
                                   Matrix(camera["projection_matrix"]), do_color_management=True)
             buffer = offscreen.texture_color.read()
             buffer.dimensions = width * height * 4
-            futures[index] = pool.submit(encode, bytes(buffer), width, height)
+            raw = memoryview(buffer).cast("B").tobytes()
+            if encode is encode_png:
+                futures[index] = pool.submit(encode_png, raw, width, height, bottom_up=True)
+            else:
+                futures[index] = pool.submit(encode, raw, width, height)
+    except Exception:
+        failed = True
+        raise
     finally:
-        for offscreen in offscreens.values():
-            offscreen.free()
+        for (width, height), offscreen in offscreens.items():
+            view_capture_pool.release_offscreen(offscreen, width, height, fresh=fresh, broken=failed,
+                                                key=view_capture_pool.pool_key(window, width, height))
         overrides.restore()
     return futures, overrides.unavailable
 
@@ -246,14 +283,20 @@ def _capture(window, area, shading, plans):
     if not jobs:
         return capture
     started = time.perf_counter()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_PAIRS, thread_name_prefix="AngeloViewPNG") as pool:
+    pool = view_capture_pool.png_pool()
+    with view_capture_pool.draw_context():   # Background: allocate, draw, read and release under one GPU context.
         futures, capture["unavailable"] = _draw_all(window, area, shading, jobs, pool)
-        capture["compiling"] = shading in EEVEE_SHADINGS and _shaders_pending(window, area)
-        drawn = time.perf_counter()
-        capture["encoded"] = {index: future.result() for index, future in futures.items()}
+    capture["compiling"] = shading in EEVEE_SHADINGS and _shaders_pending(window, area)
+    drawn = time.perf_counter()
+    capture["encoded"] = {index: future.result() for index, future in futures.items()}
     capture["draw_wall_ms"] = (drawn - started) * 1000
     capture["encode_wait_wall_ms"] = (time.perf_counter() - drawn) * 1000
     return capture
+
+
+def cleanup():
+    """Free pooled GPUOffScreens and shut down the persistent PNG worker pool."""
+    view_capture_pool.cleanup()
 
 
 def _shaders_pending(window, area):
@@ -297,7 +340,8 @@ def _write_views(references, plans, encoded, shading):
 def _remember(plans, views, encoded, cacheable):
     """Admit REUSE cameras for every view; cache only certain, fresh drawings."""
     for index, (plan, view) in enumerate(zip(plans, views)):
-        camera = {key: value for key, value in plan["camera"].items() if key != "reused_from"}
+        camera = {key: value for key, value in plan["camera"].items()
+                  if key not in ("reused_from", "output_resolution")}
         view_cache.cameras.remember(view["view_id"], camera)
         if plan["cached"] is None and cacheable:
             view_cache.images.put(plan["key"], encoded[index], plan["width"], plan["height"], camera)
@@ -341,7 +385,8 @@ def execute(window, args, references, controller=None, wait_shaders=False):
         viewport, uncertainty = _viewport_state(area.spaces.active, checked["shading"])
         if any(not target["visible"] for target in targets):
             uncertainty.append({"code": "target_hidden", "detail": "A target is hidden in this view layer and is not drawn"})
-        plans, truncated = _plan_views(window, areas[0], checked, objects, targets, epoch, viewport, references)
+        plans, truncated = _plan_views(window, areas[0], checked, objects, targets, epoch, viewport, references,
+                                       explicit_resolution="resolution" in args)
         if truncated:
             uncertainty.append({"code": "framing_bounds_truncated",
                                 "detail": "Instance bounds exceeded the scan budget; the frame may crop content"})
@@ -376,11 +421,13 @@ def execute(window, args, references, controller=None, wait_shaders=False):
         # Only reachable when every 3D Viewport in the window is in Rendered shading.
         side_effects.append({"code": "rendered_viewport_progress_reset",
                              "detail": "Temporarily changing the Rendered viewport's shading restarts its render progress"})
+    resolutions = {plan["camera"].get("output_resolution", checked["resolution"]) for plan in plans}
     result = {
         "success": True, "read_only": True, "scene_changed": False, "document_epoch": epoch,
         "scene": window.scene.name[:128], "frame": window.scene.frame_current,
         "coverage": "TARGETS" if targets else "VISIBLE_SCENE", "targets": targets, "views": views,
-        "shading": checked["shading"], "resolution": checked["resolution"],
+        "shading": checked["shading"],
+        "resolution": next(iter(resolutions), checked["resolution"]) if len(resolutions) == 1 else checked["resolution"],
         "captured_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds"),
         "uncertain": bool(uncertainty), "uncertainty": uncertainty, "side_effects": side_effects,
         "timing": {"capture_wall_ms": round((time.perf_counter() - wall) * 1000, 3),

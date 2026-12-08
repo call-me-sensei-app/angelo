@@ -982,7 +982,20 @@ static std::string datastack_drop_tooltip(bContext * /*C*/,
   return {};
 }
 
-static void datastack_drop_link(bContext *C, StackDropData *drop_data)
+/** Angelo: Native frame. The graph that places a copy onto the drop target: the context's, or none (only a world
+ * matrix no evaluation decides) when the target is shown under another scene (the Scenes display), where its pose
+ * is not the context's evaluated one. */
+static Depsgraph *datastack_drop_placement(bContext *C, TreeElement *drop_te)
+{
+  const ID *scene = outliner_search_back(drop_te, ID_SCE);
+  if (scene != nullptr && scene != &CTX_data_scene(C)->id) {
+    return nullptr;
+  }
+  return CTX_data_ensure_evaluated_depsgraph(C);
+}
+
+/** Returns false when a modifier link was refused (nothing changed). */
+static bool datastack_drop_link(bContext *C, StackDropData *drop_data)
 {
   Main *bmain = CTX_data_main(C);
   TreeStoreElem *tselem = TREESTORE(drop_data->drop_te);
@@ -990,8 +1003,11 @@ static void datastack_drop_link(bContext *C, StackDropData *drop_data)
 
   switch (drop_data->drag_tselem->type) {
     case TSE_MODIFIER_BASE:
-      object::modifier_link(C, ob_dst, drop_data->ob_parent);
-      break;
+      return object::modifier_link(C,
+                                   CTX_wm_reports(C),
+                                   ob_dst,
+                                   drop_data->ob_parent,
+                                   datastack_drop_placement(C, drop_data->drop_te));
     case TSE_CONSTRAINT_BASE: {
       ListBaseT<bConstraint> *src;
 
@@ -1016,7 +1032,7 @@ static void datastack_drop_link(bContext *C, StackDropData *drop_data)
     }
     case TSE_GPENCIL_EFFECT_BASE:
       if (ob_dst->type != OB_GREASE_PENCIL) {
-        return;
+        return true;
       }
 
       object::shaderfx_link(ob_dst, drop_data->ob_parent);
@@ -1024,9 +1040,11 @@ static void datastack_drop_link(bContext *C, StackDropData *drop_data)
     default:
       break;
   }
+  return true;
 }
 
-static void datastack_drop_copy(bContext *C, StackDropData *drop_data)
+/** Returns false when a modifier copy was refused (nothing changed). */
+static bool datastack_drop_copy(bContext *C, StackDropData *drop_data)
 {
   Main *bmain = CTX_data_main(C);
 
@@ -1035,13 +1053,23 @@ static void datastack_drop_copy(bContext *C, StackDropData *drop_data)
 
   switch (drop_data->drag_tselem->type) {
     case TSE_MODIFIER: {
+      ModifierData *md_src = static_cast<ModifierData *>(drop_data->drag_directdata);
+      float4x4 world; /* Angelo: Native frame. */
+      if (!object::modifier_angelo_frame_copy_check(CTX_wm_reports(C),
+                                                    drop_data->ob_parent,
+                                                    {md_src},
+                                                    ob_dst,
+                                                    datastack_drop_placement(C, drop_data->drop_te),
+                                                    world))
+      {
+        return false;
+      }
       ModifierData *md_dst = object::modifier_copy_to_object(
-          bmain,
-          CTX_data_scene(C),
-          drop_data->ob_parent,
-          static_cast<const ModifierData *>(drop_data->drag_directdata),
-          ob_dst,
-          CTX_wm_reports(C));
+          bmain, CTX_data_scene(C), drop_data->ob_parent, md_src, ob_dst, CTX_wm_reports(C));
+      if (md_dst == nullptr) {
+        return false;
+      }
+      object::modifier_angelo_frame_enroll_copies(ob_dst, {md_dst}, world);
       BKE_object_modifier_set_active(ob_dst, md_dst);
       break;
     }
@@ -1060,7 +1088,7 @@ static void datastack_drop_copy(bContext *C, StackDropData *drop_data)
       break;
     case TSE_GPENCIL_EFFECT: {
       if (ob_dst->type != OB_GREASE_PENCIL) {
-        return;
+        return true;
       }
 
       object::shaderfx_copy(ob_dst, static_cast<ShaderFxData *>(drop_data->drag_directdata));
@@ -1069,6 +1097,7 @@ static void datastack_drop_copy(bContext *C, StackDropData *drop_data)
     default:
       break;
   }
+  return true;
 }
 
 static void datastack_drop_reorder(bContext *C, ReportList *reports, StackDropData *drop_data)
@@ -1131,10 +1160,14 @@ static wmOperatorStatus datastack_drop_invoke(bContext *C, wmOperator *op, const
 
   switch (drop_data->drop_action) {
     case DATA_STACK_DROP_LINK:
-      datastack_drop_link(C, drop_data);
+      if (!datastack_drop_link(C, drop_data)) {
+        return OPERATOR_CANCELLED; /* Angelo: refused and reported; nothing changed. */
+      }
       break;
     case DATA_STACK_DROP_COPY:
-      datastack_drop_copy(C, drop_data);
+      if (!datastack_drop_copy(C, drop_data)) {
+        return OPERATOR_CANCELLED; /* Angelo: refused and reported; nothing changed. */
+      }
       break;
     case DATA_STACK_DROP_REORDER:
       datastack_drop_reorder(C, op->reports, drop_data);
@@ -1456,7 +1489,7 @@ static void find_child_objects_recursive(Collection *from,
 }
 
 static wmOperatorStatus collection_drop_invoke(bContext *C,
-                                               wmOperator * /*op*/,
+                                               wmOperator *op,
                                                const wmEvent *event)
 {
   Main *bmain = CTX_data_main(C);
@@ -1514,6 +1547,9 @@ static wmOperatorStatus collection_drop_invoke(bContext *C,
   /* Use custom sort for both objects and collections. */
   if (is_custom_sort_move) {
     if (is_parented_object) {
+      /* `parent_te->subtree` is already in Custom Sort displayed order (children in the parent's
+       * collection first, then rank/name). Preserve that displayed order directly instead of
+       * re-sorting tied unranked rows by name alone. */
       for (TreeElement &te : parent_te->subtree) {
         if (te.idcode == ID_OB) {
           Object *ob = id_cast<Object *>(TREESTORE(&te)->id);
@@ -1528,45 +1564,46 @@ static wmOperatorStatus collection_drop_invoke(bContext *C,
       for (CollectionChild &child : data.to->children) {
         items.append(child.collection);
       }
-    }
-    auto get_sort_index = [&](const std::variant<Object *, Collection *> &item) -> int {
-      int sort_index = -1;
-      if (std::holds_alternative<Object *>(item)) {
-        Object *ob = std::get<Object *>(item);
-        CollectionObject *cob = BKE_collection_object_find_in(*data.to, *ob);
-        if (cob == nullptr) {
-          Collection *other_col = BKE_collection_object_find(bmain, scene, nullptr, ob);
-          if (other_col != nullptr) {
-            cob = BKE_collection_object_find_in(*other_col, *ob);
+      auto get_sort_index = [&](const std::variant<Object *, Collection *> &item) -> int {
+        int sort_index = -1;
+        if (std::holds_alternative<Object *>(item)) {
+          Object *ob = std::get<Object *>(item);
+          CollectionObject *cob = BKE_collection_object_find_in(*data.to, *ob);
+          if (cob == nullptr) {
+            Collection *other_col = BKE_collection_object_find(bmain, scene, nullptr, ob);
+            if (other_col != nullptr) {
+              cob = BKE_collection_object_find_in(*other_col, *ob);
+            }
+          }
+          if (cob) {
+            sort_index = cob->sort_index;
           }
         }
-        if (cob) {
-          sort_index = is_parented_object ? cob->parented_sort_index : cob->sort_index;
+        else {
+          CollectionChild *child = BKE_collection_child_find(
+              data.to, std::get<Collection *>(item));
+          if (child) {
+            sort_index = child->sort_index;
+          }
         }
-      }
-      else {
-        CollectionChild *child = BKE_collection_child_find(data.to, std::get<Collection *>(item));
-        if (child) {
-          sort_index = child->sort_index;
+        return (sort_index >= 0) ? sort_index : INT_MAX;
+      };
+      auto items_sort = [&](const std::variant<Object *, Collection *> &a,
+                            const std::variant<Object *, Collection *> &b) {
+        const int a_index = get_sort_index(a);
+        const int b_index = get_sort_index(b);
+        if (a_index != b_index) {
+          return a_index < b_index;
         }
-      }
-      return (sort_index >= 0) ? sort_index : INT_MAX;
-    };
-    auto items_sort = [&](const std::variant<Object *, Collection *> &a,
-                          const std::variant<Object *, Collection *> &b) {
-      const int a_index = get_sort_index(a);
-      const int b_index = get_sort_index(b);
-      if (a_index != b_index) {
-        return a_index < b_index;
-      }
-      const bool a_is_ob = std::holds_alternative<Object *>(a);
-      const bool b_is_ob = std::holds_alternative<Object *>(b);
-      return outliner_treesort_tiebreak(a_is_ob,
-                                        a_is_ob ? std::get<Object *>(a)->id.name + 2 : nullptr,
-                                        b_is_ob,
-                                        b_is_ob ? std::get<Object *>(b)->id.name + 2 : nullptr);
-    };
-    std::ranges::stable_sort(items, items_sort);
+        const bool a_is_ob = std::holds_alternative<Object *>(a);
+        const bool b_is_ob = std::holds_alternative<Object *>(b);
+        return outliner_treesort_tiebreak(a_is_ob,
+                                          a_is_ob ? std::get<Object *>(a)->id.name + 2 : nullptr,
+                                          b_is_ob,
+                                          b_is_ob ? std::get<Object *>(b)->id.name + 2 : nullptr);
+      };
+      std::ranges::stable_sort(items, items_sort);
+    }
   }
 
   if (relative_after && !is_custom_sort_move) {
@@ -1595,6 +1632,12 @@ static wmOperatorStatus collection_drop_invoke(bContext *C,
     }
   }
 
+  int refused = 0, dropped = 0; /* Angelo: refused items are reported, never silent. */
+  /* Angelo: where an object added to `data.to` goes: it, or its nearest editable parent (a
+   * library importer's), as #BKE_collection_object_add resolves it. A refusal is an object not
+   * held there afterwards. */
+  Collection *placed = BKE_collection_parent_editable_find_recursive(nullptr, data.to);
+  auto held = [&](Object *ob) { return placed && BKE_collection_has_object(placed, ob); };
   for (wmDragID &drag_id : drag->ids) {
     /* Ctrl enables linking, so we don't need a from collection then. */
     Collection *from = ((event->modifier & (KM_SHIFT | KM_CTRL)) == KM_CTRL) ?
@@ -1607,17 +1650,29 @@ static wmOperatorStatus collection_drop_invoke(bContext *C,
 
       if (from) {
         BKE_collection_object_move(bmain, scene, data.to, from, object);
+        /* Angelo: a move refused for a dependency cycle leaves the object, and its children, where
+         * they were, and gives it no place in the destination's order. */
+        if (!held(object)) {
+          refused++;
+          continue;
+        }
         if ((event->modifier & (KM_CTRL | KM_SHIFT)) == 0) {
           Vector<Object *> child_objects;
 
           find_child_objects_recursive(from, object, child_objects);
           for (Object *child_ob : child_objects) {
             BKE_collection_object_move(bmain, scene, data.to, from, child_ob);
+            /* Angelo: a child refused for a dependency cycle stays where it was; say so. */
+            if (!held(child_ob)) {
+              refused++;
+            }
           }
         }
       }
-      else {
-        BKE_collection_object_add(bmain, data.to, object);
+      else if (!BKE_collection_object_add(bmain, data.to, object) && !held(object))
+      {
+        refused++;
+        continue; /* Angelo: refused for a dependency cycle, as above. */
       }
 
       if (is_custom_sort_move) {
@@ -1636,8 +1691,11 @@ static wmOperatorStatus collection_drop_invoke(bContext *C,
       /* Move/link collection into collection. */
       Collection *collection = id_cast<Collection *>(drag_id.id);
 
-      if (collection != from) {
-        BKE_collection_move(bmain, data.to, from, relative, relative_after, collection);
+      if (collection != from &&
+          !BKE_collection_move(bmain, data.to, from, relative, relative_after, collection))
+      {
+        refused++;
+        continue; /* Angelo: refused (a dependency cycle): it stays where it was, out of the order. */
       }
 
       if (is_custom_sort_move) {
@@ -1653,10 +1711,18 @@ static wmOperatorStatus collection_drop_invoke(bContext *C,
       }
     }
 
+    dropped++;
     if (from) {
       DEG_id_tag_update(&from->id,
                         ID_RECALC_SYNC_TO_EVAL | ID_RECALC_GEOMETRY | ID_RECALC_HIERARCHY);
     }
+  }
+  if (refused) {
+    /* Blender's own message for a refused link (translated in its catalogues). */
+    BKE_report(op->reports, RPT_WARNING, "Skipped some collections because of cycle detected");
+  }
+  if (dropped == 0 && refused) {
+    return OPERATOR_CANCELLED; /* Nothing moved: no undo step for an unchanged file. */
   }
 
   if (is_custom_sort_move) {

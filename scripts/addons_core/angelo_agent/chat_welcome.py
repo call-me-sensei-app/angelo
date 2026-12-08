@@ -32,9 +32,11 @@ import bpy
 import gpu
 
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard)
-from . import canvas_controls, first_run, quick_connect, ui_tokens as tk
+from . import canvas_controls, chat_welcome_scroll, first_run, quick_connect, ui_tokens as tk
+from . import welcome_fit
+from .chat_welcome_model import model_card, notice as _notice
 from .display_text import shown
-from .ui_text import iface_, n_
+from .ui_text import iface_, join, n_
 
 # Colours are ui_tokens roles read where they are drawn: a ghost row is veil(0.04) with a HAIRLINE rim, a row at
 # work TEAL at these alphas, a failure CORAL.
@@ -42,6 +44,8 @@ GHOST_ALPHA = 0.04
 WORKING_ALPHA = 0.10
 WORKING_LINE_ALPHA = 0.55
 PAD = 14
+CEILING_GAP = chat_welcome_scroll.CEILING_GAP   # Header bottom (its token row) to the heading's first baseline.
+MIN_EXAMPLES = 3   # A welcome that doesn't fit drops examples from the end down to these.
 
 
 def _options(ui):
@@ -55,8 +59,13 @@ def _width(view, text, size):
     return view.measure(text, size)  # As drawn.
 
 
-def _lines(view, text, width, size):
-    return [value.rstrip() for value, _ in view.wrap(text, max(40, width), size, view._font)] if text else []
+_lines = welcome_fit.lines
+
+
+def _option_status(option):
+    item = quick_connect.flow(option["value"]) if option["action"] == "welcome_connect" else None
+    working = (item is not None and item["phase"] not in {"failed", "done"}) or bool(option.get("busy"))
+    return item, working, ("welcome_cancel" if item else option.get("cancel")) if working else None
 
 
 def _option_lines(view, option, column, size):
@@ -65,23 +74,42 @@ def _option_lines(view, option, column, size):
     Working is a Connect flow in progress or a row marked ``busy`` (the team sign-in); its Cancel
     button runs ``welcome_cancel`` for a Connect flow, else the row's own ``cancel`` action, if any.
     """
-    item = quick_connect.flow(option["value"]) if option["action"] == "welcome_connect" else None
-    working = (item is not None and item["phase"] not in {"failed", "done"}) or bool(option.get("busy"))
-    cancel = ("welcome_cancel" if item else option.get("cancel")) if working else None
-    label = iface_(first_run.phase_text(item["phase"], option["value"])) if working and item else shown(option["label"])
+    item, working, cancel = _option_status(option)
+    feedback = quick_connect.feedback(option["value"], item)
+    label = feedback if working and item else shown(option["label"])
     if item and item["phase"] == "failed":
-        note, colour = iface_(item["reason"], **item["fields"]), tk.CORAL
+        note, colour = feedback, tk.CORAL
     elif working and item:
         note, colour = "", tk.MUTED  # The label already says what is happening.
-    else:
-        note, colour = shown(option["note"]), tk.MUTED
-    inner = column - 2 * PAD
-    return _lines(view, label, inner, size), _lines(view, note, inner, size - 3), colour, working, cancel
+    else:   # A lost team sign-in reads as needing the person (team_chat: ``attention``), never as the invitation.
+        note, colour = shown(option["note"]), tk.AMBER if option.get("attention") else tk.MUTED
+    spinner_room = 20 if working else 0
+    least = max(welcome_fit.word_width(view, label, size) + spinner_room,
+                welcome_fit.word_width(view, note, size - 3))
+    pad = welcome_fit.inset(column, PAD, least, 4)
+    inner = column - 2 * pad
+    return (_lines(view, label, inner - spinner_room, size), _lines(view, note, inner, size - 3), colour,
+            working, cancel, pad, feedback or (note if working else ""))
 
 
 def _option_height(lines, size):
-    labels, notes, _, _, cancel = lines
+    labels, notes, _, _, cancel, _, _ = lines
     return PAD + len(labels) * (size + 6) + len(notes) * (size + 2) + (size + 18 if cancel else 0) + PAD - 4
+
+
+def _option_blocks(view, options, column, size, room):
+    blocks, heights = [], []
+    for option in options:
+        lines = _option_lines(view, option, column, size)
+        natural = _option_height(lines, size)
+        compact = size + 4 <= room < natural
+        blocks.append(("option", option, lines))
+        heights.append(min(room, size + 12) if compact else natural)
+        if compact and lines[-1]:  # Running or failed: the readable status scrolls with the Connect or Cancel row.
+            feedback = _lines(view, lines[-1], column - 8, size - 3)
+            blocks.append(("feedback", lines[2], feedback))
+            heights.append(len(feedback) * (size + 2))
+    return blocks, heights
 
 
 def ghost(view, rect, radius, working=False):
@@ -103,70 +131,120 @@ def spinner(view, cx, cy, radius=7):
                    tk.alpha(tk.TEAL, alpha), 1.6)
 
 
-def pill_button(view, hits, label, x, y, size, action, value):
+def pill_button(view, hits, label, x, y, size, action, value, room=None):
     """A small ghost pill with a centred label; returns its width."""
-    width = _width(view, label, size) + 24
+    pad = 12 if room is None else welcome_fit.inset(room, 12, _width(view, label, size), 4)
+    label = label if room is None else view.elide(label, room - 2 * pad, size)
+    width = _width(view, label, size) + 2 * pad
     rect = (x, y, width, size + 12)
     ghost(view, rect, rect[3] / 2)
-    view.text(label, x + 12, y + 7, size)
+    view.text(label, x + pad, y + 7, size)
     hits.append((rect, action, value))
     return width
 
 
 def draw_empty(state, ui, width, height, floor, size, connected):
-    """Heading plus either the connect options or example prompts, kept above ``floor``."""
+    """Heading plus either the connect options or example prompts, between ``floor`` (the composer's top) and
+    ``height`` (the header's bottom): fitted, then scrolled inside that room when nothing more can give way."""
     from . import chat_view as view
     hits = state["hits"]
-    column = max(120, min(420, width - 48))
-    # The column is centred in the chat, as card_kit centres a card in its host: a wide chat never leaves its right
-    # half empty beside a left-aligned column (1.0.5 review: ~370 px of cards at the left of a ~700 px chat).
-    left = max(24, round((width - column) / 2))
-    heading = _lines(view, iface_("What would you like to make?"), column, min(21, size + 5))
-    from . import managed_policy, team_chat
+    title, title_size = iface_("What would you like to make?"), min(21, size + 5)
+    from . import connection_access, team_chat
     if connected:
         line = iface_("Try one of these, or describe anything. Your scene stays visible while the agent works.")
-    elif managed_policy.current().team_only:  # No personal account can be connected: the team is the way in.
+    elif not connection_access.personal_allowed():  # No personal account may be used now: the team is the way in.
         line = iface_("Angelo starts once your team's connection is ready. Your scene stays visible while the agent works.")
     else:
         line = iface_("Connect an AI account to start. Your scene stays visible while the agent works.")
+    least = max(welcome_fit.word_width(view, title, title_size), welcome_fit.word_width(view, line, size - 1) + 2 * PAD)
+    column = min(420, width - 2 * welcome_fit.inset(width, 24, least, 4))
+    left = (width - column) / 2
+    heading = _lines(view, title, column, title_size)
     subtitle = _lines(view, line, column, size - 1)
     # On the team's connection the chat says so, in one designed line.
     team_line = team_chat.ready_line(ui.connection_record()) if connected else None
-    team_lines = _lines(view, shown(team_line), column - 40, size - 1) if team_line else []
+    team_label = shown(team_line) if team_line else ""
+    team_mark = bool(team_label) and welcome_fit.word_width(view, team_label, size - 1) <= column - 40
+    team_inset = 36 if team_mark else min(PAD, column / 8)
+    team_lines = _lines(view, team_label, column - team_inset - 4, size - 1)
     state["team_ready_line"] = str(team_line) if team_line else None  # For window fixtures.
     if connected:
         state["drawn_options"] = []
-        blocks = [("example", index, _lines(view, iface_(prompt), column - 28, size - 1))
+        example_pad = min(PAD, column / 8)
+        blocks = [("example", index, _lines(view, iface_(prompt), column - 2 * example_pad, size - 1))
                   for index, prompt in enumerate(first_run.suggestions())]
         heights = [len(lines) * (size + 4) + 18 for _, _, lines in blocks]
     else:
         options = _options(ui)
         state["drawn_options"] = [(o["id"], o["label"], o["note"]) for o in options]  # For window fixtures.
-        blocks = [("option", option, _option_lines(view, option, column, size)) for option in options]
-        heights = [_option_height(lines, size) for _, _, lines in blocks]
+        blocks, heights = _option_blocks(view, options, column, size, height - floor)
         if [option["id"] for option in options] == ["api_key"]:  # Say which CLI would enable one-click connect.
             blocks.insert(0, ("text", None, _lines(view, iface_(first_run.NO_CLI), column, size - 2)))
             heights.insert(0, len(blocks[0][2]) * (size + 4) + 10)
     # One tip under the examples, linked to the docs section that explains it.
     tip = _lines(view, iface_(first_run.TIP), column, size - 3) if connected else []
-    state["drawn_tip"] = (first_run.TIP, first_run.TIP_URL) if tip else None  # For window fixtures.
     banner = len(team_lines) * (size + 4) + 20 if team_lines else 0
     # Connected but no model: why, and the one action that fixes it (chat_start_states), above the examples.
     card = model_card(ui, ui.get_controller(), state) if connected else None
     state["drawn_model_card"] = card["title"] if card else None  # For window fixtures.
-    card_height = _notice(view, card, 24, 0, column, state, False)[0] + 14 if card else 0
-    total = (len(heading) * (size + 12) + len(subtitle) * (size + 6) + 20 + sum(h + 10 for h in heights) + 40 + banner
-             + card_height + (_link_height(len(tip), size) if tip else 0))
-    y = max(min(height * 0.62, height - 40), floor + total)
+    card_height = _notice(view, card, left, 0, column, state, False)[0] + 14 if card else 0
+    personal = connection_access.personal_allowed()   # The one rule (connection_access.personal_refusal_now).
+    label = iface_("More options") if connected else iface_("More options in Preferences")
+    more = _lines(view, label, column, size - 3) if not connected or (team_line and personal) else []
+    if more and _link_height(len(more), size) > height - floor:
+        more = [view.elide(label, column, size - 3)]   # Keep a whole keyboard stop in a one-row viewport.
+        canvas_controls.label(state, "settings", None, label)
+
+    def total():
+        return (len(heading) * (size + 12) + len(subtitle) * (size + 6) + 14 + sum(h + 10 for h in heights)
+                + (banner + 4 if banner else 0) + card_height + (_link_height(len(tip), size) if tip else 0)
+                + (_link_height(len(more), size) if more else 0))
+
+    # The block fits between the composer (``floor``) and the header (``height``: its token row's bottom), whatever
+    # the window (uiux CW-5: at 1024 x 700 the heading drew over the token row). What gives way, in order: the tip,
+    # examples from the end (three stay), the subtitle to its first sentence; what still doesn't fit scrolls inside
+    # that room (wheel, trackpad, Tab), clipped to it, a scrollbar showing where (``chat_welcome_scroll``).
+    room = height - CEILING_GAP - floor
+    if total() > room and tip:
+        tip = []
+    while total() > room and connected and len(blocks) > MIN_EXAMPLES:
+        blocks.pop()
+        heights.pop()
+    if total() > room and len(subtitle) > 1:   # Its first sentence whole (review W-S2: no sentence cut).
+        subtitle = _lines(view, chat_welcome_scroll.first_sentence(line), column, size - 1)
+    overflow = max(0, round(total() - room))
+    viewport = state["welcome_viewport"] = (0, floor, width, max(0, height - floor))
+    offset = chat_welcome_scroll.revealed(state, max(0, min(overflow, state.get("welcome_offset", 0))), overflow, viewport,
+                                          (connected, card and card["title"], bool(team_line)))
+    state["welcome_offset"], state["welcome_overflow"] = offset, overflow
+    state["welcome_fit"] = dict(tip=bool(tip), blocks=len(blocks), subtitle_lines=len(subtitle), overflow=overflow)
+    state["drawn_tip"] = (first_run.TIP, first_run.TIP_URL) if tip else None
+    start = chat_welcome_scroll.first_baseline(height, floor, min(21, size + 5))
+    y = start + offset if overflow else min(max(min(height * 0.62, start), floor + total()), start)
+    state["welcome_fit"].update(ceiling=height, top=y + min(21, size + 5), baseline=y, start=y - offset,
+                                heading_size=min(21, size + 5), heading=heading[:1])   # start: unscrolled.
+    first_hit = len(hits)
+    with chat_welcome_scroll.clip(view, viewport):
+        _draw_block(view, state, hits, heading, team_lines, team_inset, team_mark, banner, subtitle, card,
+                    card_height, blocks, heights, tip, more, left, column, y, size)
+        if overflow:
+            from . import ui_kit_rows
+            ui_kit_rows.draw_scrollbar(view, viewport, 1.0, viewport[3] + overflow, viewport[3], offset)
+    hits[first_hit:] = chat_welcome_scroll.keep(state, hits[first_hit:], viewport, offset)   # Out of the room: Tab only.
+
+
+def _draw_block(view, state, hits, heading, team_lines, team_inset, team_mark, banner, subtitle, card,
+                card_height, blocks, heights, tip, more, left, column, y, size):
     for line in heading:
         view.text(line, left, y, min(21, size + 5))
         y -= size + 12
     if team_lines:  # Teal like a running row, with a check: the team is ready.
         rect = (left, y - banner + size + 2, column, banner - 6)
         ghost(view, rect, 12, working=True)
-        view.icon("check", left + 20, rect[1] + rect[3] / 2, tk.TEAL)
+        if team_mark:
+            view.icon("check", left + 20, rect[1] + rect[3] / 2, tk.TEAL)
         for index, line in enumerate(team_lines):
-            view.text(line, left + 36, rect[1] + rect[3] - 10 - size + 2 - index * (size + 4), size - 1)
+            view.text(line, left + team_inset, rect[1] + rect[3] - 10 - size + 2 - index * (size + 4), size - 1)
         y -= banner + 4
     for line in subtitle:
         view.text(line, left, y, size - 1, tk.MUTED)
@@ -180,51 +258,18 @@ def draw_empty(state, ui, width, height, floor, size, connected):
             rect = (left, y - block_height, column, block_height)
             ghost(view, rect, 12)
             for index, line in enumerate(lines):
-                view.text(line, left + 14, y - 22 - index * (size + 4), size - 1)
+                view.text(line, left + min(PAD, column / 8), y - 22 - index * (size + 4), size - 1)
             hits.append((rect, "welcome_example", value))
         elif kind == "text":
             for index, line in enumerate(lines):
                 view.text(line, left, y - 14 - index * (size + 4), size - 2, tk.MUTED)
         else:
-            _draw_option(view, hits, value, lines, (left, y - block_height, column, block_height), size)
+            _draw_connect_block(view, state, kind, value, lines, (left, y - block_height, column, block_height), size)
         y -= block_height + 10
     if tip:
         y -= _draw_link(view, state, tip, y, size, "url", first_run.TIP_URL, left)
-    personal = managed_policy.current().allow_personal_connections
-    if not connected or (team_line and personal):
-        # On the team's connection, personal accounts stay one link away, and only where the policy allows them.
-        label = iface_("More options") if connected else iface_("More options in Preferences")
-        _draw_link(view, state, [label], y, size, "settings", None, left)
-
-
-def model_card(ui, controller, state):
-    """The welcome's model card (``chat_start_states.model_card``), or None when the chat has a model."""
-    from . import chat_start_states as states
-    from .chat_settings import clean_options, selected_model
-    options = clean_options(controller.state.get("options"))
-    model = selected_model(controller)
-    record = ui.connection_record(controller) if not (model or options["model"]) else None
-    if not states.needs_model(model, options["model"], bool(record and record.get("method") == "TEAM")):
-        return None
-    loading, error = ui.model_catalog_notice(controller)
-    problem = states.model_problem(controller.selection_models, ui.model_choices(controller), loading, error,
-                                   own_loading=states.own_models_loading(controller, ui.catalogs().loading))
-    return states.model_card(problem, error, states.EXPANDED in state.get("expanded", ())) if problem else None
-
-
-def _notice(view, card, x, top, width, state, draw):
-    """Lay out (``draw``: and draw) a kit notice on the chat canvas; its Details is the chat's expand action."""
-    from . import chat_start_states as states
-    from . import ui_kit_status
-    pointer = dict(state)
-    for name in ("hover", "pressed", "focus"):
-        if pointer.get(name) == ("expand", states.EXPANDED):
-            pointer[name] = (states.DETAILS, None)
-    height, hits = ui_kit_status.notice(view, x, top, width, 1.0, pointer if draw else None, draw, **card)
-    if draw:
-        state["hits"].extend((rect, "expand", states.EXPANDED) if action == states.DETAILS else (rect, action, value)
-                             for rect, action, value in hits)
-    return height, hits
+    if more:
+        _draw_link(view, state, more, y, size, "settings", None, left)
 
 
 def _link_height(count, size):
@@ -252,24 +297,47 @@ def _draw_link(view, state, lines, y, size, action, value, left=24):
     return height
 
 
-def _draw_option(view, hits, option, lines, rect, size):
-    labels, notes, colour, working, cancel = lines
+def _draw_option(view, state, option, lines, rect, size):
+    labels, notes, colour, working, cancel, pad, feedback = lines
+    hits = state["hits"]
     x, bottom, column, block_height = rect
     ghost(view, rect, 12, working)  # One style for every choice; the order says which comes first.
+    if block_height < _option_height(lines, size):
+        value = option["value"]
+        action = cancel if working else option["action"]
+        if cancel == "welcome_cancel":
+            value = (value, quick_connect.flow(value)["token"])
+        label = iface_("Cancel") if cancel else feedback if working else shown(option["label"])
+        fitted = view.elide(label, column - 8, size)
+        view.text(fitted, x + 4, bottom + (block_height - size) / 2 + 2, size)
+        if action:
+            hits.append((rect, action, value))
+            if feedback or fitted != label:
+                canvas_controls.label(state, action, value, join((label, feedback), "\n") if feedback else label)
+        return
     y = bottom + block_height - PAD - size + 2
     if working:
-        spinner(view, x + column - PAD - 8, y + size / 2 - 1)
+        spinner(view, x + column - pad - 8, y + size / 2 - 1)
     for line in labels:
-        view.text(line, x + PAD, y, size)
+        view.text(line, x + pad, y, size)
         y -= size + 6
     for line in notes:
-        view.text(line, x + PAD, y + 2, size - 3, colour)
+        view.text(line, x + pad, y + 2, size - 3, colour)
         y -= size + 2
     if cancel:
         value = (option["value"], quick_connect.flow(option["value"])["token"]) if cancel == "welcome_cancel" else option["value"]
-        pill_button(view, hits, iface_("Cancel"), x + PAD, y - 12, size - 3, cancel, value)
+        pill_button(view, hits, iface_("Cancel"), x + pad, y - 12, size - 3, cancel, value, room=column - 2 * pad)
     elif not working:
         hits.append((rect, option["action"], option["value"]))
+
+
+def _draw_connect_block(view, state, kind, value, lines, rect, size):
+    if kind == "option":
+        _draw_option(view, state, value, lines, rect, size)
+    else:
+        x, bottom, _, height = rect
+        for index, line in enumerate(lines):
+            view.text(line, x + 4, bottom + height - size - index * (size + 2), size - 3, value)
 
 
 def _flow(view, items, width, size, x0=16, gap=8, row_height=30):
@@ -291,35 +359,6 @@ def _draw_flow(view, hits, placed, top, size, row_height=30, gap=8):
         ghost(view, (x, y, button, row_height), row_height / 2)
         view.text(view.elide(label, button - 20, size - 2), x + 12, y + 10, size - 2)
         hits.append(((x, y, button, row_height), action, value))
-
-
-def draw_reconnect_row(state, ui, width, y, size):
-    """Connect options above the composer when a chat with history has no usable connection."""
-    from . import chat_view as view
-    hits = state["hits"]
-    working = next(((mode, item) for mode, item in quick_connect._flows.items()
-                    if item["phase"] not in {"failed", "done"}), None)
-    if working:
-        mode, item = working
-        cancel = iface_("Cancel")
-        view.shape(0, y - 4, width, 40, tk.CANVAS)
-        spinner(view, 32, y + 16)
-        view.text(view.elide(iface_(first_run.phase_text(item["phase"], mode)), width - 160, size - 1), 48, y + 12, size - 1, tk.MUTED)
-        pill_button(view, hits, cancel, width - 24 - _width(view, cancel, size - 3) - 24, y + 4, size - 3, "welcome_cancel", (mode, item["token"]))
-        return
-    items = [(shown(option["label"]), option["action"], option["value"]) for option in _options(ui)]
-    placed, flow_height = _flow(view, items, width, size, x0=24)
-    view.shape(0, y - 4, width, flow_height + 4, tk.CANVAS)
-    _draw_flow(view, hits, placed, y + flow_height, size)
-
-
-def reconnect_height(ui, width, size):
-    """Height the reconnect row needs above the composer, so the transcript ends above it instead of under it."""
-    from . import chat_view as view
-    if any(item["phase"] not in {"failed", "done"} for item in quick_connect._flows.values()):
-        return 44
-    items = [(shown(option["label"]), option["action"], option["value"]) for option in _options(ui)]
-    return _flow(view, items, width, size, x0=24)[1] + 12
 
 
 def notice_for(message, latest):
@@ -373,7 +412,8 @@ def sign_in_items(ui, controller):
         if option["action"] == "welcome_team":
             items.append((shown(option["label"]), option["action"], option["value"]))
         elif (option["action"] == "welcome_connect" and option["value"] == current
-              and record and record["mode"] == current and record["method"] == "SUBSCRIPTION"):
+              and record and record["mode"] == current
+              and __import__(f"{__package__}.provider_registry", fromlist=["is_native_signin"]).is_native_signin(record["mode"])):
             # A request can expose an expired token before the cached status does. "Use" only rebinds;
             # AI Providers' reconnect operator starts login for this record's actual native/private profile.
             if item and item["phase"] not in {"failed", "done"}:

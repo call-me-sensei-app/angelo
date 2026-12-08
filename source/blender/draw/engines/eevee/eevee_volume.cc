@@ -10,6 +10,8 @@
  * https://www.ea.com/frostbite/news/physically-based-unified-volumetric-rendering-in-frostbite
  */
 
+#include <cstdlib>
+
 #include "GPU_capabilities.hh"
 
 #include "GPU_debug.hh"
@@ -67,6 +69,31 @@ void VolumeModule::init()
   data_.light_clamp = (data_.light_clamp > 0.0) ? data_.light_clamp : 1e20;
 
   use_reprojection_ = (scene_eval->eevee.flag & SCE_EEVEE_TAA_REPROJECTION) != 0;
+
+  /* Stage 2B: Static-frame strided froxel reuse for F12 renders.
+   * Recomputing froxels every S samples with zero 3D history blending gives exact uniform
+   * sample weighting in the 2D Film (zero Jensen's inequality or harmonic weighting bias)
+   * while skipping (S-1)/S of volume prepass, scatter, integration, and volume shadow tagging. */
+  int vol_stride = 3;
+  bool allow_vol_cache = inst_.is_image_render && !inst_.is_viewport() && !inst_.is_baking() &&
+                         !inst_.camera.is_panoramic() && (inst_.scene->r.mode & R_MBLUR) == 0 &&
+                         !inst_.motion_blur.enabled() && !inst_.motion_blur.postfx_enabled() &&
+                         !inst_.depth_of_field.enabled();
+  if (const char *env = std::getenv("ANGELO_EEVEE_VOL_CACHE")) {
+    if (std::atoi(env) == 0) {
+      allow_vol_cache = false;
+    }
+  }
+  if (const char *env = std::getenv("ANGELO_EEVEE_VOL_STRIDE")) {
+    vol_stride = clamp_i(std::atoi(env), 1, 16);
+  }
+  static_stride_ = vol_stride;
+  use_static_stride_ = allow_vol_cache && (vol_stride > 1) &&
+                       (vol_stride <= int(inst_.sampling.sample_count()) / 4);
+  static_sample_counter_ = 0;
+  static_cache_ready_ = false;
+  static_cache_valid_ = false;
+  is_main_view_active_ = false;
 }
 
 void VolumeModule::begin_sync()
@@ -248,6 +275,11 @@ void VolumeModule::end_sync()
       gpu::TextureFormat::SFLOAT_32_DEPTH_UINT_8, data_.tex_size.xy(), front_depth_usage);
   occupancy_fb_.ensure(GPU_ATTACHMENT_TEXTURE(front_depth_tx_));
 
+  static_sample_counter_ = 0;
+  static_cache_ready_ = false;
+  static_cache_valid_ = false;
+  is_main_view_active_ = false;
+
   bool created = false;
   created |= scatter_tx_.current().ensure_3d(
       gpu::TextureFormat::UFLOAT_11_11_10, data_.tex_size, usage);
@@ -335,8 +367,9 @@ void VolumeModule::end_sync()
   resolve_ps_.draw_procedural(GPU_PRIM_TRIS, 1, 3);
 }
 
-void VolumeModule::set_view(View &main_view, int2 render_extent)
+void VolumeModule::set_view(View &main_view, int2 render_extent, bool is_main_shading_view)
 {
+  is_main_view_active_ = is_main_shading_view;
   data_.main_view_extent = float2(render_extent);
   data_.main_view_extent_inv = 1.0f / float2(render_extent);
   data_.coord_scale = float2(render_extent) / float2(data_.tile_size * data_.tex_size.xy());
@@ -396,6 +429,24 @@ void VolumeModule::set_view(View &main_view, int2 render_extent)
    * Allowing us to skip the 3D texture clear. */
   data_.history_opacity = (valid_history_) ? history_opacity : 0.0f;
 
+  if (!is_main_shading_view || !use_static_stride_ || !enabled_) {
+    static_cache_ready_ = false;
+    if (!is_main_shading_view) {
+      /* Non-main views (e.g. Sphere Reflection Probes) overwrite shared volume buffers.
+       * Invalidate cached main-view froxels and do not advance the main-view sample counter. */
+      static_cache_valid_ = false;
+    }
+  }
+  else {
+    const int idx = static_sample_counter_++;
+    if (static_cache_valid_ && (idx % static_stride_) != 0) {
+      static_cache_ready_ = true;
+      return;
+    }
+    static_cache_ready_ = false;
+    static_cache_valid_ = false;
+  }
+
   float left, right, bottom, top, near, far;
   projmat_dimensions(main_view.winmat().ptr(), &left, &right, &bottom, &top, &near, &far);
 
@@ -443,7 +494,7 @@ void VolumeModule::set_view(View &main_view, int2 render_extent)
 
 void VolumeModule::draw_prepass(View &main_view)
 {
-  if (!enabled_) {
+  if (!enabled_ || static_cache_ready_) {
     return;
   }
 
@@ -463,7 +514,7 @@ void VolumeModule::draw_prepass(View &main_view)
 
 void VolumeModule::draw_compute(View &main_view, int2 extent)
 {
-  if (!enabled_) {
+  if (!enabled_ || static_cache_ready_) {
     return;
   }
 
@@ -491,6 +542,9 @@ void VolumeModule::draw_compute(View &main_view, int2 extent)
   data_.history_winmat_stable = data_.winmat_stable;
   valid_history_ = true;
   history_frame_count_ += 1;
+  if (is_main_view_active_ && use_static_stride_) {
+    static_cache_valid_ = true;
+  }
 }
 
 void VolumeModule::draw_resolve(View &view)

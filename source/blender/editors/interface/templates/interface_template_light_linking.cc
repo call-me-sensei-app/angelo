@@ -41,6 +41,54 @@ namespace light_linking {
 
 namespace {
 
+/** Angelo: receivers a light linking drop could not link because of a dependency cycle, reported
+ * once per drop with the collection operators' own (translated) messages. An object with no
+ * geometry dropped into the collection is skipped as before, not counted. */
+struct DropRefusals {
+  int objects = 0, collections = 0;
+
+  void count(Main *bmain, Collection &collection, ID &id, const bool linked)
+  {
+    if (linked) {
+      return;
+    }
+    if (GS(id.name) == ID_GR) {
+      collections++;
+    }
+    else if (GS(id.name) == ID_OB &&
+             BKE_collection_object_cyclic_check(bmain, id_cast<Object *>(&id), &collection))
+    {
+      objects++;
+    }
+  }
+
+  void report(Collection &collection) const
+  {
+    if (objects == 1) {
+      WM_global_reportf(RPT_WARNING,
+                        "1 object not linked: it instances what shows %s, a dependency cycle",
+                        BKE_collection_ui_name_get(&collection));
+    }
+    else if (objects > 1) {
+      WM_global_reportf(RPT_WARNING,
+                        "%d objects not linked: each instances what shows %s, a dependency cycle",
+                        objects,
+                        BKE_collection_ui_name_get(&collection));
+    }
+    if (collections == 1) {
+      WM_global_reportf(RPT_WARNING,
+                        "1 collection not linked: it shows '%s', a dependency cycle",
+                        BKE_collection_ui_name_get(&collection));
+    }
+    else if (collections > 1) {
+      WM_global_reportf(RPT_WARNING,
+                        "%d collections not linked: each shows '%s', a dependency cycle",
+                        collections,
+                        BKE_collection_ui_name_get(&collection));
+    }
+  }
+};
+
 class CollectionDropTarget {
   Collection &collection_;
 
@@ -159,11 +207,18 @@ class InsertCollectionDropTarget : public DropTargetInterface {
     Main *bmain = CTX_data_main(C);
     Scene *scene = CTX_data_scene(C);
 
+    Collection &collection = collection_target_.get_collection();
+    DropRefusals refusals;
+    int linked = 0;
     for (wmDragID &drag_id : drag.drag_data.ids) {
-      BKE_light_linking_add_receiver_to_collection(bmain,
-                                                   &collection_target_.get_collection(),
-                                                   drag_id.id,
-                                                   COLLECTION_LIGHT_LINKING_STATE_INCLUDE);
+      const bool added = BKE_light_linking_add_receiver_to_collection(
+          bmain, &collection, drag_id.id, COLLECTION_LIGHT_LINKING_STATE_INCLUDE);
+      linked += added;
+      refusals.count(bmain, collection, *drag_id.id, added);
+    }
+    refusals.report(collection);
+    if (linked == 0) {
+      return true; /* Angelo: nothing changed (every receiver refused or none a receiver). */
     }
 
     /* It is possible that the light linking collection is also used by the view layer.
@@ -220,6 +275,7 @@ class ReorderCollectionDropTarget : public TreeViewItemDropTarget {
     Collection &collection = collection_target_.get_collection();
     const eCollectionLightLinkingState link_state = COLLECTION_LIGHT_LINKING_STATE_INCLUDE;
 
+    DropRefusals refusals; /* Angelo: an item refused for a dependency cycle is reported. */
     for (wmDragID &drag_id : drag.drag_data.ids) {
       if (drag_id.id == &drop_id_) {
         continue;
@@ -227,20 +283,24 @@ class ReorderCollectionDropTarget : public TreeViewItemDropTarget {
 
       BKE_light_linking_unlink_id_from_collection(bmain, &collection, drag_id.id, nullptr);
 
+      bool linked = false;
       switch (drag.drop_location) {
         case DropLocation::Into:
-          BKE_light_linking_add_receiver_to_collection(bmain, &collection, drag_id.id, link_state);
+          linked = BKE_light_linking_add_receiver_to_collection(
+              bmain, &collection, drag_id.id, link_state);
           break;
         case DropLocation::Before:
-          BKE_light_linking_add_receiver_to_collection_before(
+          linked = BKE_light_linking_add_receiver_to_collection_before(
               bmain, &collection, drag_id.id, &drop_id_, link_state);
           break;
         case DropLocation::After:
-          BKE_light_linking_add_receiver_to_collection_after(
+          linked = BKE_light_linking_add_receiver_to_collection_after(
               bmain, &collection, drag_id.id, &drop_id_, link_state);
           break;
       }
+      refusals.count(bmain, collection, *drag_id.id, linked);
     }
+    refusals.report(collection);
 
     /* It is possible that the light linking collection is also used by the view layer.
      * For this case send a notifier so that the UI is updated for the changes in the collection

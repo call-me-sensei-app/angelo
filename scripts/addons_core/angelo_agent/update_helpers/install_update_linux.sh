@@ -22,6 +22,8 @@
 #   ANGELO_UPDATE_OPEN        a file the relaunched app opens (may be empty)
 #   ANGELO_UPDATE_KEPT        where the two-rename fallback keeps the previous folder, beside the install (translated)
 #   ANGELO_UPDATE_NOTE        the fallback's recovery note beside the install, and ANGELO_UPDATE_NOTE_TEXT its text
+#   ANGELO_UPDATE_PATH        the person's PATH, for the relaunched app only (Angelo starts this script with the
+#                             system's tool folders as PATH)
 #
 # One installer at a time (helper.lock). The swap is one atomic exchange of the two folders (renameat2
 # RENAME_EXCHANGE, through the installed release's own Python, else the system's); the old release then moves into
@@ -33,7 +35,7 @@
 # until the new version's first launch removes it. result.txt says what happened; Angelo reads it at its next launch.
 
 set -u
-saved_path=${PATH:-/usr/bin:/bin}
+saved_path=${ANGELO_UPDATE_PATH-${PATH:-/usr/bin:/bin}}
 PATH=/usr/bin:/bin:/usr/sbin:/sbin   # The system's tools only; the relaunched app gets the person's PATH back.
 dir=$ANGELO_UPDATE_DIR
 root=$ANGELO_UPDATE_ROOT

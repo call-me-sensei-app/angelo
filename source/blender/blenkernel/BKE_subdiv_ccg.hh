@@ -105,21 +105,6 @@ struct SubdivCCGCoord {
   }
 };
 
-/** Definition of an edge which is adjacent to at least one of the faces. */
-struct SubdivCCGAdjacentEdge {
-  /**
-   * Indexed by adjacent face index, then by point index on the edge.
-   * points to a coordinate into the grids.
-   */
-  Vector<Array<SubdivCCGCoord>> boundary_coords;
-};
-
-/** Definition of a vertex which is adjacent to at least one of the faces. */
-struct SubdivCCGAdjacentVertex {
-  /** Indexed by adjacent face index, points to a coordinate in the grids. */
-  Vector<SubdivCCGCoord> corner_coords;
-};
-
 /** Representation of subdivision surface which uses CCG grids. */
 struct SubdivCCG : NonCopyable {
   /**
@@ -159,23 +144,61 @@ struct SubdivCCG : NonCopyable {
   Span<int> grid_to_face_map;
 
   /**
-   * Edges which are adjacent to faces.
+   * Flat storage for coarse edges adjacent to faces.
    *
-   * Maps from coarse edge to a directional `grid_size` * 2 map of indices to `SubdivCCGCoord`,
-   * indexed by OpenSubdiv base mesh edge.
+   * `adjacent_edge_offsets` maps each OpenSubdiv base-mesh edge index to a range of adjacent
+   * faces; each adjacent face stores `grid_size * 2` directional `SubdivCCGCoord` entries
+   * contiguously in `adjacent_edge_coords`.
    *
    * Used for faster grid stitching, at the cost of extra memory.
    */
-  Array<SubdivCCGAdjacentEdge> adjacent_edges;
+  Array<int> adjacent_edge_offsets;
+  Array<SubdivCCGCoord> adjacent_edge_coords;
 
   /**
-   * Vertices which are adjacent to faces.
+   * Flat storage for coarse vertices adjacent to faces.
    *
-   * Maps from coarse vertex to `SubdivCCGCoord`, indexed by OpenSubdiv base mesh vertex.
+   * `adjacent_vert_offsets` maps each OpenSubdiv base-mesh vertex index to a range of
+   * `SubdivCCGCoord` entries in `adjacent_vert_coords`.
    *
    * Used for faster grid stitching, at the cost of extra memory.
    */
-  Array<SubdivCCGAdjacentVertex> adjacent_verts;
+  Array<int> adjacent_vert_offsets;
+  Array<SubdivCCGCoord> adjacent_vert_coords;
+
+  int adjacent_edges_num() const
+  {
+    return this->adjacent_edge_offsets.is_empty() ? 0 :
+                                                    int(this->adjacent_edge_offsets.size()) - 1;
+  }
+
+  int adjacent_verts_num() const
+  {
+    return this->adjacent_vert_offsets.is_empty() ? 0 :
+                                                    int(this->adjacent_vert_offsets.size()) - 1;
+  }
+
+  IndexRange adjacent_edge_faces(const int edge_index) const
+  {
+    return IndexRange::from_begin_end(this->adjacent_edge_offsets[edge_index],
+                                      this->adjacent_edge_offsets[edge_index + 1]);
+  }
+
+  Span<SubdivCCGCoord> adjacent_edge_boundary_coords(const int edge_index,
+                                                     const int face_index) const
+  {
+    const int boundary_len = this->grid_size * 2;
+    const int flat_face_index = this->adjacent_edge_offsets[edge_index] + face_index;
+    return this->adjacent_edge_coords.as_span().slice(int64_t(flat_face_index) * boundary_len,
+                                                      boundary_len);
+  }
+
+  Span<SubdivCCGCoord> adjacent_vert_corner_coords(const int vert_index) const
+  {
+    return this->adjacent_vert_coords.as_span().slice(
+        IndexRange::from_begin_end(this->adjacent_vert_offsets[vert_index],
+                                   this->adjacent_vert_offsets[vert_index + 1]));
+  }
 
   /** Store the visibility of the items in each grid. If empty, everything is visible. */
   BitGroupVector<> grid_hidden;

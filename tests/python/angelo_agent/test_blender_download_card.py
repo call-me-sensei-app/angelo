@@ -129,7 +129,7 @@ def chat():
 
 def hits():
     from angelo_agent import chat_view
-    return list(chat_view._views.get(chat()[0].as_pointer(), {}).get("hits", []))
+    return list(chat_view._views.get(chat()[0].session_uid, {}).get("hits", []))
 
 
 def actions():
@@ -145,7 +145,7 @@ def click(action, value=None):
     from angelo_agent import approval_arming, chat_view
     scale = chat_view.ui_scale()   # Canvas points to window pixels, as the chat maps them back.
     if action in approval_arming.GRANTS:
-        view = chat_view._views[area.as_pointer()]
+        view = chat_view._views[area.session_uid]
         return qa_input.window_click(window(), region, rect, action, scale=scale,
                                      ready=lambda: approval_arming.view(view).key_armed((action, value)))
     qa_input.press(window(), *qa_input.chat_point(region, rect))   # A person's press: onto it a beat after reaching it.

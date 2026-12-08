@@ -59,8 +59,10 @@ def sample(schema):
                 else OTHER if "\\$" in pattern else "Abc")
     if kind in ("integer", "number"):
         low, high = schema.get("minimum", 0), schema.get("maximum", 100)
-        value = next(v for v in (2, 3, 1, high) if low <= v <= high and v != schema.get("default"))
-        return value if kind == "integer" else float(value)
+        mid = (low + high) / 2 if kind == "number" else int((low + high) // 2)
+        candidates = (2, 3, 1, high, low, mid, low + 1)
+        value = next((v for v in candidates if low <= v <= high and v != schema.get("default")), low)
+        return int(value) if kind == "integer" else float(value)
     if kind == "boolean":
         return not schema.get("default", False)
     if kind == "array":
@@ -70,9 +72,9 @@ def sample(schema):
                 for index in range(count)]
     if kind == "object":
         properties = schema.get("properties") or {}
-        if properties:
-            name = next(iter(properties))
-            return {name: sample(properties[name])}
+        if properties:   # Every required property (a row such as anim_layer's key channel needs two), else the first.
+            names = [name for name in properties if name in schema.get("required", ())] or [next(iter(properties))]
+            return {name: sample(properties[name]) for name in names}
         return {"location": 1.0}
     return 1
 

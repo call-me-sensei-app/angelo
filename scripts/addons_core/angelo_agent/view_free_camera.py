@@ -15,7 +15,8 @@ draws them all; ``view_motion`` holds a free camera over a strip's frames.
 """
 
 from . import view_cache
-from .view_framing import SENSOR_WIDTH_MM, box_depths, free_camera, look_at_basis, output_size, render_aspect
+from .view_framing import (LOOK_RESOLUTION, SENSOR_WIDTH_MM, box_depths, free_camera, look_at_basis, output_size,
+                           render_aspect)
 from .view_spec import CAMERA, framing_kind
 
 
@@ -45,18 +46,19 @@ def camera(window, item, bounds, epoch, resolution, aspect=None):
     major = SENSOR_WIDTH_MM / 2.0 / item["lens"] if perspective else item["ortho_scale"] / 2.0
     aspect = width / height
     half = (major, major / aspect) if aspect >= 1 else (major * aspect, major)
-    nearest_front, farthest, straddles = box_depths(corners or (), item["location"], forward,
+    has_corners = corners is not None and len(corners) > 0
+    nearest_front, farthest, straddles = box_depths(corners if has_corners else (), item["location"], forward,
                                                     (right, up, half[0], half[1], perspective))
     result = free_camera(item, width / height, nearest_front, farthest, straddles, complete)
     result.update(epoch=epoch, scene_uid=window.scene.session_uid, source=CAMERA)
     start = result["details"]["clip_start"]
-    return result, {"nothing_in_front": bool(corners) and farthest is not None and farthest <= 0,
+    return result, {"nothing_in_front": has_corners and farthest is not None and farthest <= 0,
                     "clip_from_partial_bounds": corners is not None and not complete,
                     "nearer_than_clip_start": (round(nearest_front, 6) if nearest_front is not None
                                                and nearest_front < start else None)}
 
 
-def plan(window, references, index, item, shared, epoch, resolution):
+def plan(window, references, index, item, shared, epoch, resolution, *, explicit_resolution=False):
     """``(camera, facts)`` of views item ``index`` when it is a free camera or a REUSE of one, else ``(None, {})``.
 
     ``shared`` holds the scene's bounds for every free camera of one call, read once.
@@ -73,12 +75,21 @@ def plan(window, references, index, item, shared, epoch, resolution):
     if "bounds" not in shared:
         shared["bounds"] = scene_bounds(window)
     if stored is not None:  # The same pose, lens and aspect; the clip planes of the scene now.
-        result, facts = camera(window, stored["free"], shared["bounds"], epoch, resolution, stored["aspect"])
+        use_resolution = (stored.get("reference_resolution") or LOOK_RESOLUTION
+                          if stored.get("from_reference") and not explicit_resolution else resolution)
+        result, facts = camera(window, stored["free"], shared["bounds"], epoch, use_resolution, stored["aspect"])
         result["reused_from"] = item
+        if stored.get("from_reference"):
+            result["from_reference"] = True
+            result["reference_resolution"] = use_resolution
+            result["output_resolution"] = use_resolution
         return result, facts
     pair = (view_compare.reference(references, item["reference"], "views[%d].reference" % index)
             if "reference" in item else None)
     result, facts = camera(window, item, shared["bounds"], epoch, resolution, pair and pair["aspect"])
+    if pair is not None:
+        result["from_reference"] = True
+        result["reference_resolution"] = resolution
     return result, dict(facts, pair=pair)
 
 

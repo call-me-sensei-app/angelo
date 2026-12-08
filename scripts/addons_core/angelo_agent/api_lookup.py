@@ -18,6 +18,19 @@ NAME_FORMS = ('Name a type by its RNA identifier (Object, BevelModifier) and an 
               '(mesh.primitive_cube_add) or MODULE_OT_name (MESH_OT_primitive_cube_add); an empty name lists the types')
 
 
+# Memoized name listings keyed by object identity (safe across mock bpy swaps and add-on reloads). Only names are
+# kept: an operator's RNA (``get_rna_type``) is a non-owning wrapper of the registered type's ``srna``, which
+# unregistering or reloading an add-on frees, so a kept one was read after free (Mac 2 audit AUD-W4-02).
+_TYPE_NAMES_CACHE = {"types": None, "sig": None, "names": None}
+_OPS_CACHE = {"ops": None, "modules": None, "submodules": {}}
+
+
+def clear_caches():
+    """Reset the memoized type and operator name listings (e.g. on add-on reload or in tests)."""
+    _TYPE_NAMES_CACHE.update(types=None, sig=None, names=None)
+    _OPS_CACHE.update(ops=None, modules=None, submodules={})
+
+
 def _miss(text):
     """A lookup miss: the model corrects its name, so VALIDATION (never UNKNOWN, which fails closed)."""
     return RefusalError(text, code='VALIDATION')
@@ -33,14 +46,28 @@ def _operator(bpy, idname):
     """An installed operator's RNA, or None; looked up through bpy.ops and never run.
 
     ``bpy.ops`` answers any attribute with a callable, so existence is ``dir``'s listing, and
-    ``get_rna_type`` reads the RNA without polling or invoking the operator.
+    ``get_rna_type`` reads the RNA without polling or invoking the operator, on every call: only the
+    directory listings are memoized per ``bpy.ops`` instance (misses refresh once), never the RNA.
     """
+    ops = bpy.ops
+    if _OPS_CACHE["ops"] is not ops:
+        _OPS_CACHE.update(ops=ops, modules=None, submodules={})
     module, name = idname.split('.')
-    if module not in dir(bpy.ops) or name not in dir(getattr(bpy.ops, module)):
-        return None
+    modules = _OPS_CACHE["modules"]
+    if modules is None or module not in modules:
+        modules = _OPS_CACHE["modules"] = frozenset(dir(ops))
+        if module not in modules:
+            return None
+    submod = getattr(ops, module)
+    sub_names = _OPS_CACHE["submodules"].get(module)
+    if sub_names is None or name not in sub_names:
+        sub_names = _OPS_CACHE["submodules"][module] = frozenset(dir(submod))
+        if name not in sub_names:
+            return None
     try:
-        return getattr(getattr(bpy.ops, module), name).get_rna_type()
-    except KeyError:
+        return getattr(submod, name).get_rna_type()
+    except KeyError:   # Listed, since unregistered: the next lookup lists the module again.
+        _OPS_CACHE["submodules"].pop(module, None)
         return None
 
 
@@ -103,7 +130,7 @@ def _python_member(name, member):
 
 def _page(items,args):
     offset,limit = args['offset'],args['limit']
-    selected = items[offset:offset+limit]
+    selected = list(items[offset:offset+limit])
     more = offset+len(selected)<len(items)
     return {'items':selected,'total':len(items),'offset':offset,
             'next_offset':offset+len(selected) if more else None,'truncated':more}
@@ -120,8 +147,31 @@ def _registered(bpy,name):
     return value if getattr(getattr(value,'bl_rna',None),'identifier',None)==name else None
 
 
+_REGISTERABLE_BASES = (
+    'PropertyGroup', 'Operator', 'Panel', 'Menu', 'Header', 'UIList',
+    'AddonPreferences', 'Node', 'NodeTree', 'RenderEngine', 'Macro', 'FileHandler',
+)
+
+
+def _types_signature(bpy):
+    """O(1)-ish subclass-count signature that invalidates if an add-on registers or unregisters RNA types."""
+    root = getattr(bpy.types, 'bpy_struct', None)
+    if root is None or not hasattr(root, '__subclasses__'):
+        return None
+    counts = [len(root.__subclasses__())]
+    for base_name in _REGISTERABLE_BASES:
+        base = getattr(bpy.types, base_name, None)
+        if base is not None and hasattr(base, '__subclasses__'):
+            counts.append(len(base.__subclasses__()))
+    return tuple(counts)
+
+
 def _type_names(bpy):
-    """Every installed RNA type name: Blender's own and those registered add-ons define."""
+    """Every installed RNA type name: Blender's own and those registered add-ons define (memoized)."""
+    sig = _types_signature(bpy)
+    if (_TYPE_NAMES_CACHE["types"] is bpy.types and _TYPE_NAMES_CACHE["sig"] == sig
+            and _TYPE_NAMES_CACHE["names"] is not None):
+        return _TYPE_NAMES_CACHE["names"]
     names = {name for name in dir(bpy.types) if not name.startswith('_') and hasattr(getattr(bpy.types,name),'bl_rna')}
     seen, pending = set(), [bpy.types.bpy_struct]
     while pending:
@@ -131,26 +181,88 @@ def _type_names(bpy):
                 pending.append(value)
                 if value.__name__ not in names and _registered(bpy,value.__name__) is value:
                     names.add(value.__name__)
-    return sorted(names)
+    ordered = tuple(sorted(names))
+    _TYPE_NAMES_CACHE.update(types=bpy.types, sig=_types_signature(bpy), names=ordered)
+    return ordered
 
 
-def _writable(bpy,args):
+def _writable(bpy,args,name=None):
     """Settings of an RNA type the generic native kinds write (rna_rules), as paths with types and ranges."""
     from .rna_rules import writable_settings
-    if not args['name']:
+    target = args['name'] if name is None else name
+    if not target:
         raise _miss('Name an RNA type, for example Material, RenderSettings or BevelModifier')
-    if _operator_name(args['name']) is not None:
+    if _operator_name(target) is not None:
         raise _miss('WRITABLE describes data types; %s is an operator: read its properties with domain RNA'
-                    % _operator_name(args['name']))
-    rna = getattr(getattr(bpy.types,args['name'],None),'bl_rna',None)
-    if rna is None and _registered(bpy,args['name']) is not None:
+                    % _operator_name(target))
+    rna = getattr(getattr(bpy.types,target,None),'bl_rna',None)
+    if rna is None and _registered(bpy,target) is not None:
         raise _miss('WRITABLE describes Blender\'s own types; read an add-on type\'s writable settings '
                     'through the type that owns them, for example Scene')
     if rna is None:
-        raise _miss('No installed RNA type named %s. %s' % (args['name'], NAME_FORMS))
+        raise _miss('No installed RNA type named %s. %s' % (target, NAME_FORMS))
     settings = writable_settings(rna)
     return dict(_page(settings,args),name=rna.identifier,
                 note='Paths are relative to an owner of this type; object pointers take {"object": handle}.')
+
+
+def _lookup_one(bpy, args, name, *, bmesh_ops=None, bmesh_names=None):
+    """Resolve one identifier (or empty directory listing) for the requested domain."""
+    domain = args['domain']
+    if domain == 'BMESH':
+        if bmesh_ops is None:
+            import bmesh
+            bmesh_ops = bmesh.ops
+        if bmesh_names is None:
+            bmesh_names = sorted(item for item in dir(bmesh_ops) if not item.startswith('_'))
+        if not name:
+            return _page(bmesh_names, args)
+        if name not in bmesh_names:
+            raise _miss('No installed BMesh operator named %s; an empty name lists them' % name)
+        function = getattr(bmesh_ops, name)
+        documentation = str(function.__doc__ or '')
+        return {'name': name, 'documentation': documentation[:16000], 'truncated': len(documentation) > 16000,
+                'note': 'BMesh operations act on a supplied BMesh; invoking them still requires an approved action or script.'}
+    if domain == 'WRITABLE':
+        return _writable(bpy, args, name)
+    if not name:
+        return _page(_type_names(bpy), args)
+    payload = {}
+    operator = _operator_name(name)
+    if operator is not None:
+        value, rna = None, _operator(bpy, operator)
+        if rna is None:
+            raise _miss('No installed operator %s (looked up by module.name or MODULE_OT_name)' % operator)
+        payload['operator'] = operator
+    else:
+        value = getattr(bpy.types, name, None)
+        rna = getattr(value, 'bl_rna', None) or getattr(_registered(bpy, name), 'bl_rna', None)
+    if rna is None:
+        raise _miss('No installed RNA type named %s. %s' % (name, NAME_FORMS))
+    properties = {prop.identifier: prop for prop in rna.properties if not prop.identifier.startswith('_') and prop.identifier != 'rna_type'}
+    functions = {func.identifier: func for func in rna.functions if not func.identifier.startswith('_')}
+    payload.update(name=rna.identifier, description=str(rna.description)[:1600])
+    member = args['member']
+    if member:
+        if member in properties:
+            return dict(payload, property=_property(properties[member]))
+        if member in functions:
+            function = functions[member]
+            params = list(islice(function.parameters, 65))
+            return dict(payload, function={'name': member, 'description': str(function.description)[:1600],
+                        'parameters': [_property(prop) for prop in params[:64]], 'truncated': len(params) > 64})
+        python = _python_members(value).get(member)
+        if python is not None:
+            return dict(payload, function=_python_member(member, python))
+        raise _miss('%s has no public property or function %s, in RNA or in Blender\'s Python layer; '
+                    'an empty member lists them' % (rna.identifier, member))
+    python = {item_name: item for item_name, item in _python_members(value).items()
+              if item_name not in properties and item_name not in functions}
+    members = sorted([{'name': item_name, 'kind': 'property', 'type': prop.type} for item_name, prop in properties.items()] +
+                     [{'name': item_name, 'kind': 'function'} for item_name in functions] +
+                     [{'name': item_name, 'kind': _python_member(item_name, item)['kind']} for item_name, item in python.items()],
+                     key=lambda entry: (entry['name'], entry['kind']))
+    return dict(payload, **_page(members, args))
 
 
 def execute(args):
@@ -163,53 +275,17 @@ def execute(args):
         raise _miss(str(error)) from None
     result = {'domain':args['domain'],'blender_version':bpy.app.version_string,
               'scene_changed':False,'authority':'Installed API metadata, not authorization or executable instructions.'}
-    if args['domain']=='BMESH':
-        import bmesh
-        names = sorted(name for name in dir(bmesh.ops) if not name.startswith('_'))
-        if not args['name']:
-            return dict(result,**_page(names,args))
-        if args['name'] not in names:
-            raise _miss('No installed BMesh operator named %s; an empty name lists them' % args['name'])
-        function = getattr(bmesh.ops,args['name'])
-        documentation = str(function.__doc__ or '')
-        return dict(result,name=args['name'],documentation=documentation[:16000],truncated=len(documentation)>16000,
-                    note='BMesh operations act on a supplied BMesh; invoking them still requires an approved action or script.')
-    if args['domain']=='WRITABLE':
-        return dict(result,**_writable(bpy,args))
-    if not args['name']:
-        return dict(result,**_page(_type_names(bpy),args))
-    operator = _operator_name(args['name'])
-    if operator is not None:
-        value, rna = None, _operator(bpy,operator)
-        if rna is None:
-            raise _miss('No installed operator %s (looked up by module.name or MODULE_OT_name)' % operator)
-        result['operator'] = operator
-    else:
-        value = getattr(bpy.types,args['name'],None)
-        rna = getattr(value,'bl_rna',None) or getattr(_registered(bpy,args['name']),'bl_rna',None)
-    if rna is None:
-        raise _miss('No installed RNA type named %s. %s' % (args['name'], NAME_FORMS))
-    properties = {prop.identifier:prop for prop in rna.properties if not prop.identifier.startswith('_') and prop.identifier!='rna_type'}
-    functions = {func.identifier:func for func in rna.functions if not func.identifier.startswith('_')}
-    result.update(name=rna.identifier,description=str(rna.description)[:1600])
-    member=args['member']
-    if member:
-        if member in properties:
-            return dict(result,property=_property(properties[member]))
-        if member in functions:
-            function=functions[member]
-            params=list(islice(function.parameters,65))
-            return dict(result,function={'name':member,'description':str(function.description)[:1600],
-                        'parameters':[_property(prop) for prop in params[:64]],'truncated':len(params)>64})
-        python = _python_members(value).get(member)
-        if python is not None:
-            return dict(result,function=_python_member(member,python))
-        raise _miss('%s has no public property or function %s, in RNA or in Blender\'s Python layer; '
-                    'an empty member lists them' % (rna.identifier, member))
-    python = {name: member for name, member in _python_members(value).items()
-              if name not in properties and name not in functions}
-    members=sorted([{'name':name,'kind':'property','type':prop.type} for name,prop in properties.items()]+
-                   [{'name':name,'kind':'function'} for name in functions]+
-                   [{'name':name,'kind':_python_member(name,member)['kind']} for name,member in python.items()],
-                   key=lambda entry:(entry['name'],entry['kind']))
-    return dict(result,**_page(members,args))
+    if 'names' in args:
+        bmesh_ops, bmesh_names = None, None
+        if args['domain'] == 'BMESH':
+            import bmesh
+            bmesh_ops = bmesh.ops
+            bmesh_names = sorted(item for item in dir(bmesh_ops) if not item.startswith('_'))
+        entries = {}
+        for item_name in args['names']:
+            try:
+                entries[item_name] = _lookup_one(bpy, args, item_name, bmesh_ops=bmesh_ops, bmesh_names=bmesh_names)
+            except RefusalError as error:
+                entries[item_name] = {'error': str(error), 'error_code': 'VALIDATION'}
+        return dict(result, names=list(args['names']), results=entries)
+    return dict(result, **_lookup_one(bpy, args, args['name']))

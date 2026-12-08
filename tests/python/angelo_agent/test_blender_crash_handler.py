@@ -33,6 +33,7 @@ Writes ``crash-handler.json`` (``success`` true only when every case passed) and
 import os, sys  # noqa: E401  The suite's own folder, for its first import:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
+import cli_stubs  # noqa: E402
 
 import argparse
 import importlib.util
@@ -164,7 +165,9 @@ def isolated_env(root):
     home, tmp, state, connections = (root / name for name in ("home", "tmp", "state", "connections"))
     for folder in (home, tmp, state, connections):
         folder.mkdir(parents=True, exist_ok=True)
-    return {"PATH": "/usr/bin:/bin", "HOME": str(home), "CFFIXED_USER_HOME": str(home), "TMPDIR": str(tmp) + "/",
+    # Every registered provider CLI ABSENT first (cli_stubs): the machine's install never answers this Angelo.
+    path = os.pathsep.join((str(cli_stubs.child_folder(root)), "/usr/bin:/bin"))
+    return {"PATH": path, "HOME": str(home), "CFFIXED_USER_HOME": str(home), "TMPDIR": str(tmp) + "/",
             "TEMP": str(tmp), "TMP": str(tmp), "ANGELO_STATE_DIR": str(state),
             "ANGELO_CONNECTIONS_DIR": str(connections), "ANGELO_DISABLE_KEYCHAIN": "1",
             "ANGELO_DISABLE_DEFAULT_CHAT": "1", "ANGELO_DISABLE_INTRO": "1", "LANG": "en_US.UTF-8",

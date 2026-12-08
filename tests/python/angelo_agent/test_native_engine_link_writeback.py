@@ -274,8 +274,10 @@ class WriteBackTests(unittest.TestCase):
         self.writer.request("one", "/p/a.blend", "/p/a.glb", "gltf", {})
         self.writes_done(1)
         self.assertFalse(self.writer.busy())
-        source = inspect.getsource(engine_link_writeback.WriteBack._run)
-        self.assertLess(source.index("self._running ="), source.index("self._done.put"))
+        # Its end is published and the next request taken under one lock: never a moment both or neither show.
+        source = inspect.getsource(engine_link_writeback.WriteBack._drain)
+        self.assertLess(source.index("with self._lock:"), source.index("self._done.append"))
+        self.assertLess(source.index("self._done.append"), source.index("self._next()"))
 
     def test_a_failure_says_why(self):
         self.writer.request("k", "/p/f.blend", "/p/fail.glb", "gltf", {})
@@ -283,11 +285,14 @@ class WriteBackTests(unittest.TestCase):
         self.assertIn("the exporter failed", error)
 
     def test_saves_during_a_write_back_run_once_with_the_newest_file(self):
-        self.writer.request("k", "/p/1.blend", "/p/a.glb", "gltf", {})
-        self.writer.request("k", "/p/2.blend", "/p/a.glb", "gltf", {})
-        self.writer.request("k", "/p/3.blend", "/p/a.glb", "gltf", {})
-        self.assertEqual(len(self.writes_done(2)), 2)
+        self.writer.request("k1", "/p/1.blend", "/p/a.glb", "gltf", {})
+        self.writer.request("k2", "/p/2.blend", "/p/a.glb", "gltf", {})
+        self.writer.request("k3", "/p/3.blend", "/p/a.glb", "gltf", {})
+        done = self.writes_done(3)
         self.assertEqual([call["spec"]["blend"] for call in self.calls()], ["/p/1.blend", "/p/3.blend"])
+        # Every request ends once: the one a newer save of its file replaced says so.
+        self.assertEqual(sorted(key for key, _error in done), ["k1", "k2", "k3"])
+        self.assertEqual(dict(done)["k2"], engine_link_writeback.REPLACED)
         self.assertFalse(self.writer.busy())
 
     def test_a_scene_with_thousands_of_baked_objects_keeps_a_short_command_line(self):

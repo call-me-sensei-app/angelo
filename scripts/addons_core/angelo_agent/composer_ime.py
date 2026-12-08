@@ -32,7 +32,7 @@ from .chat_composer import column_x, cursor_position
 EVENTS = frozenset({"IME_COMPOSITE_START", "IME_COMPOSITE_EVENT", "IME_COMPOSITE_END"})
 # Not keys: the pointer, the wheel and the trackpad still act while composing (an input method ignores them).
 _POINTER_PREFIXES = ("MOUSE", "WHEEL", "TRACKPAD", "NDOF", "TIMER", "EVT_", "WINDOW_")
-_ATTACHED = {}   # Window pointer -> the area pointer whose composer attached the window's input method.
+_ATTACHED = {}   # Window session number -> the area session number whose composer attached the window's input method.
 
 # ``value``: the draft as drawn; ``caret``: inside the composition; ``span``: the composition (start, end);
 # ``segment``: the part being converted (start, end) or None. All in characters of ``value``.
@@ -125,7 +125,7 @@ def place(state, x, y, height, accepts):
     if window is None or region is None or area is None or not hasattr(window, "ime_attach"):
         return   # Drawn outside a window (a GUI check's off-screen draw), or a Blender without the session API.
     wants = accepts and (state.get("focused", True) or state.get("ime_target"))
-    pointer, here = window.as_pointer(), area.as_pointer()
+    pointer, here = window.session_uid, area.session_uid
     if not composing(window):
         state.pop("ime_target", None)
     if wants:
@@ -147,7 +147,7 @@ def release(window_pointer):
     import bpy
     from . import live_windows
     # A window between screens is still found: ending the session never touches its screen.
-    window = live_windows.find(getattr(bpy.context, "window_manager", None), window_pointer, live=False)
+    window = live_windows.find(getattr(bpy.context, "window_manager", None), live_windows.session(window_pointer), live=False)
     if window is not None:
         window.ime_detach()
 

@@ -356,8 +356,8 @@ void do_versions_after_linking_400(FileData *fd, Main *bmain)
             BLO_reportf_wrap(fd->reports,
                              RPT_INFO,
                              RPT_("Proxy lost from object %s lib %s\n"),
-                             ob.id.name + 2,
-                             ob.id.lib->filepath);
+                             static_cast<const char *>(ob.id.name + 2),
+                             static_cast<const char *>(ob.id.lib->filepath));
           }
           else {
             BLO_reportf_wrap(fd->reports,

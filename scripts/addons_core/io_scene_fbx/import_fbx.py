@@ -600,41 +600,10 @@ def _blen_read_object_transform_do_anim(transform_data, lcl_translation_mat, lcl
                         post_lcl_scaling)
 
 
-def _transformation_curves_gen(item, values_arrays, channel_keys):
-    """Yields flattened location/rotation/scaling values for imported PoseBone/Object Lcl Translation/Rotation/Scaling
-    animation curve values.
-
-    The value arrays must have the same lengths, where each index of each array corresponds to a single keyframe.
-
-    Each value array must have a corresponding channel key tuple that identifies the fbx property
-    (b'Lcl Translation'/b'Lcl Rotation'/b'Lcl Scaling') and the channel (x/y/z as 0/1/2) of that property."""
+def _animated_transform_matrices(transform_data, values_arrays, channel_keys, pre_matrix, post_matrix):
+    """Yield the transform at each imported keyframe, including FBX pivots."""
     from operator import setitem
     from functools import partial
-
-    if item.is_bone:
-        bl_obj = item.bl_obj.pose.bones[item.bl_bone]
-    else:
-        bl_obj = item.bl_obj
-
-    rot_mode = bl_obj.rotation_mode
-    transform_data = item.fbx_transform_data
-    rot_eul_prev = bl_obj.rotation_euler.copy()
-    rot_quat_prev = bl_obj.rotation_quaternion.copy()
-
-    # Pre-compute combined pre-matrix
-    # Remove that rest pose matrix from current matrix (also in parent space) by computing the inverted local rest
-    # matrix of the bone, if relevant.
-    combined_pre_matrix = item.get_bind_matrix().inverted_safe() if item.is_bone else Matrix()
-    # item.pre_matrix will contain any correction for a parent's correction matrix or the global matrix
-    if item.pre_matrix:
-        combined_pre_matrix @= item.pre_matrix
-
-    # Pre-compute combined post-matrix
-    # Compensate for changes in the local matrix during processing
-    combined_post_matrix = item.anim_compensation_matrix.copy() if item.anim_compensation_matrix else Matrix()
-    # item.post_matrix will contain any correction for lights, camera and bone orientation
-    if item.post_matrix:
-        combined_post_matrix @= item.post_matrix
 
     # Create matrices/euler from the initial transformation values of this item.
     # These variables will be updated in-place as we iterate through each frame.
@@ -670,15 +639,9 @@ def _transformation_curves_gen(item, values_arrays, channel_keys):
     # .data, the memoryview of an np.ndarray, is faster to iterate than the ndarray itself.
     frame_values_it = zip(*(arr.data for arr in values_arrays_converted))
 
-    # Getting the unbound methods in advance avoids having to look them up again on each call within the loop.
-    mat_decompose = Matrix.decompose
-    quat_to_axis_angle = Quaternion.to_axis_angle
-    quat_to_euler = Quaternion.to_euler
-    quat_dot = Quaternion.dot
-
     calc_mat = _blen_read_object_transform_do_anim(transform_data,
                                                    lcl_translation_mat, lcl_rotation_eul, lcl_scaling_mat,
-                                                   combined_pre_matrix, combined_post_matrix)
+                                                   pre_matrix, post_matrix)
 
     # Iterate through the values for each frame.
     for frame_values in frame_values_it:
@@ -686,10 +649,33 @@ def _transformation_curves_gen(item, values_arrays, channel_keys):
         for lcl_setter, value in zip(lcl_setters, frame_values):
             lcl_setter(value)
 
-        # Calculate the updated matrix for this frame.
-        mat = calc_mat()
+        yield calc_mat()
 
-        # Now we have a virtual matrix of transform from AnimCurves, we can yield keyframe values!
+
+def _transformation_curves_gen(item, values_arrays, channel_keys):
+    """Yield flattened location, rotation and scale for a PoseBone or Object."""
+    bl_obj = item.bl_obj.pose.bones[item.bl_bone] if item.is_bone else item.bl_obj
+    rot_mode = bl_obj.rotation_mode
+    rot_eul_prev = bl_obj.rotation_euler.copy()
+    rot_quat_prev = bl_obj.rotation_quaternion.copy()
+
+    # Convert from FBX parent space to Blender pose space, including orientation corrections.
+    pre_matrix = item.get_bind_matrix().inverted_safe() if item.is_bone else Matrix()
+    if item.pre_matrix:
+        pre_matrix @= item.pre_matrix
+    post_matrix = item.anim_compensation_matrix.copy() if item.anim_compensation_matrix else Matrix()
+    if item.post_matrix:
+        post_matrix @= item.post_matrix
+
+    # Getting the unbound methods in advance avoids having to look them up again on each call within the loop.
+    mat_decompose = Matrix.decompose
+    quat_to_axis_angle = Quaternion.to_axis_angle
+    quat_to_euler = Quaternion.to_euler
+    quat_dot = Quaternion.dot
+
+    matrices = _animated_transform_matrices(item.fbx_transform_data, values_arrays, channel_keys,
+                                           pre_matrix, post_matrix)
+    for mat in matrices:
         loc, rot, sca = mat_decompose(mat)
         if rot_mode == 'QUATERNION':
             if quat_dot(rot_quat_prev, rot) < 0.0:
@@ -894,14 +880,7 @@ def blen_store_keyframes_multi(fbx_key_times, fcurve_and_key_values_pairs, blen_
         blen_fcurve.update()
 
 
-def blen_read_animations_action_item(channelbag, item, cnodes, fps, anim_offset, global_scale, shape_key_deforms,
-                                     fbx_ktime):
-    """
-    'Bake' loc/rot/scale into the channelbag,
-    taking any pre_ and post_ matrix into account to transform from fbx into blender space.
-    """
-    from bpy.types import ShapeKey, Material, Camera
-
+def _animation_curves(cnodes):
     fbx_curves: dict[bytes, dict[int, FBXElem]] = {}
     for curves, fbxprop in cnodes.values():
         channels_dict = fbx_curves.setdefault(fbxprop, {})
@@ -915,6 +894,45 @@ def blen_read_animations_action_item(channelbag, item, cnodes, fps, anim_offset,
                 # to belong to separate curve nodes. See the FBX SDK documentation for FbxAnimCurveNode.
                 continue
             channels_dict[channel] = fbx_acdata
+    return fbx_curves
+
+
+def _transform_animation_keys(transform_data, fbx_curves):
+    """Interpolate all transform channels at the combined times of their keyframes."""
+    transform_prop_to_attr = {
+        b'Lcl Translation': transform_data.loc,
+        b'Lcl Rotation': transform_data.rot,
+        b'Lcl Scaling': transform_data.sca,
+    }
+    times_and_values = []
+    initial_values = []
+    channel_keys = []
+    for fbx_prop, channel_to_curve in fbx_curves.items():
+        if fbx_prop not in transform_prop_to_attr:
+            continue
+        for channel, curve in channel_to_curve.items():
+            assert channel in {0, 1, 2}
+            key_times, values = blen_read_animation_curve(curve)
+            if not len(key_times):
+                continue
+            times_and_values.append((key_times, values))
+            initial_values.append(transform_prop_to_attr[fbx_prop][channel])
+            channel_keys.append((fbx_prop, channel))
+    if not times_and_values:
+        return None
+    times, values = _combine_curve_keyframe_times(times_and_values, initial_values)
+    return times, values, channel_keys
+
+
+def blen_read_animations_action_item(channelbag, item, cnodes, fps, anim_offset, global_scale, shape_key_deforms,
+                                     fbx_ktime):
+    """
+    'Bake' loc/rot/scale into the channelbag,
+    taking any pre_ and post_ matrix into account to transform from fbx into blender space.
+    """
+    from bpy.types import ShapeKey, Material, Camera
+
+    fbx_curves = _animation_curves(cnodes)
 
     # Leave if no curves are attached (if a blender curve is attached to scale but without keys it defaults to 0).
     if len(fbx_curves) == 0:
@@ -997,40 +1015,10 @@ def blen_read_animations_action_item(channelbag, item, cnodes, fps, anim_offset,
                 blen_store_keyframes(fbx_key_times, blen_curve, values, anim_offset, fps, fbx_ktime)
 
     else:  # Object or PoseBone:
-        transform_data = item.fbx_transform_data
-
-        # Each transformation curve needs to have keyframes at the times of every other transformation curve
-        # (interpolating missing values), so that we can construct a matrix at every keyframe.
-        transform_prop_to_attr = {
-            b'Lcl Translation': transform_data.loc,
-            b'Lcl Rotation': transform_data.rot,
-            b'Lcl Scaling': transform_data.sca,
-        }
-
-        times_and_values_tuples = []
-        initial_values = []
-        channel_keys = []
-        for fbxprop, channel_to_curve in fbx_curves.items():
-            if fbxprop not in transform_prop_to_attr:
-                # Currently, we only care about transformation curves.
-                continue
-            for channel, curve in channel_to_curve.items():
-                assert channel in {0, 1, 2}
-                fbx_key_times, values = blen_read_animation_curve(curve)
-
-                channel_keys.append((fbxprop, channel))
-
-                initial_values.append(transform_prop_to_attr[fbxprop][channel])
-
-                times_and_values_tuples.append((fbx_key_times, values))
-        if not times_and_values_tuples:
-            # If `times_and_values_tuples` is empty, all the imported animation curves are for properties other than
-            # transformation (e.g. animated custom properties), so there is nothing to do until support for those other
-            # properties is added.
+        samples = _transform_animation_keys(item.fbx_transform_data, fbx_curves)
+        if samples is None:
             return
-
-        # Combine the keyframe times of all the transformation curves so that each curve has a value at every time.
-        combined_fbx_times, values_arrays = _combine_curve_keyframe_times(times_and_values_tuples, initial_values)
+        combined_fbx_times, values_arrays, channel_keys = samples
 
         # Convert from FBX Lcl Translation/Lcl Rotation/Lcl Scaling to the Blender location/rotation/scaling properties
         # of this Object/PoseBone.
@@ -1056,6 +1044,75 @@ def blen_read_animations_action_item(channelbag, item, cnodes, fps, anim_offset,
         # Each channel has the same keyframe times, so the combined times can be passed once along with all the curves
         # and values arrays.
         blen_store_keyframes_multi(combined_fbx_times, zip(blen_curves, channel_values), anim_offset, fps, fbx_ktime)
+
+
+def _read_animation_connections(fbx_table_nodes, fbx_connection_map):
+    """Collect curves by stack, layer and their FBX target ID before creating the targets."""
+    stacks = {
+        uuid: (item, {}) for uuid, item in fbx_table_nodes.items()
+        if item[0].id == b'AnimationStack' and item[0].props[2] == b''
+    }
+    layers = {}
+    for uuid, item in fbx_table_nodes.items():
+        if item[0].id != b'AnimationLayer' or item[0].props[2] != b'':
+            continue
+        for stack_id, link in fbx_connection_map.get(uuid, ()):
+            if link.props[0] == b'OO' and stack_id in stacks:
+                targets = layers.setdefault(uuid, {})
+                stacks[stack_id][1][uuid] = (item, targets)
+
+    curvenodes = {}
+    supported_props = {b'Lcl Translation', b'Lcl Rotation', b'Lcl Scaling', b'DeformPercent',
+                       b'FocalLength', b'FocusDistance', b'DiffuseColor'}
+    for uuid, (element, _) in fbx_table_nodes.items():
+        if element.id != b'AnimationCurveNode' or element.props[2] != b'':
+            continue
+        connections = fbx_connection_map.get(uuid, ())
+        animated_layers = [layers[dst] for dst, link in connections if link.props[0] == b'OO' and dst in layers]
+        if not animated_layers:
+            continue
+        curves = curvenodes[uuid] = {}
+        for target_id, link in connections:
+            if link.props[0] == b'OP' and link.props[3] in supported_props:
+                for targets in animated_layers:
+                    targets[target_id, uuid] = (curves, link.props[3])
+
+    channels = {b'd|X': 0, b'd|Y': 1, b'd|Z': 2, b'd|DeformPercent': 0,
+                b'd|FocalLength': 0, b'd|FocusDistance': 0}
+    for uuid, item in fbx_table_nodes.items():
+        if item[0].id != b'AnimationCurve' or item[0].props[2] != b'':
+            continue
+        for curve_node_id, link in fbx_connection_map.get(uuid, ()):
+            if link.props[0] != b'OP' or curve_node_id not in curvenodes:
+                continue
+            channel = channels.get(link.props[3])
+            if channel is not None:
+                curvenodes[curve_node_id][uuid] = (item, channel)
+    return stacks, layers
+
+
+def _bind_animation_targets(targets, helper_nodes, fbx_table_nodes, blend_shape_channels):
+    from bpy.types import Material, Camera
+
+    bound_targets = {}
+    for (uuid, curve_node_id), (curves, prop) in targets.items():
+        if prop in {b'Lcl Translation', b'Lcl Rotation', b'Lcl Scaling'}:
+            node = helper_nodes.get(uuid)
+            items = (node,) if node is not None and not node.is_root else ()
+        elif prop == b'DeformPercent':
+            items = blend_shape_channels.get(uuid, ())
+        elif prop in {b'FocalLength', b'FocusDistance'}:
+            camera = fbx_table_nodes.get(uuid, (None, None))[1]
+            items = (camera,) if isinstance(camera, Camera) else ()
+        else:
+            material = fbx_table_nodes.get(uuid, (None, None))[1]
+            items = (material,) if isinstance(material, Material) else ()
+            if items:
+                print("WARNING! Importing material's animation is not supported for Nodal materials...")
+        for item in items:
+            bound_targets.setdefault(item, {})[curve_node_id] = (curves, prop)
+    targets.clear()
+    targets.update(bound_targets)
 
 
 def blen_read_animations(fbx_tmpl_astack, fbx_tmpl_alayer, stacks, scene, anim_offset, global_scale, fbx_ktime):
@@ -2117,16 +2174,87 @@ def blen_read_material(fbx_tmpl, fbx_obj, settings):
 # -------
 # Image & Texture
 
+def _embedded_texture_data(fbx_obj, settings):
+    data = elem_find_first_bytes(fbx_obj, b'Content')
+    # PackedFile.size is a signed 32-bit integer.
+    if data and len(data) > (1 << 31) - 1:
+        settings.report({'WARNING'}, rpt_("FBX embedded texture is too large to pack"))
+        return None
+    return data
+
+
+def _texture_file_reference(fbx_obj):
+    return (elem_find_first_string(fbx_obj, b'RelativeFilename') or
+            elem_find_first_string(fbx_obj, b'RelativeFileName') or
+            elem_find_first_string(fbx_obj, b'FileName') or
+            elem_find_first_string(fbx_obj, b'Filename'))
+
+
+def _new_packed_texture(name, data):
+    image = bpy.data.images.new(name or "texture", 1, 1)
+    image.filepath_raw = ""
+    image.pack(data=data, data_len=len(data))
+    image.source = 'FILE'  # Decode the packed bytes without a disk path.
+    return image
+
+
+def _read_scoped_texture_image(fbx_obj, settings, access, folder, linked_video=None, match_embedded_filename=False):
+    import ntpath
+
+    filepath = _texture_file_reference(fbx_obj)
+    if not filepath and linked_video is not None:
+        filepath = _texture_file_reference(linked_video)
+    # Only a reference the file wrote is looked up, recorded or matched by name; with none, the node's name only
+    # labels an embedded image (a node named "ink.png" never reads ink.png beside the FBX).
+    filepath = filepath or ""
+    label = ntpath.basename(filepath or elem_name_ensure_classes(fbx_obj, {b'Texture', b'Video'}))
+    # Keep the spelling passed to the folder reader, including its leading separator.
+    name = ntpath.basename(filepath)
+    cache_path = filepath.replace('\\', '/')
+    data = _embedded_texture_data(fbx_obj, settings)
+    cache = settings.image_cache
+    if data:
+        # Media no reference names are each their node's own (keyed by its id), never shared by an empty name.
+        matches = cache.setdefault((fbx_obj.id, cache_path or ("node", fbx_obj.props[0])), {})
+        if data in matches:
+            return matches[data]
+        image = _new_packed_texture(label, data)
+        matches[data] = image
+    else:
+        if not filepath:
+            return None
+        matches = cache.get((b'Video', cache_path), {})
+        if match_embedded_filename and len(matches) == 1:
+            return next(iter(matches.values()))
+        if access == 'EMBEDDED' or name in {"", ".", ".."}:
+            return None
+        key = access, filepath if access == 'FOLDER' else cache_path
+        if key in cache:
+            return cache[key]
+        if access == 'FOLDER':
+            entry = folder.read(filepath)
+            image = _new_packed_texture(*entry) if entry is not None else None
+        else:
+            image = bpy.data.images.new(name, 1, 1)
+        cache[key] = image
+        if image is None:
+            return None
+
+    if settings.use_custom_props:
+        blen_read_custom_properties(fbx_obj, image, settings)
+    if access == 'REFERENCES' and not data:
+        image["angelo_fbx_texture_reference"] = name
+    return image
+
+
 def blen_read_texture_image(fbx_tmpl, fbx_obj, basedir, settings):
     import os
     from bpy_extras import image_utils
 
     def pack_data_from_content(image, fbx_obj):
-        data = elem_find_first_bytes(fbx_obj, b'Content')
-        if (data):
-            data_len = len(data)
-            if (data_len):
-                image.pack(data=data, data_len=data_len)
+        data = _embedded_texture_data(fbx_obj, settings)
+        if data:
+            image.pack(data=data, data_len=len(data))
 
     elem_name_utf8 = elem_name_ensure_classes(fbx_obj, {b'Texture', b'Video'})
 
@@ -2269,7 +2397,8 @@ class FbxImportHelperNode:
     """
 
     __slots__ = (
-        '_parent', 'anim_compensation_matrix', 'is_global_animation', 'armature_setup', 'armature', 'bind_matrix',
+        '_parent', 'anim_compensation_matrix', 'anim_curve_layers', 'is_global_animation', 'armature_setup',
+        'armature', 'bind_matrix',
         'bl_bone', 'bl_data', 'bl_obj', 'bone_child_matrix', 'children', 'clusters',
         'fbx_elem', 'fbx_data_elem', 'fbx_name', 'fbx_transform_data', 'fbx_type',
         'is_armature', 'has_bone_children', 'is_bone', 'is_root', 'is_leaf',
@@ -2313,6 +2442,7 @@ class FbxImportHelperNode:
         #     Solution for now: do not read rigged meshes animations at all! sic...
         # a mesh moved in the hierarchy may have a different local matrix. This compensates animations for this.
         self.anim_compensation_matrix = None
+        self.anim_curve_layers = None
         self.is_global_animation = False
 
         self.meshes = None                      # List of meshes influenced by this bone.
@@ -2617,21 +2747,44 @@ class FbxImportHelperNode:
             for child in self.children:
                 child.collect_armature_meshes()
 
+    def stays_at_bind_offset(self):
+        rest = self.get_bind_matrix().to_translation()
+        tolerance = 1e-5 * max(1.0, rest.length)
+        if not (self.get_matrix().to_translation() - rest).length <= tolerance:
+            return False
+
+        # Imported location curves are linear between these samples. Evaluate the same transforms
+        # as animation import so that rotations and scales around a pivot are also accounted for.
+        for cnodes in self.anim_curve_layers or ():
+            samples = _transform_animation_keys(self.fbx_transform_data, _animation_curves(cnodes))
+            if samples is None:
+                continue
+            _, values, channel_keys = samples
+            matrices = _animated_transform_matrices(self.fbx_transform_data, values, channel_keys,
+                                                   self.pre_matrix or Matrix(), self.post_matrix or Matrix())
+            if any(not (matrix.to_translation() - rest).length <= tolerance for matrix in matrices):
+                return False
+        return True
+
     def build_skeleton(self, arm, parent_matrix, settings, parent_bone_size=1):
-        def child_connect(par_bone, child_bone, child_head, connect_ctx):
+        def child_connect(par_bone, child_bone, child_head, connect_ctx, child_node=None):
             # child_bone or child_head may be None.
             force_connect_children, connected = connect_ctx
             if child_bone is not None:
                 child_bone.parent = par_bone
                 child_head = child_bone.head
 
-            if similar_values_iter(par_bone.tail, child_head):
+            touching = similar_values_iter(par_bone.tail, child_head)
+            can_force_connect = force_connect_children and connected is not None
+            if child_bone is not None and (touching or can_force_connect) and not child_node.stays_at_bind_offset():
+                return
+            if touching:
                 if child_bone is not None:
                     child_bone.use_connect = True
                 # Disallow any force-connection at this level from now on, since that child was 'really'
                 # connected, we do not want to move current bone's tail anymore!
                 connected = None
-            elif force_connect_children and connected is not None:
+            elif can_force_connect:
                 # We only store position where tail of par_bone should be in the end.
                 # Actual tail moving and force connection of compatible child bones will happen
                 # once all have been checked.
@@ -2703,7 +2856,7 @@ class FbxImportHelperNode:
             elif child.is_bone and not child.ignore:
                 child_bone = child.build_skeleton(arm, bone_matrix, settings, bone_size)
                 # Connection to parent.
-                child_connect(bone, child_bone, None, connect_ctx)
+                child_connect(bone, child_bone, None, connect_ctx, child)
 
         child_connect_finalize(bone, connect_ctx)
 
@@ -3034,7 +3187,81 @@ class FbxImportHelperNode:
             return None
 
 
-def load(operator, context, filepath="",
+def _model_hierarchy(fbx_table_nodes, fbx_connections):
+    import sys
+
+    # Some hierarchy walks call another walk to get a world matrix. Leave room for both
+    # and for callers such as an operator running from a script.
+    depth_limit = max(1, (sys.getrecursionlimit() - 32) // 2)
+    model_ids = {uuid for uuid, (element, _) in fbx_table_nodes.items() if element.id == b'Model'}
+    parent_by_node = {}
+    for link in fbx_connections.elems:
+        if link.props[0] == b'OO' and link.props_type[1:3] == b'LL':
+            child, parent = link.props[1:3]
+            if child in model_ids and (parent == 0 or parent in model_ids):
+                parent_by_node[child] = parent
+
+    depths = {0: 0}
+    for node in model_ids:
+        chain = []
+        while node in parent_by_node and node not in depths:
+            chain.append(node)
+            if len(chain) > depth_limit:
+                return False, False
+            node = parent_by_node[node]
+        depth = depths.get(node, 0)
+        if depth + len(chain) > depth_limit:
+            return False, False
+        for child in reversed(chain):
+            depth += 1
+            depths[child] = depth
+    # build_hierarchy starts at the scene root. Unconnected models create no objects.
+    return True, 0 in parent_by_node.values()
+
+
+def _set_texture_image(texture, image):
+    """Put ``image`` in a material's texture slot; ``None`` (a FOLDER import's texture left out) only makes the slot's
+    empty image node, as the standard import leaves one for a file it can't find (the setter reads the image)."""
+    if image is None:
+        node = texture.node_image   # The getter makes and links the node.
+        if node is not None and texture.use_alpha:
+            # Linked as the setter links an image without alpha data (the slot's file is unknown): its Color output.
+            node.id_data.links.new(node.outputs["Color"], texture.socket_dst)
+    else:
+        texture.image = image
+
+
+def _texture_folder_class():
+    """Angelo's held texture reader: the module Angelo loaded at startup (an agent script's frame may not import
+    Angelo's code), else imported here (the Fab converter's own process)."""
+    import sys
+    found = getattr(sys.modules.get("angelo_agent.fbx_textures"), "TextureFolder", None)
+    if found is None:
+        from angelo_agent.fbx_textures import TextureFolder as found
+    return found
+
+
+def load(operator, context, filepath="", **options):
+    """``_load``. With FOLDER texture access and the folder's identity as a check found it
+    (``angelo_texture_root_identity``), the folder is held and compared with it first, before anything in the scene
+    changes, and that very held folder is the one textures are read through; another folder imports nothing."""
+    import os
+    access = 'EMBEDDED' if options.get("angelo_embedded_textures_only") else options.get("angelo_texture_access", 'ALL')
+    expected = options.get("angelo_texture_root_identity") or None
+    if access != 'FOLDER' or expected is None:
+        return _load(operator, context, filepath, **options)
+    basedir = options.get("angelo_texture_base") or os.path.dirname(filepath)
+    folder = _texture_folder_class()(basedir, options.get("angelo_texture_root", ""),
+                                     options.get("use_image_search", False), expected=expected)
+    with folder.held() as held:
+        if held.refused:
+            operator.report({'ERROR'}, rpt_("The FBX texture folder changed since Angelo checked it; nothing was "
+                                            "imported"))
+            return {'CANCELLED'}
+        return _load(operator, context, filepath, _held_folder=held, **options)
+
+
+def _load(operator, context, filepath="",
          use_manual_orientation=False,
          axis_forward='-Z',
          axis_up='Y',
@@ -3042,6 +3269,11 @@ def load(operator, context, filepath="",
          bake_space_transform=False,
          use_custom_normals=True,
          use_image_search=False,
+         angelo_embedded_textures_only=False,
+         angelo_texture_access='ALL',
+         angelo_texture_root='',
+         angelo_texture_base='',
+         angelo_texture_root_identity='',
          use_alpha_decals=False,
          decal_offset=0.0,
          use_anim=True,
@@ -3056,11 +3288,13 @@ def load(operator, context, filepath="",
          secondary_bone_axis='X',
          use_prepost_rot=True,
          colors_type='SRGB',
-         mtl_name_collision_mode="MAKE_UNIQUE"):
+         mtl_name_collision_mode="MAKE_UNIQUE",
+         _held_folder=None):
 
     global fbx_elem_nil
     fbx_elem_nil = FBXElem('', (), (), ())
 
+    import ntpath
     import os
     import time
     from bpy_extras.io_utils import axis_conversion
@@ -3071,6 +3305,7 @@ def load(operator, context, filepath="",
     start_time_proc = time.process_time()
     start_time_sys = time.time()
 
+    file_name = ntpath.basename(filepath)
     perfmon = PerfMon()
     perfmon.level_up()
     perfmon.step("FBX Import: start importing %s" % filepath)
@@ -3090,18 +3325,24 @@ def load(operator, context, filepath="",
         is_ascii = False
 
     if is_ascii:
-        operator.report({'ERROR'}, rpt_("ASCII FBX files are not supported %r") % filepath)
+        operator.report({'ERROR'}, rpt_("ASCII FBX files are not supported %r") % file_name)
         return {'CANCELLED'}
     del is_ascii
     # End ascii detection.
 
     try:
         elem_root, version = parse_fbx.parse(filepath)
-    except Exception as e:
+    except RecursionError:
+        operator.report({'ERROR'}, rpt_("FBX hierarchy exceeds the import depth limit"))
+        return {'CANCELLED'}
+    except Exception as error:
         import traceback
         traceback.print_exc()
 
-        operator.report({'ERROR'}, rpt_("Couldn't open file %r (%s)") % (filepath, e))
+        if isinstance(error, OSError) and error.errno is not None:
+            operator.report({'ERROR'}, rpt_("FBX Import: Cannot open file '%s'") % file_name)
+        else:
+            operator.report({'ERROR'}, rpt_("FBX Import: Cannot import file '%s'") % file_name)
         return {'CANCELLED'}
 
     if version < 7100:
@@ -3110,14 +3351,10 @@ def load(operator, context, filepath="",
 
     print("FBX version: %r" % version)
 
-    if bpy.ops.object.mode_set.poll():
-        bpy.ops.object.mode_set(mode='OBJECT', toggle=False)
-
-    # deselect all
-    if bpy.ops.object.select_all.poll():
-        bpy.ops.object.select_all(action='DESELECT')
-
-    basedir = os.path.dirname(filepath)
+    # A held copy of an FBX (Angelo's engine link) imports with its original's folder as the base its textures resolve
+    # beside (``angelo_texture_base``), as the native importer does.
+    basedir = angelo_texture_base or os.path.dirname(filepath)
+    texture_access = 'EMBEDDED' if angelo_embedded_textures_only else angelo_texture_access
 
     nodal_material_wrap_map = {}
     image_cache = {}
@@ -3138,9 +3375,9 @@ def load(operator, context, filepath="",
     perfmon.step("FBX import: Prepare...")
 
     fbx_settings = elem_find_first(elem_root, b'GlobalSettings')
-    fbx_settings_props = elem_find_first(fbx_settings, b'Properties70')
-    if fbx_settings is None or fbx_settings_props is None:
-        operator.report({'ERROR'}, rpt_("No 'GlobalSettings' found in file %r") % filepath)
+    fbx_settings_props = elem_find_first(fbx_settings, b'Properties70') if fbx_settings is not None else None
+    if fbx_settings_props is None:
+        operator.report({'ERROR'}, rpt_("No 'GlobalSettings' found in file %r") % file_name)
         return {'CANCELLED'}
 
     # FBX default base unit seems to be the centimeter, while raw Blender Unit is equivalent to the meter...
@@ -3181,9 +3418,6 @@ def load(operator, context, filepath="",
     real_fps = {eid: val for val, eid in FBX_FRAMERATES[1:]}.get(time_mode, custom_fps)
     if real_fps <= 0.0:
         real_fps = 25.0
-    scene.render.fps = round(real_fps)
-    scene.render.fps_base = scene.render.fps / real_fps
-
     # store global settings that need to be accessed during conversion
     settings = FBXImportSettings(
         operator.report, (axis_up, axis_forward), global_matrix, global_scale,
@@ -3195,7 +3429,7 @@ def load(operator, context, filepath="",
         use_custom_props, use_custom_props_enum_as_string,
         nodal_material_wrap_map, image_cache,
         ignore_leaf_bones, force_connect_children, automatic_bone_orientation, bone_correction_matrix,
-        use_prepost_rot, colors_type, mtl_name_collision_mode,
+        use_prepost_rot, colors_type, mtl_name_collision_mode if texture_access == 'ALL' else 'MAKE_UNIQUE',
     )
 
     # #### And now, the "real" data.
@@ -3207,10 +3441,10 @@ def load(operator, context, filepath="",
     fbx_connections = elem_find_first(elem_root, b'Connections')
 
     if fbx_nodes is None:
-        operator.report({'ERROR'}, rpt_("No 'Objects' found in file %r") % filepath)
+        operator.report({'ERROR'}, rpt_("No 'Objects' found in file %r") % file_name)
         return {'CANCELLED'}
     if fbx_connections is None:
-        operator.report({'ERROR'}, rpt_("No 'Connections' found in file %r") % filepath)
+        operator.report({'ERROR'}, rpt_("No 'Connections' found in file %r") % file_name)
         return {'CANCELLED'}
 
     # ----
@@ -3256,6 +3490,21 @@ def load(operator, context, filepath="",
     _()
     del _
 
+    fits, has_objects = _model_hierarchy(fbx_table_nodes, fbx_connections)
+    if not fits:
+        operator.report({'ERROR'}, rpt_("FBX hierarchy exceeds the import depth limit"))
+        return {'CANCELLED'}
+    if not has_objects:
+        operator.report({'WARNING'}, rpt_("FBX file contains no importable objects"))
+        return {'CANCELLED'}
+
+    if bpy.ops.object.mode_set.poll():
+        bpy.ops.object.mode_set(mode='OBJECT', toggle=False)
+    if bpy.ops.object.select_all.poll():
+        bpy.ops.object.select_all(action='DESELECT')
+    scene.render.fps = round(real_fps)
+    scene.render.fps_base = scene.render.fps / real_fps
+
     # ----
     # Load in the data
     # http://download.autodesk.com/us/fbx/20112/FBX_SDK_HELP/index.html?url=
@@ -3275,6 +3524,10 @@ def load(operator, context, filepath="",
                 fbx_connection_map_reverse.setdefault(c_dst, []).append((c_src, fbx_link))
     _()
     del _
+
+    animation_stacks, animation_layers = (
+        _read_animation_connections(fbx_table_nodes, fbx_connection_map) if use_anim else ({}, {})
+    )
 
     perfmon.step("FBX import: Meshes...")
 
@@ -3312,24 +3565,45 @@ def load(operator, context, filepath="",
 
     # ----
     # Load image & textures data
-    def _():
+    def _(folder=None):
         fbx_tmpl_tex = fbx_template_get((b'Texture', b'KFbxFileTexture'))
         fbx_tmpl_img = fbx_template_get((b'Video', b'KFbxVideo'))
 
-        # Important to run all 'Video' ones first, embedded images are stored in those nodes.
-        # XXX Note we simplify things here, assuming both matching Video and Texture will use same file path,
-        #     this may be a bit weak, if issue arise we'll fallback to plain connection stuff...
+        # Video nodes hold embedded media. Scoped imports use the linked Video before
+        # looking up a filename, so different media can have the same name.
         for fbx_uuid, fbx_item in fbx_table_nodes.items():
             fbx_obj, blen_data = fbx_item
             if fbx_obj.id != b'Video':
                 continue
-            fbx_item[1] = blen_read_texture_image(fbx_tmpl_img, fbx_obj, basedir, settings)
+            if texture_access == 'ALL':
+                fbx_item[1] = blen_read_texture_image(fbx_tmpl_img, fbx_obj, basedir, settings)
+            else:
+                fbx_item[1] = _read_scoped_texture_image(fbx_obj, settings, 'EMBEDDED', None)
         for fbx_uuid, fbx_item in fbx_table_nodes.items():
             fbx_obj, blen_data = fbx_item
             if fbx_obj.id != b'Texture':
                 continue
-            fbx_item[1] = blen_read_texture_image(fbx_tmpl_tex, fbx_obj, basedir, settings)
-    _()
+            if texture_access == 'ALL':
+                fbx_item[1] = blen_read_texture_image(fbx_tmpl_tex, fbx_obj, basedir, settings)
+                continue
+            linked_video = None
+            for video_uuid, link in fbx_connection_map_reverse.get(fbx_uuid, ()):
+                video, image = fbx_table_nodes.get(video_uuid, (None, None))
+                if link.props[0] == b'OO' and video is not None and video.id == b'Video':
+                    linked_video = video
+                    if image is not None:
+                        fbx_item[1] = image
+                        break
+            if fbx_item[1] is None:
+                fbx_item[1] = _read_scoped_texture_image(fbx_obj, settings, texture_access, folder,
+                                                        linked_video, match_embedded_filename=linked_video is None)
+    if texture_access == 'FOLDER' and _held_folder is not None:   # Held and checked before anything changed (load).
+        _(_held_folder)
+    elif texture_access == 'FOLDER':
+        with _texture_folder_class()(basedir, angelo_texture_root, use_image_search).held() as folder:
+            _(folder)
+    else:
+        _()
     del _
 
     perfmon.step("FBX import: Cameras & Lamps...")
@@ -3546,6 +3820,17 @@ def load(operator, context, filepath="",
         # find the correction matrices to align FBX objects with their Blender equivalent
         root_helper.find_correction_matrix(settings)
 
+        for targets in animation_layers.values():
+            bone_cnodes = {}
+            for (uuid, curve_node_id), (curves, prop) in targets.items():
+                node = fbx_helper_nodes.get(uuid)
+                if node is not None and node.is_bone and prop in {b'Lcl Translation', b'Lcl Rotation', b'Lcl Scaling'}:
+                    bone_cnodes.setdefault(node, {})[curve_node_id] = (curves, prop)
+            for node, cnodes in bone_cnodes.items():
+                if node.anim_curve_layers is None:
+                    node.anim_curve_layers = []
+                node.anim_curve_layers.append(cnodes)
+
         # build the Object/Armature/Bone hierarchy
         root_helper.build_hierarchy(fbx_tmpl, settings, scene, view_layer)
 
@@ -3711,118 +3996,11 @@ def load(operator, context, filepath="",
 
             fbx_tmpl_astack = fbx_template_get((b'AnimationStack', b'FbxAnimStack'))
             fbx_tmpl_alayer = fbx_template_get((b'AnimationLayer', b'FbxAnimLayer'))
-            stacks = {}
-
-            # AnimationStacks.
-            for as_uuid, fbx_asitem in fbx_table_nodes.items():
-                fbx_asdata, _blen_data = fbx_asitem
-                if fbx_asdata.id != b'AnimationStack' or fbx_asdata.props[2] != b'':
-                    continue
-                stacks[as_uuid] = (fbx_asitem, {})
-
-            # AnimationLayers
-            # (mixing is completely ignored for now, each layer results in an independent set of actions).
-            def get_astacks_from_alayer(al_uuid):
-                for as_uuid, as_ctype in fbx_connection_map.get(al_uuid, ()):
-                    if as_ctype.props[0] != b'OO':
-                        continue
-                    fbx_asdata, _bl_asdata = fbx_table_nodes.get(as_uuid, (None, None))
-                    if (fbx_asdata is None or fbx_asdata.id != b'AnimationStack' or
-                            fbx_asdata.props[2] != b'' or as_uuid not in stacks):
-                        continue
-                    yield as_uuid
-            for al_uuid, fbx_alitem in fbx_table_nodes.items():
-                fbx_aldata, _blen_data = fbx_alitem
-                if fbx_aldata.id != b'AnimationLayer' or fbx_aldata.props[2] != b'':
-                    continue
-                for as_uuid in get_astacks_from_alayer(al_uuid):
-                    _fbx_asitem, alayers = stacks[as_uuid]
-                    alayers[al_uuid] = (fbx_alitem, {})
-
-            # AnimationCurveNodes (also the ones linked to actual animated data!).
-            curvenodes = {}
-            for acn_uuid, fbx_acnitem in fbx_table_nodes.items():
-                fbx_acndata, _blen_data = fbx_acnitem
-                if fbx_acndata.id != b'AnimationCurveNode' or fbx_acndata.props[2] != b'':
-                    continue
-                cnode = curvenodes[acn_uuid] = {}
-                items = []
-                for n_uuid, n_ctype in fbx_connection_map.get(acn_uuid, ()):
-                    if n_ctype.props[0] != b'OP':
-                        continue
-                    lnk_prop = n_ctype.props[3]
-                    if lnk_prop in {b'Lcl Translation', b'Lcl Rotation', b'Lcl Scaling'}:
-                        # n_uuid can (????) be linked to root '0' node, instead of a mere object node... See T41712.
-                        ob = fbx_helper_nodes.get(n_uuid, None)
-                        if ob is None or ob.is_root:
-                            continue
-                        items.append((ob, lnk_prop))
-                    elif lnk_prop == b'DeformPercent':  # Shape keys.
-                        keyblocks = blend_shape_channels.get(n_uuid, None)
-                        if keyblocks is None:
-                            continue
-                        items += [(kb, lnk_prop) for kb in keyblocks]
-                    elif lnk_prop == b'FocalLength':  # Camera lens.
-                        from bpy.types import Camera
-                        fbx_item = fbx_table_nodes.get(n_uuid, None)
-                        if fbx_item is None or not isinstance(fbx_item[1], Camera):
-                            continue
-                        cam = fbx_item[1]
-                        items.append((cam, lnk_prop))
-                    elif lnk_prop == b'FocusDistance':  # Camera focus.
-                        from bpy.types import Camera
-                        fbx_item = fbx_table_nodes.get(n_uuid, None)
-                        if fbx_item is None or not isinstance(fbx_item[1], Camera):
-                            continue
-                        cam = fbx_item[1]
-                        items.append((cam, lnk_prop))
-                    elif lnk_prop == b'DiffuseColor':
-                        from bpy.types import Material
-                        fbx_item = fbx_table_nodes.get(n_uuid, None)
-                        if fbx_item is None or not isinstance(fbx_item[1], Material):
-                            continue
-                        mat = fbx_item[1]
-                        items.append((mat, lnk_prop))
-                        print("WARNING! Importing material's animation is not supported for Nodal materials...")
-                for al_uuid, al_ctype in fbx_connection_map.get(acn_uuid, ()):
-                    if al_ctype.props[0] != b'OO':
-                        continue
-                    fbx_aldata, _blen_aldata = fbx_alitem = fbx_table_nodes.get(al_uuid, (None, None))
-                    if fbx_aldata is None or fbx_aldata.id != b'AnimationLayer' or fbx_aldata.props[2] != b'':
-                        continue
-                    for as_uuid in get_astacks_from_alayer(al_uuid):
-                        _fbx_alitem, anim_items = stacks[as_uuid][1][al_uuid]
-                        assert _fbx_alitem == fbx_alitem
-                        for item, item_prop in items:
-                            # No need to keep curve-node FBX data here, contains nothing useful for us.
-                            anim_items.setdefault(item, {})[acn_uuid] = (cnode, item_prop)
-
-            # AnimationCurves (real animation data).
-            for ac_uuid, fbx_acitem in fbx_table_nodes.items():
-                fbx_acdata, _blen_data = fbx_acitem
-                if fbx_acdata.id != b'AnimationCurve' or fbx_acdata.props[2] != b'':
-                    continue
-                for acn_uuid, acn_ctype in fbx_connection_map.get(ac_uuid, ()):
-                    if acn_ctype.props[0] != b'OP':
-                        continue
-                    fbx_acndata, _bl_acndata = fbx_table_nodes.get(acn_uuid, (None, None))
-                    if (fbx_acndata is None or fbx_acndata.id != b'AnimationCurveNode' or
-                            fbx_acndata.props[2] != b'' or acn_uuid not in curvenodes):
-                        continue
-                    # Note this is an infamous simplification of the compound props stuff,
-                    # seems to be standard naming but we'll probably have to be smarter to handle more exotic files?
-                    channel = {
-                        b'd|X': 0, b'd|Y': 1, b'd|Z': 2,
-                        b'd|DeformPercent': 0,
-                        b'd|FocalLength': 0,
-                        b'd|FocusDistance': 0
-                    }.get(acn_ctype.props[3], None)
-                    if channel is None:
-                        continue
-                    curvenodes[acn_uuid][ac_uuid] = (fbx_acitem, channel)
+            for targets in animation_layers.values():
+                _bind_animation_targets(targets, fbx_helper_nodes, fbx_table_nodes, blend_shape_channels)
 
             # And now that we have sorted all this, apply animations!
-            blen_read_animations(fbx_tmpl_astack, fbx_tmpl_alayer, stacks, scene, settings.anim_offset, global_scale,
+            blen_read_animations(fbx_tmpl_astack, fbx_tmpl_alayer, animation_stacks, scene, settings.anim_offset, global_scale,
                                  fbx_ktime)
 
         _()
@@ -3937,44 +4115,48 @@ def load(operator, context, filepath="",
                  image,
                  fbx_lnk_type) in connection_filter_reverse(fbx_uuid, b'Texture'):
 
+                # A texture an embedded-only import leaves out gets no node; FOLDER keeps its slot as an empty
+                # image node, as the standard import leaves one for a file it can't find.
+                if texture_access in {'EMBEDDED', 'REFERENCES'} and image is None:
+                    continue
                 if fbx_lnk_type.props[0] == b'OP':
                     lnk_type = fbx_lnk_type.props[3]
 
                     ma_wrap = nodal_material_wrap_map[material]
 
                     if lnk_type in {b'DiffuseColor', b'3dsMax|maps|texmap_diffuse'}:
-                        ma_wrap.base_color_texture.image = image
+                        _set_texture_image(ma_wrap.base_color_texture, image)
                         texture_mapping_set(fbx_lnk, ma_wrap.base_color_texture)
                     elif lnk_type in {b'SpecularColor', b'SpecularFactor'}:
                         # Intensity actually, not color...
-                        ma_wrap.specular_texture.image = image
+                        _set_texture_image(ma_wrap.specular_texture, image)
                         texture_mapping_set(fbx_lnk, ma_wrap.specular_texture)
                     elif lnk_type in {b'ReflectionColor', b'ReflectionFactor', b'3dsMax|maps|texmap_reflection'}:
                         # Intensity actually, not color...
-                        ma_wrap.metallic_texture.image = image
+                        _set_texture_image(ma_wrap.metallic_texture, image)
                         texture_mapping_set(fbx_lnk, ma_wrap.metallic_texture)
                     elif lnk_type in {b'TransparentColor', b'TransparencyFactor'}:
-                        ma_wrap.alpha_texture.image = image
+                        _set_texture_image(ma_wrap.alpha_texture, image)
                         texture_mapping_set(fbx_lnk, ma_wrap.alpha_texture)
                         if use_alpha_decals:
                             material_decals.add(material)
                     elif lnk_type == b'ShininessExponent':
                         # That is probably reversed compared to expected results? TODO...
-                        ma_wrap.roughness_texture.image = image
+                        _set_texture_image(ma_wrap.roughness_texture, image)
                         texture_mapping_set(fbx_lnk, ma_wrap.roughness_texture)
                     # XXX, applications abuse bump!
                     elif lnk_type in {b'NormalMap', b'Bump', b'3dsMax|maps|texmap_bump'}:
-                        ma_wrap.normalmap_texture.image = image
+                        _set_texture_image(ma_wrap.normalmap_texture, image)
                         texture_mapping_set(fbx_lnk, ma_wrap.normalmap_texture)
                         """
                     elif lnk_type == b'Bump':
                         # TODO displacement...
                         """
                     elif lnk_type in {b'EmissiveColor'}:
-                        ma_wrap.emission_color_texture.image = image
+                        _set_texture_image(ma_wrap.emission_color_texture, image)
                         texture_mapping_set(fbx_lnk, ma_wrap.emission_color_texture)
                     elif lnk_type in {b'EmissiveFactor'}:
-                        ma_wrap.emission_strength_texture.image = image
+                        _set_texture_image(ma_wrap.emission_strength_texture, image)
                         texture_mapping_set(fbx_lnk, ma_wrap.emission_strength_texture)
                     else:
                         print("WARNING: material link %r ignored" % lnk_type)

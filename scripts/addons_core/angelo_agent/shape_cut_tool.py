@@ -18,7 +18,7 @@ import gpu
 from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
 
-from . import input_policy, shape_cut, shape_cut_geometry as geo, shape_cut_spec as spec_mod, ui_tokens
+from . import input_policy, shape_cut, shape_cut_geometry as geo, shape_cut_spec as spec_mod, timer_jobs, ui_tokens
 from .ui_text import iface_, n_
 
 TITLE = n_("Shape Cut")
@@ -309,10 +309,31 @@ class ANGELO_OT_shape_cut(bpy.types.Operator):
         self._end(context)
         return {"CANCELLED"}
 
+    def cancel(self, context):
+        """Blender ends the tool itself (its window or area closing, a load, the add-on unregistering): the preview
+        cutters it made go (by name: a load has freed them already), then what ``invoke`` added."""
+        if self.made is not None and not timer_jobs.leaving():
+            for name in self.made["cutters"]:
+                cutter = bpy.data.objects.get(name)
+                if cutter is not None:
+                    shape_cut.remove_cutter(cutter)
+            piece = bpy.data.objects.get(self.made["piece"]) if self.made["piece"] else None
+            if piece is not None:
+                bpy.data.objects.remove(piece)
+        self._end(context)
+
     def _end(self, context):
-        bpy.types.SpaceView3D.draw_handler_remove(self._handle, "WINDOW")
-        context.workspace.status_text_set(None)
-        context.area.tag_redraw()
+        """Remove what ``invoke`` added, once, whatever ended the tool; a window or area that has gone is fine."""
+        handle, self._handle = getattr(self, "_handle", None), None
+        if handle is None:
+            return
+        bpy.types.SpaceView3D.draw_handler_remove(handle, "WINDOW")
+        workspace = getattr(context, "workspace", None)
+        if workspace is not None:
+            workspace.status_text_set(None)
+        area = getattr(context, "area", None)
+        if area is not None:
+            area.tag_redraw()
 
     def _draw(self, context):
         if self.frame is None:
@@ -355,7 +376,7 @@ def register():
         bpy.utils.register_class(cls)
     chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
         "shape_cut", TITLE, WHY, glyph="shape_cut", order=46, section=n_("Model"),
-        operator=ANGELO_OT_shape_cut.bl_idname, owner="shape_cut_tool"))
+        operator=ANGELO_OT_shape_cut.bl_idname, owner="shape_cut_tool", opens="tool"))
 
 
 def unregister():

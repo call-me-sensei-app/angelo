@@ -406,10 +406,10 @@ class CatalogueTests(unittest.TestCase):
             shared_replace = studio_assets.shared_replace   # The module studio_assets and studio_files read through.
             real = shared_replace.open_shared
 
-            def failing(name, *arguments):   # The shared reader every read of Studio's own files goes through.
+            def failing(name, *arguments, **keywords):   # The shared reader every read of Studio's own files uses.
                 if Path(name).name == studio_assets.WRITTEN_NAMES:
                     raise PermissionError(1, "not now")
-                return real(name, *arguments)
+                return real(name, *arguments, **keywords)
             missing = path.read_bytes()
             with mock.patch.object(shared_replace, "open_shared", failing):
                 self.assertIsNone(studio_assets.write_catalogs(directory, english, renamed=True))
@@ -589,6 +589,9 @@ class LandingTests(unittest.TestCase):
             del self.props[key]
 
         def as_pointer(self):
+            return self.pointer
+        @property
+        def session_uid(self):   # A session number, as Blender's own.
             return self.pointer
 
         def pack(self):

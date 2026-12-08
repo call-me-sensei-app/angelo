@@ -582,6 +582,30 @@ bool BLI_ticket_mutex_lock_check_recursive(TicketMutex *ticket)
   return ticket_mutex_lock(ticket, true);
 }
 
+bool BLI_ticket_mutex_try_lock(TicketMutex *ticket)
+{
+  if (pthread_mutex_trylock(&ticket->mutex) != 0) {
+    return false; /* Another thread is taking or returning a ticket: busy, and this never waits. */
+  }
+  /* Free exactly when every ticket handed out has been returned: none held, none waiting. */
+  const bool taken = ticket->queue_head == ticket->queue_tail;
+  if (taken) {
+    ticket->queue_tail++;
+    ticket->owner = pthread_self();
+    ticket->has_owner = true;
+  }
+  pthread_mutex_unlock(&ticket->mutex);
+  return taken;
+}
+
+unsigned int BLI_ticket_mutex_outstanding(TicketMutex *ticket)
+{
+  pthread_mutex_lock(&ticket->mutex);
+  const unsigned int outstanding = ticket->queue_tail - ticket->queue_head;
+  pthread_mutex_unlock(&ticket->mutex);
+  return outstanding;
+}
+
 void BLI_ticket_mutex_unlock(TicketMutex *ticket)
 {
   pthread_mutex_lock(&ticket->mutex);

@@ -154,13 +154,13 @@ class SharedPrewarmTests(unittest.TestCase):
     def test_a_plan_chats_shared_app_server_starts_with_the_launch_request_the_worker_makes(self):
         asked = []
         worker = SimpleNamespace(runtime=SimpleNamespace(prewarm=asked.append))
-        for mode, expected in (("codex_subscription", 1), ("codex_api", 0), ("claude_subscription", 0)):
+        for mode, expected in (("codex_subscription", 1), ("codex_api", 1), ("kimi_api", 0), ("claude_subscription", 0)):
             asked.clear()
-            mirror = SimpleNamespace(state={"id": "w1", "provider": mode}, workspace=Path("/state/workspaces/w1"))
+            mirror = SimpleNamespace(state={"id": "w1", "provider": mode}, runtime_folder=Path("/state/workspace"))
             worker_chat_wiring._prewarm_shared(worker, mirror)
             self.assertTrue(until(lambda: len(asked) == expected, 1.0))
             if expected:   # The worker's first launch (``runtime_relay.Launcher``) of a plain app-server: same key.
-                self.assertEqual(asked[0], {"session": "w1", "workspace": str(mirror.workspace),   # A native path.
+                self.assertEqual(asked[0], {"session": "w1", "workspace": str(mirror.runtime_folder),   # A native path.
                                             **runtime_relay.launch_request(["codex", "app-server"], {})})
 
 

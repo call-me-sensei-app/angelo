@@ -13,6 +13,7 @@ import test_native_fab_windows_profile_session as fixtures
 from angelo_agent import fab_browser_windows_store_setup as setup
 
 profile = fixtures.profile
+finish = fixtures.finish
 
 
 class RootAPI:
@@ -57,7 +58,7 @@ class RootAPI:
 class PersistentRootTests(unittest.TestCase):
     def root(self, *, persistent=False, create=True):
         api = RootAPI()
-        with patch.object(profile, 'Path', PureWindowsPath):
+        with patch.object(setup, 'Path', PureWindowsPath):
             owner = profile._PinnedRoot('C:/app/scratch/fab-browser-windows', create=create,
                                         persistent=persistent, api=api)
         return owner, api
@@ -147,6 +148,88 @@ class StoreLifetimeTests(unittest.TestCase):
         lease.cancel_pending()
         self.store.close()
         self.assertTrue(self.store._closed)
+
+    def test_store_close_checks_retained_handoff_pin_before_releasing_store_roots(self):
+        lease = self.store.create()
+        browser = self.browser(lease)
+        self.drain(browser)
+        writer_number = lease._binding.handle.value
+        lease.finish_drained(browser, retain=True)
+        handoff = lease._binding.handle
+        handoff_number = handoff.value
+        self.assertIn(writer_number, self.model.closed)
+        self.assertNotIn(handoff_number, self.model.closed)
+        self.assertLess(self.model.events.index(('duplicate', writer_number, handoff_number)),
+                        self.model.events.index(('close', writer_number)))
+        root_number = self.store._metadata._handles[-1].value
+        self.store.close()
+        self.assertIsNone(handoff.value)
+        self.assertLess(self.model.events.index(('close', handoff_number)),
+                        self.model.events.index(('close', root_number)))
+
+    def test_failed_original_transaction_never_publishes_a_clean_finish(self):
+        lease = self.store.create()
+        browser = self.browser(lease)
+        self.drain(browser)
+        lock = fixtures.connections.metadata_lock.side_effect
+
+        @contextmanager
+        def bad_exit(directory):
+            with lock(directory):
+                yield
+            raise OSError('Fixture lost global transaction close')
+
+        with patch.object(fixtures.connections, 'metadata_lock', side_effect=bad_exit), self.assertRaises(OSError):
+            lease.finish_drained(browser, retain=True)
+        self.assertEqual(lease._row['state'], 'retained')
+        self.assertFalse(lease._released)
+        with self.assertRaises(profile.ProfileUnavailable):
+            self.store.close()
+        self.assertNotIn(str(self.store.binding_directory) + '/' + finish.FINISH_FILE, self.model.nodes)
+
+    def test_unknown_handoff_duplicate_close_never_publishes_a_clean_finish(self):
+        lease = self.store.create()
+        browser = self.browser(lease)
+        self.drain(browser)
+        lease.finish_drained(browser, retain=True)
+        self.model.fail_retained_commit_close = True
+        with self.assertRaisesRegex(profile.ProfileUnavailable, 'HANDLE_CLOSE_UNPROVED'):
+            self.store.close()
+        self.assertNotIn(str(self.store.binding_directory) + '/' + finish.FINISH_FILE, self.model.nodes)
+        self.assertTrue(lease._binding.handle.value)
+        self.assertFalse(self.store._setup._released)
+
+    def test_unknown_stage_writer_flush_leaves_only_ineligible_prepared_bytes(self):
+        lease = self.store.create()
+        browser = self.browser(lease)
+        self.drain(browser)
+        lease.finish_drained(browser, retain=True)
+        api = self.store._metadata._api
+        write = api.write
+
+        def lose_flush(handle, payload, *, rewrite=False):
+            write(handle, payload, rewrite=rewrite)
+            api._session_pending = (handle,)
+            raise profile.ProfileUnavailable('PROFILE_METADATA_FLUSH_UNPROVED')
+
+        with patch.object(api, 'write', side_effect=lose_flush), \
+                self.assertRaisesRegex(profile.ProfileUnavailable, 'FLUSH_UNPROVED'):
+            self.store.close()
+        prepared = str(self.store.binding_directory) + '/' + finish.FINISH_STAGING_FILE
+        self.assertTrue(self.model.nodes[prepared]['data'])
+        self.assertNotIn(str(self.store.binding_directory) + '/' + finish.FINISH_FILE, self.model.nodes)
+
+    def test_manual_handoff_uses_live_binding_and_creates_no_finish_witness(self):
+        lease = self.store.create()
+        browser = self.browser(lease)
+        browser._manual_login = True
+        self.drain(browser)
+        lease.finish_drained(browser, retain=True)
+        self.assertEqual(lease._row['version'], 1)
+        opened = self.store.resume_expected(lease._row)
+        self.assertIs(opened._binding, lease._binding)
+        self.assertNotIn(str(self.store.binding_directory) + '/' + finish.FINISH_FILE, self.model.nodes)
+        opened.cancel_pending()
 
     def test_unknown_store_release_latches_whole_graph_and_cannot_retry(self):
         roots = self.store._setup

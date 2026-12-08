@@ -78,20 +78,21 @@ def _remove(*datablocks):
 
 def view_suffix_names_a_persons_file(run, check, plain):
     """A view's file suffix is no path property, yet it names the file: a script's suffix judges the write."""
-    person = _person_folder(plain, "shot_taxes.png")
-    with _Render() as scene:
-        render = scene.render
-        render.use_multiview, render.views_format = True, "STEREO_3D"
-        render.image_settings.views_format = "INDIVIDUAL"
-        render.filepath = os.path.join(person, "shot")   # The person's own output.
-        outcome = run("bpy.data.scenes[NAME].render.views['left'].file_suffix = '_taxes'\n", NAME=scene.name)
-        try:
-            with bpy.context.temp_override(scene=scene):
-                bpy.ops.render.render(write_still=True)
-        except RuntimeError:
-            pass
-    check("a_scripts_view_suffix_names_no_file_of_the_persons", _kept(person, "shot_taxes.png"),
-          (outcome, sorted(os.listdir(person))))
+    for prop, name in (("file_suffix", "a_scripts_view_suffix_names_no_file_of_the_persons"),
+                       ("camera_suffix", "a_scripts_camera_suffix_alias_names_no_file_of_the_persons")):
+        person = _person_folder(plain, "shot_taxes.png")
+        with _Render() as scene:
+            render = scene.render
+            render.use_multiview, render.views_format = True, "STEREO_3D"
+            render.image_settings.views_format = "INDIVIDUAL"
+            render.filepath = os.path.join(person, "shot")   # The person's own output.
+            outcome = run(f"bpy.data.scenes[NAME].render.views['left'].{prop} = '_taxes'\n", NAME=scene.name)
+            try:
+                with bpy.context.temp_override(scene=scene):
+                    bpy.ops.render.render(write_still=True)
+            except RuntimeError:
+                pass
+        check(name, _kept(person, "shot_taxes.png"), (outcome, sorted(os.listdir(person))))
 
 
 def bake_material_name_names_a_persons_file(run, check, plain):

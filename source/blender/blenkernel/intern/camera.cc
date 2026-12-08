@@ -33,11 +33,13 @@
 #include "BKE_action.hh"
 #include "BKE_bpath.hh"
 #include "BKE_camera.h"
+#include "BKE_camera_autofocus.hh"
 #include "BKE_idprop.hh"
 #include "BKE_idtype.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_lib_query.hh"
 #include "BKE_object.hh"
+#include "BKE_object_types.hh"
 #include "BKE_scene.hh"
 #include "BKE_screen.hh"
 
@@ -302,10 +304,23 @@ Camera *BKE_camera_add(Main *bmain, const char *name)
 
 float BKE_camera_object_dof_distance(const Object *ob)
 {
-  const Camera *cam = id_cast<const Camera *>(ob->data);
   if (ob->type != OB_CAMERA) {
     return 0.0f;
   }
+  const Camera *cam = id_cast<const Camera *>(ob->data);
+  const bke::CameraAutofocusRuntime &autofocus = ob->runtime->camera_autofocus;
+  if (autofocus.has_distance && bke::camera_autofocus::is_active(*cam)) {
+    return fmax(autofocus.distance, 1e-5f);
+  }
+  return BKE_camera_object_dof_target_distance(ob);
+}
+
+float BKE_camera_object_dof_target_distance(const Object *ob)
+{
+  if (ob->type != OB_CAMERA) {
+    return 0.0f;
+  }
+  const Camera *cam = id_cast<const Camera *>(ob->data);
   if (cam->dof.focus_object) {
     float view_dir[3], dof_dir[3];
     normalize_v3_v3(view_dir, ob->object_to_world().ptr()[2]);

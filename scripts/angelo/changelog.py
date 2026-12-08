@@ -40,6 +40,7 @@ Commands (from the repository root)::
     python3 scripts/angelo/changelog.py export           # write the JSON the app bundles and the website reads
     python3 scripts/angelo/changelog.py export --out F   # ... somewhere else (the website's data folder)
     python3 scripts/angelo/changelog.py show 1.0.0       # one entry as the update feed's fields
+    python3 scripts/angelo/changelog.py lost MERGE ...   # did a merge drop release-note lines? (changelog_lost.py)
 
 Standard library only; the app never reads CHANGELOG.md, only the exported JSON.
 """
@@ -190,7 +191,37 @@ def feed_fields(releases, version):
     return {key: entry[key] for key in ("title", "summary", "highlights")}
 
 
+def lost_main(argv):
+    """``changelog.py lost``: its own parser, so flags and merge operands may come in any order. Its report is UTF-8
+    whatever the console's code page (a note line can carry "›"), so a redirected Windows stream never stops it."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import changelog_lost
+    parser = argparse.ArgumentParser(prog="changelog.py lost", description=changelog_lost.__doc__.split("\n\n")[0])
+    parser.add_argument("merges", nargs="+", metavar="MERGE", help="merge commits to check")
+    parser.add_argument("--repo", default=str(ROOT), help="the repository the merges are in")
+    parser.add_argument("--reworded", action="append", default=[], metavar="OLD=>NEW",
+                        help="a line the merge rewrote on purpose, and its new wording")
+    parser.add_argument("--reworded-file", help="a JSON object of {old line: new line}")
+    parser.add_argument("--release-map", action="append", default=[], metavar="OLD=>NEW",
+                        help="a release the merge renumbered, such as 2.2.0=>2.3.0")
+    args = parser.parse_intermixed_args(argv)
+    try:
+        reworded = changelog_lost.parse_reworded(args.reworded, args.reworded_file)
+        release_map = changelog_lost.parse_release_map(args.release_map)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    return changelog_lost.main(args.repo, args.merges, reworded=reworded, release_map=release_map)
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["lost"]:
+        return lost_main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("command", choices=("check", "export", "show"))
     parser.add_argument("version", nargs="?")

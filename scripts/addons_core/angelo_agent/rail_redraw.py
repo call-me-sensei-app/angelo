@@ -48,12 +48,12 @@ CLOCK_EVERY = 1.0  # Streamed text alone: no more often than this, and no sooner
 SAMPLES = 5        # Redraws in the recent cost (their median).
 MAX_SAMPLE = 0.5   # Seconds: a longer tag-to-rail wait is a window not drawn meanwhile, not a slow view.
 
-shown = {}     # window pointer -> ``signature`` (facts, everything) of what its rail last drew.
-drawn_at = {}  # window pointer -> time.monotonic() of that draw (fixtures time the save-to-screen path).
-view_cost = {}   # window pointer -> its rail view's last SAMPLES redraw costs, seconds.
-_view_started = {}   # area pointer -> time.perf_counter() at its PRE_VIEW.
-_tag_started = {}    # window pointer -> time.perf_counter() of the tag its next rail draw answers.
-_tagged = {}   # window pointer -> time.monotonic() of the last tag this module made there.
+shown = {}     # window session number -> ``signature`` (facts, everything) of what its rail last drew.
+drawn_at = {}  # window session number -> time.monotonic() of that draw (fixtures time the save-to-screen path).
+view_cost = {}   # window session number -> its rail view's last SAMPLES redraw costs, seconds.
+_view_started = {}   # area session number -> time.perf_counter() at its PRE_VIEW.
+_tag_started = {}    # window session number -> time.perf_counter() of the tag its next rail draw answers.
+_tagged = {}   # window session number -> time.monotonic() of the last tag this module made there.
 _soonest = [None]   # Seconds until the next waiting change may be drawn, from the last tick (None: nothing waits).
 _armed_at = [None]  # time.monotonic() at which ``_recheck`` will run (None: not armed).
 tags = []      # Fixtures: (time.monotonic(), window pointer) of the newest 512 tags.
@@ -95,7 +95,7 @@ def panels_visible():
     """Shared tile pictures are needed while at least one live target window has a panel, even if others do not."""
     import bpy
     from . import live_view_draw, live_windows
-    return any(live_view_draw.target(window) is not None and not minimized(window.as_pointer())
+    return any(live_view_draw.target(window) is not None and not minimized(window.session_uid)
                for window in live_windows.windows(bpy.context.window_manager))
 
 
@@ -143,7 +143,7 @@ def pre_view():
     context = bpy.context
     area = context.area
     if area is not None:
-        _view_started[area.as_pointer()] = time.perf_counter()
+        _view_started[area.session_uid] = time.perf_counter()
         if parallel_sessions.sessions():   # What this frame draws the view from: the lead's picture decides on it.
             try:
                 drawn_view.note(context.space_data, context.region_data, context.region, context.scene)
@@ -186,7 +186,7 @@ def tick(now=None):
     count = 0
     for window in live_windows.windows(bpy.context.window_manager):
         area = live_view_draw.target(window)
-        pointer = window.as_pointer()
+        pointer = window.session_uid
         now_shows = current(parallel_sessions.version, tiles, pointer)
         left = wait(shown.get(pointer), now_shows, _tagged.get(pointer, -math.inf), now,
                     recent_cost(view_cost.get(pointer))) if area is not None else None

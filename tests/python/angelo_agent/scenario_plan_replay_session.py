@@ -46,13 +46,19 @@ assert os.environ.get("ANGELO_PLAN_REPLAY"), "Started only by scenario_plan_repl
 HERE = Path(__file__).resolve().parent
 # The harness may be another checkout's (a scenario set this one does not have); the add-on is always this one's.
 HARNESS = Path(os.environ.get("ANGELO_PLAN_REPLAY_HARNESS") or HERE)
-sys.path[:0] = [str(HERE.parents[2] / "scripts/addons_core"), str(HARNESS)]
+sys.path.insert(0, str(HERE))
+import eval_addon_source as addon_source  # noqa: E402  Which add-on this process imports (the checkout's or the app's).
+sys.path.remove(str(HERE))
+# As before: the add-on's folder (only when the trial runs the checkout's), then the harness's.
+sys.path[:0] = addon_source.session_paths(HERE, os.environ.get(addon_source.ENV, addon_source.CHECKOUT))[:-1] + [str(HARNESS)]
+addon_source.install()
 OUT = Path(os.environ["ANGELO_QA_DIR"])
 REPLAY = json.loads(Path(os.environ["ANGELO_PLAN_REPLAY"]).read_text(encoding="utf-8"))
 RUNTIME = os.environ.get("ANGELO_PLAN_REPLAY_RUNTIME", "codex")
 TASK_SET = os.environ["ANGELO_EVAL_TASK_SET"]
 
 import angelo_agent  # noqa: E402
+addon_source.verify()   # The add-on just imported is the one the launcher named.
 # The add-on is imported here, from this checkout, before another checkout's harness puts its own add-on folder
 # first on the path. addon_utils reloads a module whose recorded time differs from its file's, and a reload
 # resolves the package again through that path: record the time so the harness's enable() keeps this add-on.

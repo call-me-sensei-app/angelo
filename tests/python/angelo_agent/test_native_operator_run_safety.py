@@ -96,21 +96,29 @@ class AdmissionRuleTests(unittest.TestCase):
 
     def test_id_accounting_refuses_freed_and_new_datablocks(self):
         class Block:
-            def __init__(self, pointer):
-                self.as_pointer = lambda: pointer
+            def __init__(self, uid, pointer=None):
+                self.session_uid = uid
+                self.as_pointer = lambda: uid * 100 if pointer is None else pointer
 
         block = Block
-        data = SimpleNamespace(materials=[block(3)], shape_keys=[block(4)])
+        data = SimpleNamespace(materials=[block(13)], shape_keys=[block(14)], meshes=[block(21, pointer=1100)])
         bpy = SimpleNamespace(data=data, ops=SimpleNamespace(), types=SimpleNamespace(), context=SimpleNamespace())
         with patch.dict(sys.modules, {"bpy": bpy, "mathutils": SimpleNamespace(Vector=tuple), "bmesh": SimpleNamespace()}):
             kernel = _kernel()
             tracked = []
-            context = SimpleNamespace(owned_ids={block(1)}, created_ids=[], track_id=tracked.append)
-            before = {("meshes", 1): 11, ("meshes", 2): 12}
-            self.assertEqual(kernel._account_ids(context, before, {("meshes", 1): 11}).code, "FREED_DATA")
-            self.assertEqual(kernel._account_ids(context, before, {**before, ("materials", 3): 13}).code, "NEW_DATABLOCKS")
-            self.assertIsNone(kernel._account_ids(context, before, {**before, ("shape_keys", 4): 14}))
+            owned = block(11, pointer=1100)
+            context = SimpleNamespace(owned_ids={owned}, created_ids=[], track_id=tracked.append)
+            before = {11: "meshes", 12: "meshes"}
+            self.assertEqual(kernel._account_ids(context, before, {11: "meshes"}).code, "FREED_DATA")
+            self.assertEqual(kernel._account_ids(context, before, {**before, 13: "materials"}).code, "NEW_DATABLOCKS")
+            self.assertIsNone(kernel._account_ids(context, before, {**before, 14: "shape_keys"}))
             self.assertEqual(len(tracked), 2)  # Every new ID is owned by the stage, refused or not.
+            # The operator freed mesh 11 and made mesh 21 at its address: freed (dropped from the stage's own) and
+            # new (tracked), never the same block unchanged.
+            context.owned_ids, tracked[:] = {owned}, []
+            self.assertEqual(kernel._account_ids(context, before, {21: "meshes", 12: "meshes"}).code, "FREED_DATA")
+            self.assertEqual([item.session_uid for item in tracked], [21])
+            self.assertEqual(context.owned_ids, set())
 
     def test_mode_switches_never_use_object_mode_set(self):
         # object.mode_set writes a pending autosave of the whole file, the private stage included.

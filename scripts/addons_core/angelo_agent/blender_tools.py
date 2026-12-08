@@ -34,7 +34,7 @@ from .goal_spec import GOAL_NAMES
 from .job_spec import JOB_NAMES
 from .engine_check_spec import ENGINE_NAMES
 from . import download_tool, grant_gestures, job_host, live_windows, program_context, scene_changes, script_admission
-from . import agent_tool_scope, script_document, web_host
+from . import agent_tool_scope, attachment_refusal, script_document, web_host
 from .legacy_names import WORKSPACE_DIRECTOR, read_property
 from .capabilities_host import agent_capabilities
 
@@ -247,10 +247,10 @@ class BlenderExecutor:
         self._prior = prior = script_after.Before(self.window, bpy) if script else None
         with prior or contextlib.nullcontext():   # A script that replaced the document returns at once (script_document).
             result = script_document.run(self._execute, name, arguments)
-        if mutation and self.window is not None:   # Every live preview hears it, an edit Blender never tags included.
-            scene_changes.edited(self.window.scene)
+        if not (replaced := isinstance(result, dict) and bool(result.get("document_replaced"))) and mutation and self.window is not None:
+            scene_changes.edited(self.window.scene)   # Every live preview hears it; never after a replaced document.
         from .studio_agent import StudioPending
-        if isinstance(result, StudioPending) or getattr(result,'is_program_job',False) or (isinstance(result, dict) and result.get("document_replaced")):
+        if replaced or isinstance(result, StudioPending) or getattr(result,'is_program_job',False):
             return result
         if before:
             result["changes"] = scene_diff(before,scene_signature(self.window.scene,_typed_targets(self.window,name,arguments,result)))
@@ -389,23 +389,23 @@ class BlenderExecutor:
                 # edit's own preflight; turning a handle into a name here resolved an object named like a handle.
                 return sculpt.execute(self.window, area, region, name, arguments, self.observation_store)
             if name == "angelo_execute_python":
-                from . import script_after, script_errors, script_mesh_check, script_prepare
+                from . import (ensure_deferred_registered, fab_browser_verdict, material_display_sync, script_after,
+                               script_errors, script_mesh_check, script_prepare)
+                ensure_deferred_registered(catch_errors=True)
                 output, mode = LimitedOutput(), bpy.context.mode
-                # One Undo step holding the whole file as it is now: what a raise is rolled back to.
-                point = script_errors.restore_point(bpy, self.window)
+                point = script_errors.restore_point(bpy, self.window)   # One Undo step holding the whole file as it is now.
                 from .script_kit import ScriptKit
                 kit = ScriptKit(bpy, scene)   # Exact solids, cuts and self-checks; the host reads kit.checks.
                 namespace = script_prepare.namespace(bpy, scene, kit)
-                # Full Python privileges, explicitly disclosed in every approval.
-                # Only the application's reviewed-script approval gate calls here.
+                # Full Python privileges, disclosed in every approval; only the reviewed-script approval gate calls here.
                 watch = script_errors.watch_history(bpy, point)  # Undo, Redo or a load inside the script.
                 prepared = script_prepare.Prepared(bpy, self.window.view_layer)   # Parent-inverse statements read fresh matrices.
                 observe = script_after.Observing(bpy, self._prior, output)   # Names it assigns, Booleans it applies.
-                from .material_display_sync import ScriptPass
-                display = ScriptPass(bpy)   # Solid view of what it makes or edits, in its own step.
+                display = material_display_sync.ScriptPass(bpy)   # Solid view of what it makes or edits, in its own step.
                 try:
-                    from .grant_guard import agent_script   # The one signal that agent code runs (grant_guard).
-                    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output), observe, agent_script():
+                    from .grant_guard import agent_script   # The one signal that agent code runs; Fab's check after.
+                    with fab_browser_verdict.after_scripts(), contextlib.redirect_stdout(output), \
+                            contextlib.redirect_stderr(output), observe, agent_script():
                         confinement, read = run_confined(   # Compiled by Angelo's rewrite; read back while confined.
                             arguments["code"], namespace, prepared.compiled,
                             script_admission.prepare(getattr(self, "studio_context", None)),
@@ -439,6 +439,7 @@ class BlenderExecutor:
                 finally:
                     if watch is not None:
                         watch.stop()  # Idempotent: no handler outlives the script.
+                result = attachment_refusal.in_script_result(result)   # A refused attachment's copy, said as such.
                 return dict(result, output_omitted_characters=output.omitted) if output.omitted else result
             if bpy.context.mode != "OBJECT":
                 raise RefusalError("Switch Blender to Object Mode before approving this change", code="UNSUPPORTED")

@@ -121,10 +121,9 @@ class RequestCard(update_card.NoticeCard):
             body, buttons = BODY_UNSAVED, (("later", NOT_NOW, "ghost"), ("save_open", SAVE_OPEN, "primary"))
         else:
             body, buttons = BODY_UNTITLED, (("later", NOT_NOW, "ghost"), ("discard_open", DISCARD_OPEN, "secondary"))
+        # No byte of the asset is read here: it may have been retargeted since it was named, and only Open checks it
+        # again (engine_link_import.recheck). Whether its working file is set aside is said after Open (_open).
         text = iface_(body, project=project, engine=engine)
-        asset = request["asset"]
-        if asset.kind != ".blend" and os.path.isfile(asset.editable) and not assets.working_is_current(asset):
-            text += " " + iface_(STALE, asset=asset.name, kept=os.path.basename(assets.previous_path(asset)))
         # Who asked, never the engine when it didn't, nor Angelo's agent when an app did (break-it 2-7).
         title = APP_TITLE if request.get("app") else AGENT_TITLE if request.get("by_agent") else TITLE
         heading = iface_(title, engine=engine, asset=request["asset"].name, app=request.get("app") or "")
@@ -160,9 +159,17 @@ def _open(action, request):
             if "FINISHED" not in bpy.ops.wm.save_mainfile():
                 _show_request(request)
                 return
+    except (OSError, RuntimeError) as error:
+        show_notice("alert", iface_(OPEN_FAILED, asset=request["asset"].name, reason=str(error)[:200]))
+        return
+    try:
         engine_link.accept(window, request)
     except (OSError, RuntimeError) as error:
         show_notice("alert", iface_(OPEN_FAILED, asset=request["asset"].name, reason=str(error)[:200]))
+    finally:   # Said whenever this Open set the old working file aside, also when the import then failed.
+        if engine_link.kept_previous():
+            asset = request["asset"]
+            show_notice("alert", iface_(STALE, asset=asset.name, kept=os.path.basename(assets.previous_path(asset))))
 
 
 def show_notice(icon, text):
@@ -319,19 +326,19 @@ def _group_rows(chosen, fit_target):
             rows.append(cd.leaf("godot_link", "godot_link_unlink", (n_("Stop editing {asset} for {engine}"),
                                                                      {"asset": linked.name, "engine": engine}),
                                 (n_("{engine} shows the asset as it was last saved"), {"engine": engine}),
-                                glyph="link",
+                                glyph="link", opens="done",
                                 operator=ANGELO_OT_godot_link.bl_idname, properties=(("action", "UNLINK"),)))
-        rows.append(cd.leaf("godot_link", "godot_link_off", TURN_OFF, TURN_OFF_WHY, glyph="link",
+        rows.append(cd.leaf("godot_link", "godot_link_off", TURN_OFF, TURN_OFF_WHY, glyph="link", opens="done",
                             operator=ANGELO_OT_godot_link.bl_idname, properties=(("action", "OFF"),)))
     else:
-        rows.append(cd.leaf("godot_link", "godot_link_on", TURN_ON, TURN_ON_WHY, glyph="link",
+        rows.append(cd.leaf("godot_link", "godot_link_on", TURN_ON, TURN_ON_WHY, glyph="link", opens="done",
                             operator=ANGELO_OT_godot_link.bl_idname, properties=(("action", "ON"),)))
-    rows.append(cd.leaf("godot_link", "game_physics", PHYSICS_ROW, PHYSICS_WHY, glyph="link",
+    rows.append(cd.leaf("godot_link", "game_physics", PHYSICS_ROW, PHYSICS_WHY, glyph="link", opens="dialog",
                         operator="angelo.game_physics"))   # Colliders and bodies (game_physics_ui).
     for engine in ENGINE_ADAPTERS:   # Row ids keep Godot's from 1.0.7 (godot_link_install).
         why = INSTALL_WHY if adapter(engine).PLUGIN_SOURCE is not None else INSTALL_WHY_NPM
         rows.append(cd.leaf("godot_link", engine.lower() + "_link_install", INSTALL_ROW[engine], why,
-                            glyph="link", operator=ANGELO_OT_godot_link_install.bl_idname,
+                            glyph="link", opens="files", operator=ANGELO_OT_godot_link_install.bl_idname,
                             properties=(("engine", engine),)))
     return rows
 

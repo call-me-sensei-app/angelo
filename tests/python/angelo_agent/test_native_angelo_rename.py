@@ -9,6 +9,7 @@ The pre-rename names below are deliberate legacy fixtures.
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 import platform_env
+from startup_heap import startup_heap
 
 import contextlib
 import io
@@ -104,7 +105,8 @@ class ProductEnvironmentTests(unittest.TestCase):
 
     def test_provider_key_variables_use_the_angelo_prefix_and_inherited_ones_are_dropped(self):
         keys = {spec["env_key"] for spec in SPECS.values() if spec.get("env_key")}
-        self.assertEqual(keys, {"ANGELO_XAI_API_KEY", "ANGELO_MINIMAX_API_KEY", "ANGELO_KIMI_API_KEY",
+        self.assertEqual(keys, {"ANGELO_XAI_API_KEY", "ANGELO_MINIMAX_API_KEY", "ANGELO_MINIMAX_PLAN_KEY",
+                                "ANGELO_KIMI_API_KEY", "ANGELO_KIMI_CODE_KEY",
                                 "ANGELO_GEMINI_API_KEY", "ANGELO_TEAM_GRANT_KEY"})
         inherited = {name: "leak" for key in keys
                      for name in (key, key.replace("ANGELO_", "SENSEI_"), key.replace("ANGELO_", "TOONLAB_"))}
@@ -130,6 +132,7 @@ class ProductEnvironmentTests(unittest.TestCase):
 
 class DataFolderTests(unittest.TestCase):
     def setUp(self):
+        startup_heap(self)   # A rename's lease sweep collects only what this test made (startup_heap).
         self.temp = tempfile.TemporaryDirectory(prefix="angelo-migration-")
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name) / "home"

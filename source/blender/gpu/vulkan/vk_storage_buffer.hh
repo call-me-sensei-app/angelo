@@ -23,8 +23,14 @@ class VKStorageBuffer : public StorageBuf {
   GPUUsageType usage_;
   VKBuffer buffer_;
 
-  /** Staging buffer that is used when doing an async read-back. */
+  /** Reusable staging buffer that is used when doing an async read-back. */
   VKStagingBuffer *async_read_buffer_ = nullptr;
+  /** True when `async_read_buffer_` holds an unconsumed/in-flight async flush snapshot. */
+  bool async_read_pending_ = false;
+  /** True when the pending snapshot came from an explicit `async_flush_to_host()` call. */
+  bool async_read_explicit_ = false;
+  /** Logical byte count captured by the pending snapshot. */
+  size_t async_read_size_ = 0;
   VkDeviceSize offset_ = 0;
 
  public:
@@ -66,6 +72,7 @@ class VKStorageBuffer : public StorageBuf {
 
  private:
   void allocate();
+  void flush_to_host(bool is_explicit);
 };
 
 BLI_INLINE VKStorageBuffer *unwrap(StorageBuf *storage_buffer)

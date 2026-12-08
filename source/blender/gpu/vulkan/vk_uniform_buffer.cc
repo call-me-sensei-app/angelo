@@ -21,6 +21,11 @@ static CLG_LogRef LOG = {"gpu.vulkan"};
 
 namespace gpu {
 
+VKUniformBuffer::~VKUniformBuffer()
+{
+  unbind();
+}
+
 void VKUniformBuffer::update(const void *data)
 {
   if (!buffer_.is_allocated()) {
@@ -74,6 +79,7 @@ void VKUniformBuffer::ensure_updated()
   if (data_) {
     if (!data_uploaded_ && buffer_.is_mapped()) {
       buffer_.update_immediately(data_);
+      buffer_.flush_mapped_memory();
       MEM_delete_void(data_);
       data_ = nullptr;
     }

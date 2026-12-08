@@ -47,7 +47,7 @@ class FakeUI:
     def connections(self):
         return self.store
 
-    def replace_connection_key(self, record, secret):
+    def replace_connection_key(self, record, secret, check=True):
         self._memory_keys[record["id"]] = clean_key(secret)
         self.replaced.append(record["id"])
 

@@ -440,6 +440,7 @@ static wmOperatorStatus wm_obj_import_exec(bContext *C, wmOperator *op)
   import_params.collection_separator = separator[0];
   import_params.relative_paths = ((U.flag & USER_RELPATHS) != 0);
   import_params.clear_selection = true;
+  import_params.angelo_single_file = RNA_boolean_get(op->ptr, "angelo_single_file");
   import_params.mtl_name_collision_mode = eOBJMtlNameCollisionMode(
       RNA_enum_get(op->ptr, "mtl_name_collision_mode"));
 
@@ -586,6 +587,12 @@ void WM_OT_obj_import(wmOperatorType *ot)
                  "Character used to separate objects name into hierarchical structure");
 
   /* Material options */
+  prop = RNA_def_boolean(ot->srna,
+                         "angelo_single_file",
+                         false,
+                         "Single File",
+                         "Import geometry without reading material library files");
+  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
   RNA_def_enum(ot->srna,
                "mtl_name_collision_mode",
                io_obj_mtl_name_collision_mode,

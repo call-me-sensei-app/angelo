@@ -21,7 +21,7 @@ import bpy
 from bpy.types import Operator
 
 from .input_policy import modal_options
-from . import live_windows
+from . import live_windows, scissor_rect
 from .flow_spec import GENERATOR_TYPES as GENERATORS
 from .ui_text import iface_, n_, plural_
 
@@ -50,7 +50,7 @@ STEP_TYPES = (
 )
 hints = {}   # Flow name -> (text, node count when given): said under its name until the flow changes.
 _handle = None
-_bars = {}     # Area pointer -> {"hits": [(rect, action, value)], "hover", "pressed", "drawn"}
+_bars = {}     # Area session number -> {"hits": [(rect, action, value)], "hover", "pressed", "drawn"}
 _inputs = set()
 
 
@@ -63,7 +63,7 @@ def step_rows():
             rows.append({"kind": "section", "label": here})
             section = here
         rows.append(leaf("flow_steps", "step:" + idname, title, why, glyph=glyph, operator="node.add_node",
-                         properties=(("type", idname), ("use_transform", True))))
+                         properties=(("type", idname), ("use_transform", True)), opens="tool"))
     return rows
 
 
@@ -118,7 +118,7 @@ def is_flow_window(area, window=None):
         return False
     for w in live_windows.windows(bpy.context.window_manager) if window is None else (window,):
         areas = live_windows.areas(w)
-        if not areas or areas[0].as_pointer() != area.as_pointer():
+        if not areas or areas[0].session_uid != area.session_uid:
             continue
         if flow_open.marked(w) or studio_workspaces.tab_kind(w.workspace) == "flows":
             return True
@@ -188,6 +188,10 @@ def status(tree):
     if entry.get("error"):
         return str(entry["error"]), True
     runs = flow_host.active_runs(tree.name)
+    refused = flow_host.refusal(tree.name) if not runs else ""
+    if refused:   # Its last run stopped itself: another key or account than approved.
+        from .flow_approvals import step_error
+        return step_error(refused, short=True), True
     if runs:
         started = sum(len(step["assets"]) for run in runs for step in run.steps.values())
         return plural_(started, "Running · {count} generation started", "Running · {count} generations started"), False
@@ -202,48 +206,51 @@ def status(tree):
     return flow_open.size_text(tree), False
 
 
-def layout(width, height, scale, measure, title, running=False, link=True):
-    """The bar's rectangles in region pixels (y up): the bar, the title's and the status line's baselines, the buttons
-    (right-aligned: Stop while a run is live, Add step, Run all) and, at the left, the Media Studio link (``link``)."""
+def layout(width, height, scale, measure, title, running=False, link=True, steps=True, line=""):
+    """The bar's rectangles in region pixels (y up): baselines, right-aligned Stop/Add step/Run all (none on the start
+    page, ``steps`` False: uiux CW-5) and the Media Studio ``link``, unlabelled if the title or ``line`` won't fit."""
     s = scale
     bar = (0, height - HEIGHT * s, width, HEIGHT * s)
     y = bar[1] + (HEIGHT - BUTTON_H) / 2 * s
-    specs = ([("stop", iface_(STOP), "ghost")] if running else []) + [
-        ("add", iface_(ADD), "secondary"), ("run", iface_(RUN), "primary")]
+    specs = (([("stop", iface_(STOP), "ghost")] if running else []) + [
+        ("add", iface_(ADD), "secondary"), ("run", iface_(RUN), "primary")]) if steps else []
     buttons, right = [], width - PAD * s
     for action, label, style in reversed(specs):
         w = measure(label, SIZE * s) + 36 * s
         right -= w
         buttons.insert(0, ((right, y, w, BUTTON_H * s), action, label, style))
         right -= 8 * s
+    end = buttons[0][0][0] if buttons else width   # Where the title's room ends: the first button, else the bar's end.
     pill, text_x = None, PAD * s
     if link:   # The way back, on the left (rev 3): the shared pill, icon, 8 px, label, 12 px each side.
         label = iface_(STUDIO)
         w = (2 * PILL_PAD + PILL_ICON + PILL_GAP) * s + measure(label, 12 * s)
-        if PAD * s + w + 14 * s + MIN_TITLE * s > buttons[0][0][0]:   # Short of room: its label drops first (section 4).
+        need = max(MIN_TITLE * s, measure(title, TITLE * s), measure(line, STATUS * s) if line else 0)
+        if PAD * s + w + 14 * s + need > end:   # Short of room: its label drops first (section 4).
             label, w = "", (2 * PILL_PAD + PILL_ICON) * s
         pill = ((PAD * s, bar[1] + (HEIGHT - PILL_H) / 2 * s, w, PILL_H * s), "studio", label)
         text_x = PAD * s + w + 14 * s
     return {"bar": bar, "title": (text_x, bar[1] + (HEIGHT / 2 + 2) * s), "status": (text_x, bar[1] + 10 * s),
-            "title_width": max(0, buttons[0][0][0] - PAD * s - text_x), "buttons": buttons, "link": pill,
+            "title_width": max(0, end - PAD * s - text_x), "buttons": buttons, "link": pill,
             "title_text": title}
 
 
+@scissor_rect.hosted   # Its bar's controls are consent regions: drawn where they are (scissor_rect).
 def _draw():
     area, region, window = bpy.context.area, bpy.context.region, bpy.context.window
     if area is None or region is None or window is None or not is_flow_window(area, window):
         return
     from . import chat_view, flow_host
     tree = area.spaces.active.node_tree
-    state = _bars.setdefault(area.as_pointer(), {"hits": [], "hover": None, "pressed": None})
+    state = _bars.setdefault(area.session_uid, {"hits": [], "hover": None, "pressed": None})
     line, problem = status(tree)
     running = bool(tree is not None and flow_host.active_runs(tree.name))
     paint(state, region, chat_view.ui_scale(), tree, line, problem, running)
     from . import grant_guard   # Its controls as C's regions: a press on Run mints its ticket (``flow.run``).
     from .ui_text import is_rtl
-    grant_guard.canvas_regions(window, region, "flow:%d" % area.as_pointer(), state["hits"], 1.0, is_rtl(),
+    grant_guard.canvas_regions(window, region, "flow:%d" % area.session_uid, state["hits"], 1.0, is_rtl(),
                                prefix="flow.")
-    if window.as_pointer() not in _inputs:
+    if window.session_uid not in _inputs:
         _start_input(window)
 
 
@@ -266,8 +273,9 @@ def paint(state, region, s, tree, line="", problem=False, running=False):
         if tree is None:
             from . import flow_start
             hits += flow_start.draw(region, s, state)
+        title = flow_label(tree.name) if tree else iface_("Generation Flows")
         plan = layout(region.width, region.height, s, lambda text, size: chat_view.measure(text, size, scale=1.0),
-                      flow_label(tree.name) if tree else iface_("Generation Flows"), running)
+                      title, running, steps=tree is not None, line=line)
         x, y, w, h = plan["bar"]
         chat_view.shape(x, y, w, h, kit.CARD)
         chat_view.shape(x, y, w, max(1, s), kit.LINE)
@@ -277,8 +285,7 @@ def paint(state, region, s, tree, line="", problem=False, running=False):
         line = chat_view.elide(line, plan["title_width"], STATUS * s)
         if line:
             chat_view.text(line, plan["status"][0], plan["status"][1], STATUS * s, kit.AMBER if problem else kit.MUTED)
-        buttons = plan["buttons"] if tree is not None else []   # Add step and Run all need a flow: the rows start one.
-        stop = blocking(tree) if tree is not None else None
+        buttons, stop = plan["buttons"], (blocking(tree) if tree is not None else None)   # No buttons without a flow.
         for rect, action, label, style in buttons:
             enabled = not (action == "run" and stop)   # Teal only once a step can run; until then it says why.
             card_draw._button(chat_view_view(), rect, label, style if enabled else "secondary",
@@ -336,7 +343,7 @@ def chat_view_view():
 
 def _start_input(window):
     """A draw callback cannot start an operator: the window's input handler starts on the next tick."""
-    pointer = window.as_pointer()
+    pointer = window.session_uid
     _inputs.add(pointer)
 
     def start(target):   # The live window (live_windows.deferred waits while it is between screens), or None: gone.
@@ -346,13 +353,13 @@ def _start_input(window):
         with bpy.context.temp_override(window=target, screen=target.screen):
             bpy.ops.angelo.flow_window_input('INVOKE_DEFAULT')
         return None
-    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer, start), first_interval=0.01)
+    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), start), first_interval=0.01)
 
 
 def _target(window, event):
     """The flow area, its WINDOW region and the hit (action, value) under the pointer, if any."""
     for area in live_windows.areas(window):
-        state = _bars.get(area.as_pointer())
+        state = _bars.get(area.session_uid)
         if state is None or not is_flow_window(area, window):
             continue
         region = next((r for r in area.regions if r.type == 'WINDOW'), None)
@@ -381,7 +388,7 @@ def act(window, area, region, hit):
     with bpy.context.temp_override(window=window, screen=window.screen, area=area, region=region):
         if action == "add":   # Angelo's dropdown of the step types, from the button's left edge, under the bar.
             from . import flow_menu
-            rect = next((r for r, a, _ in _bars.get(area.as_pointer(), {}).get("hits", []) if a == "add"), (0, 0, 0, 0))
+            rect = next((r for r, a, _ in _bars.get(area.session_uid, {}).get("hits", []) if a == "add"), (0, 0, 0, 0))
             from .ui_text import is_rtl   # The button's left edge where it shows (the bar mirrors right to left).
             anchor = region.x + (region.width - rect[0] - rect[2] if is_rtl() else rect[0])
             bpy.ops.angelo.flow_menu('INVOKE_DEFAULT', menu=flow_menu.STEPS, anchor=anchor, top=HEIGHT)
@@ -395,7 +402,7 @@ def act(window, area, region, hit):
             else:
                 bpy.ops.angelo.toggle_studio(mode='OPEN')
         elif action == "row":
-            row = _bars.get(area.as_pointer(), {}).get("rows", {}).get(value)
+            row = _bars.get(area.session_uid, {}).get("rows", {}).get(value)
             if row and row.get("operator"):
                 group, name = row["operator"].split(".", 1)
                 getattr(getattr(bpy.ops, group), name)('INVOKE_DEFAULT', True, **dict(row.get("properties") or ()))
@@ -409,7 +416,7 @@ class ANGELO_OT_flow_window_input(Operator):
     bl_options = {'INTERNAL'} | modal_options(bl_idname)   # Auto-save never waits for it (input_policy).
 
     def invoke(self, context, event):
-        self.window, self.pressed = context.window.as_pointer(), None
+        self.window, self.pressed = context.window.session_uid, None
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
@@ -417,24 +424,24 @@ class ANGELO_OT_flow_window_input(Operator):
         from . import input_policy
         if input_policy.overlay_passes(event, context.window_manager):
             return {'PASS_THROUGH'}   # Timers, window events and the quit key, wherever the pointer is.
-        window = live_windows.find(context.window_manager, self.window, live=False)   # Between screens: no hit, kept.
+        window = live_windows.find(context.window_manager, live_windows.session(self.window), live=False)   # Between screens: no hit, kept.
         if window is None:
             _inputs.discard(self.window)
             return {'FINISHED', 'PASS_THROUGH'}
         if (event.type not in {'MOUSEMOVE', 'LEFTMOUSE'} or context.window is None
-                or context.window.as_pointer() != self.window):
+                or context.window.session_uid != self.window):
             return {'PASS_THROUGH'}
         area, region, hit = _target(window, event)
         if area is None:
             return {'PASS_THROUGH'}
-        state = _bars[area.as_pointer()]
+        state = _bars[area.session_uid]
         if event.type == 'MOUSEMOVE':   # The hovered (action, value): a bar button's value is None.
             if hit != state["hover"]:
                 state["hover"] = hit
                 area.tag_redraw()
             return {'PASS_THROUGH'}
         if event.value == 'PRESS' and (hit or in_bar(region, event)):
-            self.pressed = (area.as_pointer(), hit)
+            self.pressed = (area.session_uid, hit)
             state["pressed"] = hit[0] if hit else None
             area.tag_redraw()
             return {'RUNNING_MODAL'}   # The bar and the rows are not the canvas: no box select starts under them.
@@ -442,7 +449,7 @@ class ANGELO_OT_flow_window_input(Operator):
             pressed, self.pressed = self.pressed, None
             state["pressed"] = None
             area.tag_redraw()
-            if hit and pressed == (area.as_pointer(), hit):   # Run grants: in the scope of the person's press on it.
+            if hit and pressed == (area.session_uid, hit):   # Run grants: in the scope of the person's press on it.
                 from . import grant_guard
                 grant_guard.ticketed("flow.", hit[0], hit[1], act, window, area, region, hit)
             return {'RUNNING_MODAL'}

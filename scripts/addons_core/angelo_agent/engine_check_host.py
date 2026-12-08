@@ -8,6 +8,10 @@ Object Mode as one Undo step for all of them (in a window, the approval's apply 
 each changed and what remains. When the
 engine link has an asset of the target's engine open, its import settings (Godot's ``.import``) shape the profile,
 as they shape the link's own export.
+
+EXPORT, after its card, writes like the web export (``web_host``): inside the chat's file workspace, staged and
+published under a free name, never over an existing file; ``engine_export`` writes the file with the engine's
+preset and reads it back, and the result carries the workspace-relative name, never a local path.
 """
 
 import bpy
@@ -71,11 +75,79 @@ def _fix(window, request):
             "remaining": summarize(after["findings"]), "counts": after["counts"]}
 
 
+def _export(controller, window, request):
+    import uuid
+    from pathlib import PurePosixPath
+    from . import engine_export
+    from .engine_export_errors import ExportFailure, diagnostic, failure_result
+    from .engine_export_files import StagedExport
+    from .job_outputs import admit_output
+    from .web_host import _cleanup, _publish_staged, _workspace
+    publication, written, verified = None, None, "skipped"
+    phase = "mode"
+    try:
+        with bpy.context.temp_override(**({} if window is None else {"window": window})):
+            if bpy.context.mode != "OBJECT" and not bpy.context.mode.startswith("EDIT"):
+                raise ExportFailure("mode")
+        phase = "workspace"
+        files = _workspace(controller)
+        phase = "output"
+        output = admit_output(files, request["output"])
+        phase = "prepare"
+        publication = StagedExport(files.root, output, uuid.uuid4().hex[:8])
+        publication.create()
+        publication.verify()
+        phase = "write"
+        report = engine_export.export(window, str(publication.writer / output.name), request,
+                                      _link_params(request["target"]))
+        verified = report["verified"]
+        phase = "publish"
+        _absolute, written = _publish_staged(publication, output)
+        phase = "report"
+        return dict(engine_export.for_agent(report), output=written, published=True)
+    except Exception as error:
+        if isinstance(error, ExportFailure):
+            phase = error.phase
+        else:
+            diagnostic(phase, error.__cause__ or error)
+        cleanup_failed = False
+        if phase == "publish" and isinstance(error, RefusalError) and error.code == "CLEANUP_FAILED":
+            phase = "unpublish_unconfirmed" if error.details.get("phase") == "unpublish_unconfirmed" else "cleanup"
+            cleanup_failed = "cleanup_error" in error.details
+            value = error.details.get("output")
+            if isinstance(value, str) and "\\" not in value and ":" not in value:
+                receipt = PurePosixPath(value)
+                if not receipt.is_absolute() and ".." not in receipt.parts:
+                    written = value
+        if publication is not None:
+            if publication.folder is not None and _cleanup(publication) is not None:
+                cleanup_failed = True
+            if publication.cleanup_error is not None and not cleanup_failed and phase != "cleanup":
+                diagnostic("cleanup", publication.cleanup_error)
+                cleanup_failed = True
+        if cleanup_failed and phase != "unpublish_unconfirmed":
+            phase = "cleanup"
+        left = publication.left_published[:20] if publication is not None else []
+        result = failure_result(request["target"], phase, written, verified if written or left else "skipped", left,
+                                cleanup_failed=cleanup_failed)
+        if left and isinstance(error, RefusalError) and (kept := error.details.get("kept_folder")):
+            result["kept_folder"] = kept
+        return result
+    finally:
+        if publication is not None and publication.folder is not None:
+            try:
+                publication.discard()
+            except Exception as error:
+                diagnostic("cleanup", error)
+
+
 def execute(controller, window, name, request):
-    from .engine_check_spec import CHECK
+    from .engine_check_spec import CHECK, EXPORT
     try:
         if name == CHECK:
             return engine_preflight.for_agent(_run(window, request)[0], request.get("code"))
+        if name == EXPORT:
+            return _export(controller, window, request)
         return _fix(window, request)
     except RefusalError:
         raise

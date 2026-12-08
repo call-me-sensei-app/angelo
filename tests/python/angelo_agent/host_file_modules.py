@@ -37,6 +37,27 @@ the package inside a test and patched it, while ``chat_guard``'s own ``from .cha
   parted before the block (by a file's import, which later files rely on, above) is left as it is.
 
 Only modules loaded from the product's folders are bound: never a stand-in, the standard library or a test module.
+
+A file can also put a stand-in for one of Blender's modules into ``sys.modules`` as it is imported
+(``sys.modules.setdefault("bpy", ...)`` at its top). Discovery imports every file before any test runs, so that
+stand-in outlived its file and every later test's product code found it: VM CI of df60630bfac, Windows shard 1 of 4:
+``test_native_sheet_scroll``'s ``bpy`` (``app=None``) made ``library_host._wake``, ``worker_queue.drive`` and
+``parallel_access.chosen``, which import ``bpy`` inside a function and expect no ``bpy`` in a host test, fail in
+``test_native_library_leases`` and the ``test_native_worker_*`` files, which pass alone. So:
+
+* ``Loader`` notes the stand-ins each file's import put in for Blender's modules, puts each changed entry back
+  exactly as it was before that import (a real module or None included), on every way out of the import (it raised,
+  skipped, or discovery refused it), and holds them for that file: the next file imports as it would alone.
+* ``FileModules`` puts them in place while the file's own tests (and its tear-downs) run, and takes them out after.
+  A stand-in for Blender's modules left behind by the file's tests or tear-downs fails the run, named, and is taken
+  out (``run_host_tests.IsolatedResult`` checks each test; this catches what the module and class fixtures leave).
+
+What it does not do: a test helper module imported by two files gives its import-time stand-in to the first only (the
+second gets the cached helper and no change), and a product module keeps the ``bpy`` it bound when it was imported. A
+stand-in a file needs while its tests run belongs in that file (or a fixture it calls), not in a shared import. Only
+whole files are loaded through this: the runner names files or discovers the folder. One load at a time: a
+``load_tests`` hook that loads another file through the same loader takes the outer file's snapshot with it.
+
 Standard library only.
 """
 
@@ -51,6 +72,9 @@ HERE = Path(__file__).resolve().parent
 PRODUCT = (str(HERE.parents[2] / "scripts"),)   # Folders whose modules are the product's.
 TESTS = (str(HERE),)
 _MISSING = object()
+# Blender's own modules: outside Blender, an entry under these names (or below them) that no import loaded is a stand-in.
+BLENDER_MODULES = frozenset({"bpy", "_bpy", "bpy_types", "bpy_extras", "bmesh", "mathutils", "gpu", "gpu_extras", "blf",
+                             "bl_math", "bl_ui", "bl_operators", "addon_utils", "aud", "idprop", "imbuf", "freestyle"})
 _real = {}   # A module file's path -> its real path (asked once per file).
 
 
@@ -151,6 +175,52 @@ def parted(product=PRODUCT):
     return found
 
 
+def _stand_in(value):
+    """True for a ``sys.modules`` value no import loaded: anything but a module with a spec (None included)."""
+    return not isinstance(value, types.ModuleType) or getattr(value, "__spec__", None) is None
+
+
+def blender_entries():
+    """``{name: value}`` of every ``sys.modules`` entry under Blender's modules' names, real or not, exactly."""
+    return {name: value for name, value in list(sys.modules.items()) if name.partition(".")[0] in BLENDER_MODULES}
+
+
+def blender_stand_ins():
+    """``{name: value}`` of the stand-ins for Blender's modules ``sys.modules`` holds now."""
+    return {name: value for name, value in blender_entries().items() if _stand_in(value)}
+
+
+def _changed(before, after):
+    """Names whose entry differs between two ``blender_entries()`` (added, replaced or removed)."""
+    return sorted(name for name in set(before) | set(after)
+                  if before.get(name, _MISSING) is not after.get(name, _MISSING))
+
+
+def _set(entries, names):
+    """``sys.modules`` holds exactly ``entries[name]`` (None too) under each of ``names``; nothing where it has none or
+    ``_MISSING``."""
+    for name in names:
+        value = entries.get(name, _MISSING)
+        if value is _MISSING:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = value
+
+
+def _settled(before):
+    """What a file's import changed among Blender's modules' entries that is a stand-in's doing (``{name: value}``,
+    ``_MISSING`` for an entry it removed), after putting each changed entry back exactly as ``before`` held it. A real
+    module the import loaded under such a name (none outside Blender, unless a wheel provides it) stays loaded."""
+    after = blender_entries()
+    own = {}
+    for name in _changed(before, after):
+        now = after.get(name, _MISSING)
+        if now is _MISSING or _stand_in(now):
+            own[name] = now
+    _set(before, own)
+    return own
+
+
 def _report(line):
     print("\n" + line, flush=True)
 
@@ -187,20 +257,40 @@ class FileModules(unittest.TestSuite):
     """One test file's tests, run while the product imports the modules that file holds, and leaving no module
     parted that wasn't before them."""
 
-    def __init__(self, tests=(), modules=None, label="a test file", product=PRODUCT):
+    def __init__(self, tests=(), modules=None, label="a test file", product=PRODUCT, stand_ins=None):
         super().__init__(tests)
         self.modules, self.label, self.product = dict(modules or {}), label, product
+        # Blender stand-ins this file's import put in (_MISSING: removed by it), in place only while its tests run.
+        self.stand_ins = dict(stand_ins or {})
 
     def run(self, result, debug=False):
         nested = getattr(result, "_testRunEntered", False) is not False
-        with kept_whole(self.label, self.product), bound(self.modules):
-            super().run(result, debug)
-            if nested:
-                # The file's last class and its module are torn down here, inside the block, as unittest does at
-                # the end of a whole run; otherwise they would run when the next file's first test starts.
-                self._tearDownPreviousClass(None, result)
-                self._handleModuleTearDown(result)
-                result._previousTestClass = None
+        before = blender_entries()
+        ours = dict(before)
+        ours.update(self.stand_ins)
+        ours = {name: value for name, value in ours.items() if value is not _MISSING}
+        _set(ours, _changed(before, ours))
+        try:
+            with kept_whole(self.label, self.product), bound(self.modules):
+                super().run(result, debug)
+                if nested:
+                    # The file's last class and its module are torn down here, inside the block, as unittest does at
+                    # the end of a whole run; otherwise they would run when the next file's first test starts.
+                    self._tearDownPreviousClass(None, result)
+                    self._handleModuleTearDown(result)
+                    result._previousTestClass = None
+        finally:
+            after = blender_entries()
+            left = [name for name in _changed(ours, after) if name in after and _stand_in(after[name])]
+            _set(before, _changed(before, after))
+            if left:
+                try:
+                    raise AssertionError(
+                        "stand-in module(s) %s for Blender's modules outlived %s's tests (a class or module fixture, "
+                        "or a test the per-test check missed); taken out so later files see what they would alone. "
+                        "Stop every sys.modules patch in reverse order, with addCleanup." % (", ".join(left), self.label))
+                except AssertionError:
+                    result.addError(unittest.suite._ErrorHolder("stand-ins (%s)" % self.label), sys.exc_info())
         return result
 
 
@@ -208,7 +298,47 @@ class Loader(unittest.TestLoader):
     """A file's tests as one ``FileModules`` suite, for named files and for discovery alike."""
 
     product, tests = PRODUCT, TESTS
+    _before_import = None   # blender_entries() just before the file being loaded was imported, until settled.
+    _own = None             # What that import put in, settled: the file's own stand-ins.
+
+    def _importing(self):
+        self._settle()
+        self._before_import, self._own = blender_entries(), None
+
+    def _settle(self):
+        """Puts back what the last import changed among Blender's modules' entries; idempotent. Called on every way
+        out of an import: a file that raised, skipped or was refused after its import leaves the next file nothing."""
+        if self._before_import is not None:
+            self._own, self._before_import = _settled(self._before_import), None
+        return self._own or {}
+
+    def _get_module_from_name(self, name):   # Discovery's import of each file.
+        self._importing()
+        try:
+            return super()._get_module_from_name(name)
+        except BaseException:   # Discovery turns it into a failed or skipped test without loadTestsFromModule.
+            self._settle()
+            raise
+
+    def loadTestsFromName(self, name, module=None):   # A named file's import (and what unittest makes of a failure).
+        if module is None:
+            self._importing()
+        try:
+            return super().loadTestsFromName(name, module)
+        finally:
+            self._settle()
+            self._own = None
+
+    def discover(self, start_dir, pattern="test*.py", top_level_dir=None):
+        try:
+            return super().discover(start_dir, pattern, top_level_dir)
+        finally:   # Discovery can end after an import without loading it (a file it refuses, a test it can't make).
+            self._settle()
+            self._own = None
 
     def loadTestsFromModule(self, module, *, pattern=None):
-        loaded = super().loadTestsFromModule(module, pattern=pattern)
-        return FileModules([loaded], held(module, self.product, self.tests), module.__name__, self.product)
+        try:
+            loaded = super().loadTestsFromModule(module, pattern=pattern)   # A load_tests hook runs before the settle.
+        finally:
+            stand_ins, self._own = self._settle(), None
+        return FileModules([loaded], held(module, self.product, self.tests), module.__name__, self.product, stand_ins)

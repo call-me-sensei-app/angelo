@@ -37,6 +37,8 @@ FILE_REASONS = {errno.ENOENT: n_("Couldn't find a file or folder that this needs
                 errno.EROFS: n_("The disk is read-only, so nothing could be saved there.")}
 FILE_REASONS[errno.EPERM] = FILE_REASONS[errno.EACCES]
 FILE_REASONS[getattr(errno, "EDQUOT", errno.ENOSPC)] = FILE_REASONS[errno.ENOSPC]
+# Where a reason the person can't act on went: the system console has the operating system's own words.
+DETAILS = n_("the details are in the system console")
 _PACKAGE = __name__.rpartition(".")[0]
 # The type Blender writes before each report of a refused operator ("Error: ", "Invalid Input Error: ", translated,
 # "Erreur : "): a short label with no sentence punctuation before its colon.
@@ -60,6 +62,11 @@ def _rebuild(template, fields):
     return Text(template, **dict(fields))
 
 
+class Verbatim(str):
+    """Text shown exactly as it is, never looked up in a catalogue: a name the person or their organization chose
+    (a team's name as a row's title), where ``shown`` would otherwise translate a plain string."""
+
+
 def error_notice(error):
     """The body of a chat error row for ``error``: a ``Text`` message keeps its template for display, any other is its text."""
     first = error.args[0] if error.args else None
@@ -68,6 +75,8 @@ def error_notice(error):
 
 def shown(value):
     """``value`` in the interface language; fields that are themselves ``Text`` are translated too."""
+    if isinstance(value, Verbatim):
+        return str(value)
     if isinstance(value, Text):
         fields = {key: shown(item) if isinstance(item, Text) else item for key, item in value.fields.items()}
         return iface_(value.template, **fields)
@@ -142,6 +151,33 @@ def _refusal(error):
     if sentence.startswith("Operator bpy.ops.") or sentence[:1].islower():
         return ""   # Blender's poll failure, or Python's own wording ("invalid literal for int()..."): no sentence.
     return sentence
+
+
+def os_reason(error):
+    """Why an operating-system call failed, as a translated sentence: the file reason for its error number, else
+    ``FAILED``. The operating system's own words (English, "[Errno 13]", "Access is denied.") go to the system console,
+    never into the person-facing text (UI audit 2.2.0: PE-12, FR-1, MW-4b)."""
+    _console(error)
+    return Text(FILE_REASONS.get(getattr(error, "errno", None), FAILED))
+
+
+def console_detail(error):
+    """``DETAILS``, for a reason the person can't act on, after its own words went to the system console."""
+    _console(error)
+    return Text(DETAILS)
+
+
+def own_words(value):
+    """``value`` when it is Angelo's own translated ``Text``; anything else (a string of another program's or the
+    system's words) goes to the system console and ``DETAILS`` stands in for it."""
+    return value if isinstance(value, Text) else console_detail(RuntimeError(str(value)))
+
+
+def _console(error):
+    try:
+        sys.stderr.write("Angelo: %s: %s\n" % (type(error).__name__, error))   # i18n: log line
+    except (AttributeError, OSError, ValueError):
+        pass
 
 
 def _log(error, redact):

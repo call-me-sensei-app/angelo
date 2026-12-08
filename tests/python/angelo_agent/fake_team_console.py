@@ -43,7 +43,8 @@ LOOPBACK = re.compile(r"^http://(127\.0\.0\.1|\[::1\]):(\d{1,5})/callback$")
 SCOPES = {"api", "generate", "library:read", "ips:read", "offline_access"}
 ENDED = "This sign-in has ended. Sign in again."
 USED_CODE = "This code was already used."
-POLICY_SWITCHES = ("allowPersonalConnections", "allowLocalCliAccess", "allowVoice", "allowCollaborators")
+POLICY_SWITCHES = ("allowPersonalConnections", "allowLocalCliAccess", "allowVoice", "allowCollaborators",
+                   "allowExternalApps", "allowExternalAppSteering", "allowAddOnServers")
 UNSAFE_TEXT = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 # ``revokeGrant`` reasons and the ``error_reason`` a later refresh gets.
 REVOKE_REASONS = {"signed out": "signed_out", "admin": "signed_out", "replaced by newer sign-ins": "signed_out",
@@ -329,6 +330,8 @@ class FakeConsole:
         contact = stored.get("adminContact")
         contact = contact.strip() if isinstance(contact, str) else ""
         policy["adminContact"] = contact if contact and len(contact) <= 200 and not UNSAFE_TEXT.search(contact) else None
+        apps = stored.get("externalApps")   # null for any app, or the listed ids (console migration 0032).
+        policy["externalApps"] = [app for app in apps if isinstance(app, str)] if isinstance(apps, list) else None
         self.policy = policy
 
     def revoke_all(self, reason="signed out"):
@@ -479,7 +482,11 @@ class FakeVault:
     """The ``TokenVault`` interface in memory; records every call."""
 
     def __init__(self, token=None):
-        self.token, self.reason, self.calls = token, "", []
+        self.token, self.reason, self.calls, self.items = token, "", [], {}
+
+    def named(self, suffix):
+        """Another item of the same kind (``TokenVault.named``): one per suffix, kept by this vault."""
+        return self.items.setdefault(suffix, FakeVault())
 
     def read(self):
         self.calls.append("read")

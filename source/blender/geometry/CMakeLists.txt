@@ -73,6 +73,16 @@ set(SRC
   intern/subdivide_curves.cc
   intern/transform.cc
   intern/trim_curves.cc
+  intern/scatter_paint.cc
+  intern/uv_inspect.cc
+  intern/uv_inspect_box_tree.cc
+  intern/uv_inspect_box_tree.hh
+  intern/uv_inspect_edges.cc
+  intern/uv_inspect_intern.hh
+  intern/uv_inspect_overlap.cc
+  intern/uv_inspect_padding.cc
+  intern/uv_inspect_segments.cc
+  intern/uv_inspect_stacks.cc
   intern/uv_pack.cc
   intern/uv_parametrizer.cc
   intern/volume_grid_resample.cc
@@ -133,6 +143,8 @@ set(SRC
   GEO_subdivide_curves.hh
   GEO_transform.hh
   GEO_trim_curves.hh
+  GEO_scatter_paint.hh
+  GEO_uv_inspect.hh
   GEO_uv_pack.hh
   GEO_uv_parametrizer.hh
   GEO_volume_grid_resample.hh
@@ -199,10 +211,15 @@ if(WITH_GTESTS)
   set(TEST_SRC
     tests/GEO_interpolate_curves_test.cc
     tests/GEO_merge_curves_test.cc
+    tests/GEO_mesh_boolean_test.cc
     tests/GEO_realize_instances_test.cc
     tests/retopo_core_test.cc
     tests/retopo_holes_test.cc
     tests/retopo_test_meshes.hh
+    tests/GEO_scatter_paint_test.cc
+    tests/GEO_uv_inspect_cancel_test.cc
+    tests/GEO_uv_inspect_edges_test.cc
+    tests/GEO_uv_inspect_test.cc
     tests/GEO_uv_pack_test.cc
   )
   set(TEST_LIB

@@ -33,10 +33,10 @@ IMPORTS = "Import Settings"   # i18n: Blender's own popover label, measured with
 LEFT_UNITS = 3.0     # The editor type button, the margins and the separator after the menus.
 RIGHT_UNITS = 14.0   # Display popover, 8-unit search, filter popover, sidebar toggle, margins (~13.8 measured).
 _handles = []
-_hits = {}       # (area pointer, region type) -> [(rect in region pixels, action)]
-_drawn = {}      # area pointer -> {"labels": [...], "state": "empty" | "no_results" | None} as last drawn.
+_hits = {}       # (area session number, region type) -> [(rect in region pixels, action)]
+_drawn = {}      # area session number -> {"labels": [...], "state": "empty" | "no_results" | None} as last drawn.
 _inputs = set()  # Window pointers with a running input handler.
-_pointer = {}    # area pointer -> {"hover": action under the pointer, "pressed": action held} for the header pills.
+_pointer = {}    # area number -> {"hover": action under the pointer, "pressed": action held} for the header pills.
 
 
 def is_asset_browser(space):
@@ -114,25 +114,25 @@ def _draw(region_type):
             # top and bottom (rerun on 6ceaef365ff: "inside" false). It keeps a unit of the header above and below it.
             h = min(H * scale, region.height - 2 * scale)
             y = (region.height - h) / 2
-            look = _pointer.get(area.as_pointer(), {})
+            look = _pointer.get(area.session_uid, {})
             for (label, action, icon), width in zip(labels, widths):
                 rect = (x, y, width, h)
                 pill(rect, label, scale, icon, hover=look.get("hover") == action,
                      pressed=look.get("pressed") == action)
                 hits.append((rect, action))
                 x += width + GAP * scale
-            _drawn.setdefault(area.as_pointer(), {})["labels"] = [label for label, _, _ in labels]
+            _drawn.setdefault(area.session_uid, {})["labels"] = [label for label, _, _ in labels]
         else:   # The list: an empty or no-results state when there is one, else nothing.
             from . import asset_browser_states
             hits = asset_browser_states.draw(area, region, area.spaces.active, scale)
-            _drawn.setdefault(area.as_pointer(), {})["state"] = (asset_browser_states.drawn.get(area.as_pointer()) or
+            _drawn.setdefault(area.session_uid, {})["state"] = (asset_browser_states.drawn.get(area.session_uid) or
                                                                   {}).get("state")
-        _hits[(area.as_pointer(), region_type)] = hits
+        _hits[(area.session_uid, region_type)] = hits
     finally:
         chat_view._scale = saved
         gpu.state.blend_set('NONE')
     window = bpy.context.window
-    if window is not None and window.as_pointer() not in _inputs:
+    if window is not None and window.session_uid not in _inputs:
         _start_input(window)
 
 
@@ -192,7 +192,7 @@ def draw_library_menu(self, context):
 
 def _start_input(window):
     """A draw callback cannot start an operator: the window's input handler starts on the next tick."""
-    pointer = window.as_pointer()
+    pointer = window.session_uid
     _inputs.add(pointer)
 
     def start(target):   # The live window (live_windows.deferred waits while it is between screens), or None: gone.
@@ -202,7 +202,7 @@ def _start_input(window):
         with bpy.context.temp_override(window=target, screen=target.screen):
             bpy.ops.angelo.asset_browser_input('INVOKE_DEFAULT')
         return None
-    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer, start), first_interval=0.01)
+    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), start), first_interval=0.01)
 
 
 def act(window, area, action):
@@ -226,7 +226,7 @@ def _hit(window, event):
         if not is_asset_browser(area.spaces.active):
             continue
         for region in area.regions:
-            for (x, y, w, h), action in _hits.get((area.as_pointer(), region.type), ()):
+            for (x, y, w, h), action in _hits.get((area.session_uid, region.type), ()):
                 px, py = event.mouse_x - region.x, event.mouse_y - region.y
                 if x <= px < x + w and y <= py < y + h and 0 <= px < region.width and 0 <= py < region.height:
                     return area, action
@@ -241,26 +241,26 @@ def _hover(window, event):
     for area in live_windows.areas(window):
         if not is_asset_browser(area.spaces.active):
             continue
-        under_now = action if area_hit is not None and area_hit.as_pointer() == area.as_pointer() else None
-        look = _pointer.setdefault(area.as_pointer(), {})
+        under_now = action if area_hit is not None and area_hit.session_uid == area.session_uid else None
+        look = _pointer.setdefault(area.session_uid, {})
         if look.get("hover") != under_now:
             look["hover"] = under_now
             header = next((r for r in area.regions if r.type == 'HEADER'), None)
             if header is not None:
                 header.tag_redraw()
     for area in live_windows.areas(window):
-        hits = _hits.get((area.as_pointer(), 'WINDOW'))
+        hits = _hits.get((area.session_uid, 'WINDOW'))
         region = next((r for r in area.regions if r.type == 'WINDOW'), None)
         if not hits or region is None:
-            asset_browser_states.pointer.pop(area.as_pointer(), None)
+            asset_browser_states.pointer.pop(area.session_uid, None)
             continue
 
         def under(point):
             return next((action for (x, y, w, h), action in hits
                          if point and x <= point[0] < x + w and y <= point[1] < y + h), None)
         at = (event.mouse_x - region.x, event.mouse_y - region.y)
-        was = asset_browser_states.pointer.get(area.as_pointer())
-        asset_browser_states.pointer[area.as_pointer()] = at
+        was = asset_browser_states.pointer.get(area.session_uid)
+        asset_browser_states.pointer[area.session_uid] = at
         if under(at) != under(was):
             region.tag_redraw()
 
@@ -269,7 +269,7 @@ def _press_look(window, area_pointer, action):
     """Show the header pill held down (TEAL_SOFT) while the button is pressed, and redraw its header."""
     _pointer.setdefault(area_pointer, {})["pressed"] = action
     for area in live_windows.areas(window):
-        if area.as_pointer() == area_pointer:
+        if area.session_uid == area_pointer:
             for region in area.regions:
                 region.tag_redraw()
 
@@ -282,7 +282,7 @@ class ANGELO_OT_asset_browser_input(Operator):
     bl_options = {'INTERNAL'} | modal_options(bl_idname)   # Auto-save never waits for it (input_policy).
 
     def invoke(self, context, event):
-        self.window, self.pressed = context.window.as_pointer(), None
+        self.window, self.pressed = context.window.session_uid, None
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
@@ -290,23 +290,23 @@ class ANGELO_OT_asset_browser_input(Operator):
         from . import input_policy
         if input_policy.overlay_passes(event, context.window_manager):
             return {'PASS_THROUGH'}   # Timers, window events and the quit key, wherever the pointer is.
-        window = live_windows.find(context.window_manager, self.window, live=False)   # Between screens: no hit, kept.
+        window = live_windows.find(context.window_manager, live_windows.session(self.window), live=False)   # Between screens: no hit, kept.
         if window is None:
             _inputs.discard(self.window)
             return {'FINISHED', 'PASS_THROUGH'}
-        if event.type == 'MOUSEMOVE' and context.window is not None and context.window.as_pointer() == self.window:
+        if event.type == 'MOUSEMOVE' and context.window is not None and context.window.session_uid == self.window:
             _hover(window, event)   # The list states' buttons light up under the pointer.
-        if event.type != 'LEFTMOUSE' or context.window is None or context.window.as_pointer() != self.window:
+        if event.type != 'LEFTMOUSE' or context.window is None or context.window.session_uid != self.window:
             return {'PASS_THROUGH'}
         area, action = _hit(window, event)
         if event.value == 'PRESS' and action:
-            self.pressed = (area.as_pointer(), action)
+            self.pressed = (area.session_uid, action)
             _press_look(window, self.pressed[0], action)
             return {'RUNNING_MODAL'}
         if event.value == 'RELEASE' and self.pressed:
             pressed, self.pressed = self.pressed, None
             _press_look(window, pressed[0], None)
-            if area is not None and (area.as_pointer(), action) == pressed:
+            if area is not None and (area.session_uid, action) == pressed:
                 act(window, area, action)
             return {'RUNNING_MODAL'}
         return {'PASS_THROUGH'}

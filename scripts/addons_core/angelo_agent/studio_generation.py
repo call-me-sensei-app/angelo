@@ -1,16 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Direct, asynchronous image/3D service calls, not MCP or a coding-agent loop.
+"""Direct, asynchronous image/3D service calls (no bpy in workers).
 
-Only an explicit Generate/AI Enhance action starts inference. POSTs are never
-retried automatically, with one exception: a team connection's request that the
-Angelo gateway refused as UNAUTHENTICATED (it never reached the provider) is
-sent once more with a renewed access token. Credentials come from the
-connection manager's memory (persisted only in the OS key store by
-``saved_keys``, never here) or, for a team connection, the signed-in team
-account; they are scoped to a fixed service host or the configured gateway
-origin and are NEVER forwarded to asset/reference URLs. Workers don't touch bpy.
-"""
+Only an explicit Generate/AI Enhance action starts inference; POSTs are never retried except once when a team
+gateway token is UNAUTHENTICATED before reaching the provider. Credentials stay scoped to service/gateway hosts."""
 
 import base64
 import json
@@ -21,17 +14,17 @@ import threading
 import time
 from pathlib import Path
 
-from . import owned_paths, shared_replace, studio_commits, thread_start
+from . import owned_paths, shared_replace, studio_claims, studio_commits, thread_start
 from .references import image_type, MIME
-from .generative import GenerationBinding
+from .generative import GenerationBinding, require_route
 from .provider_errors import error_detail
 from .provider_registry import GEMINI_IMAGE_CONTROLS, SPECS
 from .studio_state import image_dimensions, atomic_json
 from .ui_text import n_
 # The transport moved to studio_http; these names stay importable from here.
-from .studio_http import (MAX_JSON, SERVICE_HOSTS, SERVICE_NAMES, GatewayRejection, GenerationCancelled, StopSignal,  # noqa: F401
-                          GenerationError, binding_json, multipart, public_addresses, public_url, rejection,
-                          request_bytes, service_json, service_name)
+from .studio_http import (MAX_JSON, SERVICE_HOSTS, SERVICE_NAMES, BindingRefused, GatewayRejection,  # noqa: F401
+                          GenerationCancelled, GenerationError, StopSignal, binding_json, multipart, public_addresses,
+                          public_url, rejection, request_bytes, service_json, service_name)
 from . import grant_guard as _grant_guard  # noqa: E402  (the entry behind a grant: grant_guard.entry)
 
 MAX_IMAGE = 32 * 1024 * 1024
@@ -48,11 +41,13 @@ def checked_reference(data):
     return data, MIME[suffix]
 
 
-def load_references(references, transport=request_bytes):
+def load_references(references, transport=request_bytes, cancel=None):
     if len(references) > 4:
         raise GenerationError(n_("Use up to four image references"))
-    loaded = []
+    loaded, total = [], 0
     for reference in references:
+        if cancel is not None and cancel.is_set():
+            raise GenerationCancelled(n_("Stopped locally before submission"))
         if reference.get("url"):
             data = transport(reference["url"], limit=20 * 1024 * 1024)
         else:
@@ -61,16 +56,21 @@ def load_references(references, transport=request_bytes):
                 raise GenerationError(n_("An image reference is missing; attach it again"))
             with shared_replace.open_file(path) as handle:   # A Studio result Studio may be saving.
                 data = handle.read(20 * 1024 * 1024 + 1)
-        loaded.append(checked_reference(data))
-        if sum(len(data) for data, _ in loaded) > 20 * 1024 * 1024:
+        item = checked_reference(data)
+        total += len(item[0])
+        if total > 20 * 1024 * 1024:
             raise GenerationError(n_("Keep the combined image references below 20 MiB"))
+        loaded.append(item)
     return loaded
 
 
 def validate_generation(mode, model, prompt, options, references):
-    if mode == "fal_api":   # fal's 3D models (fal_3d); its video models are checked by fal_video.validate.
-        from . import fal_3d
-        fal_3d.validate(model, options, references)
+    if mode == "fal_api":   # fal's image (fal_image) and 3D (fal_3d) models; video uses fal_video.validate.
+        from . import fal_3d, fal_image
+        if model in fal_image.MODELS:
+            fal_image.validate(model, prompt, options, references)
+        else:
+            fal_3d.validate(model, options, references, prompt)
         return
     spec = SPECS[mode]
     if model not in {m["id"] for m in spec["models"]}:
@@ -87,7 +87,7 @@ def validate_generation(mode, model, prompt, options, references):
             if options.get("resolution", "2K") not in documented["resolution"]:
                 raise GenerationError(n_("This Gemini model doesn't support that resolution"))
         else:
-            image_dimensions(options.get("aspect", "1:1"), options.get("resolution", "2K"), options.get("size", ""), mode)
+            image_dimensions(options.get("aspect", "1:1"), options.get("resolution", "2K"), options.get("size", ""), mode, model)
     else:
         try:
             polycount = int(options.get("polycount", 10000))
@@ -99,6 +99,9 @@ def validate_generation(mode, model, prompt, options, references):
             raise GenerationError(n_("Target polygon count must be between {minimum} and {maximum}"), minimum=f"{minimum:,}", maximum=f"{maximum:,}")
         if not references and (not prompt.strip() or len(prompt) > (1024 if mode == "tripo_api" else 800)):
             raise GenerationError(n_("Enter a prompt of at most 1024 characters for Tripo, or 800 for Meshy"))
+        if any(r.get("mime", "image/png") not in MODEL_REFERENCE_MIMES for r in references):   # Known before sending.
+            raise GenerationError(n_("Tripo's file-upload API requires PNG or JPEG; choose one of those formats") if
+                                  mode == "tripo_api" else n_("Meshy image-to-3D requires PNG or JPEG"))
 
 
 def image_payload(mode, model, prompt, options, references):
@@ -106,12 +109,10 @@ def image_payload(mode, model, prompt, options, references):
     if mode == "gemini_images_api":
         parts = [{"type": "text", "text": prompt}]
         parts += [{"type": "image", "data": base64.b64encode(data).decode("ascii"), "mime_type": mime} for data, mime in references]
-        # Interactions ImageResponseFormat documents ONE output mime_type,
-        # image/jpeg; Google rejects image/png with HTTP 400 (see
-        # generative_studio.rst). The JPEG is saved as image-N.jpg.
+        # Interactions ImageResponseFormat requires image/jpeg (image/png returns HTTP 400); saved as image-N.jpg.
         return {"model": model, "input": parts, "store": False,
                 "response_format": {"type": "image", "mime_type": "image/jpeg", "aspect_ratio": ratio, "image_size": resolution}}
-    body = {"model": model, "prompt": prompt, "size": image_dimensions(ratio, resolution, options.get("size", ""), mode)}
+    body = {"model": model, "prompt": prompt, "size": image_dimensions(ratio, resolution, options.get("size", ""), mode, model)}
     if mode == "openai_images_api":
         body.update(n=1, quality=options.get("quality", "auto"), output_format="png",
                     background=options.get("background", "auto"))
@@ -139,15 +140,10 @@ def _base64_image(value):
 def image_outputs(mode, response, transport=request_bytes):
     images = []
     if mode == "gemini_images_api":
-        # Official Interactions uses steps[]; output_image is an SDK-only
-        # convenience property. Never mistake thoughts for generated output.
-        blocks = gemini_output(response)
-        for block in blocks:
+        # Interactions uses steps[]; accept output_image defensively when steps carried no image.
+        for block in gemini_output(response):
             if isinstance(block, dict) and block.get("type") == "image" and block.get("data"):
                 images.append(_base64_image(block["data"]))
-        # Defensive only: the REST Interaction schema has no top-level
-        # output_image (the SDKs derive it from the last image block), but
-        # accept that block when steps carried no image.
         fallback = response.get("output_image")
         if not images and isinstance(fallback, dict) and fallback.get("data"):
             images.append(_base64_image(fallback["data"]))
@@ -259,7 +255,7 @@ def generate(binding, model, prompt, options, references, directory, emit, cance
     endpoint = binding.endpoint(operation, model)
     if cancel.is_set():
         raise GenerationCancelled(n_("Stopped locally before submission"))
-    loaded = load_references(references, transport)
+    loaded = load_references(references, transport, cancel=cancel)
     if cancel.is_set():
         raise GenerationCancelled(n_("Stopped locally before submission"))
     if spec["kind"] == "IMAGE":
@@ -375,7 +371,7 @@ def enhance_gemini(access, model, prompt, kind, generation_model, transport=requ
         raise GenerationError(n_("Choose a Gemini text model in AI Providers"))
     if not isinstance(access, GenerationBinding):
         from .api_connections import clean_key
-        access = GenerationBinding("enhancer", "gemini_images_api", (), False, clean_key(access))
+        access = GenerationBinding("enhancer", "gemini_images_api", (), False, clean_key(access, mode="gemini_images_api"))
     instructions = (f"Rewrite the following {kind.lower()} generation prompt for {generation_model}. "
         "Keep the user's intent, subjects, constraints and exclusions. Improve visual specificity, "
         "composition, materials and lighting. Do not invent extra subjects. Return ONLY the improved prompt, "
@@ -401,16 +397,22 @@ class StudioJobs:
 
     def start(self, asset, binding, options, references):
         """``references``: image references, or for a VIDEO asset its inputs ``{"first", "last", "references"}``."""
+        require_route(asset["kind"], binding)   # Only a route the binding's own provider runs; nothing sent otherwise.
         from . import fal_video
-        if asset["kind"] == "3D" and binding.service == "fal_api":   # TRELLIS (fal_3d): fal's queue, a GLB result.
+        if asset["kind"] == "IMAGE" and binding.service == "fal_api":   # fal_image's models: fal's queue.
+            return self._run(asset, binding, {}, lambda directory, emit, cancel: fal_video.generate_image(
+                binding, asset["model_id"], asset["prompt"], dict(options), list(references), directory, emit, cancel,
+                self.transport))
+        if asset["kind"] == "3D" and binding.service == "fal_api":   # fal_3d's models: fal's queue, a GLB result.
             return self._run(asset, binding, {}, lambda directory, emit, cancel: fal_video.generate_3d(
-                binding, asset["model_id"], dict(options), list(references), directory, emit, cancel, self.transport))
+                binding, asset["model_id"], dict(options), list(references), directory, emit, cancel, self.transport,
+                prompt=asset["prompt"]))
         if asset["kind"] == "VIDEO" and binding.service == "seedream_api":   # Seedance on a BytePlus key.
             from . import byteplus_video
             return self._run(asset, binding, {}, lambda directory, emit, cancel: byteplus_video.generate(
                 binding, asset["model_id"], asset["prompt"], dict(options), dict(references), directory, emit, cancel,
                 self.transport))
-        if asset["kind"] == "VIDEO":
+        if asset["kind"] == "VIDEO":   # On fal_api: require_route admits no other video binding.
             return self._run(asset, binding, {}, lambda directory, emit, cancel: fal_video.generate(
                 binding, asset["model_id"], asset["prompt"], dict(options), dict(references), directory, emit, cancel,
                 self.transport))
@@ -427,7 +429,7 @@ class StudioJobs:
             return self._run(asset, binding, {"byteplus_task": identity, "task_id": identity},
                              lambda directory, emit, cancel: byteplus_video.follow(
                                  binding, identity, directory, emit, cancel, self.transport, finishing=finishing))
-        handle = fal_queue.handle_from(asset.get("fal"))
+        handle = fal_queue.handle_from(asset.get("fal"), asset.get("model_id") or None)
         persisted = {"fal": handle.saved(), "task_id": handle.request_id}
         return self._run(asset, binding, persisted, lambda directory, emit, cancel: fal_video.follow(
             binding, handle, directory, emit, cancel, self.transport, save=fal_video.saver(asset["kind"])))
@@ -438,6 +440,7 @@ class StudioJobs:
             raise GenerationError(n_("Wait for a running generation to finish (four jobs maximum)"))
         identity = asset["id"]
         directory = self.library.result_directory(identity)
+        claim = studio_claims.take(directory, persisted, asset["kind"])   # One follower across Angelos.
         cancel = StopSignal()
         self.active[identity], self.kinds[identity] = cancel, asset["kind"]
         persisted = dict(persisted)
@@ -458,14 +461,15 @@ class StudioJobs:
                 return
             except GenerationCancelled as error:
                 result = {"status": "stopped", "error": str(error)}
-            except (GenerationError, ValueError) as error:
-                result = {"status": "failed", "error": binding.redact(str(error))[:500]}
+            except (GenerationError, ValueError) as error:   # A BindingRefused is marked: a flow run stops on it.
+                result = {"status": "failed", "error": binding.redact(str(error))[:500],
+                          **({"refused": True} if isinstance(error, BindingRefused) else {})}
             except Exception:
                 result = {"status": "failed", "error": n_("Generation couldn't complete. It wasn't retried; inspect provider history before retrying")}
             emit(dict(result, _finished=True))
         # One that can't start holds none of the four places; its caller says why (``thread_start``).
-        thread_start.start(threading.Thread(target=run, daemon=True, name="AngeloGeneration"),
-                           lambda: (self.active.pop(identity, None), self.kinds.pop(identity, None)))
+        thread_start.start(threading.Thread(target=lambda: (run(), claim.close()), daemon=True, name="AngeloGeneration"),
+                           lambda: (self.active.pop(identity, None), self.kinds.pop(identity, None), claim.close()))
 
     def pump(self):
         """Main thread: the workers' events into the library (a held record shown and owed); files land (``landed``)."""

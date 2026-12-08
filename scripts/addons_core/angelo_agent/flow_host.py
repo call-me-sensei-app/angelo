@@ -22,7 +22,7 @@ import time
 import bpy
 from bpy.utils import previews as bpy_previews
 
-from . import flow_capture, flow_nodes, flow_split_host, flow_tree, edit_tool_hold
+from . import flow_capture, flow_nodes, flow_split_host, flow_tree, edit_tool_hold, app_hooks
 from .studio_state import MEDIA_KINDS
 from .flow_fanout import expand_parts, part_summaries
 from .flow_graph import LibraryIndex, connection_needs, evaluate, request_for
@@ -51,24 +51,7 @@ last_placement = {}  # tree name -> the last Place Character receipt (fixtures a
 
 # --- Catalog and library -----------------------------------------------------
 
-def catalog_entries(kind):
-    from . import studio, ui
-    return [dict(entry, kind=kind) for entry in studio.model_options(kind, ui.generation_connections(), ui.generation_health())]
-
-
-def connected_kinds():
-    """The kinds ("IMAGE", "3D", "VIDEO") with at least one connected generation account and model."""
-    return {kind for kind in MEDIA_KINDS if any(entry["ready"] for entry in catalog_entries(kind))}
-
-
-def catalog(connection_id, model):
-    """The catalog entry for an exact account/model, with its kind and reference limit."""
-    from .studio_agent import capabilities
-    for kind in MEDIA_KINDS:
-        for entry in catalog_entries(kind):
-            if entry["connection"] == connection_id and entry["id"] == model:
-                return dict(entry, references_max=capabilities(entry["mode"], model).get("references_max"))
-    return None
+from .flow_catalog import _catalog, catalog, catalog_entries, connected_kinds  # noqa: E402,F401
 
 
 def library():
@@ -134,13 +117,6 @@ def cached(name):
     return _cache.get(name)
 
 
-def _catalog():
-    """The generation catalog as the surfaces here read it (flow nodes, Media Studio, the chat's cards): every kind's
-    accounts and models, ready or not. Nobody announces a change in it (a key checked, an account connected or
-    signed out), so the refresh compares it."""
-    return {kind: catalog_entries(kind) for kind in MEDIA_KINDS}
-
-
 def _working():
     """Whether work of the person's is in progress here: a Studio job, or a run that has not finished. Its row
     shows time passing, so its surfaces are redrawn at the refresh's pace until it ends."""
@@ -183,35 +159,7 @@ def tree_changed(tree):
     _dirty.add(tree.name)
 
 
-LABELS = {"READY": "Ready", "PARTIAL": "Some variants ready", "MISSING": "Not generated yet",
-          "STALE": "Out of date", "WAITING": "Waiting for inputs", "RUNNING": "Generating…",
-          "FAILED": "Failed", "BLOCKED": "Can't run", "STOPPED": "Stopped"}
-ICONS = {"READY": 'CHECKMARK', "PARTIAL": 'INFO', "MISSING": 'DOT', "STALE": 'FILE_REFRESH',
-         "WAITING": 'TIME', "RUNNING": 'SORTTIME', "FAILED": 'ERROR', "BLOCKED": 'CANCEL', "STOPPED": 'PAUSE'}
-
-
-def reason_lines(reason, width):
-    """A state's reason split into lines of about ``width`` characters, at most three."""
-    if not reason:
-        return []
-    lines, current = [], ""
-    for word in reason.split():
-        if current and len(current) + 1 + len(word) > width:
-            lines.append(current)
-            current = word
-        else:
-            current = (current + " " + word).strip()
-    lines.append(current)
-    return lines[:3]
-
-
-def state_label(state):
-    label = LABELS.get(state["state"], state["state"].title())
-    return label + (": " + state["reason"] if state.get("reason") else "")
-
-
-def state_icon(name):
-    return ICONS.get(name, 'DOT')
+from .flow_state_text import ICONS, LABELS, reason_lines, state_icon, state_label  # noqa: E402,F401
 
 
 # --- Previews ----------------------------------------------------------------
@@ -264,6 +212,11 @@ def _visible_assets(entry, tree):
 
 # --- Runs --------------------------------------------------------------------
 
+from . import flow_binding   # noqa: E402  (the binding a run may bill: approved scopes, checks, refusals)
+
+binding_scopes, BINDING_REFUSED = flow_binding.binding_scopes, flow_binding.BINDING_REFUSED
+
+
 class StudioFlowHost:
     """``FlowRun`` adapter over the Media Studio library and jobs."""
 
@@ -275,6 +228,12 @@ class StudioFlowHost:
         if tree is None or tree.bl_idname != flow_nodes.TREE:
             raise FlowError("The flow was renamed, deleted or replaced by a file load; nothing more was started")
         return tree
+
+    def refusal_text(self):
+        return flow_binding.BINDING_REFUSED
+
+    def check_binding(self, line):
+        flow_binding.check(line)   # Before anything else about a ready step (flow_binding.check).
 
     def request(self, line):
         flow, states = evaluate_tree(self.tree())
@@ -299,12 +258,15 @@ class StudioFlowHost:
             args.update(frames=references, references=[],
                         options=fal_models.fitted_options(spec["model"], mode, spec["options"]))
         choice, binding, options, refs = agent.generation(args)
+        flow_binding.check_sent(line, binding)   # The very binding the job gets: the approved one, or nothing.
         if workers.closed or len(workers.active) >= 4:
             raise FlowError("Media Studio is already running four generations; wait for one to finish")
         tree = self.tree()
         from .studio_agent_video import reference_list, video_price
         kind = GENERATOR_KINDS[RUNS_AS[line["type"]]]
-        extra = {"price": video_price(choice, options, refs)} if kind == "VIDEO" else {}
+        from .studio_agent_3d import model_price
+        extra = ({"price": video_price(choice, options, refs)} if kind == "VIDEO"
+                 else {"price": model_price(choice, options, refs)} if kind == "3D" else {})
         asset = store.add(kind, spec["prompt"], choice["name"], choice["connection"], flow_folder(store, tree.name), mode=choice["mode"],
                           model_id=choice["id"], options=options, reference_names=[r["name"] for r in reference_list(refs)], **extra,
                           lineage={"source": "flow", "flow_id": flow_tree.flow_id(tree), "flow": tree.name,
@@ -340,15 +302,29 @@ def flow_folder(store, flow_name):
     return existing or store.folder(name)["id"]
 
 
-def start_run(tree, selection, owner):
-    """Start the approved ``now`` lines of a selection. The caller has the user's consent."""
+def start_run(tree, selection, owner, scopes=None):
+    """Start the approved ``now`` lines of a selection. The caller has the user's consent. ``scopes``: each line's
+    binding scope when the person approved it (``binding_scopes``); taken now when the start is the approval itself."""
+    if scopes is None:
+        scopes = binding_scopes(selection["now"])
+
     run = FlowRun(tree.name, selection["now"], StudioFlowHost(tree.name), later=selection["later"],
-                  stops=selection["stops"])
+                  stops=selection["stops"], scopes=scopes)
     _runs[run.id] = {"run": run, "tree": tree.name, "owner": owner, "flow_id": flow_tree.flow_id(tree)}
+    flow_binding.started(_runs[run.id]["flow_id"], run.id)
     run.tick()
     _after_tick(run)
     _dirty.add(tree.name)
     return run
+
+
+def refusal(tree_name):
+    """The binding refusal that stopped this flow's latest run, or "" (English: ``flow_approvals.step_error`` shows
+    it). Found by the flow's id, so a flow of the same name in another document never shows it."""
+    tree = bpy.data.node_groups.get(tree_name)
+    if tree is None or tree.bl_idname != flow_nodes.TREE or not tree.angelo_flow_id:   # Read only: drawn here.
+        return ""
+    return flow_binding.refused(tree.angelo_flow_id)
 
 
 start_run = _grant_guard.entry(start_run)
@@ -364,15 +340,22 @@ def active_runs(tree_name=None):
 
 
 def stop_run(run_id, person=True):
-    """``person``: the person's Stop (a fal video is asked to cancel); otherwise only this run stops following."""
+    """``person``: the person's Stop (a fal video is asked to cancel); otherwise only this run stops following.
+    Returns whether a Stop was asked of a run not yet finished: its active steps may still settle after it, and a
+    Stop asked again before they do (the person's, after an agent's that only stopped following) asks again."""
     run = run_for(run_id)
     if run and not run.finished:
         run.stop(person=person)
         _dirty.add(_runs[run_id]["tree"])
+        return True
+    return False
 
 
 def _after_tick(run):
-    """Record finished steps on their nodes: the key they ran with, and a valid choice."""
+    """Record finished steps on their nodes: the key they ran with, and a valid choice; and a binding refusal."""
+    record = _runs.get(run.id)
+    if record:
+        flow_binding.settled(record["flow_id"], run)
     tree = bpy.data.node_groups.get(run.flow_name)
     if tree is None:
         return
@@ -456,31 +439,41 @@ def pump():
     return PUMP_SECONDS
 
 
+@bpy.app.handlers.persistent   # Every load, not only the first: Blender drops the others on load.
 def _load_pre(*_):
     """A file load replaces Main: drop runs and caches that pointed into the old one."""
     for record in _runs.values():
         if not record["run"].finished:
             record["run"].stop(person=False)   # A video keeps going into the library; nothing is cancelled at fal.
     _runs.clear()
+    flow_binding.clear()
     _cache.clear()
     flow_capture.clear()
     flow_split_host.clear()
 
 
-def register():
+_registered = globals().get("_registered", [None])   # The pump registered (kept across reload: the same namespace).
+
+
+def register():   # Idempotent: a second register is nothing (Flow's node classes, handler and timer are once).
+    if _registered[0] is not None:
+        return
     flow_nodes.register()
     flow_capture.register()
-    bpy.app.handlers.load_pre.append(_load_pre)
-    bpy.app.timers.register(pump, first_interval=PUMP_SECONDS, persistent=True)
+    app_hooks.add_handler(bpy.app.handlers.load_pre, _load_pre)
+    if not bpy.app.timers.is_registered(pump):   # Once: Blender would keep a second registration beside it.
+        bpy.app.timers.register(pump, first_interval=PUMP_SECONDS, persistent=True)
+    _registered[0] = pump
 
 
-def unregister():
+def unregister():   # Nothing before a register, or twice; the pump registered, even a reloaded module's earlier one.
     global _previews
-    if bpy.app.timers.is_registered(pump):
-        bpy.app.timers.unregister(pump)
+    if _registered[0] is None:
+        return
+    registered, _registered[0] = _registered[0], None
+    app_hooks.remove_timer(bpy.app.timers, registered)
     flow_capture.unregister()
-    if _load_pre in bpy.app.handlers.load_pre:
-        bpy.app.handlers.load_pre.remove(_load_pre)
+    app_hooks.remove_handler(bpy.app.handlers.load_pre, _load_pre)
     _load_pre()
     if _previews is not None:
         bpy_previews.remove(_previews)

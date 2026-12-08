@@ -1,21 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""What Angelo's own cleanups may remove, and where its own code may write (doc/angelo/script_confinement.rst,
-"Angelo's own I/O").
+"""Native ownership for Angelo's writers and cleanup. See doc/angelo/script_confinement.rst."""
 
-A cleanup that runs later, outside any script (at exit, a temporary folder's removal), names its target from Python
-state: a set of folders, an object's path attribute. An agent script that reached that state could change it in
-place, and the cleanup would remove what the script named. So the target is checked against a record C keeps of the
-files and folders Angelo itself made (``_angelo_guard.own_path``: their identity, held open where the system allows),
-never against the Python state alone. What is not on record stays where it is.
-
-Without the native guard (tests that run outside Blender) nothing is recorded and every path counts as owned, as
-before.
-"""
-
-import contextlib
-import os
-import shutil
+import contextlib, os, shutil, stat  # noqa: E401
 
 try:
     import _bpy
@@ -24,16 +11,18 @@ except ImportError:   # Outside Blender.
     _GUARD = None
 _OWN = getattr(_GUARD, "own_path", None)
 _OWNED = getattr(_GUARD, "owned_path", None)
+_OWN_FAB_DIRECTORY = getattr(_GUARD, "own_fab_directory", None)
+_FAB_DIRECTORY_OWNED = getattr(_GUARD, "fab_directory_owned", None)
+_MAKE_FAB_DIR = getattr(_GUARD, "make_fab_directory", None)
 _DISOWN = getattr(_GUARD, "disown_path", None)
+_RETIRE_DIRECTORY = getattr(_GUARD, "retire_owned_directory", None)
 _PROCESS_OURS = getattr(_GUARD, "process_ours", None)
 _MAKE_DIR = getattr(_GUARD, "make_owned_dir", None)
 _MAY_WRITE = getattr(_GUARD, "may_write", None)
-_VOUCH = getattr(_GUARD, "vouch_path", None)
-_VOUCH_PROGRAM = getattr(_GUARD, "vouch_program", None)
-_UNVOUCH = getattr(_GUARD, "unvouch_path", None)
-_STORE = getattr(_GUARD, "writable_store", None)
-_SCRIPT_MADE = getattr(_GUARD, "script_made", None)
-_MAY_RUN = getattr(_GUARD, "may_run", None)
+_VOUCH, _VOUCH_PROGRAM, _UNVOUCH = (
+    getattr(_GUARD, "vouch_path", None), getattr(_GUARD, "vouch_program", None), getattr(_GUARD, "unvouch_path", None))
+_STORE, _SCRIPT_MADE, _MAY_RUN = (
+    getattr(_GUARD, "writable_store", None), getattr(_GUARD, "script_made", None), getattr(_GUARD, "may_run", None))
 _PROGRAM_CHANGED = getattr(_GUARD, "program_changed", None)
 _ADOPT = getattr(_GUARD, "adopt_dir", None)
 _MAKE_DIR_BESIDE = getattr(_GUARD, "make_dir_beside", None)
@@ -44,6 +33,14 @@ _FOLDER_ALLOWED_FOR = getattr(_GUARD, "folder_allowed_for", None)
 _REGISTER = getattr(_GUARD, "register_writable", None)
 _DOCUMENT = getattr(_GUARD, "document_folder", None)
 _CREATE_BESIDE = getattr(_GUARD, "create_beside", None)
+try:
+    from .owned_writes import angelo_writes, changes_unreadable  # noqa: E402,F401  Angelo's own writes (owned_writes).
+except ImportError:
+    try:
+        from owned_writes import angelo_writes, changes_unreadable  # noqa: E402,F401
+    except ImportError:   # Direct file load (angelo_app_launch) without the add-on folder on sys.path.
+        angelo_writes = changes_unreadable = None
+FAB_NATIVE_HOLDS = os.name != "nt"   # C's Fab registry (exact held directories): macOS and Linux.
 
 
 def own(path):
@@ -71,20 +68,96 @@ def owned(path):
         return False
 
 
+def make_fab_directory(parent, prefix, parent_fd):
+    """Return the native allocation's leaf name and open descriptor, if one was made."""
+    return _MAKE_FAB_DIR(os.fspath(parent), prefix, parent_fd) if _MAKE_FAB_DIR is not None else None
+
+
+def own_fab_directory(path, identity):
+    """Pin the exact Fab allocation on the native ownership registry."""
+    return _exact_fab_record(_OWN_FAB_DIRECTORY, path, identity)
+
+
+def fab_directory_owned(path, identity):
+    """A POSIX Fab profile needs C's exact directory hold (FAB_NATIVE_HOLDS) when the guard is present."""
+    return _GUARD is None or not FAB_NATIVE_HOLDS or _exact_fab_record(_FAB_DIRECTORY_OWNED, path, identity)
+
+
+def _exact_fab_record(method, path, identity):
+    try:
+        return method is not None and method(os.fspath(path), *identity) is True
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def disown(path):
-    if _DISOWN is not None:
-        try:
-            _DISOWN(os.fspath(path))
-        except (TypeError, ValueError):
-            pass
+    try:
+        _DISOWN is not None and _DISOWN(os.fspath(path))
+    except (TypeError, ValueError):
+        pass
+
+
+def _name_missing(path):
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def retire_removed_directory(path, identity, descriptor):
+    """Prove removal against the privacy hold, then retire C's exact record of the held directory (its identity, not
+    its name: a renamed holder or an unpublished rollback retires the same way). Linux proves removal by the held
+    directory's zero link count; macOS also accepts a descriptor path that no longer resolves."""
+    import fcntl
+    def descriptor_name():
+        return fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]
+
+    try:
+        info = os.fstat(descriptor)
+        if (not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != identity
+                or not _name_missing(path)):
+            return False
+        if info.st_nlink != 0:   # Linux (no F_GETPATH): a removed directory has no links left.
+            name = descriptor_name()
+            if not name.startswith(b"/") or not _name_missing(name) or descriptor_name() != name:
+                return False
+        if not _name_missing(path):
+            return False
+        return _GUARD is None or (_RETIRE_DIRECTORY is not None
+                                  and _RETIRE_DIRECTORY(os.fspath(path), *identity) is True)
+    except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+        return False
 
 
 def remove_tree(path):
     """Remove a folder Angelo made, and everything in it; anything else is left. True when removed."""
-    if not owned(path):
-        return False
+    return _remove_directory(path, shutil.rmtree)
+
+
+def remove_empty_directory(path):
+    """Retire an owned directory once it is empty. Keep its ownership on failure."""
+    return _remove_directory(path, os.rmdir)
+
+
+def _remove_directory(path, remove):
+    try:
+        if owned(path):
+            remove(path)
+        else:
+            os.lstat(path)
+            return False
+    except OSError:
+        # A recursive removal can raise for a vanished child while the root still exists.
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+        else:
+            return False
     disown(path)
-    shutil.rmtree(path, ignore_errors=True)
     return True
 
 
@@ -131,8 +204,7 @@ def may_write(path):
 
 
 def _shown(path):
-    """A refused path's last name for the message, whatever ``path`` is (None or another value refuses too, never a
-    TypeError from the message itself)."""
+    """A refused path's last name, or a representation of an invalid path value."""
     try:
         text = os.fspath(path)
     except TypeError:
@@ -142,9 +214,8 @@ def _shown(path):
 
 
 def require_writable(path):
-    """``path`` when ``may_write`` says so; otherwise ``PermissionError`` (nothing is written), with the closed
-    refusal code READ_ONLY (``refusal_codes.coded``'s attribute, set here: this module imports nothing of the add-on,
-    so a child script can import it as a plain sibling)."""
+    """Return an allowed path or raise PermissionError with the closed READ_ONLY code.
+    Set the code locally so a child script can import this module as a plain sibling."""
     if not may_write(path):
         error = PermissionError(
             "Angelo writes only where it made something, where you chose, or in its own folders: %s" % _shown(path))
@@ -175,6 +246,37 @@ def program_changed(path):
 RUN_AGENT_CHANGE, RUN_CHANGED, RUN_UNKNOWN = "agent_change", "changed", "unknown"   # Why a start was refused.
 
 
+def _fspath(path):
+    """``os.fspath(path)``, or ``path`` itself when it is no path (None for a program that was not found)."""
+    try:
+        return os.fspath(path)
+    except TypeError:
+        return path
+
+
+def _real(path):
+    """``os.path.realpath(path)``, or ``path`` itself when it is no path: ``script_made`` and ``may_run`` then judge it
+    as they judge any non-path, never a TypeError (2.2.0 VM CI, Windows: a PDF reader whose interpreter was not found
+    reached realpath(None))."""
+    try:
+        return os.path.realpath(path)
+    except (TypeError, ValueError):
+        return path
+
+
+def agent_change_refusal(path):
+    """The ``PermissionError`` for a program, or a file or folder it runs from, that an agent script wrote or named:
+    C's change record (kept across sessions), a path a script wrote, moved, linked or only named (a path property), held
+    as the script's until the person forgets it; a reinstall in place keeps the path."""
+    error = PermissionError("Angelo starts only installed programs, programs on PATH or ones you chose: an agent "
+                            "script wrote or named %s, so Angelo won't start it. Check the file (reinstall it if in "
+                            "doubt), then choose its folder in Preferences > Forget Agent Changes in a Folder…"
+                            % _shown(path))
+    # Never ``filename``: on an OSError it turns str() into "[Errno None] None: '<path>'", losing the sentence.
+    error.refusal_code, error.run_refusal, error.program_path = "READ_ONLY", RUN_AGENT_CHANGE, _fspath(path)
+    return error
+
+
 def require_runnable(path):
     """``path`` when ``may_run`` says so; otherwise ``PermissionError`` (nothing is started), coded READ_ONLY as
     ``require_writable``'s, saying why: an agent script wrote or named it (the person checks it, then forgets the
@@ -182,15 +284,10 @@ def require_runnable(path):
     changed on disk since (an update in place: restart Angelo), or one Angelo starts by none of its rules (the
     re-review of 4be92cfb84f, S-2). The error's ``run_refusal`` names the cause (``RUN_*``) for a caller that says
     it in its own words."""
+    if script_made(path) or script_made(_real(path)):   # Even before this session's first script (C's
+        raise agent_change_refusal(path)                           # may_run allows all then: delta review, NIT 2).
     if not may_run(path):
-        if script_made(path) or script_made(os.path.realpath(path)):
-            cause = RUN_AGENT_CHANGE
-            # C's change record (kept across sessions): a path a script wrote, moved, linked or only named (a path
-            # property), held as the script's until the person forgets it; a reinstall in place keeps the path.
-            message = ("Angelo starts only installed programs, programs on PATH or ones you chose: an agent script "
-                       "wrote or named %s, so Angelo won't start it. Check the file (reinstall it if in doubt), then "
-                       "choose its folder in Preferences > Forget Agent Changes in a Folder…")
-        elif program_changed(path):
+        if program_changed(path):
             cause = RUN_CHANGED
             message = ("Angelo starts only installed programs, programs on PATH or ones you chose: %s changed on disk "
                        "after Angelo recorded it (an update, for example). Restart Angelo to use it.")
@@ -199,14 +296,17 @@ def require_runnable(path):
             message = ("Angelo starts only installed programs, programs on PATH or ones you chose: %s. Choose the "
                        "program in the connection's settings, or reinstall it with its official installer.")
         error = PermissionError(message % _shown(path))
-        error.refusal_code, error.run_refusal = "READ_ONLY", cause
-        raise error
+        error.refusal_code, error.run_refusal, error.program_path = "READ_ONLY", cause, _fspath(path)   # A caller's
+        raise error                                                                                  # own words.
     return path
 
 
 def runnable_argv(argv):
-    """``argv`` when its program may run (``require_runnable`` on ``argv[0]``)."""
-    require_runnable(argv[0])
+    """``argv`` when every program starting it runs may run (``require_runnable`` on each of
+    ``cli_windows.started_programs``): checked as it is started, after any rewrite of an npm shim or a batch file."""
+    from . import cli_windows
+    for program in cli_windows.started_programs(argv):
+        require_runnable(program)
     return argv
 
 
@@ -271,11 +371,20 @@ def document_folder(path):
 
 
 def require_anchorable(path, within=None):
-    """For the checkpoint and file-tool folders an anchored descriptor opens: a store's folder must be one Angelo may
-    write (``require_writable``); the file tools' are in the open document's folder (``within`` too, when given),
-    which only those descriptors may use (never vouched for Angelo's other writers: the review of piece 10)."""
+    """An anchored store must be writable or lie in the open document's folder (including ``within``)."""
     if not document_folder(path) or (within is not None and not document_folder(within)):
         require_writable(path)
+
+
+def writer_staging(path, descriptor, add, *, adopt=False, retire=False):
+    """Reserve a name, grant or revoke a writer, or retire a denial using the unlinked descriptor."""
+    if _GUARD is not None:
+        return _GUARD.writer_staging(os.fspath(path), -1 if descriptor is None else descriptor, add, adopt, retire)
+    if add and (descriptor is None or adopt):
+        from . import script_confinement
+        if script_confinement.installed():
+            script_confinement.install(tool_output=(os.fspath(path),))
+    return True
 
 
 def make_dir_beside(anchor, name, mode=0o700):
@@ -302,8 +411,7 @@ def script_set(owner, struct_type, identifier):
     ``owner`` (round 3: a writer that builds an output path from such data judges what it writes; the type keeps a
     strip's ``filepath`` from being the render's). False without the native guard."""
     try:
-        return False if _SCRIPT_SET is None else bool(
-            _SCRIPT_SET(int(owner.as_pointer()), str(struct_type), str(identifier)))
+        return False if _SCRIPT_SET is None else bool(_SCRIPT_SET(owner, str(struct_type), str(identifier)))
     except (TypeError, ValueError, AttributeError):
         return True
 
@@ -311,7 +419,7 @@ def script_set(owner, struct_type, identifier):
 def script_originated(owner):
     """Whether a confined script made, copied, read, appended or linked the data-block ``owner``."""
     try:
-        return False if _SCRIPT_ORIGINATED is None else bool(_SCRIPT_ORIGINATED(int(owner.as_pointer())))
+        return False if _SCRIPT_ORIGINATED is None else bool(_SCRIPT_ORIGINATED(owner))
     except (TypeError, ValueError, AttributeError):
         return True
 
@@ -322,7 +430,7 @@ def output_allowed_for(path, owner, data, identifier):
     property, or a new file below an accepted folder, which C makes and records). True without the native guard."""
     try:
         return True if _OUTPUT_ALLOWED_FOR is None else bool(_OUTPUT_ALLOWED_FOR(
-            os.fspath(path), int(owner.as_pointer()), int(data.as_pointer()), str(identifier)))
+            os.fspath(path), owner, data, str(identifier)))
     except (TypeError, ValueError, AttributeError):
         return False
 
@@ -332,7 +440,7 @@ def folder_allowed_for(folder, owner, data, identifier):
     a folder C allows, the one the person typed there, or a new folder below an accepted one, which C makes."""
     try:
         return True if _FOLDER_ALLOWED_FOR is None else bool(_FOLDER_ALLOWED_FOR(
-            os.fspath(folder), int(owner.as_pointer()), int(data.as_pointer()), str(identifier)))
+            os.fspath(folder), owner, data, str(identifier)))
     except (TypeError, ValueError, AttributeError):
         return False
 

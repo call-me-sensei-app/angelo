@@ -4,16 +4,26 @@
 
 Usage, from the repository root:
 
-    python3 tests/python/angelo_agent/run_host_tests.py [--max-skips N] [--timeout SECONDS] [--shard K/N] [TEST_FILE ...]
+    python3 tests/python/angelo_agent/run_host_tests.py [--max-skips N] [--timeout SECONDS] [--shard K/N]
+        [--durations-out FILE] [TEST_FILE ...]
 
 With test files named (``test_native_*.py``, by name or path), only those run.
 A named file whose import raises anything is one failed test, as discovery
 reports it, and the files after it still run (``failed_module``).
-``--shard K/N`` runs every Nth file of the sorted suite starting with the Kth,
-so N processes together run each file exactly once (CI's parallel jobs).
+``--shard K/N`` runs the Kth of N slices of the suite balanced by measured
+time (``host_shards.py``), so N processes together run each file exactly once
+(CI's parallel jobs) and finish together. ``--timeout`` is the run's time
+limit: past it the run says so in plain words (what it was running, which
+files never started), prints every thread's stack and fails, so CI never
+reaches its job cap silently. ``--durations-out`` writes each file's seconds.
 While another run holds the machine's benchmark lock, the whole suite is
 refused and named files are rationed (``scripts/angelo/load_guard.py``): run
-single files that way, never in a loop of separate interpreters.
+single files that way, never in a loop of separate interpreters. On a machine
+that keeps a queue for that lock (the shared benchmark Mac), every test run goes
+through a slot of its own (``slot_run.zsh``): while another run holds the lock,
+a run outside its slot is refused, named files too, with the slot command to use
+instead, and a run that started while the lock was free stops before its next
+test once another run takes it.
 
 Platform, filesystem and external-fixture skips are explicitly marked with
 host_test_policy.environment_skip and listed separately. CI installs NumPy
@@ -32,15 +42,18 @@ import suite_isolation  # noqa: F401  First: no real provider login in any host 
 
 import argparse
 import faulthandler
+import json
 import os
 from pathlib import Path
 import sys
+import threading
 import time
 import traceback
 import types
 import unittest
 
 import host_file_modules
+import host_shards
 from host_test_policy import is_environment_skip, pending_reason
 import host_waits
 
@@ -52,11 +65,14 @@ import load_guard  # noqa: E402
 # Every file's tests run while the product imports the module objects that file holds (host_file_modules): a test
 # never patches one copy of a product module while the code runs another.
 LOADER = host_file_modules.Loader()
-# Blender's own modules: outside Blender, any entry under these names is a test's stand-in.
 SLOW_S = 1.0    # A test that takes this long or more is listed with its time as it ends,
 SLOWEST = 30    # and the slowest this many again at the end of the run.
-BLENDER_MODULES = frozenset({"bpy", "_bpy", "bpy_types", "bpy_extras", "bmesh", "mathutils", "gpu", "gpu_extras", "blf",
-                             "bl_math", "bl_ui", "bl_operators", "addon_utils", "aud", "idprop", "imbuf", "freestyle"})
+NEAR_LIMIT = 0.6   # A run that takes more of its --timeout than this says the suite needs another shard.
+# Which test is running and each file's wall time so far (set-ups and tear-downs included), for the time limit's report
+# and --durations-out.
+PROGRESS = {"test": None, "file": None, "opened": 0.0, "seconds": {}}
+# Blender's own modules: outside Blender, an entry under these names that no import loaded is a test's stand-in.
+BLENDER_MODULES = host_file_modules.BLENDER_MODULES
 
 
 def _stand_in(name, value):
@@ -106,6 +122,7 @@ class IsolatedResult(unittest.TextTestResult):
 
     def startTest(self, test):
         self._started = time.monotonic()
+        _entered(test, self._started)
         between = self._started - self._stopped if self._stopped else 0.0
         if between >= SLOW_S:   # A class's or module's set-up or tear-down (unittest times no test for them).
             print(f"\nSLOW {between:.1f} s between {self._last_id} and {test.id()} (set-ups, tear-downs)", flush=True)
@@ -136,8 +153,14 @@ class IsolatedResult(unittest.TextTestResult):
         self._after, self._last_class, self._last_id = dict(sys.modules), type(test), test.id()
         self._stopped = time.monotonic()
         super().stopTest(test)
+        refusal = self.watch.refusal() if self.watch else None   # Has another run taken the lock meanwhile?
+        if refusal:
+            print("\n" + refusal, end="", file=sys.stderr, flush=True)
+            self.refused = True
+            self.stop()   # The suite starts no test after this one (TestSuite checks shouldStop before each).
 
     _after, _last_class, _last_id, _started, _stopped, _fixture_ran_out = {}, None, None, 0.0, 0.0, ()
+    watch, refused = None, False   # main's subclass's load_guard.Watch, asked after each test; whether it stopped us.
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -160,6 +183,51 @@ class IsolatedResult(unittest.TextTestResult):
             raise AssertionError(message)
         except AssertionError:
             self.addFailure(test, sys.exc_info())
+
+
+def _entered(test, now):
+    """Note ``test`` as running; a new file closes the time of the file before it."""
+    module = type(test).__module__
+    PROGRESS["test"] = test.id()
+    if module != PROGRESS["file"]:
+        _close_file(now)
+        PROGRESS["file"], PROGRESS["opened"] = module, now
+
+
+def _close_file(now):
+    if PROGRESS["file"] and PROGRESS["file"].startswith("test_native_"):
+        seconds = PROGRESS["seconds"]
+        seconds[PROGRESS["file"]] = seconds.get(PROGRESS["file"], 0.0) + now - PROGRESS["opened"]
+
+
+def _annotate(level, title, message):
+    """A GitHub Actions annotation (shown on the run's summary page), only when running there."""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print("::%s title=%s::%s" % (level, title, message.replace("%", "%25").replace("\n", "%0A")), flush=True)
+
+
+def _limit(seconds, what, names):
+    """Past ``seconds``: say plainly that ``what`` ran out of time and where, dump every stack and exit 1. The
+    faulthandler backstop also ends a run whose GIL never comes back (a test hung in C)."""
+    def expire():
+        files = names or host_shards.suite_files(HERE)
+        unstarted = [name for name in files if name not in PROGRESS["seconds"] and name != PROGRESS["file"]]
+        message = ("%s stopped at its time limit of %.0f minutes while running %s; %d of its %d files never started"
+                   "%s. A test that hangs names itself in the stacks below; a suite that grew needs another shard "
+                   "(the matrix of .github/workflows/host-tests.yml; host_shards.py show --count N)."
+                   % (what, seconds / 60, PROGRESS["test"] or "no test yet", len(unstarted), len(files),
+                      (" (%s%s)" % (", ".join(unstarted[:10]), ", ..." if len(unstarted) > 10 else "")) if unstarted
+                      else ""))
+        print("\n" + message, file=sys.stderr, flush=True)
+        _annotate("error", "Host tests ran out of time", message)
+        sys.stdout.flush()
+        faulthandler.dump_traceback(all_threads=True)
+        sys.stderr.flush()
+        os._exit(1)
+    timer = threading.Timer(seconds, expire)
+    timer.daemon = True
+    timer.start()
+    faulthandler.dump_traceback_later(seconds + 60, exit=True)
 
 
 def _shard(text):
@@ -196,15 +264,24 @@ def failed_module(name, error):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Run Angelo's dependency-free host tests.")
+    parser = argparse.ArgumentParser(
+        description="Run Angelo's dependency-free host tests.",
+        epilog="On a machine that keeps a queue for its benchmark lock (/tmp/angelo-billed.order), run every test in "
+               "a slot of your own: zsh slot_run.zsh --name NAME --cap 15m --note 'LANE: WHAT, ~N min' -- python3 "
+               "%s [TEST_FILE ...]. While another run holds the lock, a run outside its slot is refused (exit 75) "
+               "with the exact command; see scripts/angelo/load_guard.py." % Path(__file__).name)
     parser.add_argument("--max-skips", type=int, default=None,
                         help="fail when more than this many unclassified tests are skipped; explicitly marked "
                              "environmental skips are listed separately")
     parser.add_argument("--timeout", type=float, default=None,
-                        help="after this many seconds print every thread's stack and exit, so a hung test names "
-                             "itself instead of holding the machine")
+                        help="the run's time limit: after this many seconds say what ran out of time, print every "
+                             "thread's stack and exit 1, so a hung test names itself and CI never meets its job cap "
+                             "silently")
     parser.add_argument("--shard", type=_shard, default=None, metavar="K/N",
-                        help="run only the Kth of N equal slices of the suite's files (1 <= K <= N)")
+                        help="run only the Kth of N slices of the suite's files, balanced by measured time "
+                             "(host_shards.py; 1 <= K <= N)")
+    parser.add_argument("--durations-out", metavar="FILE", default=None,
+                        help="write each file's wall seconds as JSON (host_shards.py update reads it)")
     parser.add_argument("files", nargs="*", metavar="TEST_FILE", help="run only these test_native_*.py files")
     args = parser.parse_args(argv)
     names = [Path(name).name[:-3] if name.endswith(".py") else Path(name).name for name in args.files]
@@ -212,7 +289,7 @@ def main(argv=None):
         if names:
             parser.error("--shard slices the whole suite; name no test files with it")
         index, count = args.shard
-        names = [path.stem for path in sorted(HERE.glob("test_native_*.py"))][index - 1::count]
+        names = host_shards.shard(index, count, host_shards.suite_files(HERE))
     for name in names:
         if not name.startswith("test_native_") or not (HERE / (name + ".py")).is_file():
             parser.error("not a host test file in %s: %s" % (HERE, name))
@@ -226,8 +303,9 @@ def main(argv=None):
     status = load_guard.refused(what, named)
     if status:
         return status
+    began = time.monotonic()
     if args.timeout:
-        faulthandler.dump_traceback_later(args.timeout, exit=True)
+        _limit(args.timeout, what[0].upper() + what[1:], names)
     # Every conversation save in every test reads its journal back and requires it to reproduce the saved state
     # (sessions.VERIFY_JOURNAL): a row changed in place that no save is told about fails the test that changed it.
     os.environ.setdefault("ANGELO_JOURNAL_VERIFY", "1")
@@ -251,7 +329,25 @@ def main(argv=None):
     # the one that resolves, so keeping only first copies changes no import.
     sys.path[:] = list(dict.fromkeys(sys.path))
     host_waits.watch()
-    result = unittest.TextTestRunner(verbosity=1, resultclass=IsolatedResult).run(suite)
+    # A subclass, so a fixture run inside a test (IsolatedResult itself) never asks this run's watch.
+    watched = type("WatchedResult", (IsolatedResult,), {"watch": load_guard.Watch("the rest of this host test run "
+                                                                                  "(%s)" % what)})
+    result = unittest.TextTestRunner(verbosity=1, resultclass=watched).run(suite)
+    _close_file(time.monotonic())
+    took = time.monotonic() - began
+    if args.durations_out:   # The run's wall time includes importing the files, which no file's own time does.
+        Path(args.durations_out).write_text(json.dumps({"wall_seconds": round(took, 1), "files": dict(sorted(
+            (name, round(value, 2)) for name, value in PROGRESS["seconds"].items()))}, indent=1) + "\n",
+            encoding="utf-8")
+    if args.timeout:
+        print("%s took %.1f of its %.0f minutes (%.0f%%)." % (what[0].upper() + what[1:], took / 60, args.timeout / 60,
+                                                               100 * took / args.timeout))
+        if took > NEAR_LIMIT * args.timeout:
+            message = ("%s took %.0f%% of its time limit (%.1f of %.0f minutes): add a shard to "
+                       ".github/workflows/host-tests.yml and refresh host_test_seconds.json (host_shards.py)."
+                       % (what[0].upper() + what[1:], 100 * took / args.timeout, took / 60, args.timeout / 60))
+            print(message, file=sys.stderr)
+            _annotate("warning", "Host tests near their time limit", message)
     for spent, test in sorted(result.slow, reverse=True)[:SLOWEST]:   # Per-test timing in every log.
         print(f"SLOWEST {spent:.1f} s {test}")
     last = host_waits.take()   # In the last class's or module's tear-down: no test after it to fail.
@@ -268,6 +364,8 @@ def main(argv=None):
         print(f"EXPECTED FAILURE {test.id()}: {pending_reason(test) or 'no windows_fix_pending reason'}")
     if result.expectedFailures:
         print(f"Expected failures: {len(result.expectedFailures)} (product fixes pending).")
+    if result.refused:   # Another run took the lock part-way: stopped, not passed.
+        return load_guard.REFUSED
     if not result.wasSuccessful() or last:
         return 1
     if args.max_skips is not None and len(unexpected) > args.max_skips:

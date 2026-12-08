@@ -375,7 +375,7 @@ class MayHaveRunTests(unittest.TestCase):
                 self.assertFalse(barrier.check(TOOL, program()))
 
     def test_classified_wrapper_of_an_unknown_cause_holds_like_its_cause(self):
-        # CLEANUP_FAILED alone is not a barrier code; its UNKNOWN or INTERNAL_ERROR cause is (program_storage).
+        # CLEANUP_FAILED alone is not a barrier code; its UNKNOWN or INTERNAL_ERROR cause is (program_cleanup).
         for cause in ("UNKNOWN", "INTERNAL_ERROR"):
             with self.subTest(cause=cause):
                 barrier = RecoveryBarrier()

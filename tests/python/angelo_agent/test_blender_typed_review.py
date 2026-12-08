@@ -48,7 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from angelo_agent import native_programs as native, program_camera, scene_queries as queries  # noqa: E402
 from angelo_agent.scene_settings import scene_handle, settings_revision  # noqa: E402
 from angelo_agent.tool_specs import validate_call  # noqa: E402
-from program_qa_helpers import no_stages, commit_operator  # noqa: E402
+from program_qa_helpers import no_stages, commit_operator, commit_qa_job  # noqa: E402
 
 report = {"checks": {}, "cases": {}, "paid_requests": 0, "binary_path": bpy.app.binary_path,
           "version": bpy.app.version_string}
@@ -139,7 +139,7 @@ def run(operations, writes=(), reads=()):
         if staged.get("final") or staged.get("ready_to_commit"):
             break
     if staged.get("ready_to_commit"):
-        bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+        commit_qa_job(job)
     result = job.result or staged
     return {"status": result.get("status"), "error": str(result.get("error") or "")}
 

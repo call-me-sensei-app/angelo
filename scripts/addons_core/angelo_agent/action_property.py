@@ -16,6 +16,7 @@ with a stable code; the program then fails and its stage is discarded.
 from .action_properties import PROPERTY_PATHS, RNA_TYPES, SCENE, owner_of, family, same, value_kind
 from . import rna_rules
 from .rna_rules import PropertyPathError
+from .rna_fields import property_declarations
 
 
 def resolve_owner(context, reference, values, shared=None):
@@ -58,7 +59,7 @@ def resolve_owner(context, reference, values, shared=None):
 
 def check_rna(holder, name, path, value):
     """Refuse a value the installed RNA definition would reject or clamp; return the property."""
-    prop = holder.bl_rna.properties.get(name)
+    prop = property_declarations(holder.bl_rna).get(name)
     if prop is None:
         raise PropertyPathError("PROPERTY_MISSING_IN_BUILD", path, "this Blender build has no such setting")
     kind = value_kind(path)

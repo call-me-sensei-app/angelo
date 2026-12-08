@@ -27,19 +27,20 @@ struct Resources {
                        [[resource_table]] Resources &srt,
                        [[resource_table]] const draw::View &views)
 {
-  const float2 resolution = float2(textureSize(srt.depth_tx, 0).xy);
-  const float2 screen_uv = frag_coord.xy / resolution;
-
-  const float depth = texture(srt.depth_tx, screen_uv).r;
+  const int2 texel = int2(frag_coord.xy);
+  const float depth = texelFetch(srt.depth_tx, texel, 0).r;
   if (depth == 1.0f) {
     gpu_discard_fragment();
     return;
   }
 
+  const float2 resolution = float2(textureSize(srt.depth_tx, 0).xy);
+  const float2 screen_uv = frag_coord.xy / resolution;
+
   ViewMatrices view = views.get(0);
 
   const float3 N = view.normal_view_to_world(
-      workbench::normal_decode(texture(srt.normal_tx, screen_uv)));
+      workbench::normal_decode(texelFetch(srt.normal_tx, texel, 0)));
   if (dot(N, srt.pass_data.light_direction_ws) >= 0.0f) {
     /* We already know the fragment is in shadow. No need to query. */
     return;
@@ -58,7 +59,7 @@ struct Resources {
   rayQuery query;
   rayQueryInitialize(query,
                      srt.shadow_as,
-                     gpu_RayFlagsTerminateOnFirstHit,
+                     gpu_RayFlagsTerminateOnFirstHit | gpu_RayFlagsOpaque,
                      0xFF,
                      P,
                      tMin,

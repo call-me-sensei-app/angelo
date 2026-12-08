@@ -50,6 +50,12 @@ AppleGPUArchitecture MetalInfo::get_apple_gpu_architecture(id<MTLDevice> device)
   if (strstr(device_name, "M3")) {
     return APPLE_M3;
   }
+  if (strstr(device_name, "M4")) {
+    return APPLE_M4;
+  }
+  if (strstr(device_name, "M5")) {
+    return APPLE_M5;
+  }
   return APPLE_UNKNOWN;
 }
 

@@ -93,6 +93,7 @@ set(SRC
   intern/math_basis_types.cc
   intern/math_bits_inline.cc
   intern/math_boolean.cc
+  intern/math_moving_triangle.cc
   intern/math_color.cc
   intern/math_color_blend_inline.cc
   intern/math_color_inline.cc
@@ -139,6 +140,7 @@ set(SRC
   intern/storage.cc
   intern/string.cc
   intern/string_cursor_utf8.cc
+  intern/string_positional.cc
   intern/string_ref.cc
   intern/string_search.cc
   intern/string_utf8.cc
@@ -317,6 +319,7 @@ set(SRC
   BLI_math_matrix.hh
   BLI_math_matrix_c.hh
   BLI_math_matrix_types.hh
+  BLI_math_moving_triangle.hh
   BLI_math_mpq.hh
   BLI_math_quaternion.hh
   BLI_math_quaternion_types.hh
@@ -381,6 +384,7 @@ set(SRC
   BLI_strict_flags.hh
   BLI_string.hh
   BLI_string_cursor_utf8.hh
+  BLI_string_positional.hh
   BLI_string_ref.hh
   BLI_string_search.hh
   BLI_string_utf8.hh
@@ -572,6 +576,7 @@ if(WITH_GTESTS)
     tests/BLI_math_interp_test.cc
     tests/BLI_math_matrix_test.cc
     tests/BLI_math_matrix_types_test.cc
+    tests/BLI_math_moving_triangle_test.cc
     tests/BLI_math_rotation_test.cc
     tests/BLI_math_rotation_types_test.cc
     tests/BLI_math_solvers_test.cc
@@ -605,6 +610,7 @@ if(WITH_GTESTS)
     tests/BLI_task_graph_test.cc
     tests/BLI_task_test.cc
     tests/BLI_tempfile_test.cc
+    tests/BLI_ticket_mutex_test.cc
     tests/BLI_unique_sorted_indices_test.cc
     tests/BLI_ustring_test.cc
     tests/BLI_utildefines_test.cc

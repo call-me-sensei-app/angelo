@@ -111,6 +111,13 @@ class DepsgraphRelationBuilder : public DepsgraphBuilder {
                                      const char *description,
                                      int flags = 0);
 
+  /* Angelo: whether the graph being built holds an operation, for a relation that is optional in a
+   * partial graph (#DEG_add_collection_hierarchy_relation). */
+  bool has_operation(const OperationKey &key) const
+  {
+    return has_node(key);
+  }
+
   template<typename KeyTo>
   Relation *add_depends_on_transform_relation(ID *id,
                                               const KeyTo &key_to,

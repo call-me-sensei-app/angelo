@@ -40,7 +40,7 @@ DATA = ("objects", "meshes", "materials", "images", "collections", "textures", "
 
 
 def _ids():
-    return {id_.as_pointer(): id_ for name in DATA for id_ in getattr(bpy.data, name)}
+    return {int(id_.session_uid): id_ for name in DATA for id_ in getattr(bpy.data, name)}
 
 
 def set_preview(target, path):

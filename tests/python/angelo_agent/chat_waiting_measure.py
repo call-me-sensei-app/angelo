@@ -18,6 +18,7 @@
 import ctypes
 import statistics
 import time
+from contextlib import contextmanager
 
 import bpy
 import qa_hit
@@ -135,24 +136,42 @@ def alternate(marks, name, read, first_at, count, t):
     return marks[name + "_done"] >= count
 
 
+@contextmanager
+def _diagnostic_pacing(frames):
+    """Save the live timer's sample and pending draws across synchronous redraws."""
+    pacing = (frames.frame_cost, frames._tick_cost, frames._previous_cost, frames._tick_has_full_draw)
+    pending = frames._requested.copy()
+    try:
+        frames.frame_cost = 0.0
+        yield
+    finally:
+        frames.frame_cost, frames._tick_cost, frames._previous_cost, frames._tick_has_full_draw = pacing
+        frames._requested.clear()
+        frames._requested.update(pending)
+
+
 def same_picture(window, region, view_state, out, differing, debug):
     """Screenshots with the kept picture and drawn straight as before (``marble_frames.bypass``): the share of
     the chat's pixels that differ outside the moving marks. ``debug`` gets which path each screenshot took."""
-    from angelo_agent import marble_frames
+    from angelo_agent import chat_view, marble_frames, marble_host
     shots = []
-    for name, bypass in (("kept", False), ("direct", True), ("kept-again", False)):
-        marble_frames.bypass, marble_frames.trace = bypass, []
-        shots.append(out / ("picture-%s.png" % name))
-        before = dict(marble_frames.stats)
-        with bpy.context.temp_override(window=window):
-            bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=2)
-            bpy.ops.screen.screenshot(filepath=str(shots[-1]))
-        from angelo_agent import chat_view, marble_host
-        debug.append({"shot": name, "kept": len(marble_frames._kept), "requested": len(marble_frames._requested),
-                      "chat_error": chat_view.last_error, "marble_error": marble_host.last_error,
-                      "full": marble_frames.stats["full"] - before["full"],
-                      "reused": marble_frames.stats["reused"] - before["reused"], "trace": marble_frames.trace})
-    marble_frames.bypass, marble_frames.trace = False, None
+    previous_bypass, previous_trace = marble_frames.bypass, marble_frames.trace
+    try:
+        with _diagnostic_pacing(marble_frames):
+            for name, bypass in (("kept", False), ("direct", True), ("kept-again", False)):
+                marble_frames.bypass, marble_frames.trace = bypass, []
+                shots.append(out / ("picture-%s.png" % name))
+                before = dict(marble_frames.stats)
+                marble_frames.begin_tick()
+                with bpy.context.temp_override(window=window):
+                    bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=2)
+                    bpy.ops.screen.screenshot(filepath=str(shots[-1]))
+                debug.append({"shot": name, "kept": len(marble_frames._kept), "requested": len(marble_frames._requested),
+                              "chat_error": chat_view.last_error, "marble_error": marble_host.last_error,
+                              "full": marble_frames.stats["full"] - before["full"],
+                              "reused": marble_frames.stats["reused"] - before["reused"], "trace": marble_frames.trace})
+    finally:
+        marble_frames.bypass, marble_frames.trace = previous_bypass, previous_trace
     holes = [qa_hit.rect(qa_hit.RAW, region, r["rect"])   # Region pixels: marble_draw applies scale and mirror.
              for r in view_state.get("marble_drawn", {}).values()]
     rect = (region.x, region.y, region.width, region.height)
@@ -215,18 +234,20 @@ def frame_cost(window, area, region, marble, count=40):
     from angelo_agent import marble_frames
 
     def frame():
+        marble_frames.begin_tick()
         if marble:
             marble_frames.request(area)
         with bpy.context.temp_override(window=window, area=area, region=region):
             begin = time.perf_counter()
             bpy.ops.wm.redraw_timer(type='DRAW_SWAP', iterations=1)
             return (time.perf_counter() - begin) * 1000
-    wall, started_cpu = [], thread_cpu()
-    for _ in range(count):
-        wall.append(frame())
-    cost = {"cpu_ms": round((thread_cpu() - started_cpu) * 1000 / count, 4), "wall_ms": median(wall)}
-    cost["regions_drawn_per_frame"] = regions_drawn(window, frame)  # After the timed frames: never in cpu_ms.
-    return cost
+    with _diagnostic_pacing(marble_frames):
+        wall, started_cpu = [], thread_cpu()
+        for _ in range(count):
+            wall.append(frame())
+        cost = {"cpu_ms": round((thread_cpu() - started_cpu) * 1000 / count, 4), "wall_ms": median(wall)}
+        cost["regions_drawn_per_frame"] = regions_drawn(window, frame)  # After the timed frames: never in cpu_ms.
+        return cost
 
 
 def regions_drawn(window, frame, count=10):

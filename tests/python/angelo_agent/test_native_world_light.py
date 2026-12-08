@@ -87,6 +87,25 @@ class Directions(unittest.TestCase):
         self.assertEqual(world_light.sky(node)[0]["sun_turned"], "vector_input")
 
 
+    def test_a_star_other_than_the_sun_is_said_and_the_suns_own_adds_nothing(self):
+        facts, _ = world_light.sky(sky(sun_temperature=3200.0, limb_darkening=0.2))
+        self.assertEqual((facts["sun_temperature"], facts["limb_darkening"]), (3200.0, 0.2))
+        facts, _ = world_light.sky(sky(sun_temperature=5772.0, limb_darkening=0.6))
+        self.assertNotIn("sun_temperature", facts)
+        self.assertNotIn("limb_darkening", facts)
+        # A small edit is said at the precision facts report (the table's calibration tolerance is the estimate's).
+        facts, _ = world_light.sky(sky(sun_temperature=5770.0, limb_darkening=0.6005))
+        self.assertEqual((facts["sun_temperature"], facts["limb_darkening"]), (5770.0, 0.6005))
+        # A stored NaN or infinity (the renderers fall back to the Sun's) is said as text: a receipt's JSON is encoded
+        # with allow_nan=False (review of 1ec68e8969d, MUST-2).
+        import json
+        facts, _ = world_light.sky(sky(sun_temperature=float("inf"), limb_darkening=float("nan")))
+        self.assertEqual((facts["sun_temperature"], facts["limb_darkening"]), ("inf", "nan"))
+        json.dumps(facts, allow_nan=False)
+        facts, _ = world_light.sky(sky())   # A node without the star's settings (an older Blender's) reads as before.
+        self.assertNotIn("sun_temperature", facts)
+
+
 class SunLights(unittest.TestCase):
     def test_each_rendered_sun_light_beside_the_skys_sun(self):
         value, node, _ = sky_world(elevation_deg=8.0, rotation_deg=225.0)
@@ -222,6 +241,17 @@ class Brightness(unittest.TestCase):
         shown = self.shows(value)
         self.assertEqual(shown["shows"], "SKY")
         self.assertNotIn("brightness", shown)
+
+    def test_another_star_is_not_read_from_the_suns_table(self):
+        # Review of e1714b8b216 (SHOULD): the table was measured with the Sun's spectrum; a Sky Texture lit by another
+        # star (sun_temperature, the native star) renders other colours. Held out: the Sun's own temperature reads.
+        for kelvin in (3200.0, 12000.0):
+            value, node, _ = sky_world(elevation_deg=15.0, sun_temperature=kelvin)
+            brightness = self.shows(value)["brightness"]
+            self.assertNotIn("samples", brightness)
+            self.assertTrue(brightness["unread"].startswith("sun_temperature is "), brightness)
+        value, node, _ = sky_world(elevation_deg=15.0, sun_temperature=5772.0, limb_darkening=0.2)
+        self.assertIn("samples", self.shows(value)["brightness"])
 
     def test_a_linked_strength_is_not_read(self):
         value, node, bg = sky_world()

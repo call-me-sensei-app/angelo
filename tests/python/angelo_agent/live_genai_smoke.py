@@ -35,6 +35,10 @@ ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 # Run THIS checkout's add-on, not the copy bundled in the compiled app.
 ROOT = Path(__file__).resolve().parents[3]
 ADDON_ROOT = ROOT / "scripts/addons_core"
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # eval_addon_source, beside this script.
+import eval_addon_source  # noqa: E402  The add-on this app imports, named: this checkout's, as the comment above says.
+os.environ.setdefault(eval_addon_source.ENV, eval_addon_source.CHECKOUT)
+eval_addon_source.install()
 sys.path.insert(0, str(ADDON_ROOT))
 PROMPTS = {"gemini_images_api": "a small teal toy bird, plain background", "tripo_api": "a small low-poly teal toy bird"}
 # No prices are in the catalog. Order: cheapest first, from primary sources:
@@ -104,9 +108,10 @@ def refusal():
             uuid.UUID(arg(FLAGS[mode]))
     except ValueError:
         return " and ".join(FLAGS[m] for m in ORDER) + " must be connection UUIDs"
-    loaded = sys.modules.get("angelo_agent")
-    if loaded is not None and not Path(loaded.__file__).resolve().is_relative_to(ADDON_ROOT):
-        return "angelo_agent was already imported from " + str(loaded.__file__)
+    try:   # The add-on install() chose: the checkout's, or the app's startup copy only when it is those files.
+        eval_addon_source.verify()
+    except SystemExit as problem:
+        return str(problem)
     return None
 
 
@@ -136,8 +141,10 @@ if not REASON:
     from angelo_agent.saved_keys import FAILURES
     from angelo_agent import studio_generation
     from angelo_agent.studio_generation import MAX_IMAGE, MAX_MODEL, checked_glb, validated_image
-    if not Path(studio_generation.__file__).resolve().is_relative_to(ADDON_ROOT):
-        REASON = "studio_generation was not loaded from " + str(ADDON_ROOT)
+    try:   # The checkout's code byte for byte, wherever it was imported from (eval_addon_source).
+        eval_addon_source.verified_module_origin(studio_generation, require_checkout_match=True)
+    except AssertionError as error:
+        REASON = "studio_generation is not this checkout's code: %s" % (error,)
 CONNECTIONS = {} if REASON else {mode: str(uuid.UUID(arg(FLAGS[mode]))) for mode in ORDER}
 run = {"phase": "keys", "index": 0, "pending": None, "executor": None, "catalog": None}
 

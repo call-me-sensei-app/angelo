@@ -12,7 +12,7 @@ that no translated byte reaches a model.
 import re
 
 from i18n import po
-from i18n.validate import PLACEHOLDER
+from i18n import validate
 
 OPEN, CLOSE = "⟦", "⟧"
 ACCENTS = dict(zip("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
@@ -23,10 +23,10 @@ PAD = "~"
 def pseudo(text, expansion=0.40):
     """Accent letters, keep placeholders and shortcuts untouched, pad, and wrap in ⟦ ⟧."""
     pieces, last = [], 0
-    for match in PLACEHOLDER.finditer(text):
-        pieces.append(("text", text[last:match.start()]))
-        pieces.append(("keep", match.group(0)))
-        last = match.end()
+    for start, end, _ in validate._format_tokens().spans(text):
+        pieces.append(("text", text[last:start]))
+        pieces.append(("keep", text[start:end]))
+        last = end
     pieces.append(("text", text[last:]))
     body = "".join(piece if kind == "keep" else "".join(ACCENTS.get(ch, ch) for ch in piece) for kind, piece in pieces)
     padding = PAD * max(1, round(len(re.sub(r"\{[^}]*\}", "", text)) * expansion)) if text.strip() else ""

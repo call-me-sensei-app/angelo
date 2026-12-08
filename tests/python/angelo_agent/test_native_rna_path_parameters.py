@@ -5,7 +5,7 @@ judged when a confined script sets it (doc/angelo/script_confinement.rst, "Strin
 
 The confinement judges a value whose subtype is a file or folder path (``PROP_FILEPATH``/``PROP_DIRPATH``). A place
 declared as a plain string escapes that judge, unless the confinement lists it (``PLACE_STRINGS`` in
-``bpy_angelo_guard_confine_ops.cc``: an address is the network, a byte-string folder is judged as a path).
+``bpy_angelo_guard_confine_output.cc``: an address is the network, a byte-string folder is judged as a path).
 ``sequence_editor.strips.new_movie`` and ``new_sound`` opened a link into the automounter unjudged this way, and
 ``ProjectAssetLibraryCollection.new(directory=, remote_url=)`` handed the asset system a folder and an address.
 
@@ -23,7 +23,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 MAKESRNA = ROOT / "source/blender/makesrna/intern"
-CONFINE_OPS = ROOT / "source/blender/python/intern/bpy_angelo_guard_confine_ops.cc"
+CONFINE_OUTPUT = ROOT / "source/blender/python/intern/bpy_angelo_guard_confine_output.cc"
+WRITER_REGISTRY = ROOT / "source/blender/blenlib/BLI_angelo_writers.hh"
 NAME = re.compile(r"(path|file|dir|directory|folder|url|uri|server|host|endpoint)", re.IGNORECASE)
 CALL = re.compile(r'RNA_def_(property|string(?:_file_path|_dir_path|_file_name)?)\s*\(\s*(\w+)\s*,\s*"(\w+)"\s*,'
                   r'([^;]*?)\)\s*;', re.S)
@@ -68,8 +69,8 @@ NOT_A_PLACE = {
     ("rna_asset.cc", "full_library_path"): "read-only, PROP_FILENAME: where an asset is, as Blender reports it",
     ("rna_asset.cc", "full_path"): "read-only, PROP_FILENAME: where an asset is, as Blender reports it",
     ("rna_sequencer.cc", "filename"): "PROP_FILENAME: a name inside the strip's `directory` (a PROP_DIRPATH)",
-    ("rna_sequencer_api.cc", "filename"): "StripElements.append: a name inside the strip's `directory`, a "
-                                          "PROP_DIRPATH property judged when it is set",
+    ("rna_sequencer_api.cc", "filename"): "StripElements.append: a writer name part, inventoried by the writer "
+                                          "registry gtest and judged at the function call",
     ("rna_space.cc", "filename"): "PROP_FILENAME: a name inside the browser's `directory`, judged as a place",
     ("rna_ui.cc", "path"): "an asset catalog path (\"Models/Rocks\")",
     ("rna_ui.cc", "active_catalog_path"): "an asset catalog path",
@@ -123,16 +124,27 @@ class PlaceStrings(unittest.TestCase):
         self.assertEqual(sorted(set(PLACE_SOURCES) - set(found)), [], "gone: remove it from PLACE_SOURCES")
 
     def test_the_confinement_lists_every_place(self):
-        table = CONFINE_OPS.read_text(encoding="utf-8")
+        table = CONFINE_OUTPUT.read_text(encoding="utf-8")
         listed = set()
-        for type_name, function, name, _url in re.findall(r'\{"(\w+)", (nullptr|"\w+"), "(\w+)", (true|false)\}',
-                                                          table):
+        for type_name, function, name in re.findall(
+                r'\{"(\w+)", (nullptr|"\w+"), "(\w+)", RNAPlace::(?:Network|Folder)\}', table):
             listed.add((type_name, None if function == "nullptr" else function.strip('"'), name))
         self.assertEqual(listed, set(PLACES), "PLACE_STRINGS and PLACES must name the same places")
         self.assertEqual(set().union(*PLACE_SOURCES.values()), set(PLACES))
         for type_name, _function, _name in PLACES:
             self.assertTrue(any('"%s"' % type_name in path.read_text(encoding="utf-8", errors="replace")
                                 for path in MAKESRNA.glob("*.cc")), type_name)
+
+    def test_writer_name_part_registry_covers_the_writer_declarations(self):
+        """Keep the registry used by the compiled RNA argument inventory in step with the writers."""
+        registry = WRITER_REGISTRY.read_text(encoding="utf-8").split("enum class Property", 1)[0]
+        listed = {f"{type_name}_{prop}" for type_name, prop in re.findall(r"NAME_PART\((\w+), (\w+)\)", registry)}
+        used = set()
+        declaration = re.compile(r"\bInputKind::NamePart\s*,[^{};]*?\bProperty::(\w+)\s*\}")
+        for path in (ROOT / "source/blender").rglob("*.cc"):
+            if not path.stem.endswith("_test"):
+                used.update(declaration.findall(path.read_text(encoding="utf-8", errors="replace")))
+        self.assertEqual(listed, used - {"UnknownPath"})
 
     def test_folders_and_files_a_script_hands_over_are_path_typed(self):
         expected = {

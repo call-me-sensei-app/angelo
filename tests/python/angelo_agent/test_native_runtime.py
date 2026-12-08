@@ -155,8 +155,9 @@ class NativeRuntimeTests(unittest.TestCase):
                                                      "angelo_web_check", "angelo_web_export", "angelo_web_preview",
                                                      # The deferred app-feature switch (app_feature_spec).
                                                      "angelo_app_feature",
-                                                     # The deferred engine preflight and its fixes (engine_check_spec).
-                                                     "angelo_engine_check", "angelo_engine_fix",
+                                                     # The deferred engine preflight, its fixes and the engine export
+                                                     # with its read-back (engine_check_spec, engine_export.rst).
+                                                     "angelo_engine_check", "angelo_engine_fix", "angelo_engine_export",
                                                      # The deferred engine-skeleton check (skeleton_check_spec).
                                                      "angelo_skeleton_check",
                                                      # The deferred game-ready check (game_ready_spec).
@@ -171,7 +172,9 @@ class NativeRuntimeTests(unittest.TestCase):
                                                  # The attached folder, read-only (context_folder, 2.1.0).
                                                  "angelo_context_folder",
                                                  # The working folder's text files (context_folder_write, 2.1.0).
-                                                 "angelo_context_folder_write"} | FLOW_NAMES | TEAM_NAMES | JOB_NAMES
+                                                 "angelo_context_folder_write",
+                                                 # A chat attachment copied where scripts read it (attachment_file, 2.2.0).
+                                                 "angelo_attachment_file"} | FLOW_NAMES | TEAM_NAMES | JOB_NAMES
                             | RIG_NAMES | LIBRARY_NAMES)
 
     def test_read_only_policy_rejects_all_mutations(self):

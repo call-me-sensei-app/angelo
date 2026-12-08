@@ -68,7 +68,7 @@ def chat():
 
 def view_state():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def controller():
@@ -138,7 +138,7 @@ _outliner = {}
 
 def outliner_top():
     """The Outliner this fixture made (the factory layout has one of its own): its region and top view row."""
-    area = next(a for a in window().screen.areas if a.as_pointer() == _outliner["pointer"])
+    area = next(a for a in window().screen.areas if a.session_uid == _outliner["pointer"])
     region = next(r for r in area.regions if r.type == 'WINDOW')
     return region, region.view2d.region_to_view(0, region.height - 1)[1]
 
@@ -154,12 +154,12 @@ def swipe(region, dy):
 def scroll_steps():
     from angelo_agent import chat_view
     area3d = next(a for a in window().screen.areas if a.type == 'VIEW_3D')
-    before = {a.as_pointer() for a in window().screen.areas}
+    before = {a.session_uid for a in window().screen.areas}
     with bpy.context.temp_override(window=window(), area=area3d):
         bpy.ops.screen.area_split(direction='VERTICAL', factor=0.35)
-    split = next(a for a in window().screen.areas if a.as_pointer() not in before)
+    split = next(a for a in window().screen.areas if a.session_uid not in before)
     split.ui_type = 'OUTLINER'
-    _outliner["pointer"] = split.as_pointer()
+    _outliner["pointer"] = split.session_uid
     for index in range(160):
         bpy.context.scene.collection.objects.link(bpy.data.objects.new("Scroll row %03d" % index, None))
     controller().state["messages"][:] = [{"role": "user" if i % 2 else "assistant", "text": "Row %d " % i + "words " * 30}
@@ -171,7 +171,7 @@ def scroll_steps():
     distance = int(min(120, outliner_top()[0].height / 3, chat()[1].height / 3))
     swipe(region, distance)   # Blender's view down first: an Outliner at its top cannot move further up.
     yield 0.3
-    identity = (chat()[0].as_pointer(), controller().state["id"])
+    identity = (chat()[0].session_uid, controller().state["id"])
     s = scale()
     for label, dy in (("view_up", -distance), ("view_down", distance)):
         region, top = outliner_top()

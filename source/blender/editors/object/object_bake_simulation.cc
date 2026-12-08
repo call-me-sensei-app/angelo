@@ -6,8 +6,11 @@
  * \ingroup edobj
  */
 
+#include <cstdint>
 #include <fmt/format.h>
 #include <sstream>
+#include <string>
+#include <string_view>
 
 #include "BLI_angelo_writers.hh"
 #include "BLI_fileops.hh"
@@ -229,6 +232,7 @@ struct NodeBakeRequest {
 
   /** Store bake in this location if available, otherwise pack the baked data. */
   std::optional<bake::BakePath> path;
+  std::string directory_setting;
   int frame_start;
   int frame_end;
   std::unique_ptr<bake::BlobWriteSharing> blob_sharing;
@@ -246,10 +250,11 @@ struct BakeGeometryNodesJob {
   std::string error_message;
   /** Unlike #error_message, this keeps the frames that have been written already. */
   std::string write_error_message;
+  bool write_refused = false;
 };
 
-static void try_delete_bake(
-    Main *bmain, Object &object, NodesModifierData &nmd, const int bake_id, ReportList *reports);
+static bool try_delete_bake(
+    Main *bmain, Object &object, NodesModifierData &nmd, int bake_id, ReportList *reports);
 static void reset_old_bake_cache(NodeBakeRequest &request);
 
 static void request_bakes_in_modifier_cache(BakeGeometryNodesJob &job)
@@ -279,8 +284,12 @@ static void clear_requested_bakes_in_modifier_cache(BakeGeometryNodesJob &job)
   const std::string temp_path = meta_path + ".tmp";
   fstream meta_file{temp_path, std::ios::out};
   meta_file.write(meta_data.data(), meta_data.size());
+  meta_file.flush();
+  const bool flushed = meta_file.good();
   meta_file.close();
-  if (meta_file.fail() || BLI_rename_overwrite(temp_path.c_str(), meta_path.c_str()) != 0) {
+  if (!flushed || meta_file.fail() || meta_file.bad() ||
+      BLI_rename_overwrite(temp_path.c_str(), meta_path.c_str()) != 0)
+  {
     BLI_delete(temp_path.c_str(), false, false);
     return false;
   }
@@ -329,17 +338,17 @@ static void free_frames_written_to_disk(bake::ModifierCache &modifier_cache,
 }
 
 /** Angelo: what a geometry-nodes bake's folder is built from (BKE_angelo_bake_inputs, BLI_angelo_writers.hh). */
-static AngeloWriterInputs angelo_bake_inputs(const Object &object, const NodesModifierData &nmd)
+static AngeloWriterInputs angelo_bake_inputs(const Object &object,
+                                             const NodesModifierData &nmd,
+                                             const int bake_id)
 {
-  return BKE_angelo_bake_inputs(object, nmd);
+  return BKE_angelo_bake_inputs(object, nmd, nmd.find_bake(bake_id));
 }
 
 static void bake_geometry_nodes_startjob(void *customdata, wmJobWorkerStatus *worker_status)
 {
   BakeGeometryNodesJob &job = *static_cast<BakeGeometryNodesJob *>(customdata);
-  /* Angelo: a bake run synchronously judges its writes against its own start; a job's thread has the job's
-   * (BLI_angelo_writers.hh). */
-  const angelo_writers::OwnJob angelo_writer;
+  angelo_writers::RefusalScope writes;
   G.is_rendering = true;
   G.is_break = false;
 
@@ -390,6 +399,9 @@ static void bake_geometry_nodes_startjob(void *customdata, wmJobWorkerStatus *wo
     BKE_scene_graph_update_for_newframe(job.depsgraph);
 
     clear_requested_bakes_in_modifier_cache(job);
+    if (writes.message()) {
+      break;
+    }
 
     const std::string frame_file_name = bake::frame_to_file_name(frame);
 
@@ -418,17 +430,20 @@ static void bake_geometry_nodes_startjob(void *customdata, wmJobWorkerStatus *wo
                       (frame_file_name + ".json").c_str());
         /* Angelo: each frame's files, judged where they are written, by what their folder is built from
          * (BLI_angelo_writers.hh); its blobs where #bake::DiskBlobWriter opens them, in this scope. */
-        const angelo_writers::InputScope inputs(angelo_bake_inputs(*request.object, *request.nmd));
-        if (const char *refusal = angelo_writers::refusal(meta_path)) {
+        const angelo_writers::DerivedPath output{
+            request.directory_setting.c_str(),
+            request.path->bake_dir ? std::string_view(*request.path->bake_dir) : std::string_view(),
+            true};
+        const angelo_writers::InputScope inputs(
+            angelo_bake_inputs(*request.object, *request.nmd, request.bake_id), false, &output);
+        const std::string temp_path = std::string(meta_path) + ".tmp";
+        if (angelo_writers::refusal(meta_path) || angelo_writers::refusal(temp_path.c_str())) {
           std::unique_ptr<bake::FrameCache> unwritten_frame;
           {
             std::lock_guard lock{modifier_cache.mutex};
             unwritten_frame = bake_cache->frames.pop_last();
           }
-          if (job.write_error_message.empty()) {
-            job.write_error_message = fmt::format("{}: '{}'", refusal, meta_path);
-          }
-          continue;
+          break;
         }
         BLI_file_ensure_parent_dir_exists(meta_path);
         bake::DiskBlobWriter blob_writer{request.path->blobs_dir, frame_file_name};
@@ -444,13 +459,16 @@ static void bake_geometry_nodes_startjob(void *customdata, wmJobWorkerStatus *wo
             std::lock_guard lock{modifier_cache.mutex};
             unwritten_frame = bake_cache->frames.pop_last();
           }
-          if (job.write_error_message.empty()) {
+          if (!writes.message()) {
+            /* Angelo: named fields, so a translation (Arabic, stored in visual order) can place
+             * each one; two unnamed "{}" fill left to right and swapped there. */
             job.write_error_message = fmt::format(
-                fmt::runtime(TIP_("Stopped baking because frame {} could not be written to {}")),
-                frame.frame(),
-                request.path->bake_dir.value_or(request.path->meta_dir));
+                fmt::runtime(TIP_(
+                    "Stopped baking because frame {frame} could not be written to {folder}")),
+                fmt::arg("frame", frame.frame()),
+                fmt::arg("folder", request.path->bake_dir.value_or(request.path->meta_dir)));
           }
-          continue;
+          break;
         }
         written_size += blob_writer.written_size();
         written_size += meta_data.size();
@@ -484,7 +502,7 @@ static void bake_geometry_nodes_startjob(void *customdata, wmJobWorkerStatus *wo
       }
     }
 
-    if (!job.write_error_message.empty()) {
+    if (writes.message() || !job.write_error_message.empty()) {
       break;
     }
 
@@ -496,6 +514,27 @@ static void bake_geometry_nodes_startjob(void *customdata, wmJobWorkerStatus *wo
   for (NodeBakeRequest &request : job.bake_requests) {
     NodesModifierBake *bake = request.nmd->find_bake(request.bake_id);
     bake->bake_size = size_by_bake.lookup_default(&request, 0);
+  }
+
+  job.scene->r.cfra = old_frame;
+  DEG_time_tag_update(job.bmain);
+
+  if (const char *message = writes.message()) {
+    BKE_angelo_report_write_error(worker_status->reports, message, writes.path());
+    job.write_refused = true;
+  }
+  if (job.write_refused || !job.write_error_message.empty()) {
+    for (NodeBakeRequest &request : job.bake_requests) {
+      reset_old_bake_cache(request);
+      if (bake::NodeBakeCache *cache = request.nmd->runtime->cache->get_node_bake_cache(
+              request.bake_id))
+      {
+        /* Completed files can be inspected on disk. This job has no completed cache to load. */
+        cache->failed_finding_bake = true;
+      }
+    }
+    worker_status->stop = true;
+    return;
   }
 
   /* Store gathered data as packed data. */
@@ -561,9 +600,6 @@ static void bake_geometry_nodes_startjob(void *customdata, wmJobWorkerStatus *wo
     DEG_id_tag_update(&request.object->id, ID_RECALC_GEOMETRY);
   }
 
-  job.scene->r.cfra = old_frame;
-  DEG_time_tag_update(job.bmain);
-
   worker_status->progress = 1.0f;
   worker_status->do_update = true;
 }
@@ -621,69 +657,201 @@ static void reset_old_bake_cache(NodeBakeRequest &request)
   }
 }
 
-static void try_delete_bake(
-    Main *bmain, Object &object, NodesModifierData &nmd, const int bake_id, ReportList *reports)
+static bool check_disk_bake_delete_allowed(const bake::BakePath &path,
+                                           Span<angelo_writers::Input> inputs,
+                                           const angelo_writers::DerivedPath &output,
+                                           ReportList *reports)
 {
-  if (!nmd.runtime->cache) {
-    return;
-  }
-  bake::ModifierCache &modifier_cache = *nmd.runtime->cache;
-  std::lock_guard lock{modifier_cache.mutex};
-  if (auto *node_cache = modifier_cache.simulation_cache_by_id.lookup_ptr(bake_id)) {
-    (*node_cache)->reset();
-  }
-  else if (auto *node_cache = modifier_cache.bake_cache_by_id.lookup_ptr(bake_id)) {
-    (*node_cache)->reset();
-  }
-  NodesModifierBake *bake = nmd.find_bake(bake_id);
-  if (!bake) {
-    return;
-  }
-  clear_data_block_references(*bake);
-
-  if (bake->packed) {
-    nodes_modifier_packed_bake_free(bake->packed);
-    bake->packed = nullptr;
-  }
-
-  const std::optional<bake::BakePath> bake_path = bake::get_node_bake_path(
-      *bmain, object, nmd, bake_id);
-  if (!bake_path) {
-    return;
-  }
-  /* Angelo: removing a bake is writing there (BLI_angelo_writers.hh), judged by what its folder is built from. */
-  for (const std::string *dir : {&bake_path->meta_dir, &bake_path->blobs_dir}) {
-    if (!BLI_exists(dir->c_str())) {
-      continue;
+  for (const std::string *dir : {&path.meta_dir, &path.blobs_dir}) {
+    if (BLI_exists(dir->c_str())) {
+      if (const char *refusal = angelo_writers::refusal_folder(
+              dir->c_str(), inputs, nullptr, &output))
+      {
+        BKE_angelo_report_write_error(reports, refusal, dir->c_str());
+        return false;
+      }
     }
-    if (const char *refusal = angelo_writers::refusal_folder(dir->c_str(), angelo_bake_inputs(object, nmd))) {
-      BKE_reportf(reports, RPT_ERROR, "%s: '%s'", refusal, dir->c_str());
+  }
+  if (path.bake_dir && BLI_exists(path.bake_dir->c_str())) {
+    if (const char *refusal = angelo_writers::refusal_folder(
+            path.bake_dir->c_str(), inputs, nullptr, &output))
+    {
+      BKE_angelo_report_write_error(reports, refusal, path.bake_dir->c_str());
+      return false;
+    }
+  }
+  return true;
+}
+
+struct BakeResetTarget {
+  NodesModifierData *nmd = nullptr;
+  int bake_id = 0;
+};
+
+/**
+ * Disk-bake removal that deletes each bake's `meta` and `blobs` directly by the path its setting names while keeping
+ * the bake root and modifier directory in place (so rebaking into a provisioned directory whose parent denies directory
+ * creation still works, and deleting a custom-path bake never touches an unchecked modifier directory), with the writer
+ * gate asked for every bake first: a batch that any bake's gate refuses deletes nothing (`stage_bake` checks and
+ * records, `commit` deletes). The transactional staging of Angelo's later rounds (rename aside, verify, roll back) is
+ * the 2.4.0 hardening branch's.
+ */
+class StagedBakeRemoval {
+ private:
+  struct Pending {
+    bake::BakePath path;
+  };
+  ReportList *reports_ = nullptr;
+  Vector<Pending> pending_;
+  Vector<BakeResetTarget> reset_targets_;
+
+  static void reset_bake_state(NodesModifierData &nmd, const int bake_id)
+  {
+    if (!nmd.runtime->cache) {
       return;
     }
-  }
-  const char *meta_dir = bake_path->meta_dir.c_str();
-  if (BLI_exists(meta_dir)) {
-    if (BLI_delete(meta_dir, true, true)) {
-      BKE_reportf(reports, RPT_ERROR, "Failed to remove metadata directory %s", meta_dir);
+    bake::ModifierCache &modifier_cache = *nmd.runtime->cache;
+    std::lock_guard lock{modifier_cache.mutex};
+    NodesModifierBake *bake = nmd.find_bake(bake_id);
+    if (!bake) {
+      return;
     }
-  }
-  const char *blobs_dir = bake_path->blobs_dir.c_str();
-  if (BLI_exists(blobs_dir)) {
-    if (BLI_delete(blobs_dir, true, true)) {
-      BKE_reportf(reports, RPT_ERROR, "Failed to remove blobs directory %s", blobs_dir);
+    if (auto *node_cache = modifier_cache.simulation_cache_by_id.lookup_ptr(bake_id)) {
+      (*node_cache)->reset();
     }
+    else if (auto *node_cache = modifier_cache.bake_cache_by_id.lookup_ptr(bake_id)) {
+      (*node_cache)->reset();
+    }
+    clear_data_block_references(*bake);
+    if (bake->packed) {
+      nodes_modifier_packed_bake_free(bake->packed);
+      bake->packed = nullptr;
+    }
+    bake->bake_size = 0;
   }
-  if (bake_path->bake_dir.has_value()) {
-    const char *zone_bake_dir = bake_path->bake_dir->c_str();
-    /* Try to delete zone bake directory if it is empty. */
-    BLI_delete(zone_bake_dir, true, false);
-  }
-  if (const std::optional<std::string> modifier_bake_dir = bake::get_modifier_bake_path(
-          *bmain, object, nmd))
+
+ public:
+  explicit StagedBakeRemoval(ReportList *reports) : reports_(reports) {}
+  StagedBakeRemoval(const StagedBakeRemoval &) = delete;
+  StagedBakeRemoval &operator=(const StagedBakeRemoval &) = delete;
+
+  /** Ask the writer gate whether this bake's folders may be removed, and record it; nothing is removed yet. */
+  bool stage_bake(Main *bmain, Object &object, NodesModifierData &nmd, const int bake_id)
   {
-    /* Try to delete modifier bake directory if it is empty. */
-    BLI_delete(modifier_bake_dir->c_str(), true, false);
+    if (!nmd.runtime->cache) {
+      return true;
+    }
+    std::optional<bake::BakePath> path;
+    std::string directory_setting;
+    {
+      bake::ModifierCache &modifier_cache = *nmd.runtime->cache;
+      std::lock_guard lock{modifier_cache.mutex};
+      NodesModifierBake *bake = nmd.find_bake(bake_id);
+      if (!bake) {
+        return true;
+      }
+      path = bake::get_node_bake_path(*bmain, object, nmd, bake_id);
+      if (path) {
+        directory_setting = BKE_angelo_bake_directory_setting(nmd, *bake);
+      }
+    }
+    if (path) {
+      const angelo_writers::DerivedPath output{
+          directory_setting.c_str(),
+          path->bake_dir ? std::string_view(*path->bake_dir) : std::string_view(),
+          true,
+          false};
+      const AngeloWriterInputs inputs = angelo_bake_inputs(object, nmd, bake_id);
+      if (!check_disk_bake_delete_allowed(*path, inputs, output, reports_)) {
+        return false;
+      }
+      pending_.append({*path});
+    }
+    reset_targets_.append({&nmd, bake_id});
+    return true;
   }
+
+  /** Reset every recorded bake and delete its `meta` and `blobs` directories, keeping parent roots in place. */
+  void commit()
+  {
+    for (const BakeResetTarget &target : reset_targets_) {
+      reset_bake_state(*target.nmd, target.bake_id);
+    }
+    for (const Pending &item : pending_) {
+      const char *meta_dir = item.path.meta_dir.c_str();
+      if (BLI_exists(meta_dir) && BLI_delete(meta_dir, true, true)) {
+        BKE_reportf(reports_, RPT_ERROR, "Failed to remove metadata directory %s", meta_dir);
+      }
+      const char *blobs_dir = item.path.blobs_dir.c_str();
+      if (BLI_exists(blobs_dir) && BLI_delete(blobs_dir, true, true)) {
+        BKE_reportf(reports_, RPT_ERROR, "Failed to remove blobs directory %s", blobs_dir);
+      }
+    }
+    pending_.clear();
+    reset_targets_.clear();
+  }
+};
+
+static bool can_bake_request(Main *bmain, const NodeBakeRequest &request, ReportList *reports)
+{
+  const AngeloWriterInputs inputs = angelo_bake_inputs(
+      *request.object, *request.nmd, request.bake_id);
+  if (request.nmd->runtime->cache) {
+    bake::ModifierCache &modifier_cache = *request.nmd->runtime->cache;
+    std::lock_guard lock{modifier_cache.mutex};
+    if (const NodesModifierBake *bake = request.nmd->find_bake(request.bake_id)) {
+      if (const auto path = bake::get_node_bake_path(
+              *bmain, *request.object, *request.nmd, request.bake_id))
+      {
+        const angelo_writers::DerivedPath output{
+            BKE_angelo_bake_directory_setting(*request.nmd, *bake),
+            path->bake_dir ? std::string_view(*path->bake_dir) : std::string_view(),
+            true,
+            false};
+        if (!check_disk_bake_delete_allowed(*path, inputs, output, reports)) {
+          return false;
+        }
+      }
+    }
+  }
+  if (request.path.has_value()) {
+    const angelo_writers::DerivedPath output{
+        request.directory_setting.c_str(),
+        request.path->bake_dir ? std::string_view(*request.path->bake_dir) : std::string_view(),
+        true,
+        false};
+    if (request.path->bake_dir) {
+      if (const char *refusal = angelo_writers::refusal_folder_check(
+              request.path->bake_dir->c_str(), inputs, nullptr, &output))
+      {
+        BKE_angelo_report_write_error(reports, refusal, request.path->bake_dir->c_str());
+        return false;
+      }
+    }
+    for (const std::string *dir : {&request.path->meta_dir, &request.path->blobs_dir}) {
+      if (const char *refusal = angelo_writers::refusal_folder_check(
+              dir->c_str(), inputs, nullptr, &output))
+      {
+        BKE_angelo_report_write_error(reports, refusal, dir->c_str());
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+static bool try_delete_bake(Main *bmain,
+                            Object &object,
+                            NodesModifierData &nmd,
+                            const int bake_id,
+                            ReportList *reports)
+{
+  StagedBakeRemoval staged(reports);
+  if (!staged.stage_bake(bmain, object, nmd, bake_id)) {
+    return false;
+  }
+  staged.commit();
+  return true;
 }
 
 enum class BakeRequestsMode {
@@ -703,13 +871,20 @@ static wmOperatorStatus start_bake_job(bContext *C,
                                        const BakeRequestsMode mode)
 {
   Main *bmain = CTX_data_main(C);
-  for (NodeBakeRequest &request : requests) {
-    reset_old_bake_cache(request);
-    if (NodesModifierBake *bake = request.nmd->find_bake(request.bake_id)) {
-      clear_data_block_references(*bake);
+  const angelo_writers::OwnJob angelo_writer;
+  /* Validate every request before deleting any existing bake or resetting caches. */
+  for (const NodeBakeRequest &request : requests) {
+    if (!can_bake_request(bmain, request, op->reports)) {
+      return OPERATOR_CANCELLED;
     }
-    try_delete_bake(bmain, *request.object, *request.nmd, request.bake_id, op->reports);
   }
+  StagedBakeRemoval staged(op->reports);
+  for (NodeBakeRequest &request : requests) {
+    if (!staged.stage_bake(bmain, *request.object, *request.nmd, request.bake_id)) {
+      return OPERATOR_CANCELLED;
+    }
+  }
+  staged.commit();
 
   BakeGeometryNodesJob *job = MEM_new<BakeGeometryNodesJob>(__func__);
   job->wm = CTX_wm_manager(C);
@@ -722,10 +897,12 @@ static wmOperatorStatus start_bake_job(bContext *C,
 
   if (mode == BakeRequestsMode::Sync) {
     wmJobWorkerStatus worker_status{};
+    worker_status.reports = op->reports;
     bake_geometry_nodes_startjob(job, &worker_status);
     bake_geometry_nodes_endjob(job);
+    const bool ok = !job->write_refused && job->error_message.empty() && job->write_error_message.empty();
     MEM_delete(job);
-    return OPERATOR_FINISHED;
+    return ok ? OPERATOR_FINISHED : OPERATOR_CANCELLED;
   }
 
   wmJob *wm_job = WM_jobs_get(job->wm,
@@ -786,6 +963,7 @@ static Vector<NodeBakeRequest> collect_simulations_to_bake(Main &bmain,
         request.blob_sharing = std::make_unique<bake::BlobWriteSharing>();
         if (bake::get_node_bake_target(*object, *nmd, id) == NODES_MODIFIER_BAKE_TARGET_DISK) {
           request.path = bake::get_node_bake_path(bmain, *object, *nmd, id);
+          request.directory_setting = BKE_angelo_bake_directory_setting(*nmd, *nmd->find_bake(id));
         }
         std::optional<IndexRange> frame_range = bake::get_node_bake_frame_range(
             scene, *object, *nmd, id);
@@ -1054,6 +1232,7 @@ static wmOperatorStatus bake_simulation_modal(bContext *C,
 static wmOperatorStatus delete_baked_simulation_exec(bContext *C, wmOperator *op)
 {
   Main *bmain = CTX_data_main(C);
+  const angelo_writers::OwnJob angelo_writer;
 
   Vector<Object *> objects;
   if (RNA_boolean_get(op->ptr, "selected")) {
@@ -1072,16 +1251,21 @@ static wmOperatorStatus delete_baked_simulation_exec(bContext *C, wmOperator *op
     return OPERATOR_CANCELLED;
   }
 
+  StagedBakeRemoval staged(op->reports);
   for (Object *object : objects) {
     for (ModifierData &md : object->modifiers) {
       if (md.type == eModifierType_Nodes) {
         NodesModifierData *nmd = reinterpret_cast<NodesModifierData *>(&md);
         for (const NodesModifierBake &bake : Span(nmd->bakes, nmd->bakes_num)) {
-          try_delete_bake(bmain, *object, *nmd, bake.id, op->reports);
+          if (!staged.stage_bake(bmain, *object, *nmd, bake.id)) {
+            return OPERATOR_CANCELLED;
+          }
         }
       }
     }
-
+  }
+  staged.commit();
+  for (Object *object : objects) {
     DEG_id_tag_update(&object->id, ID_RECALC_GEOMETRY);
   }
 
@@ -1137,6 +1321,7 @@ static Vector<NodeBakeRequest> bake_single_node_gather_bake_request(bContext *C,
   }
   if (bake::get_node_bake_target(*object, nmd, bake_id) == NODES_MODIFIER_BAKE_TARGET_DISK) {
     request.path = bake::get_node_bake_path(*bmain, *object, nmd, bake_id);
+    request.directory_setting = BKE_angelo_bake_directory_setting(nmd, *bake);
     if (!request.path) {
       BKE_report(op->reports,
                  RPT_INFO,
@@ -1148,9 +1333,6 @@ static Vector<NodeBakeRequest> bake_single_node_gather_bake_request(bContext *C,
     const int current_frame = scene->r.cfra;
     request.frame_start = current_frame;
     request.frame_end = current_frame;
-    /* Delete old bake because otherwise this wouldn't be a still frame bake. This is not done for
-     * other bakes to avoid loosing data when starting a bake. */
-    try_delete_bake(bmain, *object, nmd, bake_id, op->reports);
   }
   else {
     const std::optional<IndexRange> frame_range = bake::get_node_bake_frame_range(
@@ -1217,7 +1399,10 @@ static wmOperatorStatus delete_single_bake_exec(bContext *C, wmOperator *op)
   NodesModifierData &nmd = *reinterpret_cast<NodesModifierData *>(md);
   const int bake_id = RNA_int_get(op->ptr, "bake_id");
 
-  try_delete_bake(bmain, *object, nmd, bake_id, op->reports);
+  const angelo_writers::OwnJob angelo_writer;
+  if (!try_delete_bake(bmain, *object, nmd, bake_id, op->reports)) {
+    return OPERATOR_CANCELLED;
+  }
 
   DEG_id_tag_update(&object->id, ID_RECALC_GEOMETRY);
   WM_main_add_notifier(NC_OBJECT | ND_MODIFIER, nullptr);

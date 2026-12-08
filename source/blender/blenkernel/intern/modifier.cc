@@ -40,12 +40,14 @@
 #include "BLI_rand.hh"
 #include "BLI_string.hh"
 #include "BLI_string_utf8.hh"
+#include "BLI_string_positional.hh"
 #include "BLI_string_utils.hh"
 #include "BLI_threads.hh"
 #include "BLI_utildefines.hh"
 
 #include "BLT_translation.hh"
 
+#include "BKE_angelo_struct_lifetime.hh"
 #include "BKE_appdir.hh"
 #include "BKE_editmesh.hh"
 #include "BKE_editmesh_cache.hh"
@@ -64,6 +66,7 @@
 #include "BKE_mesh_wrapper.hh"
 #include "BKE_multires.hh"
 #include "BKE_object.hh"
+#include "BKE_object_angelo_frame.hh"
 #include "BKE_pointcache.h"
 #include "BKE_report.hh"
 #include "BKE_screen.hh"
@@ -204,6 +207,7 @@ void BKE_modifier_free_ex(ModifierData *md, const int flag)
     IDP_FreeProperty_ex(md->system_properties, false);
   }
 
+  bke::struct_lifetime_forget(md); /* Angelo: BKE_angelo_struct_lifetime.hh. */
   MEM_delete(md);
 }
 
@@ -226,6 +230,8 @@ void BKE_modifier_remove_from_list(Object *ob, ModifierData *md)
     }
   }
 
+  /* Angelo: Native frame. The modifier's frame entry ends with it (a later one given its uid starts afresh). */
+  BKE_object_angelo_frame_removed(*ob, *md);
   BLI_remlink(&ob->modifiers, md);
 }
 
@@ -421,7 +427,7 @@ void BKE_modifier_set_error(const Object *ob, ModifierData *md, const char *_for
   const char *format = RPT_(_format);
 
   va_start(ap, _format);
-  vsnprintf(buffer, sizeof(buffer), format, ap);
+  BLI_vsnprintf_positional(buffer, sizeof(buffer), format, ap);
   va_end(ap);
   buffer[sizeof(buffer) - 1] = '\0';
 
@@ -448,7 +454,7 @@ void BKE_modifier_set_warning(const Object *ob, ModifierData *md, const char *_f
   const char *format = RPT_(_format);
 
   va_start(ap, _format);
-  vsnprintf(buffer, sizeof(buffer), format, ap);
+  BLI_vsnprintf_positional(buffer, sizeof(buffer), format, ap);
   va_end(ap);
   buffer[sizeof(buffer) - 1] = '\0';
 
@@ -883,10 +889,11 @@ void BKE_modifiers_add_at_end_if_possible(Object *ob, ModifierData *new_md)
       next_md = next_md->next;
     }
   }
-  else if (mt == eModifierType_Tension) {
-    /* Angelo: measure the deformed mesh, right after the last deform-only modifier (Armature,
-     * Cloth, ...), so a later Subdivision Surface interpolates the result instead of being
-     * measured (and the rest shape keeps the original vertex count). */
+  else if (ELEM(mt, eModifierType_Tension, eModifierType_Flesh)) {
+    /* Angelo: measure (Tension) or move (Flesh) the deformed mesh, right after the last
+     * deform-only modifier (Armature, Cloth, ...), so a later Subdivision Surface interpolates the
+     * result instead of being measured or moved (and the rest shape keeps the original vertex
+     * count). */
     ModifierData *last_deform = nullptr;
     for (ModifierData &md : ob->modifiers) {
       if (BKE_modifier_get_info(md.type)->type == ModifierTypeType::OnlyDeform &&

@@ -163,6 +163,7 @@ def rna_idprop_ui_create(
 
 
 def draw(layout, context, context_member, property_type, *, use_edit=True):
+    from angelo_own_properties import own as angelo_own
     rna_item, context_member = rna_idprop_context_value(context, context_member, property_type)
     # poll should really get this...
     if not rna_item:
@@ -195,6 +196,9 @@ def draw(layout, context, context_member, property_type, *, use_edit=True):
 
         # Only show API defined properties to developers.
         if is_rna and not show_developer_ui:
+            continue
+        # Angelo: its own saved records (``angelo_own_properties``) are bookkeeping, not the person's data.
+        if not show_developer_ui and angelo_own(key):
             continue
 
         to_dict = getattr(value, "to_dict", None)

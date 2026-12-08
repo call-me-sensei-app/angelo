@@ -160,26 +160,29 @@ class SearchResumesTests(unittest.TestCase):
             self.assertFalse(fab_ui.resume_pending())
         self.assertEqual(fab_ui._PENDING, [])
 
-
-    def test_an_expired_sign_in_clears_then_opens_a_fresh_sign_in(self):
-        calls = []
-        host = SimpleNamespace(fab_disconnect=lambda window: calls.append('disconnect') or 3,
-                               fab_connect=lambda window: calls.append('connect') or 4)
-        view = {'status': 'error', 'reason_code': 'ACCOUNT_UNVERIFIED'}
-        try:
-            with mock.patch.dict(sys.modules, {'angelo_agent.library_host': host}), \
-                    mock.patch('angelo_agent.library_host', host, create=True), \
-                    mock.patch.object(fab_ui, 'snapshot', side_effect=lambda: view), \
-                    mock.patch.object(fab_ui, 'epoch', return_value=('g' * 32, 0)):
-                self.assertTrue(fab_ui.expired(view))
-                self.assertTrue(fab_ui.sign_in_again(None, ('g' * 32, 0)))
-                self.assertFalse(fab_ui.resume_pending())   # Still disconnecting.
-                view.update(status='disconnected', reason_code=None, can_connect=True)
-                self.assertTrue(fab_ui.resume_pending())
-                self.assertFalse(fab_ui.resume_pending())
-        finally:
-            fab_ui._RECONNECT.clear()
-        self.assertEqual(calls, ['disconnect', 'connect'])
+    def test_a_retried_connection_runs_the_waiting_search_without_a_second_search(self):
+        """QA 12-01 run 3: Search failed to open (retryable), the person pressed Try Again, Fab connected, and they had
+        to press Search again. A failed open the person can retry (or an expired sign-in: Sign in to Fab) keeps the
+        search; the connection that follows runs it once."""
+        for failed in ({'status': 'error', 'can_connect': True, 'reason_code': 'SERVICE_UNAVAILABLE'},
+                       {'status': 'error', 'can_connect': True, 'reason_code': 'ACCOUNT_UNVERIFIED',
+                        'expired_sign_in': True}):
+            with self.subTest(failed=failed['reason_code']):
+                calls = []
+                host = SimpleNamespace(fab_search=lambda window, query, limit=8: calls.append(query) or 2)
+                fab_ui._PENDING[:] = ['rock']
+                view = dict(failed)
+                with mock.patch.dict(sys.modules, {'angelo_agent.library_host': host}), \
+                        mock.patch('angelo_agent.library_host', host, create=True), \
+                        mock.patch.object(fab_ui, 'snapshot', side_effect=lambda: view):
+                    self.assertFalse(fab_ui.resume_pending())
+                    self.assertEqual(fab_ui._PENDING, ['rock'], 'kept for the retry')
+                    self.assertIsNone(fab_ui.working(view), 'no "Connecting" line over the failure')
+                    view.clear()
+                    view.update(status='connected', can_search=True)
+                    self.assertTrue(fab_ui.resume_pending())
+                    self.assertFalse(fab_ui.resume_pending())
+                self.assertEqual(calls, ['rock'])
 
 
 class BackgroundBrowserTests(unittest.TestCase):
@@ -192,16 +195,66 @@ class BackgroundBrowserTests(unittest.TestCase):
 
     def test_showing_a_listing_reopens_that_listing_then_brings_the_browser_forward(self):
         navigated = []
-        browser = SimpleNamespace(_pid=4321, call=lambda method, params, session=None: navigated.append(
-            (method, params['url'], session)) or {})
+        browser = SimpleNamespace(_pid=4321, call=lambda method, params, session=None, **_call: navigated.append(
+            (method, params.get('url'), session)) or {})
         owner = SimpleNamespace(_browser=browser, _session='s1')
         with mock.patch.object(fab_browser_background, 'foreground', return_value=True) as front, \
                 mock.patch.object(fab_browser_background, 'background', return_value=True) as back:
             self.assertTrue(fab_browser_background.place(owner, True, LISTING))
             self.assertTrue(fab_browser_background.place(owner, False))
-        self.assertEqual(navigated, [('Page.navigate', 'https://www.fab.com/listings/' + LISTING, 's1')])
-        front.assert_called_once_with(4321)
-        back.assert_called_once_with(4321)
+        # In front, the page has the person's window layout; behind again, Angelo's desktop one (desktop_viewport).
+        self.assertEqual(navigated, [('Emulation.clearDeviceMetricsOverride', None, 's1'),
+                                     ('Page.navigate', 'https://www.fab.com/listings/' + LISTING, 's1'),
+                                     ('Emulation.setDeviceMetricsOverride', None, 's1')])
+        front.assert_called_once_with(4321, browser)
+        back.assert_called_once_with(4321, browser)
+
+    def test_linux_finds_the_editor_and_the_browser_through_the_browsers_relay(self):
+        """Audit #293: with the display relay, X-Resource names Angelo as the client of the browser's windows too, so
+        both placements (keep the browser behind the editor; bring it forward for a listing) looked windows up by the
+        browser's raw PID, found none and activated nothing. The browser's windows come from its relay now, and the
+        editor's are Angelo's own windows that are none of the relay's."""
+        import os
+        from angelo_agent import fab_browser_x11 as x11
+        editor, chrome = 0x200001, 0x400002
+        clients = {editor: (0x200000, os.getpid()), chrome: (0x400000, os.getpid())}   # Both Angelo's, by X-Resource.
+        relay = SimpleNamespace(client=lambda client: 4242 if client == 0x400000 else None,
+                                proves=lambda display: True, was_browser=lambda client: client == 0x400000)
+        browser = SimpleNamespace(_pid=4242, _relay=relay, _x11_environ={'DISPLAY': ':0'})
+        state = {'active': chrome, 'activated': []}
+
+        class Display:
+            def __enter__(self):
+                return self
+            def __exit__(self, *_args):
+                return False
+            def listed(self, name, kind=33, *, required=False):   # Connection.listed's signature.
+                return [editor, chrome]
+            def client(self, window):
+                return clients[window]
+            def active(self):
+                return state['active']
+            def activate(self, window):
+                state['activated'].append(window)
+                state['active'] = window
+            def atom(self, name):
+                return 1
+            def exists(self, window):
+                return window in clients
+        bound = {name: getattr(x11.Connection, name) for name in ('owned', 'angelo_windows', 'still')}
+        display = Display()
+        for name, method in bound.items():
+            setattr(display, name, method.__get__(display))
+        with mock.patch.object(fab_browser_background.sys, 'platform', 'linux'), \
+                mock.patch.object(x11, 'available', return_value=True), \
+                mock.patch.object(x11, 'connect', return_value=display):
+            self.assertTrue(fab_browser_background.background(4242, browser))   # The search covered the editor.
+            self.assertEqual(state['activated'], [editor])
+            self.assertTrue(fab_browser_background.background(4242, browser))   # Already in front: nothing asked.
+            self.assertEqual(state['activated'], [editor])
+            self.assertTrue(fab_browser_background.foreground(4242, browser))   # A listing the person acts on.
+            self.assertEqual(state['activated'], [editor, chrome])
+            self.assertFalse(fab_browser_background.foreground(4242, None), 'no browser: nothing is guessed')
 
 
 if __name__ == '__main__':

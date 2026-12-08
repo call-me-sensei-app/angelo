@@ -19,7 +19,7 @@ OPTIONS = {"type": "object", "properties": {
     "quality": {"type": "string", "enum": ["auto", "low", "medium", "high"]},
     "background": {"type": "string", "enum": ["auto", "opaque", "transparent"]},
     "size": {"type": "string", "maxLength": 32},
-    "polycount": {"type": "integer", "minimum": 48, "maximum": 1500000},
+    "polycount": {"type": "integer", "minimum": 48, "maximum": 2000000},   # The widest model's; each checks its own.
     "texture": {"type": "boolean"},
 }, "additionalProperties": False}
 

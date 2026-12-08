@@ -21,6 +21,7 @@ from bpy.types import Operator
 
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard.grant)
 from . import card_host, live_windows, settings_import as si, settings_import_apply as apply, settings_import_card as words
+from . import timer_once
 from .ui_text import iface_, n_, rpt_
 
 BUSY = n_("Wait for the agent to finish, then try again")
@@ -67,7 +68,7 @@ def after_setup(source, keymap_choices, welcome):
     """The setup card's "Use my Blender settings": import, then the welcome; the notice follows the welcome."""
     from . import intro
     if apply.agent_busy():   # The chat works beside the setup card: a turn started there finishes first.
-        bpy.app.timers.register(lambda: after_setup(source, keymap_choices, welcome) and None, first_interval=1.0)
+        bpy.app.timers.register(timer_once.once(after_setup, source, keymap_choices, welcome), first_interval=1.0)
         return
     outcome = _run_import(source, keymap_choices, offer_undo=False)
     if welcome:
@@ -89,7 +90,7 @@ def _show(card):
 
 def _later(function):
     """Run ``function`` once the card's operator has ended (a card's ``closed`` runs inside it)."""
-    bpy.app.timers.register(lambda: function() and None, first_interval=0.05)
+    bpy.app.timers.register(timer_once.once(function), first_interval=0.05)
 
 
 def _show_queued():
@@ -111,7 +112,7 @@ def _ask_import():
     def confirmed():
         if not apply.agent_busy():
             _run_import(source)
-            bpy.app.timers.register(lambda: _show_queued() and None, first_interval=FONTS_SETTLE)
+            bpy.app.timers.register(timer_once.once(_show_queued), first_interval=FONTS_SETTLE)
 
     _show(words.ImportCard("import", source.app, source.version_label, source.root,
                            lambda choice: choice == "confirm" and _later(confirmed)))
@@ -129,7 +130,7 @@ def _ask_undo():
         if not apply.agent_busy():
             last_outcome = dict(apply.undo(), undo=True)
             card_host.request(NoticeCard("check", iface_(words.UNDONE_TITLE), "", lifetime=20))
-            bpy.app.timers.register(lambda: _show_queued() and None, first_interval=FONTS_SETTLE)
+            bpy.app.timers.register(timer_once.once(_show_queued), first_interval=FONTS_SETTLE)
 
     _show(words.ImportCard("undo", manifest.get("app", si.BLENDER), manifest.get("source_version", ""), None,
                            lambda choice: choice == "confirm" and _later(confirmed)))

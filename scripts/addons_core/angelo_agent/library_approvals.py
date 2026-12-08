@@ -90,5 +90,10 @@ def _fab_message(args):
         size, _effect('model', args)])
     if facts['attribution']:
         body += '\n' + iface_('Credit required: {attribution}', attribution=facts['attribution'])
-    return {'title': 'Fab', 'body': body,  # i18n: product name
+    note = ''
+    if facts['access'] != 'owned':   # Not in their Fab library yet: approving adds it there (2.2.0 review f4481aef0f6).
+        note = fab_ui.acquisition_note(facts['license'])
+        body += '\n' + note
+    # ``disclosure``: the chat card offers Approve only while these words are whole on screen (approval_disclosure).
+    return {'title': 'Fab', 'body': body, 'disclosure': note,  # i18n: product name
             'warning': iface_('Downloads the approved Fab version, verifies it and imports it as one Undo step. Nothing in the file runs.')}

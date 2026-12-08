@@ -61,6 +61,20 @@ static wmOperatorStatus view3d_copybuffer_exec(bContext *C, wmOperator *op)
   using namespace blender::bke::blendfile;
 
   Main *bmain = CTX_data_main(C);
+  if (!bke::id::bake_before_copy(
+          [&](bke::id::BakeCopyIDVisitor visit) {
+            CTX_DATA_BEGIN (C, Object *, ob, selected_objects) {
+              if (!ID_IS_LINKED(&ob->id) && !ID_IS_PACKED(&ob->id)) {
+                visit(ob->id);
+              }
+            }
+            CTX_DATA_END;
+          },
+          op->reports))
+  {
+    return OPERATOR_CANCELLED;
+  }
+
   PartialWriteContext copybuffer{*bmain};
 
   Object *obact = CTX_data_active_object(C);
@@ -95,6 +109,10 @@ static wmOperatorStatus view3d_copybuffer_exec(bContext *C, wmOperator *op)
              PartialWriteContext::IDAddOperations::SET_CLIPBOARD_MARK |
              PartialWriteContext::IDAddOperations::ADD_DEPENDENCIES)},
         nullptr);
+    if (!ob_id_copy) {
+      BKE_report(op->reports, RPT_ERROR, "Unable to write to copy buffer on disk.");
+      return OPERATOR_CANCELLED;
+    }
 
     if (obact && (obact == ob)) {
       obact_copy = reinterpret_cast<Object *>(ob_id_copy);
@@ -103,8 +121,9 @@ static wmOperatorStatus view3d_copybuffer_exec(bContext *C, wmOperator *op)
   CTX_DATA_END;
 
   /* Explicitly adding an object to the copy/paste buffer _may_ add others as dependencies (e.g. a
-   * parent object). So count to total amount of objects added, to get a matching number with the
-   * one reported by the "paste" operation. */
+   * parent object). So count to total amount of objects added. Angelo: Paste reports the objects a
+   * scene's collection then holds, which can be fewer (one nowhere could take without a dependency
+   * cycle). */
   int num_copied = 0;
 
   /* Count & mark the active as done (when set). */
@@ -124,7 +143,9 @@ static wmOperatorStatus view3d_copybuffer_exec(bContext *C, wmOperator *op)
 
   char filepath[FILE_MAX];
   view3d_copybuffer_filepath_get(filepath, sizeof(filepath));
-  copybuffer.write_as_copypaste_buffer(filepath, *op->reports);
+  if (!copybuffer.write_as_copypaste_buffer(filepath, *op->reports)) {
+    return OPERATOR_CANCELLED;
+  }
 
   BKE_reportf(op->reports, RPT_INFO, "Copied %d selected object(s)", num_copied);
 
@@ -163,7 +184,9 @@ static wmOperatorStatus view3d_pastebuffer_exec(bContext *C, wmOperator *op)
 
   view3d_copybuffer_filepath_get(filepath, sizeof(filepath));
 
-  const int num_pasted = BKE_copybuffer_paste(C, filepath, flag, op->reports, FILTER_ID_OB);
+  int placed = 0;
+  const int num_pasted = BKE_copybuffer_paste(
+      C, filepath, flag, op->reports, FILTER_ID_OB, &placed);
   if (num_pasted == 0) {
     BKE_report(op->reports, RPT_INFO, "No objects to paste");
     return OPERATOR_CANCELLED;
@@ -173,7 +196,10 @@ static wmOperatorStatus view3d_pastebuffer_exec(bContext *C, wmOperator *op)
   WM_event_add_notifier(C, NC_SCENE | ND_OB_SELECT, nullptr);
   ED_outliner_select_sync_from_object_tag(C);
 
-  BKE_reportf(op->reports, RPT_INFO, "%d object(s) pasted", num_pasted);
+  /* Angelo: the objects a scene's collections hold (from the resolved IDs), never one nowhere could
+   * take (0 when none could). The paste still finishes: it changed the file (appended data,
+   * selection), so it is one Undo step. */
+  BKE_reportf(op->reports, RPT_INFO, "%d object(s) pasted", placed);
 
   return OPERATOR_FINISHED;
 }

@@ -38,6 +38,13 @@ function Get-QueuedCommand([string]$Gcloud, [string]$Object, [string]$Local) {
     return ""
 }
 
+function Publish-QueueResult([string]$Gcloud, [string]$Bucket, [string]$Log) {
+    # Readers use the queue-owned exit object as the completion signal. Publish it after the log exists.
+    $ErrorActionPreference = "Continue"
+    & $Gcloud storage cp --quiet $Log "gs://$Bucket/cmd-out/" 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { & $Gcloud storage cp --quiet "$Log.exit" "gs://$Bucket/cmd-out/" 2>&1 | Out-Null }
+}
+
 function Invoke-QueuedCommands([string]$Gcloud, [string]$Bucket, [string]$Prefix, [string]$Logs, [string]$Work,
                                [int]$TimeoutMinutes = 150, [string]$Shell = "powershell.exe") {
     $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
@@ -69,7 +76,7 @@ function Invoke-QueuedCommands([string]$Gcloud, [string]$Bucket, [string]$Prefix
                 New-Item -ItemType Directory -Force $Logs | Out-Null
                 Set-Content $log ("NOT RUN: the command could not be fetched after {0} tries; last: {1}" -f $tries, $why)
                 Set-Content "$log.exit" "fetch-failed"
-                & $Gcloud storage cp --quiet $log "$log.exit" "gs://$Bucket/cmd-out/" 2>&1 | Out-Null
+                Publish-QueueResult $Gcloud $Bucket $log
                 & $Gcloud storage rm --quiet $object 2>&1 | Out-Null
                 continue
             }
@@ -88,7 +95,7 @@ function Invoke-QueuedCommands([string]$Gcloud, [string]$Bucket, [string]$Prefix
             $process.WaitForExit()
             if (Test-Path "$log.err") { Get-Content "$log.err" | Add-Content $log; Remove-Item "$log.err" -ErrorAction SilentlyContinue }
             Set-Content "$log.exit" ([string]$process.ExitCode)
-            & $Gcloud storage cp --quiet $log "$log.exit" "gs://$Bucket/cmd-out/" 2>&1 | Out-Null
+            Publish-QueueResult $Gcloud $Bucket $log
             $ran++
         }
     } finally { $ErrorActionPreference = $old }

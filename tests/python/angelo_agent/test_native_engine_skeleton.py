@@ -561,6 +561,29 @@ class ReportCardTests(unittest.TestCase):
         self.assertEqual(self.cards.LAST_TARGET[0], "UNREAL")
         self.cards.LAST_TARGET[0] = "UNREAL"
 
+    def test_a_recorded_step_report_lays_out_and_copies_from_the_agents_own_result(self):
+        # W-20 r3 MUST-1: after a reload, the step's result (skeleton_check.for_agent: filled words, no templates)
+        # is all there is; Show Report raised KeyError('text') on a problem and Copy Report on a passed row.
+        report = skeleton_check.check(facts(humanoid(pose="A", controls=2).rig(), armature="Hero"), "UNITY", "AUTO")
+        result = dict(skeleton_check.for_agent(report), armature={"handle": "stale", "name": "Hero"})
+        self.assertTrue(result["findings"] and result["passed"], "the fixture has problems and passes")
+        recorded = self.cards.recorded_report(result)
+        card = self.cards.SkeletonReportCard("Hero", lambda: object(), result["target"], recorded["format"],
+                                             recorded=recorded)
+        card.more_open = card.notes_open = True
+        plan = card.layout(self.view, 1280, 900, 1.0, self.kit.UiState())
+        shown = self.notices(plan)
+        problems = [f for f in result["findings"]]
+        self.assertTrue(any("Recorded" in n["title"] or "agent" in n["title"] for n in shown), "says it is recorded")
+        for found in problems:   # Each problem's recorded words are on the card.
+            self.assertTrue(any(found["found"][1:] in (n["body"] or "") for n in shown), found["check"])
+        text = card.text()
+        self.assertEqual(len(text.splitlines()), 4 + len(result["findings"]) + len(result["passed"]) + sum(
+            1 for f in result["findings"] if f.get("fix") or f.get("note")))
+        for check in result["passed"]:
+            self.assertIn("[+] " + self.cards.iface_(self.cards.CHECKS[check]), text)
+        self.assertIsNone(self.cards.recorded_report(dict(result, findings=[], passed=[])), "nothing to show")
+
     def test_a_failed_run_says_why_and_a_small_region_still_fits(self):
         def broken(scene, name, target, fmt):
             raise LookupError("gone")

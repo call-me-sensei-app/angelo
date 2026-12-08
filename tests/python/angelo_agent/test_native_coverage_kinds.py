@@ -134,7 +134,9 @@ class BendTests(unittest.TestCase):
         self.assertIn("mesh_bend", CLAUDE_CORE_ACTIONS)
         self.assertNotIn("mesh_bend", CLAUDE_DEFERRED_ACTIONS + PLAN_CORE_ACTIONS)
         self.assertEqual(core_operation("mesh_bend")["properties"]["parameters"]["description"], BEND_NOTE)
-        self.assertIn(json.dumps(BEND_NOTE), json.dumps(native_plan_schema()))
+        from angelo_agent import claude_plan_guidance
+        self.assertIn(BEND_NOTE, claude_plan_guidance.for_tools(None))
+        self.assertIn(json.dumps(BEND_NOTE), json.dumps(native_plan_schema(lean=False)))
         plan = [{"tool": "angelo_scene_program", "arguments": {"mode": "APPLY", "operations": [bend]}}]
         self.assertEqual(deferred_references(plan, CLAUDE_CORE_ACTIONS), {}, "no lookup before a bend")
 

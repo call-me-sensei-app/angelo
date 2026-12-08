@@ -70,11 +70,13 @@ class Slot;
  * of the animation data throughout the Action it is animated by. If an Action
  * but no Slot is specified, the ID is simply not animated.
  *
- * \note Temporary limitations: each Action can only contain one Layer, and each
- * Layer can only contain one infinite Strip with no time offset. These
- * limitations will be progressively lifted as we implement layered animation
- * and non-linear animation functionality for Actions in the future. (See:
- * `assert_baklava_phase_1_invariants()`.)
+ * \note Temporary limitations: each Layer can only contain one infinite Strip
+ * with no time offset. Angelo lifts upstream's one-layer limit (early adoption
+ * of layered animation, doc/angelo/animation_layers.rst): an Action may hold
+ * any number of layers, which are blended bottom to top, and keys go into the
+ * active layer. These limitations will be progressively lifted as we
+ * implement layered animation and non-linear animation functionality for
+ * Actions in the future. (See: `assert_baklava_phase_1_invariants()`.)
  *
  * \note This wrapper class for the `bAction` DNA struct only has functionality
  * for the layered animation data. The legacy F-Curves (in `bAction::curves`)
@@ -113,8 +115,7 @@ class Action : public bAction {
    * The new layer is added to the end of the layer array, and will be empty (no
    * strips).
    *
-   * \note At the time of writing this comment only a single layer per Action is
-   * supported in Blender, but this function does NOT enforce that. Be careful!
+   * The new layer becomes the active layer.
    *
    * \param name: The name to give the new layer. If no name is given, a default
    * name is used. The name may be altered (e.g. appending ".001") to enforce
@@ -130,19 +131,41 @@ class Action : public bAction {
    * Remove the layer from this Action.
    *
    * After this call, the passed reference is no longer valid, as the memory
-   * will have been freed. Any strips on the layer will be freed too.
+   * will have been freed. Any strips on the layer will be freed too, and so is
+   * strip data that no other strip uses.
    *
    * \return true when the layer was found & removed, false if it wasn't found.
    */
   bool layer_remove(Layer &layer_to_remove);
 
   /**
-   * Ensure that there is at least one layer with the infinite keyframe strip.
-   *
-   * \note Within the limits of Project Baklava Phase 1, this means that there
-   * will be exactly one layer with one keyframe strip on it.
+   * Ensure that there is at least one layer, and that the layer used for
+   * keyframing (see #get_layer_for_keyframing) has its infinite keyframe strip.
    */
   void layer_keystrip_ensure();
+
+  /**
+   * The active layer: the one keys are inserted into and the animation editors
+   * show. With an invalid `layer_active_index`, the first layer.
+   *
+   * \return nullptr only when the Action has no layers.
+   */
+  Layer *layer_active();
+  const Layer *layer_active() const;
+
+  /** Make the given layer the active one. It must be a layer of this Action. */
+  void layer_active_set(Layer &layer);
+
+  /**
+   * Move the layer to `to_index` in the layer array (bottom = 0), keeping the
+   * same layer active.
+   *
+   * \return false when the layer is not in this Action or the index is out of range.
+   */
+  bool layer_move(Layer &layer, int64_t to_index);
+
+  /** Return the layer's index, or -1 if not found in this Action. */
+  int64_t layer_index(const Layer &layer) const;
 
   /* Action Slot access. */
   Span<const Slot *> slots() const;
@@ -367,7 +390,8 @@ class Action : public bAction {
   bool is_cyclic() const ATTR_WARN_UNUSED_RESULT;
 
   /**
-   * Get the layer that should be used for user-level keyframe insertion.
+   * Get the layer that should be used for user-level keyframe insertion: the
+   * active layer.
    *
    * \return The layer, or nullptr if no layer exists that can currently be used
    * for keyframing (e.g. all layers are locked, once we've implemented
@@ -418,6 +442,14 @@ class Action : public bAction {
    * is considered a bug to call this function.
    */
   void slot_setup_for_id(Slot &slot, const ID &animated_id);
+
+  /**
+   * Remove (and free) every keyframe strip data item that no strip uses. Files written before
+   * #layer_remove freed its strips' data can hold such items; reading any action calls this, a
+   * linked one too (an appended action is read linked, then made local).
+   * Indices of the kept items may change; the strips are updated to match.
+   */
+  void strip_keyframe_data_remove_unused();
 
  protected:
   /* Friends for the purpose of adding/removing strip data on the action's strip
@@ -639,13 +671,32 @@ class Layer : public ActionLayer {
   Layer *duplicate_with_shallow_strip_copies(StringRefNull allocation_name) const;
 
   enum class Flags : uint8_t {
-    /* Set by default, cleared to mute. */
+    /* Set by default, cleared to mute.
+     *
+     * NOTE: upstream defines this bit but nothing sets it yet (`layer_flags` is
+     * zero on every existing layer), so it cannot mean "muted when cleared"
+     * without versioning. Angelo's layer mute and solo therefore use their own
+     * bits below (early adoption; reconcile with upstream at each base move,
+     * scripts/angelo/early_adoption.json). */
     Enabled = (1 << 0),
+    /** Angelo: the layer is not evaluated. */
+    Mute = (1 << 1),
+    /** Angelo: while any layer of the Action is soloed, only soloed layers are evaluated. */
+    Solo = (1 << 2),
   };
 
   Flags flags() const
   {
     return static_cast<Flags>(this->layer_flags);
+  }
+
+  bool is_muted() const
+  {
+    return (this->layer_flags & uint8_t(Flags::Mute)) != 0;
+  }
+  bool is_solo() const
+  {
+    return (this->layer_flags & uint8_t(Flags::Solo)) != 0;
   }
 
   enum class MixMode : int8_t {
@@ -833,11 +884,15 @@ class Slot : public ActionSlot {
   void set_selected(bool selected);
   bool is_active() const;
 
-  /** Return the set of IDs that are animated by this Slot. */
+  /**
+   * Return the set of IDs that are animated by this Slot.
+   *
+   * \note For now, this may reference embedded IDs. See #167041.
+   */
   Span<ID *> users(Main &bmain) const;
 
   /**
-   * Directly return the runtime users vector.
+   * Directly return the runtime users vector, possibly containing embedded IDs.
    *
    * This function does not refresh the users cache, so it may be out of date.
    *
@@ -847,6 +902,21 @@ class Slot : public ActionSlot {
    * \see #Slot::users(Main &bmain)
    */
   Vector<ID *> runtime_users();
+  /**
+   * Directly return the runtime users vector, containing the real IDs.
+   *
+   * Even when the actual'slot user' is an embedded ID, this contains the real ID that owns it.
+   * This makes this function inconsistent with #Slot::users(), but that is temporary until
+   * #167041 has been implemented.
+   *
+   * This function does not refresh the users cache, so it may be out of date.
+   *
+   * This is a low-level function, and should only be used when calling `users(bmain)` is not
+   * appropriate.
+   *
+   * \see #Slot::users(Main &bmain)
+   */
+  Vector<ID *> runtime_owners();
 
   /**
    * Register this ID as animated by this Slot.
@@ -994,6 +1064,16 @@ class StripKeyframeData : public ActionStripKeyframeData {
                                      const KeyframeSettings &settings,
                                      eInsertKeyFlags insert_key_flags = INSERTKEY_NOFLAGS,
                                      std::optional<float2> cycle_range = std::nullopt);
+
+  /* Insert a keyframe directly into an already-resolved F-Curve for `slot`, avoiding repeated
+   * linear channel lookups during multi-channel keyframing. */
+  SingleKeyingResult keyframe_insert_fcurve(FCurve &fcurve,
+                                            const Slot &slot,
+                                            const FCurveDescriptor &fcurve_descriptor,
+                                            float2 time_value,
+                                            const KeyframeSettings &settings,
+                                            eInsertKeyFlags insert_key_flags = INSERTKEY_NOFLAGS,
+                                            std::optional<float2> cycle_range = std::nullopt);
 };
 static_assert(sizeof(StripKeyframeData) == sizeof(ActionStripKeyframeData),
               "DNA struct and its C++ wrapper must have the same size");
@@ -1067,6 +1147,11 @@ class Channelbag : public ActionChannelbag {
    *
    * However that is quadratic complexity due to each curve uniqueness check being
    * a linear scan, plus invariants rebuilding after each curve.
+   *
+   * One difference (Angelo): a channel-group name longer than #bActionGroup::name is stored
+   * truncated, so the loop above makes a new group for every curve that asks for it; here the
+   * curves of one call that ask for the same long name share one group (named as stored, made
+   * unique), and a different long name gets its own. Names that fit are matched byte-exactly.
    *
    * \return Vector of created F-Curves. Vector size is the same as input span size.
    * A vector element can be nullptr if input descriptor has empty RNA path, or if
@@ -1576,6 +1661,12 @@ Action *get_action(ID &animated_id);
  */
 std::optional<std::pair<Action *, Slot *>> get_action_slot_pair(ID &animated_id);
 
+/**
+ * The channelbag of the slot on the Action's active layer (see #Action::layer_active), or
+ * nullptr when that layer has none for the slot. With one layer (every upstream Action), that is
+ * the slot's only channelbag. The animation editors and keyframe insertion work on this one, while
+ * evaluation blends every layer (#channelbags_for_action_slot lists them all).
+ */
 const animrig::Channelbag *channelbag_for_action_slot(const Action &action,
                                                       slot_handle_t slot_handle);
 animrig::Channelbag *channelbag_for_action_slot(Action &action, slot_handle_t slot_handle);
@@ -1598,6 +1689,15 @@ Vector<animrig::Channelbag *> channelbags_for_action_slot(Action &action,
  */
 Span<FCurve *> fcurves_for_action_slot(Action &action, slot_handle_t slot_handle);
 Span<const FCurve *> fcurves_for_action_slot(const Action &action, slot_handle_t slot_handle);
+
+/**
+ * Angelo: every F-Curve of this slot on every layer, bottom layer first. #fcurves_for_action_slot
+ * is the active layer's (what keys go into and the editors show); a reader asking what the slot
+ * animates at all (keyed or not, its frame range, empty or not, paths to rename or remove, keys
+ * to mirror or scale) reads every layer (doc/angelo/animation_layers.rst, "RNA and Python").
+ */
+Vector<FCurve *> fcurves_all_layers(Action &action, slot_handle_t slot_handle);
+Vector<const FCurve *> fcurves_all_layers(const Action &action, slot_handle_t slot_handle);
 
 /**
  * Find or create a Channelbag on the given action, for the given ID.
@@ -1858,7 +1958,8 @@ slot_handle_t first_slot_handle(const bAction &dna_action);
  *
  * For an action the invariants are that it:
  * - has zero layers.
- * - OR has a single layer that adheres to the phase 1 invariants for layers.
+ * - OR has layers that each adhere to the phase 1 invariants for layers
+ *   (Angelo: upstream allows a single layer; see #Action).
  *
  * For a layer the invariants are that it:
  * - Has zero strips.

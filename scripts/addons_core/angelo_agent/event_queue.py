@@ -15,6 +15,8 @@ events keep one order. Standard library only and no ``bpy``.
 
 import threading
 
+from . import main_wake
+
 JOINED = frozenset({"delta", "thinking"})   # Appended to their item's row when drawn: consecutive ones join.
 MARK = 2   # Hold once the queue is 1/MARK full: the rest of it is room for whatever the main thread sends meanwhile.
 
@@ -35,13 +37,14 @@ def put(chat, kind, data):
         held = chat.__dict__.setdefault("_held_events", [])
         if not held and not _full(events):
             events.put_nowait((kind, data))
-            return
-        last = held[-1] if held else None
-        if (last is not None and kind in JOINED and last[0] == kind and "replace" not in data
-                and "replace" not in last[1] and _same(last[1], data)):
-            last[1]["text"] = str(last[1].get("text", "")) + str(data.get("text", ""))
         else:
-            held.append((kind, dict(data)))
+            last = held[-1] if held else None
+            if (last is not None and kind in JOINED and last[0] == kind and "replace" not in data
+                    and "replace" not in last[1] and _same(last[1], data)):
+                last[1]["text"] = str(last[1].get("text", "")) + str(data.get("text", ""))
+            else:
+                held.append((kind, dict(data)))
+    main_wake.wake()
 
 
 def _same(first, second):

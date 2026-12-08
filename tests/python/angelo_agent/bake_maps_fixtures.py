@@ -141,11 +141,14 @@ def native_bake(target, image, bake_type, pass_filter=None, sources=(), **extra)
                   **extra}
     if pass_filter is not None:
         properties["pass_filter"] = pass_filter
-    with bpy.context.temp_override(active_object=target, object=target, selected_objects=objects,
-                                   selected_editable_objects=objects):
-        bpy.ops.object.bake(**properties)
-    for nodes, node in material_nodes:
-        nodes.remove(node)
+    try:
+        with bpy.context.temp_override(active_object=target, object=target, selected_objects=objects,
+                                       selected_editable_objects=objects):
+            result = bpy.ops.object.bake(**properties)
+        assert result == {'FINISHED'}, (bake_type, result)
+    finally:
+        for nodes, node in material_nodes:
+            nodes.remove(node)
     values = numpy.empty(len(image.pixels), dtype=numpy.float32)
     image.pixels.foreach_get(values)
     return values.reshape(image.size[1], image.size[0], 4)
@@ -190,7 +193,7 @@ def tree_state(material):
             tree.nodes.active.name if tree.nodes.active else None)
 
 
-def bake(targets, request, folder, sources=(), cage=None):
+def bake(targets, request, folder, sources=(), cage=None, measure=False):
     """The job's texture set, synchronously: ``[(plan, entries, facts, sums)]`` (``sums`` before finishing)."""
     from angelo_agent import bake_maps_steps
     scene = bpy.context.scene
@@ -205,24 +208,31 @@ def bake(targets, request, folder, sources=(), cage=None):
         job_settings.put(scene, path, value)
     try:
         for target in targets:
-            results.append(_bake_one(target, request, folder, sources, cage, notes))
+            results.append(_bake_one(target, request, folder, sources, cage, notes, measure))
     finally:
         for path, value in held.items():
             job_settings.put(scene, path, value)
     return results
 
 
-def _bake_one(target, request, folder, sources, cage, notes):
+def _bake_one(target, request, folder, sources, cage, notes, measure=False):
     from angelo_agent import bake_maps_plan, bake_maps_steps, bake_maps_write
     from angelo_agent import bake_maps_spec as spec
     scene = bpy.context.scene
     plan = bake_maps_plan.plan(target, list(sources), cage, request)
+    plan.extrusion, plan.ray_distance = request["extrusion"], request["ray_distance"]   # As admission sets them.
+    if measure:   # As admission measures them from Blender's default distances (bake_maps_facts.reach).
+        from angelo_agent import bake_maps_facts
+        window = bpy.context.window_manager.windows[0] if bpy.context.window_manager.windows else None
+        bake_maps_facts.set_reach([plan], bake_maps_facts.reach(window, scene, [(target, list(sources), cage)], {}))
+    if "MATERIAL_ID" in plan.channels:
+        bake_maps_plan.material_ids([plan])   # As the job assigns them across its set.
     sums = {}
     for step in plan.steps:
         run = bake_maps_steps.StepRun(plan, step, tuple(request["resolution"]), notes, request.get("samples"))
         try:
+            scene.cycles.samples = step.samples   # As the job sets them: before the step checks its target.
             run.prepare()
-            scene.cycles.samples = step.samples
             objects = run.objects()
             with bpy.context.temp_override(active_object=target, object=target, selected_objects=objects,
                                            selected_editable_objects=objects):
@@ -256,3 +266,55 @@ def errors(got, expected, mask=None):
         diff = diff[mask]
     return {"mean": round(float(diff.mean()), 6), "max": round(float(diff.max()), 6),
             "p99": round(float(numpy.percentile(diff, 99)), 6)}
+
+
+def _piece_material(name, colour, roughness):
+    made = bpy.data.materials.new(name)
+    bsdf = made.node_tree.nodes["Principled BSDF"]
+    bsdf.inputs["Base Color"].default_value = (*colour, 1.0)
+    bsdf.inputs["Roughness"].default_value = roughness
+    return made
+
+
+def _into_half(obj, left):
+    """Squeeze the object's UVs into the left or right half of the texture."""
+    data = obj.data.uv_layers.active.data
+    uv = numpy.empty(len(data) * 2, dtype=numpy.float32)
+    data.foreach_get("uv", uv)
+    uv = uv.reshape(-1, 2)
+    uv[:, 0] = uv[:, 0] * 0.48 + (0.01 if left else 0.51)
+    data.foreach_set("uv", uv.ravel())
+
+
+def pieces():
+    """Two high-to-low pieces, each low mesh with its UVs in its own half of the texture and a high mesh with a
+    material of its own: Crate_low/Crate_high (a bevelled cube) and Ball_low/Ball_high (spheres); the scene's bake
+    distances at Blender's defaults. ``[crate_low, crate_high, ball_low, ball_high]``."""
+    scene = bpy.context.scene
+    for obj in list(scene.objects):
+        if obj.type == "MESH":
+            bpy.data.objects.remove(obj)
+    bpy.ops.mesh.primitive_cube_add(size=2.0, location=(-3.0, 0.0, 0.0))
+    crate_low = bpy.context.active_object
+    crate_low.name = "Crate_low"
+    bpy.ops.mesh.primitive_cube_add(size=2.0, location=(-3.0, 0.0, 0.0))
+    crate_high = bpy.context.active_object
+    crate_high.name = "Crate_high"
+    bevel = crate_high.modifiers.new("Bevel", "BEVEL")
+    bevel.width, bevel.segments = 0.12, 4
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=1.0, segments=24, ring_count=12, location=(3.0, 0.0, 0.0))
+    ball_low = bpy.context.active_object
+    ball_low.name = "Ball_low"
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=1.03, segments=96, ring_count=48, location=(3.0, 0.0, 0.0))
+    ball_high = bpy.context.active_object
+    ball_high.name = "Ball_high"
+    bpy.ops.object.shade_smooth()
+    crate_high.data.materials.append(_piece_material("Paint", (0.7, 0.12, 0.05), 0.4))
+    ball_high.data.materials.append(_piece_material("Rubber", (0.05, 0.15, 0.7), 0.8))
+    for obj in (crate_low, ball_low):
+        obj.data.materials.append(bpy.data.materials.new(obj.name + " placeholder"))
+    _into_half(crate_low, True)
+    _into_half(ball_low, False)
+    bake = scene.render.bake
+    bake.cage_extrusion, bake.max_ray_distance = 0.0, 0.0   # Blender's defaults: the distances are measured.
+    return [crate_low, crate_high, ball_low, ball_high]

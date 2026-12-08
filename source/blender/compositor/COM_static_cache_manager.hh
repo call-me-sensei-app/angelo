@@ -65,7 +65,18 @@ class StaticCacheManager {
   ImageCoordinatesContainer image_coordinates;
   StringImageContainer string_images;
 
+ private:
+  /* Tracks whether at least one non-empty evaluation executed before reset(). Prevents
+   * no-output or frame-cache-hit evaluations from aging or evicting cached resources. */
+  bool has_active_evaluation_ = false;
+
  public:
+  /* Mark that an active compositor evaluation ran so the next reset() ages unused resources. */
+  void mark_evaluation_active();
+
+  /* Clear active evaluation state when an evaluation is canceled before completing. */
+  void clear_evaluation_active();
+
   /* Reset the cache manager by deleting the cached resources that are no longer needed because
    * they weren't used in the last evaluation and prepare the remaining cached resources to track
    * their needed status in the next evaluation. See the class description for more information.

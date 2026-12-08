@@ -12,7 +12,10 @@
 #include "BKE_animsys.hh"
 #include "BKE_fcurve.hh"
 
+#include "BKE_anim_data.hh"
+
 #include "RNA_access.hh"
+#include "RNA_path.hh"
 #include "RNA_types.hh"
 
 #include "BLT_translation.hh"
@@ -207,9 +210,14 @@ bool insert_keyframe_direct(ReportList *reports,
   /* Update F-Curve flags to ensure proper behavior for property type. */
   update_autoflags_fcurve_direct(fcu, RNA_property_type(prop));
 
-  const int index = fcu->array_index;
   const bool visual_keyframing = flag & INSERTKEY_MATRIX;
   Vector<float> values = get_property_values(&ptr, prop, visual_keyframing);
+  /* The component the curve writes: a single-value property's curve writes its one value whatever
+   * the curve's array index; an array index the property does not have writes nothing. */
+  const int index = RNA_property_array_check(prop) ? fcu->array_index : 0;
+  if (index < 0 || index >= values.size()) {
+    return false;
+  }
 
   BitVector<> successful_remaps = nla_map_keyframe_values_and_generate_reports(
       values.as_mutable_span(),
@@ -246,6 +254,30 @@ bool insert_keyframe_direct(ReportList *reports,
                 fcu->array_index);
   }
   return result == SingleKeyingResult::SUCCESS;
+}
+
+std::optional<bool> insert_keyframe_at_stored_index(
+    ReportList * /*reports*/,
+    ID &id,
+    FCurve &fcu,
+    const AnimationEvalContext & /*anim_eval_context*/,
+    const eBezTriple_KeyframeType /*keytype*/,
+    const eInsertKeyFlags /*flag*/)
+{
+  PointerRNA id_ptr = RNA_id_pointer_create(&id);
+  PointerRNA ptr;
+  PropertyRNA *prop;
+  if (!RNA_path_resolve_property(&id_ptr, fcu.rna_path_parsed(), &ptr, &prop)) {
+    return std::nullopt;
+  }
+  const bool is_component = RNA_property_array_check(prop) ?
+                                fcu.array_index >= 0 &&
+                                    fcu.array_index < RNA_property_array_length(&ptr, prop) :
+                                fcu.array_index == 0;
+  if (is_component) {
+    return std::nullopt;
+  }
+  return false;
 }
 
 }  // namespace blender::animrig::nla

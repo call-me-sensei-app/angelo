@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The composer in the running app: its own scroll and its text-field keys, through real window events.
+"""The composer in the running app, with simulated events through Blender's window manager.
 
 Scroll (at 1x, at a 1.5 interface scale and in Arabic): a 30-row draft opens at the caret; wheel notches and a
 trackpad swipe over the composer scroll the draft, stop at either end and never move the transcript behind it (which
@@ -65,7 +65,7 @@ def chat():
 
 def view_state():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def controller():
@@ -133,10 +133,19 @@ def check(name, condition, **measures):
 
 
 def finish(error=None):
+    # A step stopped mid-way (a timeout) still holds its ``finally`` (the clipboard and the chat's dispatch restored):
+    # run it first, while Blender is alive, so its own failure is in the receipt beside the original one. Left to
+    # interpreter shutdown it ran after the window manager was freed and raised ReferenceError (b6edc4dae33 Mac 1 run).
+    try:
+        if "_steps" in globals():
+            _steps.close()
+    except Exception:   # noqa: BLE001 - recorded, never hidden by the quit.
+        state["cleanup_error"] = traceback.format_exc()
     if error:
         state.update(success=False, error=str(error), traceback=traceback.format_exc())
     else:
-        state.update(phase="complete", success=bool(state["checks"]) and all(state["checks"].values()))
+        state.update(phase="complete", success=bool(state["checks"]) and all(state["checks"].values())
+                     and "cleanup_error" not in state)
     state["elapsed_seconds"] = round(time.monotonic() - started, 1)
     REPORT.write_text(json.dumps(state, indent=2, default=str))
     print("ANGELO_COMPOSER_GUI", json.dumps({"success": state["success"], "phase": state["phase"]}), flush=True)
@@ -156,7 +165,7 @@ def shown():
 
 def transcript():
     from angelo_agent import chat_view
-    return chat_view._scroll.get((chat()[0].as_pointer(), controller().state["id"]), 0)
+    return chat_view._scroll.get((chat()[0].session_uid, controller().state["id"]), 0)
 
 
 def blink(visible):
@@ -323,7 +332,7 @@ def prepare(action):
 
 
 def key_steps(label):
-    from angelo_agent import chat_composer, composer_edit, composer_keys, composer_scroll
+    from angelo_agent import chat_composer, composer_edit, composer_input, composer_keys, composer_scroll
     platform = composer_keys.platform_of()
     state["platform"] = platform
     for index, (kind, held, action, extend) in enumerate(entries()):
@@ -377,27 +386,33 @@ def key_steps(label):
     key('LEFT_ARROW', alt=True) if platform == "mac" else key('LEFT_ARROW', ctrl=True)
     yield 0.1
     check(label + "_word_left", line().current_character == len(MATRIX) - len("Third"))
-    # Double and triple clicks.
-    set_text(MATRIX, 0)
-    yield 0.1
-    value, offset, row_y = view_state()["draft_rows"][0]
-    size, drawn = view_state()["font_size"], view_state()["text_scale"]
-    cx, cy = at(chat_composer.column_x(value, 8, size, drawn) + 0.5, row_y + size * 0.35)
-    send('MOUSEMOVE', cx, cy)
-    for _ in range(2):
-        send('LEFTMOUSE', cx, cy, 'PRESS')
-        send('LEFTMOUSE', cx, cy, 'RELEASE')
-    yield 0.2
-    check(label + "_a_double_click_selects_the_word", view_state().get("selection") == (6, 10),
-          selection=view_state().get("selection"))
-    pixels(label + "-double-click.png")
-    send('LEFTMOUSE', cx, cy, 'PRESS')
-    send('LEFTMOUSE', cx, cy, 'RELEASE')
-    yield 0.2
-    check(label + "_a_triple_click_selects_the_paragraph",
-          view_state().get("selection") == (0, MATRIX.index("\n") + 1), selection=view_state().get("selection"))
-    pixels(label + "-triple-click.png")
-    yield 0.6   # Past the double-click time: the next click starts afresh.
+    # Double and triple clicks. Within the person's double-click time (Preferences > Input), which a loaded machine's
+    # 0.2 s yield between the second and third click can pass (a triple-click read as a new click: VM GUI runs, 11-27);
+    # raised for the sequence and put back after, so the check is of the composer, not of the machine's speed. Each
+    # whole gesture is also queued before a redraw or screenshot can consume its click interval.
+    inputs = bpy.context.preferences.inputs
+    double_click_time = inputs.mouse_double_click_time
+    inputs.mouse_double_click_time = max(double_click_time, 2000)
+    try:
+        for count, kind, unit, expected in (
+                (2, "double", "word", (6, 10)), (3, "triple", "paragraph", (0, MATRIX.index("\n") + 1))):
+            set_text(MATRIX, 0)
+            yield 0.1
+            value, _, row_y = view_state()["draft_rows"][0]
+            size, drawn = view_state()["font_size"], view_state()["text_scale"]
+            cx, cy = at(chat_composer.column_x(value, 8, size, drawn) + 0.5, row_y + size * 0.35)
+            send('MOUSEMOVE', cx, cy)
+            for _ in range(count):
+                send('LEFTMOUSE', cx, cy, 'PRESS')
+                send('LEFTMOUSE', cx, cy, 'RELEASE')
+            yield 0.2
+            selection = view_state().get("selection")
+            check(f"{label}_a_{kind}_click_selects_the_{unit}", selection == expected, selection=selection)
+            pixels(f"{label}-{kind}-click.png")
+            # Past the (raised) double-click time: each gesture, and the next click after them, starts afresh.
+            yield composer_input.double_click_seconds(bpy.context)
+    finally:
+        inputs.mouse_double_click_time = double_click_time
 
 
 def undo_steps():
@@ -423,7 +438,14 @@ def undo_steps():
 
 def steps():
     from angelo_agent import console
+    import composer_gui_overlay
+    import composer_gui_review
     yield lambda: any(console.is_chat(a) for a in window().screen.areas)
+    yield lambda: view_state().get("composer", (0, 0, 0, 0))[2] > 0
+    state["phase"] = "transcript copy"
+    yield from composer_gui_review.transcript_copy_steps(types.SimpleNamespace(**globals()))
+    state["phase"] = "transcript cache eviction"
+    yield from composer_gui_review.transcript_cache_churn(types.SimpleNamespace(**globals()))
     controller().state["messages"][:] = [{"role": "user" if i % 2 else "assistant", "text": "Row %d " % i + "words " * 30}
                                          for i in range(40)]
     controller().version += 1
@@ -440,13 +462,14 @@ def steps():
     state["phase"] = "undo"
     yield from undo_steps()
     state["phase"] = "review round 3"
-    import composer_gui_review
     # Blender runs this file with --python into its own namespace, not sys.modules['__main__']: hand over its globals.
     yield from composer_gui_review.steps(types.SimpleNamespace(**globals()))
     state["phase"] = "preset reload"
     preset = bpy.utils.preset_find("Blender", "keyconfig")
     bpy.ops.preferences.keyconfig_activate(filepath=preset)
     yield 0.8
+    yield from composer_gui_review.transcript_copy_steps(types.SimpleNamespace(**globals()), after_reload=True)
+    yield from composer_gui_review.transcript_controls(types.SimpleNamespace(**globals()))
     yield from key_steps("after_preset_reload")
     bpy.context.preferences.view.ui_scale = 1.5
     yield 0.6
@@ -462,6 +485,22 @@ def steps():
         state["phase"] = "scroll arabic"
         yield from scroll_steps("arabic")
         view.language = "en_US"
+        yield 0.4
+    for kind in ("notice", "picture", "welcome"):
+        state["phase"] = f"{kind} intercepts transcript release"
+        yield from composer_gui_overlay.transcript_overlay_release(types.SimpleNamespace(**globals()), kind)
+    state["phase"] = "cross-area transcript drag"
+    yield from composer_gui_review.transcript_across_areas(types.SimpleNamespace(**globals()))
+
+
+def _condition_holds(condition):
+    """``condition()``, a StopIteration inside it (chat() finding no chat area) raised as the error it is: the tick
+    reads StopIteration as the steps' end, which would report the checks so far as complete (the review of
+    a8e4be4adc2, MUST 1)."""
+    try:
+        return condition()
+    except StopIteration as error:
+        raise RuntimeError("A wait's condition found no chat geometry (StopIteration) in " + state["phase"]) from error
 
 
 _steps = steps()
@@ -472,14 +511,21 @@ def tick():
     try:
         if time.monotonic() - started > 480:
             raise RuntimeError("Timed out in " + state["phase"])
+        from angelo_agent import card_host
+        if (shown := card_host.active_card()) is not None and "card_opened" not in state:
+            # The first card shown over the view, and in which phase: no step means to open one, so it names the
+            # input that did (b6edc4dae33 recheck2: a connection sheet open from review round 3 on).
+            state["card_opened"] = {"kind": shown.kind, "phase": state["phase"]}
         condition = _waiting.get("condition")
-        if condition is not None and not condition():
+        if condition is not None and not _condition_holds(condition):
             return 0.1
-        step = next(_steps)
+        try:
+            step = next(_steps)
+        except StopIteration:   # Only the steps' own end completes the run.
+            finish()
+            return None
         _waiting["condition"] = step if callable(step) else None
         return 0.1 if callable(step) else step
-    except StopIteration:
-        finish()
     except Exception as error:
         finish(error)
     return None

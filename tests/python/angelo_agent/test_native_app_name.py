@@ -53,6 +53,10 @@ ALLOWED = tuple((re.compile(pattern), reason) for pattern, reason in (
     (r"\bBlender Essentials\b", "the third-party asset library’s official name, not the running application"),
     (r"\bBlender Python\b", "the scripting API's name, which stock Blender shares"),
     (r"\b(?:stock|upstream|installed) Blender\b", "stock Blender, a separate program"),
+    (r"\b(?:as (?:in|with|does)|like|than) Blender\b",
+     "a comparison with stock Blender's behaviour: the running app is the other side of the comparison"),
+    (r"\bsearch(?:es|ing)? for (?:\w+ or )?Blender\b",
+     "a word people type into the desktop's search: the term, not the running app"),
     (r"\bBlender v?(?:\d+(?:\.\d+)*|\{version\}|\{:?\d*[ds]?\}|%[sd])|\b(?:[Vv]ersions? of|newer|older|newest|future|later) Blender\b"
      r"|(?<![Tt]his )(?<![Yy]our )(?<!running )(?<!current )\bBlender [Vv]ersions?\b",
      "a Blender release: a file's or an add-on's Blender version"),
@@ -68,8 +72,10 @@ ALLOWED = tuple((re.compile(pattern), reason) for pattern, reason in (
     (r"\bBlender(?:'s)? [Ee]xtensions?(?: repository)?\b|\S*\bblender\.org\b\S*|\bBlender(?:'s)? official web-site\b"
      r"|\bBlender Website\b|\bBlender(?:'s)? source(?: code| repository| root path)?\b|\bBlender (?:libraries )?[Rr]epository\b",
      "the Blender project's sites, extensions platform and source code"),
-    (r"\bBlender's (?:\w+ )?(?:importer|exporter|import default)\b",
-     "a stock Blender importer or exporter Angelo bundles unchanged"),
+    (r"\bBlender's (?:\w+ ){0,2}(?:importer|exporter|import default)\b",
+     "a Blender importer or exporter Angelo bundles (its own name, e.g. its native FBX importer)"),
+    (r"\bBlender ?MCP\b", "the third-party MCP add-ons and servers for stock Blender (Blender Lab's, BlenderMCP), "
+     "not the running application"),
 ))
 
 MARKER = re.compile(r"(?:#|//|/\*)\s*app-name:\s*(\S.*?)\s*(?:\*/)?$")

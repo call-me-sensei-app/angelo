@@ -36,15 +36,35 @@ class Probes:
                     "models": team_runtime.endpoint_models(chat.mode)}
         if what == "coding_models" or (what == "list_models" and chat.mode in TEAM_MODES):
             return {"ok": True, "models": team_runtime.coding_models(chat.mode, chat.api_key)}
+        if what == "verified_limits" and chat.mode in CUSTOM_PROVIDER_MODES:
+            latest = api_connections.latest_verified_limits(chat.mode, chat.api_key)
+            if request.get("refresh"):
+                api_connections.schedule_limits_refresh(chat.mode, chat.api_key)
+            if latest:
+                self._remember_probed_models(request.get("session"), chat, latest)
+            return {"ok": True, "models": latest or []}
         if what == "check_connection" or (what == "list_models" and chat.mode in CUSTOM_PROVIDER_MODES):
             check = api_connections.check_connection(chat.mode, chat.api_key)
+            models = check.models
+            if spec_for(chat.mode).get("usage_probe"):
+                if not check.tier_verified and models:
+                    models = api_connections.latest_verified_limits(chat.mode, chat.api_key) or models
+                self._remember_probed_models(request.get("session"), chat, models)
             return {"ok": True, "state": check.state, "verified": check.verified, "message": check.message,
-                    "models": check.models}
+                    "models": models, "tier_verified": check.tier_verified}
         if what == "check_access":   # A Claude chat's key and sign-in, checked as the window checks them.
             return dict(self._claude_access(chat), ok=True)
         if what == "cache_affinity":
             if request.get("scope") == "team":
                 return {"ok": True, "account": _affinity_account(chat.mode, request)}
+            if chat.mode == "codex_api":
+                if not chat.api_key:
+                    raise RpcError("A codex_api cache-affinity probe requires an API key")
+                from . import cache_affinity
+                from .cache_affinity_secret import secret as stored_secret
+                key_secret = stored_secret()
+                identity = cache_affinity.api_key_identity(chat.api_key, secret=key_secret)
+                return {"ok": True, "account": cache_affinity.account_digest(chat.mode, identity, secret=key_secret)}
             return {"ok": True, "account": _affinity_account(chat.mode, request, self._account(request["session"]))}
         raise RpcError("This probe is not one Angelo runs for a worker")
 

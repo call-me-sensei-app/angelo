@@ -92,10 +92,10 @@ def write_part(part, registered, family, own):
 
 
 
-def write_stale(part, state):
+def write_stale(part, state, workspace):
     """A fourth part with what no cleaning can reach, which the merge must refuse with nothing added: a multi-view
-    image (each view's own path is saved where no RNA reads it) read from the state folder through the default
-    workspace (``workspace/..``: the workspace is not private, the folder it leads to is, BREAKIT-C7A-3 M1), plus a
+    image (each view's own path is saved where no RNA reads it) read from the state folder through the lead chat's
+    workspace (``workspace/../..``: the workspace is not private, the folder it leads to is, BREAKIT-C7A-3 M1), plus a
     WorkSpace an ID property names."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
     part.parent.mkdir(parents=True, exist_ok=True)
@@ -106,7 +106,7 @@ def write_stale(part, state):
     scene.render.use_multiview = True
     (state / "stale-eyes").mkdir(exist_ok=True)
     png(state / "stale-eyes" / "eyes.png", (1, 0, 1, 1))
-    image = bpy.data.images.load(str(state / "workspace") + os.sep + os.path.join("..", "stale-eyes", "eyes.png"))
+    image = bpy.data.images.load(str(workspace) + os.sep + os.path.join("..", "..", "stale-eyes", "eyes.png"))
     image.use_multiview, image.views_format = True, "STEREO_3D"
     stale.data.materials.append(textured("Eyes", image))
     stale["workspace"] = bpy.data.workspaces[0] if bpy.data.workspaces else None
@@ -173,7 +173,7 @@ def write_kit(part, workspace):
     return brick.filepath
 
 
-def write_notes(part, moved):
+def write_notes(part, moved, workspace):
     """A third part whose text names files in its folder, as the second review found it missed or kept
     (BREAKIT-C7A-2): an ID property's note and two-line note, a path after a person's one, a long text, bytes, a list
     and a nested list; a Text's line, a driver's expression, asset metadata and a socket's description; a worker
@@ -203,13 +203,14 @@ def write_notes(part, moved):
     # Through another folder and back, and a URL of a backslashed path (Windows' "%5C", BREAKIT-C7A-6).
     notes["detour"] = "see %s" % os.path.join(str(OUT), "5.2", "..", "state", "sessions", "dd.json")
     notes["url_backslashed"] = "file://" + quote(("%s/ub.png" % folder).replace("/", "\\"))
-    # Through the default workspace and back out, past a name a fixed stop would end at (BREAKIT-C7A-7 M1); many
+    # Through the lead chat's workspace and back out, past a name a fixed stop would end at (BREAKIT-C7A-7 M1); many
     # detours, which a backtracking pattern took exponential time on (L1); a person's folder beside a private one.
-    workspace = os.path.join(str(OUT), "state", "workspace")
-    notes["workspace_space"] = "saved to %s today" % os.path.join(workspace, "My Renders", "..", "..", "sessions",
-                                                                  "ws.json")
-    notes["workspace_quote"] = 'open("%s")' % os.path.join(workspace, "Bob's", "..", "..", "sessions", "wq.json")
-    notes["workspace_bracket"] = "at %s" % os.path.join(workspace, "take (2)", "..", "..", "sessions", "wb.json")
+    notes["workspace_space"] = "saved to %s today" % os.path.join(str(workspace), "My Renders", "..", "..", "..",
+                                                                  "sessions", "ws.json")
+    notes["workspace_quote"] = 'open("%s")' % os.path.join(str(workspace), "Bob's", "..", "..", "..", "sessions",
+                                                           "wq.json")
+    notes["workspace_bracket"] = "at %s" % os.path.join(str(workspace), "take (2)", "..", "..", "..", "sessions",
+                                                        "wb.json")
     notes["hops"] = "see %s%s" % (str(OUT) + os.sep, "a/" * 24 + "../" * 24 + "state/sessions/h.json")
     notes["hops_elsewhere"] = "a/" * 30 + "../" * 30 + "state"
     notes["sibling"] = "see %s" % SIBLING

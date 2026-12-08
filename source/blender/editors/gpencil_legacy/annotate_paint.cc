@@ -23,6 +23,7 @@
 
 #include "BKE_annotations.h"
 #include "BKE_annotations_geom.h"
+#include "BKE_angelo_free_watch.hh"
 #include "BKE_callbacks.hh"
 #include "BKE_camera.h"
 #include "BKE_context.hh"
@@ -1772,11 +1773,25 @@ static void annotation_paint_initstroke(tGPsdata *p,
                                         eGPencil_PaintModes paintmode,
                                         Depsgraph *depsgraph)
 {
+  if (p->gpd == nullptr) {   /* Angelo: an annotation handler removed it (#annotation_paint_strokeend). */
+    p->status = GP_STATUS_ERROR;
+    return;
+  }
   Scene *scene = p->scene;
   ToolSettings *ts = scene->toolsettings;
 
   /* Call to the annotation pre handler to notify python the annotation starts. */
-  BKE_callback_exec_id_depsgraph(p->bmain, &p->gpd->id, p->depsgraph, BKE_CB_EVT_ANNOTATION_PRE);
+  {
+    /* Angelo: the handler can remove the annotation data or the scene: the stroke ends in error
+     * instead of drawing into it (BKE_angelo_free_watch.hh). */
+    const bke::angelo::FreeWatch watch(p->gpd, scene);
+    BKE_callback_exec_id_depsgraph(p->bmain, &p->gpd->id, p->depsgraph, BKE_CB_EVT_ANNOTATION_PRE);
+    if (watch.freed()) {
+      p->gpd = nullptr;
+      p->status = GP_STATUS_ERROR;
+      return;
+    }
+  }
 
   /* get active layer (or add a new one if non-existent) */
   p->gpl = BKE_annotations_layer_active_get(p->gpd);
@@ -1919,6 +1934,10 @@ static void annotation_paint_initstroke(tGPsdata *p,
 /* finish off a stroke (clears buffer, but doesn't finish the paint operation) */
 static void annotation_paint_strokeend(tGPsdata *p)
 {
+  /* Angelo: an annotation handler removed the data (BKE_angelo_free_watch.hh): nothing to end. */
+  if (p->gpd == nullptr) {
+    return;
+  }
   ToolSettings *ts = p->scene->toolsettings;
   const bool is_eraser = (p->gpd->runtime.sbuffer_sflag & GP_STROKE_ERASER) != 0;
   /* for surface sketching, need to set the right OpenGL context stuff so that
@@ -1950,7 +1969,16 @@ static void annotation_paint_strokeend(tGPsdata *p)
   }
 
   /* Call to the annotation post handler to notify python the annotation is done. */
-  BKE_callback_exec_id_depsgraph(p->bmain, &p->gpd->id, p->depsgraph, BKE_CB_EVT_ANNOTATION_POST);
+  {
+    /* Angelo: as for the pre handler: removed data ends the session (BKE_angelo_free_watch.hh). */
+    const bke::angelo::FreeWatch watch(p->gpd, p->scene);
+    BKE_callback_exec_id_depsgraph(p->bmain, &p->gpd->id, p->depsgraph, BKE_CB_EVT_ANNOTATION_POST);
+    if (watch.freed()) {
+      p->gpd = nullptr;
+      p->status = GP_STATUS_ERROR;
+      return;
+    }
+  }
 
   /* clean up buffer now */
   annotation_session_validatebuffer(p);
@@ -2275,6 +2303,9 @@ static void annotation_draw_apply(wmOperator *op, tGPsdata *p, Depsgraph *depsgr
       annotation_paint_strokeend(p);
       /* And start a new one!!! Else, projection errors! */
       annotation_paint_initstroke(p, p->paintmode, depsgraph);
+      if (p->status == GP_STATUS_ERROR) {   /* Angelo: a handler removed the annotation data. */
+        return;
+      }
 
       /* start a new stroke, starting from previous point */
       if (ok == GP_STROKEADD_OVERFLOW) {
@@ -2483,6 +2514,9 @@ static wmOperatorStatus annotation_draw_exec(bContext *C, wmOperator *op)
         /* TODO: both of these ops can set error-status, but we probably don't need to worry */
         annotation_paint_strokeend(p);
         annotation_paint_initstroke(p, p->paintmode, depsgraph);
+        if (p->status == GP_STATUS_ERROR) {   /* Angelo: a handler removed the annotation data. */
+          break;
+        }
       }
     }
 

@@ -198,6 +198,45 @@ def _handlers(names, roots):
     return found
 
 
+_frame_contracts = weakref.WeakKeyDictionary()   # Shipped frame-change callback -> its check (or None).
+
+
+def frame_change_contract(check=None):
+    """Declare a shipped frame-change callback playback-equivalent for a native sampler of frames that runs no
+    handler (camera autofocus's Bake, ``look_autofocus_bake``): on a frame change it changes nothing a camera sees,
+    except as ``check(scene)`` says now, returning ``(message, fields)`` (a translatable template and its fields) when
+    playback would differ, else None. The declaration sits on the callback itself, so a changed or added callback is
+    undeclared until its own code says otherwise."""
+    def declare(function):
+        _frame_contracts[function] = check
+        return function
+    return declare
+
+
+def frame_change_refusals(scene):
+    """``(labels, reason)`` for a native sampler of ``scene``'s frames: the labels of the registered frame-change
+    callbacks (``frame_change_pre`` / ``frame_change_post``) it cannot reproduce, every one without a declared contract
+    (``frame_change_contract``) in code that ships with the application; and the first declared check's reason why
+    playback would differ now, or None."""
+    import bpy
+    lists = getattr(getattr(bpy, "app", None), "handlers", None)
+    labels, reason, roots = [], None, None
+    for name in _FRAME if lists is not None else ():
+        for function in getattr(lists, name, ()):
+            try:
+                declared = function in _frame_contracts
+            except TypeError:   # Not weakly referable: nothing declared it.
+                declared = False
+            if declared:
+                roots = _shipped_roots() if roots is None else roots
+                declared = _hosted(function) or _shipped(_code_file(function), roots)
+            if not declared:
+                labels.append(_label(function))
+            elif reason is None and _frame_contracts[function] is not None:
+                reason = _frame_contracts[function](scene)
+    return labels, reason
+
+
 def _engine(scene, roots):
     """``(engine identifier, label)`` of the scene's engine, or of the first add-on engine among the scenes its render
     renders (``render_reach.rendered_scenes``: its compositor's and Sequencer's); the label only for an add-on's."""
@@ -326,8 +365,9 @@ class Report:
 
     @property
     def fingerprint(self):
+        # Main can enumerate drivers in another order after an ID rename. Handler order is execution order.
         identity = {"engine": self.engine, "engine_code": self.engine_label, "handlers": self.handlers,
-                    "drivers": [identity for identity, _label in self.drivers]}
+                    "drivers": sorted(identity for identity, _label in self.drivers)}
         return hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
     def facts(self):

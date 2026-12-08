@@ -198,6 +198,7 @@ def draw(plan, session, s, ui, now, notice=None, busy=False, card=None):
     language), what an edit is doing in the tooltip's colours. ``card``: an open question, (title, lines, run label),
     each a label as ``markup_layout`` gives them."""
     _panel(plan["bar_rect"], s)
+    ui["chips"], ui["notice_chip"] = [], None   # This frame's notice and hint chips: covers for input.
     if notice and notice[0]:
         text, error = notice
         size = tk.TYPE_SMALL * s
@@ -205,6 +206,8 @@ def draw(plan, session, s, ui, now, notice=None, busy=False, card=None):
         x = plan["bar_rect"][0] + plan["bar_rect"][2] / 2.0 - width / 2.0
         y = plan["bar_rect"][1] + plan["bar_rect"][3] + 44 * s
         chat_view.shape(x, y, width, 28 * s, tk.CORAL_SOFT if error else tk.TIP_FILL, tk.RADIUS_CHIP * s)
+        ui["chips"].append((x, y, width, 28 * s))
+        ui["notice_chip"] = (x, y, width, 28 * s)   # A click on it dismisses the notice (markup_overlay).
         chat_view.text(chat_view.elide(text, width - 24 * s, size), x + 12 * s, y + 9 * s, size,
                        tk.CORAL if error else tk.TIP_TEXT)
     for item in plan["bar"]:
@@ -225,6 +228,7 @@ def draw(plan, session, s, ui, now, notice=None, busy=False, card=None):
         x = (plan["bar_rect"][0] + plan["bar_rect"][2] / 2.0) - width / 2.0
         y = plan["bar_rect"][1] + plan["bar_rect"][3] + 10 * s
         chat_view.shape(x, y, width, 28 * s, tk.TIP_FILL, tk.RADIUS_CHIP * s)
+        ui["chips"].append((x, y, width, 28 * s))
         chat_view.text(hint, x + 12 * s, y + 9 * s, size, tk.TIP_TEXT)
     if plan["field"]:
         draw_field(_view(), tuple(plan["field"]), s, fs=session.instructions,
@@ -245,23 +249,29 @@ def draw(plan, session, s, ui, now, notice=None, busy=False, card=None):
 
 
 def _card(plan, card, s, ui):
-    """A paid edit's question: its title, what it costs and does, and Cancel / Run."""
-    title, lines, run = card
+    """A paid edit's question: its title, what it costs and does, and Cancel / Run. Every row is the layout's
+    (``markup_layout.card_text``), wrapped whole; while they can't all show, Run is drawn off and takes no press."""
+    _title, _lines, run = card
+    text = plan["card_text"]
     x, y, w, h = plan["card"]
     chat_view.shape(0, 0, x * 2 + w, y * 2 + h, tk.VEIL)
     chat_view.shape(x, y, w, h, tk.MENU, tk.RADIUS_CARD * s)
     top = y + h - ml.EDGE * s
-    chat_view.text(chat_view.elide(_label(title), w - 2 * ml.EDGE * s, tk.TYPE_HEADING * s), x + ml.EDGE * s,
-                   top - tk.TYPE_HEADING * s, tk.TYPE_HEADING * s, tk.TEXT)
-    line_y = top - ml.CARD_TITLE * s
-    for line in lines:
-        chat_view.text(chat_view.elide(_label(line), w - 2 * ml.EDGE * s, tk.TYPE_SMALL * s), x + ml.EDGE * s,
-                       line_y - tk.TYPE_SMALL * s, tk.TYPE_SMALL * s, tk.SUBTITLE)
+    for index, row in enumerate(text["title"]):
+        chat_view.text(row, x + ml.EDGE * s, top - tk.TYPE_HEADING * s - index * ml.CARD_TITLE_LINE * s,
+                       tk.TYPE_HEADING * s, tk.TEXT)
+    line_y = top - (ml.CARD_TITLE + ml.CARD_TITLE_LINE * (len(text["title"]) - 1)) * s
+    for row in text["lines"]:
+        chat_view.text(row, x + ml.EDGE * s, line_y - tk.TYPE_SMALL * s, tk.TYPE_SMALL * s,
+                       tk.SUBTITLE if text["whole"] else tk.TEXT)
         line_y -= ml.CARD_LINE * s
     for answer in plan["answers"]:
         bx, by, bw, bh = answer["rect"]
         hovered = ui.get("hover") == ("answer", answer["value"])
-        if answer["value"]:
+        if answer["value"] and not answer.get("enabled", True):
+            chat_view.shape(bx, by, bw, bh, tk.DISABLED_FILL, tk.RADIUS_CONTROL * s)
+            colour, label = tk.DISABLED_TEXT, _label(run)
+        elif answer["value"]:
             chat_view.shape(bx, by, bw, bh, tk.TEAL_HOVER if hovered else tk.TEAL, tk.RADIUS_CONTROL * s)
             colour, label = tk.INK, _label(run)
         else:

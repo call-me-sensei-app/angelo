@@ -157,7 +157,7 @@ class NoteReportsTests(unittest.TestCase):
     def test_a_providers_runtime_context_finds_its_chat_through_its_host(self):
         from angelo_agent.routing import RuntimeContext
         host = SimpleNamespace(state={"id": "chat-7", "native_id": None, "options": {}}, _request_generation=0,
-                               store=None, workspace=None, references=None, models=[])
+                               store=None, runtime_folder=None, references=None, models=[])
         context = RuntimeContext(host, "codex_subscription", {}, "", None, 0)
         self.assertNotIn("id", context.state)   # The latent KeyError's cause, at the base commit.
         self.assertEqual(self.notes(context), [("chat-7", 1, ["Legs"])])

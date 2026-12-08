@@ -22,6 +22,9 @@ class HIPDeviceQueue : public DeviceQueue {
   HIPDeviceQueue(HIPDevice *device);
   ~HIPDeviceQueue() override;
 
+  int num_sort_partitions(int max_num_paths, uint max_scene_shaders) const override;
+  bool supports_local_atomic_sort() const override;
+
   void init_execution() override;
   void load_image_info() override;
 

@@ -354,6 +354,9 @@ def window():
     check("help_keeps_the_agents_entries",
           {"angelo.intro", "angelo.check_for_updates", "angelo.whats_new"} <= set(operators))
     check("help_agent_entries_follow_blenders", bool(runtime) and min(runtime) > operators.index("wm.sysinfo"))
+    # In app_identity.rst's order, whichever module registers first (menu_sections ranks them).
+    agent_help = ("angelo.intro", "angelo.check_for_updates", "angelo.whats_new")
+    check("help_agent_entries_in_documented_order", [op for op in operators if op in agent_help] == list(agent_help))
     links = {i["text"]: url_of(i) for i in items if "url" in i["props"] or "type" in i["props"]}
     report["help_links"] = links
     check("help_manual_is_angelos", links["Manual"] == angelo_identity.url("manual"))

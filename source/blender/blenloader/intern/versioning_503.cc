@@ -15,7 +15,9 @@
 #include "DNA_curves_types.h"
 #include "DNA_grease_pencil_types.h"
 #include "DNA_mesh_types.h"
+#include "DNA_genfile.h"
 #include "DNA_modifier_types.h"
+#include "DNA_node_types.h"
 #include "DNA_node_tree_interface_types.h"
 #include "DNA_object_types.h"
 #include "DNA_pointcloud_types.h"
@@ -39,6 +41,7 @@
 #include "BKE_main.hh"
 #include "BKE_mesh_legacy_convert.hh"
 #include "BKE_node.hh"
+#include "BKE_node_legacy_types.hh"
 #include "BKE_node_runtime.hh"
 #include "BKE_paint.hh"
 #include "BKE_paint_types.hh"
@@ -371,8 +374,34 @@ static void angelo_version_region_collapsed_flag(Main *bmain)
   }
 }
 
-void blo_do_versions_503(FileData * /*fd*/, Library * /*lib*/, Main *bmain)
+/**
+ * Angelo: the Sky Texture's star (#NodeTexSky::sun_temperature, #NodeTexSky::limb_darkening). A file saved without them
+ * (any stock Blender file, or an Angelo file from before them) reads them as zero; they become the sun's (5772 K, 0.6),
+ * so every existing sky draws exactly as before. Keyed on the member, not a subversion: Angelo never bumps Blender's
+ * file version.
+ */
+static void version_angelo_sky_star(FileData *fd, Main *bmain)
 {
+  if (DNA_struct_member_exists_with_alias(fd->filesdna.get(), "NodeTexSky", "float", "sun_temperature")) {
+    return;
+  }
+  const NodeTexSky defaults;
+  FOREACH_NODETREE_BEGIN (bmain, node_tree, id) {
+    for (bNode &node : node_tree->nodes) {
+      if (node.type_legacy == SH_NODE_TEX_SKY && node.storage != nullptr) {
+        NodeTexSky &sky = *static_cast<NodeTexSky *>(node.storage);
+        sky.sun_temperature = defaults.sun_temperature;
+        sky.limb_darkening = defaults.limb_darkening;
+      }
+    }
+  }
+  FOREACH_NODETREE_END;
+}
+
+void blo_do_versions_503(FileData *fd, Library * /*lib*/, Main *bmain)
+{
+  version_angelo_sky_star(fd, bmain);
+
   if (!MAIN_VERSION_FILE_ATLEAST(bmain, 503, 0)) {
     angelo_version_region_collapsed_flag(bmain);
   }
@@ -431,7 +460,7 @@ void blo_do_versions_503(FileData * /*fd*/, Library * /*lib*/, Main *bmain)
 
   if (!MAIN_VERSION_FILE_ATLEAST(bmain, 503, 6)) {
     for (Brush &brush : bmain->brushes) {
-      if (ELEM(brush.ob_mode, OB_MODE_WEIGHT_PAINT, OB_MODE_VERTEX_PAINT)) {
+      if (brush.ob_mode & (OB_MODE_WEIGHT_PAINT | OB_MODE_VERTEX_PAINT)) {
         if (brush.mesh_automasking_settings == nullptr) {
           brush.mesh_automasking_settings = MEM_new<MeshAutomaskingSettings>(__func__);
           brush.mesh_automasking_settings->cavity_curve = BKE_sculpt_default_cavity_curve();

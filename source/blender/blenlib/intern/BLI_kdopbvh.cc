@@ -24,6 +24,7 @@
  */
 
 #include <algorithm>
+#include <array>
 
 #include "MEM_guardedalloc.h"
 
@@ -33,6 +34,7 @@
 #include "BLI_math_geom_c.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_stack_c.hh"
+#include "BLI_task.hh"
 #include "BLI_task_c.hh"
 #include "BLI_utildefines.hh"
 
@@ -86,8 +88,8 @@ struct BVHTree {
   int leaf_num;        /* Leafs. */
   int branch_num;
   int nodes_num_alloc;          /* Allocated length of #nodes & #nodearray. */
-  axis_t start_axis, stop_axis; /* bvhtree_kdop_axes array indices according to axis */
-  axis_t axis;                  /* KDOP type (6 => OBB, 7 => AABB, ...) */
+  axis_t start_axis, stop_axis; /* Dense slab slot range `[0, axis / 2)` inside each node's `bv`. */
+  axis_t axis;                  /* KDOP type (`6`, `8`, `14`, `18`, or `26`). */
   char tree_type;               /* type of tree (4 => quad-tree). */
 };
 
@@ -100,6 +102,9 @@ BLI_STATIC_ASSERT((sizeof(void *) == 8 && sizeof(BVHTree) <= 56) ||
 struct BVHOverlapData_Shared {
   const BVHTree *tree1, *tree2;
   axis_t start_axis, stop_axis;
+  /* Optional second slab range for cross-layout overlap (18-DOP vs 26-DOP), where the 6 shared
+   * face diagonals sit at slots `3..8` in 18-DOP and slots `7..12` in 26-DOP. */
+  axis_t extra_start_axis1, extra_start_axis2, extra_axis_num;
   bool use_self;
 
   /* use for callbacks */
@@ -120,7 +125,7 @@ struct BVHNearestData {
   const float *co;
   BVHTree_NearestPointCallback callback;
   void *userdata;
-  float proj[13]; /* coordinates projection over axis */
+  float proj[3]; /* Cartesian query coordinates. */
   BVHTreeNearest nearest;
 };
 
@@ -211,6 +216,14 @@ static const float bvhtree_kdop_axes_length[13] = {
 MINLINE axis_t min_axis(axis_t a, axis_t b)
 {
   return (a < b) ? a : b;
+}
+
+MINLINE axis_t kdop_axis_index(const BVHTree *tree, const axis_t slot)
+{
+  /* 18-DOP stores 9 dense slab pairs per node: Cartesian axes 0..2 at slots 0..2, followed by
+   * face diagonals 7..12 at slots 3..8. All other supported k-DOP types (6, 8, 14, 26) store
+   * contiguous prefixes `0..(axis / 2 - 1)` of `bvhtree_kdop_axes`. */
+  return (tree->axis == 18 && slot >= 3) ? axis_t(slot + 4) : slot;
 }
 #if 0
 MINLINE axis_t max_axis(axis_t a, axis_t b)
@@ -362,7 +375,8 @@ static void create_kdop_hull(
   for (k = 0; k < numpoints; k++) {
     /* for all Axes. */
     for (axis_iter = tree->start_axis; axis_iter < tree->stop_axis; axis_iter++) {
-      newminmax = dot_v3v3(&co[k * 3], bvhtree_kdop_axes[axis_iter]);
+      const axis_t kdop_axis = kdop_axis_index(tree, axis_iter);
+      newminmax = dot_v3v3(&co[k * 3], bvhtree_kdop_axes[kdop_axis]);
       bv[2 * axis_iter] = std::min(newminmax, bv[2 * axis_iter]);
       bv[(2 * axis_iter) + 1] = std::max(newminmax, bv[(2 * axis_iter) + 1]);
     }
@@ -374,8 +388,120 @@ static void create_kdop_hull(
  */
 static void refit_kdop_hull(const BVHTree *tree, BVHNode *node, int start, int end)
 {
-  float newmin, newmax;
   float *__restrict bv = node->bv;
+  const int count = end - start;
+
+  if (tree->start_axis == 0 && tree->stop_axis == 3) {
+    if (count >= 32768) {
+      using Bounds6 = std::array<float, 6>;
+      const Bounds6 identity = {FLT_MAX, -FLT_MAX, FLT_MAX, -FLT_MAX, FLT_MAX, -FLT_MAX};
+      BVHNode *const *const nodes = tree->nodes;
+      const Bounds6 merged = threading::parallel_reduce(
+          IndexRange(int64_t(start), int64_t(count)),
+          8192,
+          identity,
+          [nodes](const IndexRange range, const Bounds6 &init) {
+            float min_x = init[0];
+            float max_x = init[1];
+            float min_y = init[2];
+            float max_y = init[3];
+            float min_z = init[4];
+            float max_z = init[5];
+            for (const int64_t j : range) {
+              const float *__restrict node_bv = nodes[j]->bv;
+              min_x = std::min(node_bv[0], min_x);
+              max_x = std::max(node_bv[1], max_x);
+              min_y = std::min(node_bv[2], min_y);
+              max_y = std::max(node_bv[3], max_y);
+              min_z = std::min(node_bv[4], min_z);
+              max_z = std::max(node_bv[5], max_z);
+            }
+            return Bounds6{min_x, max_x, min_y, max_y, min_z, max_z};
+          },
+          [](const Bounds6 &a, const Bounds6 &b) {
+            return Bounds6{std::min(a[0], b[0]),
+                           std::max(a[1], b[1]),
+                           std::min(a[2], b[2]),
+                           std::max(a[3], b[3]),
+                           std::min(a[4], b[4]),
+                           std::max(a[5], b[5])};
+          });
+      bv[0] = merged[0];
+      bv[1] = merged[1];
+      bv[2] = merged[2];
+      bv[3] = merged[3];
+      bv[4] = merged[4];
+      bv[5] = merged[5];
+      return;
+    }
+
+    float min_x = FLT_MAX;
+    float max_x = -FLT_MAX;
+    float min_y = FLT_MAX;
+    float max_y = -FLT_MAX;
+    float min_z = FLT_MAX;
+    float max_z = -FLT_MAX;
+    BVHNode *const *const nodes = tree->nodes;
+    for (int j = start; j < end; j++) {
+      const float *__restrict node_bv = nodes[j]->bv;
+      min_x = std::min(node_bv[0], min_x);
+      max_x = std::max(node_bv[1], max_x);
+      min_y = std::min(node_bv[2], min_y);
+      max_y = std::max(node_bv[3], max_y);
+      min_z = std::min(node_bv[4], min_z);
+      max_z = std::max(node_bv[5], max_z);
+    }
+    bv[0] = min_x;
+    bv[1] = max_x;
+    bv[2] = min_y;
+    bv[3] = max_y;
+    bv[4] = min_z;
+    bv[5] = max_z;
+    return;
+  }
+
+  if (count >= 32768) {
+    using BoundsKDOP = std::array<float, 26>;
+    BoundsKDOP identity{};
+    const axis_t start_axis = tree->start_axis;
+    const axis_t stop_axis = tree->stop_axis;
+    for (axis_t axis_iter = start_axis; axis_iter < stop_axis; axis_iter++) {
+      identity[size_t(2 * axis_iter)] = FLT_MAX;
+      identity[size_t(2 * axis_iter) + 1] = -FLT_MAX;
+    }
+    BVHNode *const *const nodes = tree->nodes;
+    const BoundsKDOP merged = threading::parallel_reduce(
+        IndexRange(int64_t(start), int64_t(count)),
+        8192,
+        identity,
+        [nodes, start_axis, stop_axis](const IndexRange range, BoundsKDOP acc) {
+          for (const int64_t j : range) {
+            const float *__restrict node_bv = nodes[j]->bv;
+            for (axis_t axis_iter = start_axis; axis_iter < stop_axis; axis_iter++) {
+              const size_t lo = size_t(2 * axis_iter);
+              acc[lo] = std::min(node_bv[lo], acc[lo]);
+              acc[lo + 1] = std::max(node_bv[lo + 1], acc[lo + 1]);
+            }
+          }
+          return acc;
+        },
+        [start_axis, stop_axis](BoundsKDOP a, const BoundsKDOP &b) {
+          for (axis_t axis_iter = start_axis; axis_iter < stop_axis; axis_iter++) {
+            const size_t lo = size_t(2 * axis_iter);
+            a[lo] = std::min(a[lo], b[lo]);
+            a[lo + 1] = std::max(a[lo + 1], b[lo + 1]);
+          }
+          return a;
+        });
+    for (axis_t axis_iter = start_axis; axis_iter < stop_axis; axis_iter++) {
+      const size_t lo = size_t(2 * axis_iter);
+      bv[lo] = merged[lo];
+      bv[lo + 1] = merged[lo + 1];
+    }
+    return;
+  }
+
+  float newmin, newmax;
   int j;
   axis_t axis_iter;
 
@@ -471,7 +597,7 @@ static void bvhtree_print_tree(BVHTree *tree, BVHNode *node, int depth)
   }
   printf("\n");
 
-  for (i = 0; i < tree->tree_type; i++) {
+  for (i = 0; i < node->node_num; i++) {
     if (node->children[i]) {
       bvhtree_print_tree(tree, node->children[i], depth + 1);
     }
@@ -761,6 +887,9 @@ static void non_recursive_bvh_div_nodes_task_cb(void *__restrict userdata,
       break;
     }
   }
+  for (int m = k; m < data->tree_type; m++) {
+    parent->children[m] = nullptr;
+  }
   parent->node_num = char(k);
 }
 
@@ -811,6 +940,9 @@ static void non_recursive_bvh_div_nodes(const BVHTree *tree,
       root->node_num = 1;
       root->children[0] = leafs_array[0];
       root->children[0]->parent = root;
+      for (int m = 1; m < tree_type; m++) {
+        root->children[m] = nullptr;
+      }
       return;
     }
   }
@@ -883,8 +1015,8 @@ BVHTree *BLI_bvhtree_new(int maxsize, float epsilon, char tree_type, char axis)
       tree->stop_axis = 13;
     }
     else if (axis == 18) {
-      tree->start_axis = 7;
-      tree->stop_axis = 13;
+      tree->start_axis = 0;
+      tree->stop_axis = 9;
     }
     else if (axis == 14) {
       tree->start_axis = 0;
@@ -904,25 +1036,51 @@ BVHTree *BLI_bvhtree_new(int maxsize, float epsilon, char tree_type, char axis)
 
       goto fail;
     }
+    BLI_assert(tree->start_axis == 0 && int(tree->stop_axis) * 2 == int(tree->axis));
 
-    /* Allocate arrays */
+    /* Allocate arrays without redundant zero-fill: every node field, leaf/branch entry,
+     * root sentinel `nodes[leaf_num]`, and trailing branch child pointer is initialized
+     * explicitly before any read. */
     tree->nodes_num_alloc = maxsize + implicit_needed_branches(tree_type, maxsize) + tree_type;
     const int numnodes = tree->nodes_num_alloc;
 
-    tree->nodes = MEM_new_array_zeroed<BVHNode *>(size_t(numnodes), "BVHNodes");
-    tree->nodebv = MEM_new_array_zeroed<float>(axis * size_t(numnodes), "BVHNodeBV");
-    tree->nodechild = MEM_new_array_zeroed<BVHNode *>(tree_type * size_t(numnodes), "BVHNodeBV");
-    tree->nodearray = MEM_new_array_zeroed<BVHNode>(size_t(numnodes), "BVHNodeArray");
+    tree->nodes = MEM_new_array_uninitialized<BVHNode *>(size_t(numnodes), "BVHNodes");
+    tree->nodebv = MEM_new_array_uninitialized<float>(size_t(axis) * size_t(numnodes),
+                                                      "BVHNodeBV");
+    tree->nodechild = MEM_new_array_uninitialized<BVHNode *>(size_t(tree_type) * size_t(numnodes),
+                                                             "BVHNodeBV");
+    tree->nodearray = MEM_new_array_uninitialized<BVHNode>(size_t(numnodes), "BVHNodeArray");
 
     if ((!tree->nodes) || (!tree->nodebv) || (!tree->nodechild) || (!tree->nodearray)) [[unlikely]]
     {
       goto fail;
     }
 
-    /* link the dynamic bv and child links */
-    for (int i = 0; i < numnodes; i++) {
-      tree->nodearray[i].bv = &tree->nodebv[i * axis];
-      tree->nodearray[i].children = &tree->nodechild[i * tree_type];
+    tree->nodes[0] = nullptr;
+
+    /* Initialize node metadata and link dynamic bv / child pointers in one pass. */
+    auto init_nodes = [&](const IndexRange range) {
+      const size_t axis_stride = size_t(axis);
+      const size_t child_stride = size_t(tree_type);
+      for (const int64_t i : range) {
+        BVHNode &node = tree->nodearray[i];
+        node.children = &tree->nodechild[size_t(i) * child_stride];
+        node.parent = nullptr;
+#ifdef USE_SKIP_LINKS
+        node.skip[0] = nullptr;
+        node.skip[1] = nullptr;
+#endif
+        node.bv = &tree->nodebv[size_t(i) * axis_stride];
+        node.index = 0;
+        node.node_num = 0;
+        node.main_axis = 0;
+      }
+    };
+    if (numnodes >= 32768) {
+      threading::parallel_for(IndexRange(numnodes), 16384, init_nodes);
+    }
+    else {
+      init_nodes(IndexRange(numnodes));
     }
   }
   return tree;
@@ -979,7 +1137,8 @@ static void bvhtree_node_inflate(const BVHTree *tree, BVHNode *node, const float
 {
   axis_t axis_iter;
   for (axis_iter = tree->start_axis; axis_iter < tree->stop_axis; axis_iter++) {
-    float dist_corrected = dist * bvhtree_kdop_axes_length[axis_iter];
+    const axis_t kdop_axis = kdop_axis_index(tree, axis_iter);
+    float dist_corrected = dist * bvhtree_kdop_axes_length[kdop_axis];
     node->bv[(2 * axis_iter)] -= dist_corrected;     /* minimum */
     node->bv[(2 * axis_iter) + 1] += dist_corrected; /* maximum */
   }
@@ -995,12 +1154,97 @@ void BLI_bvhtree_insert(BVHTree *tree, int index, const float co[3], int numpoin
 
   node = tree->nodes[tree->leaf_num] = &(tree->nodearray[tree->leaf_num]);
   tree->leaf_num++;
+  if (tree->leaf_num < tree->nodes_num_alloc) {
+    tree->nodes[tree->leaf_num] = nullptr;
+  }
 
   create_kdop_hull(tree, node, co, numpoints, 0);
   node->index = index;
 
   /* inflate the bv with some epsilon */
   bvhtree_node_inflate(tree, node, tree->epsilon);
+}
+
+bool BLI_bvhtree_prepare_aabb_leafs(BVHTree *tree, const int leafs_num)
+{
+  if (tree == nullptr || tree->branch_num > 0 || tree->leaf_num != 0 || tree->axis != 6 ||
+      leafs_num < 0 || tree->tree_type < 2)
+  {
+    BLI_assert_unreachable();
+    return false;
+  }
+  const int64_t tree_type = tree->tree_type;
+  const int64_t needed_branches = (leafs_num > 0) ?
+                                      std::max<int64_t>(
+                                          1, (int64_t(leafs_num) + tree_type - 3) / (tree_type - 1)) :
+                                      0;
+  const int64_t needed_nodes = int64_t(leafs_num) + needed_branches + tree_type;
+  if (needed_nodes > int64_t(tree->nodes_num_alloc)) {
+    BLI_assert_unreachable();
+    return false;
+  }
+  tree->leaf_num = leafs_num;
+  tree->nodes[leafs_num] = nullptr;
+  return true;
+}
+
+void BLI_bvhtree_insert_aabb_range(BVHTree *tree,
+                                   const int leaf_start,
+                                   const int count,
+                                   const int *elem_indices,
+                                   const float (*bvs)[6])
+{
+  if (tree == nullptr || tree->branch_num > 0 || tree->axis != 6 || leaf_start < 0 || count < 0 ||
+      leaf_start > tree->leaf_num || count > tree->leaf_num - leaf_start)
+  {
+    BLI_assert_unreachable();
+    return;
+  }
+  if (count == 0) {
+    return;
+  }
+
+  BVHNode **nodes = tree->nodes + leaf_start;
+  BVHNode *nodearray = tree->nodearray + leaf_start;
+  float *nodebv = tree->nodebv + size_t(leaf_start) * 6;
+  const float eps = tree->epsilon;
+
+  if (eps == 0.0f) {
+    memcpy(nodebv, bvs, sizeof(float[6]) * size_t(count));
+    if (elem_indices == nullptr) {
+      for (int i = 0; i < count; i++) {
+        nodes[i] = &nodearray[i];
+        nodearray[i].index = leaf_start + i;
+      }
+    }
+    else {
+      for (int i = 0; i < count; i++) {
+        nodes[i] = &nodearray[i];
+        nodearray[i].index = elem_indices[i];
+      }
+    }
+  }
+  else {
+    for (int i = 0; i < count; i++) {
+      nodes[i] = &nodearray[i];
+      nodearray[i].index = (elem_indices != nullptr) ? elem_indices[i] : (leaf_start + i);
+      float *dst = nodebv + size_t(i) * 6;
+      const float *src = bvs[i];
+      /* Preserve empty/inverted sentinel bounds (e.g. from non-finite primitives) without
+       * inflating them into huge boxes. */
+      if (src[0] > src[1] || src[2] > src[3] || src[4] > src[5]) {
+        memcpy(dst, src, sizeof(float[6]));
+      }
+      else {
+        dst[0] = src[0] - eps;
+        dst[1] = src[1] + eps;
+        dst[2] = src[2] - eps;
+        dst[3] = src[3] + eps;
+        dst[4] = src[4] - eps;
+        dst[5] = src[5] + eps;
+      }
+    }
+  }
 }
 
 bool BLI_bvhtree_update_node(
@@ -1077,17 +1321,9 @@ void BLI_bvhtree_get_bounding_box(const BVHTree *tree, float r_bb_min[3], float 
 /** \name BLI_bvhtree_overlap
  * \{ */
 
-/**
- * overlap - is it possible for 2 bv's to collide ?
- */
-static bool tree_overlap_test(const BVHNode *node1,
-                              const BVHNode *node2,
-                              axis_t start_axis,
-                              axis_t stop_axis)
+static bool tree_overlap_test_slabs(const float *bv1, const float *bv2, const axis_t axis_num)
 {
-  const float *bv1 = node1->bv + (start_axis << 1);
-  const float *bv2 = node2->bv + (start_axis << 1);
-  const float *bv1_end = node1->bv + (stop_axis << 1);
+  const float *bv1_end = bv1 + (size_t(axis_num) << 1);
 
   /* test all axis if min + max overlap */
   for (; bv1 != bv1_end; bv1 += 2, bv2 += 2) {
@@ -1099,6 +1335,28 @@ static bool tree_overlap_test(const BVHNode *node1,
   return true;
 }
 
+/**
+ * overlap - is it possible for 2 bv's to collide ?
+ */
+static bool tree_overlap_test(const BVHOverlapData_Shared *data,
+                              const BVHNode *node1,
+                              const BVHNode *node2)
+{
+  const axis_t primary_num = axis_t(data->stop_axis - data->start_axis);
+  if (!tree_overlap_test_slabs(node1->bv + (size_t(data->start_axis) << 1),
+                               node2->bv + (size_t(data->start_axis) << 1),
+                               primary_num))
+  {
+    return false;
+  }
+  if (data->extra_axis_num != 0) [[unlikely]] {
+    return tree_overlap_test_slabs(node1->bv + (size_t(data->extra_start_axis1) << 1),
+                                   node2->bv + (size_t(data->extra_start_axis2) << 1),
+                                   data->extra_axis_num);
+  }
+  return true;
+}
+
 static void tree_overlap_traverse(BVHOverlapData_Thread *data_thread,
                                   const BVHNode *node1,
                                   const BVHNode *node2)
@@ -1106,7 +1364,7 @@ static void tree_overlap_traverse(BVHOverlapData_Thread *data_thread,
   const BVHOverlapData_Shared *data = data_thread->shared;
   int j;
 
-  if (tree_overlap_test(node1, node2, data->start_axis, data->stop_axis)) {
+  if (tree_overlap_test(data, node1, node2)) {
     /* check if node1 is a leaf */
     if (!node1->node_num) {
       /* check if node2 is a leaf */
@@ -1150,7 +1408,7 @@ static void tree_overlap_traverse_cb(BVHOverlapData_Thread *data_thread,
   BVHOverlapData_Shared *data = data_thread->shared;
   int j;
 
-  if (tree_overlap_test(node1, node2, data->start_axis, data->stop_axis)) {
+  if (tree_overlap_test(data, node1, node2)) {
     /* check if node1 is a leaf */
     if (!node1->node_num) {
       /* check if node2 is a leaf */
@@ -1197,7 +1455,7 @@ static bool tree_overlap_traverse_num(BVHOverlapData_Thread *data_thread,
   BVHOverlapData_Shared *data = data_thread->shared;
   int j;
 
-  if (tree_overlap_test(node1, node2, data->start_axis, data->stop_axis)) {
+  if (tree_overlap_test(data, node1, node2)) {
     /* check if node1 is a leaf */
     if (!node1->node_num) {
       /* check if node2 is a leaf */
@@ -1355,14 +1613,6 @@ BVHTreeOverlap *BLI_bvhtree_overlap_ex(
   BVHOverlapData_Thread *data = BLI_array_alloca(data, size_t(thread_num));
   axis_t start_axis, stop_axis;
 
-  /* check for compatibility of both trees (can't compare 14-DOP with 18-DOP) */
-  if ((tree1->axis != tree2->axis) && (tree1->axis == 14 || tree2->axis == 14) &&
-      (tree1->axis == 18 || tree2->axis == 18)) [[unlikely]]
-  {
-    BLI_assert(0);
-    return nullptr;
-  }
-
   if (use_self && tree1 != tree2) [[unlikely]] {
     use_self = false;
   }
@@ -1372,21 +1622,43 @@ BVHTreeOverlap *BLI_bvhtree_overlap_ex(
 
   start_axis = min_axis(tree1->start_axis, tree2->start_axis);
   stop_axis = min_axis(tree1->stop_axis, tree2->stop_axis);
-
-  /* fast check root nodes for collision before doing big splitting + traversal */
-  if (!tree_overlap_test(root1, root2, start_axis, stop_axis)) {
-    return nullptr;
+  axis_t extra_start_axis1 = 0;
+  axis_t extra_start_axis2 = 0;
+  axis_t extra_axis_num = 0;
+  if (tree1->axis != tree2->axis && (tree1->axis == 18 || tree2->axis == 18)) {
+    /* 18-DOP stores face diagonals (axes 7..12) at slots 3..8, whereas 8/14/26-DOP store corner
+     * diagonals (axes 3..6) starting at slot 3. Always compare the shared Cartesian slabs (0..2),
+     * and when paired with 26-DOP also compare the 6 shared face-diagonal slabs. */
+    stop_axis = min_axis(stop_axis, axis_t(3));
+    if (tree1->axis == 18 && tree2->axis == 26) {
+      extra_start_axis1 = 3;
+      extra_start_axis2 = 7;
+      extra_axis_num = 6;
+    }
+    else if (tree1->axis == 26 && tree2->axis == 18) {
+      extra_start_axis1 = 7;
+      extra_start_axis2 = 3;
+      extra_axis_num = 6;
+    }
   }
 
   data_shared.tree1 = tree1;
   data_shared.tree2 = tree2;
   data_shared.start_axis = start_axis;
   data_shared.stop_axis = stop_axis;
+  data_shared.extra_start_axis1 = extra_start_axis1;
+  data_shared.extra_start_axis2 = extra_start_axis2;
+  data_shared.extra_axis_num = extra_axis_num;
   data_shared.use_self = use_self;
 
   /* can be nullptr */
   data_shared.callback = callback;
   data_shared.userdata = userdata;
+
+  /* fast check root nodes for collision before doing big splitting + traversal */
+  if (!tree_overlap_test(&data_shared, root1, root2)) {
+    return nullptr;
+  }
 
   for (j = 0; j < thread_num; j++) {
     /* init BVHOverlapData_Thread */
@@ -1657,8 +1929,6 @@ int BLI_bvhtree_find_nearest_ex(const BVHTree *tree,
                                 void *userdata,
                                 int flag)
 {
-  axis_t axis_iter;
-
   BVHNearestData data;
   BVHNode *root = tree->nodes[tree->leaf_num];
 
@@ -1668,10 +1938,7 @@ int BLI_bvhtree_find_nearest_ex(const BVHTree *tree,
 
   data.callback = callback;
   data.userdata = userdata;
-
-  for (axis_iter = data.tree->start_axis; axis_iter != data.tree->stop_axis; axis_iter++) {
-    data.proj[axis_iter] = dot_v3v3(data.co, bvhtree_kdop_axes[axis_iter]);
-  }
+  copy_v3_v3(data.proj, co);
 
   if (nearest) {
     memcpy(&data.nearest, nearest, sizeof(*nearest));
@@ -1781,6 +2048,7 @@ int BLI_bvhtree_find_nearest_first(const BVHTree *tree,
 
   data.callback = callback;
   data.userdata = userdata;
+  copy_v3_v3(data.proj, co);
   data.nearest.index = -1;
   data.nearest.dist_sq = dist_sq;
 

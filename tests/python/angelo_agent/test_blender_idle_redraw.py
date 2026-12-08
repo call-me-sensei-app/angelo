@@ -113,7 +113,7 @@ def count(editor, region):
         return
     area = bpy.context.area
     drawn.append([round(time.monotonic() - since, 3), getattr(area, "ui_type", None) or editor, region,
-                  area.as_pointer() if area is not None else 0])
+                  area.session_uid if area is not None else 0])
 
 
 def watch_every_region():
@@ -176,7 +176,7 @@ def whole_window(rows, areas):
 
 def shown():
     """The areas the window shows now: pointer -> editor."""
-    return {area.as_pointer(): area.ui_type for area in window().screen.areas}
+    return {area.session_uid: area.ui_type for area in window().screen.areas}
 
 
 def slug(tab):

@@ -3327,7 +3327,8 @@ static wmOperatorStatus animchannels_clean_empty_exec(bContext *C, wmOperator * 
       /* This should not be using action.is_empty(), as this operator is not about cleaning up the
        * Action itself, but rather disassociating it from the animated ID when that ID is not being
        * animated by it. */
-      action_empty = fcurves_for_action_slot(action, adt->slot_handle).is_empty();
+      /* Angelo: empty on every layer; an empty active layer over keyed ones is not. */
+      action_empty = fcurves_all_layers(action, adt->slot_handle).is_empty();
     }
     else {
       action_empty = true;

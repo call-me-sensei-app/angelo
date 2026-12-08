@@ -30,11 +30,13 @@ import suite_isolation  # noqa: E402,F401  First: no real provider login (provid
 
 import json
 import os
+import re
 import sys
 import tempfile
 import time
 import traceback
 from pathlib import Path
+from unittest.mock import patch
 
 import bpy
 
@@ -46,6 +48,10 @@ from angelo_agent import product_env  # noqa: E402  (bundled add-on path)
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # qa_boot, inside the app.
 import qa_boot  # noqa: E402  (Angelo's start-up is over: the shared boot gate)
 import qa_hit
+import qa_look
+import qa_text_draws  # noqa: E402
+
+qa_text_draws.track()   # The GPU scissor followed from the first draw (card text probes).
 
 product_env.clear('DISABLE_DEFAULT_CHAT')  # This suite needs the default Director startup.
 
@@ -74,7 +80,7 @@ def chat():
 
 def view_state():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def actions():
@@ -96,12 +102,14 @@ def click(action, value=None):
             return qa_input.chat_rect(chat()[1], found()[0])
         return qa_input.aim(window(), where,
                             ready=lambda: approval_arming.view(view_state()).key_armed(tuple(found()[1:])))
-    x, y = qa_input.chat_point(region, rect)
-    import qa_input
-    if action in qa_input.GRANT_ACTIONS:   # It reaches a grant: only a person's click (move, then press).
-        return qa_input.press(window(), x, y)
-    for kind, event_value in (('MOUSEMOVE', 'NOTHING'), ('LEFTMOUSE', 'PRESS'), ('LEFTMOUSE', 'RELEASE')):
-        window().event_simulate(type=kind, value=event_value, x=x, y=y)
+    def fire(rect):   # Once its place has settled (a connection control that just appeared or moved takes no press).
+        x, y = qa_input.chat_point(chat()[1], rect)
+        if action in qa_input.GRANT_ACTIONS:   # It reaches a grant: only a person's click (move, then press).
+            return qa_input.press(window(), x, y)
+        for kind, event_value in (('MOUSEMOVE', 'NOTHING'), ('LEFTMOUSE', 'PRESS'), ('LEFTMOUSE', 'RELEASE')):
+            window().event_simulate(type=kind, value=event_value, x=x, y=y)
+    qa_input.click_settled(view_state, lambda: next((r for r, a, v in view_state().get("hits", [])
+                                                     if a == action and (value is None or v == value)), None), fire)
 
 
 def hover(action, value=None):
@@ -137,6 +145,34 @@ def capture(name):
         bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=2)
         bpy.ops.screen.screenshot(filepath=str(path))
     state["screenshots"].append(str(path))
+
+
+def capture_approval_header(name, label):
+    from angelo_agent import chat_card_draw, chat_view, rtl_text
+
+    original_header, original_text = chat_card_draw._header, chat_view.text
+    samples = []
+
+    def header(top, chips, title, width, size, reserve=0):
+        drawn = []
+
+        def record(value, *args, **kwargs):
+            if len(args) >= 3 and args[2] == size + 3 and kwargs.get("shaped") is False:
+                drawn.append(value)
+            return original_text(value, *args, **kwargs)
+
+        with patch.object(chat_view, "text", record):
+            y = original_header(top, chips, title, width, size, reserve)
+        if isinstance(title, tuple):
+            room = chat_card_draw.title_room(width, reserve)
+            fits = all(isinstance(row, str) and row == rtl_text.strip_isolates(row) and
+                       chat_view.measure(row, size + 3, shaped=False) <= room for row in drawn)
+            samples.append(0 < len(title) <= 2 and tuple(drawn) == title and fits)
+        return y
+
+    with patch.object(chat_card_draw, "_header", header):
+        capture(name)
+    state["checks"][label + "_draws_prepared_title_within_blf_width"] = bool(samples) and all(samples)
 
 
 def save():
@@ -192,6 +228,34 @@ def stream_rows(state, evaluate=False):
     if evaluate:
         bpy.context.view_layer.update()
     chat()[0].tag_redraw()
+
+
+def plan_notice_rows(checks):
+    """The three plan rows as drawn, from stored notices: a plain Done (what every plan whose results prove no change
+    now ends with), Changes applied (a result proved a change; native-fbx-220: a read-only script's row said "Changes
+    applied"), and the legacy "Done, scene unchanged" that development builds stored before review 13 (still shown). Each headline must be among the glyphs the chat really drew inside its scissor (qa_text_draws); which
+    notice a plan's own results choose is pinned through the providers' plan loops on the host
+    (test_native_plan_notice_providers)."""
+    import qa_text_draws
+    from angelo_agent import codex_plan, plan_notice, ui
+    from angelo_agent.ui_text import iface_, notice
+    controller = ui.get_controller()
+    for text in (plan_notice.NOTHING_CHANGED, plan_notice.FINISHED, codex_plan.NOT_CERTIFIED):
+        controller.state["messages"].append(dict(notice(text), role="system"))
+    controller.version += 1
+    recorder = qa_text_draws.Recorder()
+    with recorder:
+        recorder.recording = True
+        chat()[0].tag_redraw()
+        with bpy.context.temp_override(window=window()):
+            bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=2)
+    shown = [d.text for d in recorder.draws if d.inked and d.shown()]
+    state["plan_notice_rows"] = [text for text in shown if "Done" in text or "Changes" in text]
+    for key, headline in (("read_only", iface_("Done, scene unchanged")), ("unknown", iface_("Done")),
+                          ("changed", iface_("Changes applied"))):
+        # The headline opens a drawn row, alone or before a separator, never as part of another (Done, scene...).
+        opens = re.compile(re.escape(headline) + r"(?![,\w])")
+        checks["plan_row_%s_says_%s" % (key, key)] = any(opens.match(text.strip()) for text in shown)
 
 
 def approval_call(identity, name, arguments):
@@ -336,6 +400,37 @@ def tick():
             # Not the Preferences editor (as a script, an add-on or a keymap would): the real setter changes nothing.
             ui.preferences().always_allow_scripts = True
             checks["only_the_person_turns_always_allow_on"] = ui.preferences().always_allow_scripts is False
+            view = bpy.context.preferences.view
+            languages = {item.identifier for item in view.bl_rna.properties["language"].enum_items}
+            state["card_languages"] = [code for code in ("de_DE", "ar_EG")
+                                       if bpy.app.build_options.international and code in languages]
+            state["phase"] = "script_languages"
+            return .1
+        if phase == "script_languages":
+            shown = state.pop("card_shown", None)
+            if shown:
+                if not wait(lambda: ("approve", state["script"]) in actions()):
+                    state["card_shown"] = shown
+                    return .2
+                capture_approval_header(f"cards-5-script-approval-{shown[:2]}.png", shown)
+                checks[f"script_card_keeps_its_actions_in_{shown}"] = all(
+                    (action, state["script"]) in actions()
+                    for action in ("approve", "script_session_allow", "script_always_allow"))
+                checks[f"script_card_labels_are_translated_in_{shown}"] = all(
+                    bpy.app.translations.pgettext_iface(label) != label
+                    for label in ("Allow for this session", "Always allow"))
+                qa_look.restore(state.pop("card_look"))
+            if state["card_languages"]:
+                state["card_shown"] = state["card_languages"].pop(0)
+                state["card_look"] = qa_look.apply(language=state["card_shown"])
+                chat()[0].tag_redraw()
+                return .6
+            chat()[0].tag_redraw()
+            state["phase"] = "script_original_look"
+            return .3
+        if phase == "script_original_look":
+            if not wait(lambda: ("approve", state["script"]) in actions()):
+                return .2
             click("approve", state["script"])
             state["phase"] = "script_reviewed"
             return .4
@@ -431,10 +526,57 @@ def tick():
             if not view_state().get("last_detail_rows") and state["details_waits"] < 20:
                 chat()[0].tag_redraw()
                 return .2
-            capture("cards-7c-program-details.png")
+            from angelo_agent import chat_card_draw, chat_view
+            import qa_text_draws
+            blocks, code, card_draw = [], chat_card_draw._code, chat_card_draw.draw
+            recorder, live = qa_text_draws.Recorder(), {"mine": False}
+
+            def matching(role, message, rows, key, top, bottom, ctx):   # The program call's own card only.
+                live["mine"] = key == state["program"]
+                try:
+                    return card_draw(role, message, rows, key, top, bottom, ctx)
+                finally:
+                    live["mine"] = False
+
+            def details(rows, y, width, size, line_height, band, font):
+                """That card's Details block: the glyphs it submitted to blf (qa_text_draws), and the geometry the rows
+                that should show are read with (each baseline inside the band, as the chat draws its transcript)."""
+                if not live["mine"]:
+                    return code(rows, y, width, size, line_height, band, font)
+                start, recorder.recording = len(recorder.draws), True
+                try:
+                    return code(rows, y, width, size, line_height, band, font)
+                finally:
+                    recorder.recording = False
+                    blocks.append({"draws": recorder.draws[start:], "top": y - 8 - line_height + 6,
+                                   "line_height": line_height, "band": band,   # The scissor it is meant to draw in:
+                                   "viewport": qa_text_draws.intended(view_state()["message_viewport"],
+                                                                      chat_view._scale), "scale": chat_view._scale})
+            with recorder, patch.object(chat_card_draw, "draw", matching), \
+                    patch.object(chat_card_draw, "_code", details):
+                capture("cards-7c-program-details.png")
             rows = view_state().get("last_detail_rows", ())
-            from angelo_agent import chat_view
             checks["program_details_drawn_in_mono"] = bool(rows) and view_state().get("last_detail_font") == chat_view._mono
+            # The rows that should show are read from the call's whole published review (never from what reached
+            # _code), and must be exactly the inked rows this card's Details block handed to blf, in order, in mono;
+            # each row whole, cut or past the transcript's band as the layout places it (qa_text_draws.placement,
+            # judge_rows; the reviews of a8e4be4adc2 .. a428a4e5999, MUST 6).
+
+            def judged(block):
+                top, line, band = block["top"], block["line_height"], block["band"]
+                kept = [(str(row).rstrip(), top - index * line) for index, row in enumerate(rows)
+                        if band[0] - line <= top - index * line <= band[1] and str(row).strip()]
+                wanted = [text for text, _baseline in kept]
+                places = [qa_text_draws.placement(baseline, line, band) for _text, baseline in kept]
+                at = [baseline * block["scale"] for _text, baseline in kept]   # Where the layout put each row.
+                rows_judged = qa_text_draws.judge_rows(block["draws"], wanted, places, block["viewport"], at)
+                return {"wanted": len(wanted), "drawn": len(rows_judged["seen"]), "places": places,
+                        "same": rows_judged["submitted"] and bool(rows_judged["seen"]),
+                        "mono": all(d.font == chat_view._mono for d in block["draws"] if d.inked),
+                        "in_clip": rows_judged["placed"]}
+            state["details_rows_painted"] = [judged(b) for b in blocks]
+            checks["program_details_rows_painted"] = bool(blocks) and all(
+                j["wanted"] and j["same"] and j["mono"] and j["in_clip"] for j in state["details_rows_painted"])
             checks["program_details_keep_one_action_row"] = all(
                 (a, state["program"]) in actions() for a in ("approve", "decline", "review"))
             view = bpy.context.preferences.view
@@ -452,7 +594,9 @@ def tick():
             if not view_state().get("last_detail_rows") and state["details_waits"] < 20:
                 chat()[0].tag_redraw()
                 return .2
-            capture("cards-7d-program-details-arabic.png")
+            if not wait(lambda: ("decline", state["program"]) in actions()):
+                return .2
+            capture_approval_header("cards-7d-program-details-arabic.png", "arabic_program")
             from angelo_agent import chat_view
             # Arabic detail text uses the shaping font (the mono font has no Arabic forms), never reversed mono.
             checks["arabic_details_use_the_shaping_font"] = view_state().get("last_detail_font") == chat_view._font
@@ -466,7 +610,7 @@ def tick():
         if phase == "program_scaled":
             if not wait(lambda: ("decline", state["program"]) in actions()):
                 return .2
-            capture("cards-7e-program-details-scale-1.5.png")
+            capture_approval_header("cards-7e-program-details-scale-1.5.png", "scaled_program")
             checks["scaled_card_keeps_its_actions"] = all(
                 (a, state["program"]) in actions() for a in ("approve", "decline", "review"))
             bpy.context.preferences.view.ui_scale = 1.0
@@ -590,17 +734,24 @@ def tick():
             state["translation_runtime"] = ("not available in this build (international=%s, fr_FR listed=%s); "
                                             "extraction readiness is pinned by test_native_first_run" %
                                             (bpy.app.build_options.international, "fr_FR" in languages))
-            state["phase"] = "done"
+            state["phase"] = "plan_notices"
             return .2
         if phase == "translated":
             capture("cards-9-translated-notice.png")
             bpy.context.preferences.view.language = "en_US"
+            state["phase"] = "plan_notices"
+            return .2
+        if phase == "plan_notices":   # A plan's closing row says what its operations did (plan_notice).
+            plan_notice_rows(checks)
+            capture("cards-10-plan-notices.png")
             state["phase"] = "done"
             return .2
         if phase == "done":
             finish()
             return None
     except Exception as error:
+        if "card_look" in state:
+            qa_look.restore(state.pop("card_look"))
         finish(error)
         return None
     return .2

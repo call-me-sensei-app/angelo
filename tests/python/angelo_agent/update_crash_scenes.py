@@ -19,6 +19,8 @@ from update_crash_gui import (active, brightness, button_rect, button_state, cap
                               fill_of, hit_rect, key, labels, move_to, park_pointer, press_at, release_at, ring_of,
                               same_pixels, settle, text, until, window)
 import qa_hit
+import qa_input
+import update_corner_qa
 
 TEAL, TEAL_HOVER, TEAL_PRESSED = (43, 196, 191), (61, 217, 209), (31, 153, 148)
 FOCUS, CARD = (158, 235, 230), (23, 25, 30)
@@ -177,8 +179,30 @@ def update_notice(fx):
     c["card_order_crash_whatsnew_update"] = gui.host().history[:3] == ["crash", "whatsnew", "update"]
     c["update_notice_buttons"] = labels() == ["Release notes", "Download", "Skip this version", "Later"]
     area, region, _ = gui.card_region()
-    cx, cy, cw, ch = plan.card
-    c["the_notice_sits_in_the_3d_views_bottom_right_corner"] = abs(cx + cw - (region.width - 20)) < 6 and abs(cy - 20) < 6
+    record = fx.state["update_notice_corner"] = update_corner_qa.corner(plan, area, region)
+    c["the_notice_sits_in_the_3d_views_bottom_right_corner"] = record["ok"]
+    # The same corner with a pill in its way: the chat dragged wide narrows the 3D view until the notice's own spot
+    # meets the shelf's last pill, so a notice that missed the pills would stand on one (the review of bcf643173f3,
+    # MUST 5); then the chat goes back to its width.
+    from angelo_agent import console
+    chat = next((a for a in window().screen.areas if console.is_chat(a)), None)
+    pills = [p for p in record["covers"] if p[1] < record["shelf"] + 20 * plan.scale + plan.card[3]]
+    if chat is not None and pills:
+        width, reach = chat.width, max(p[0] + p[2] for p in pills)
+        view_w = int(reach + plan.card[2] + 20 * plan.scale - 40 * plan.scale)   # Its spot 40 px over the pills' end.
+        yield from qa_input.resize_area(window(), chat, chat.width + region.width - view_w)
+        yield from settle(4)
+        area, region, _ = gui.card_region()
+        narrowed = fx.state["update_notice_narrow_corner"] = update_corner_qa.corner(gui.host()._active.plan, area,
+                                                                                      region)
+        c["a_shelf_pill_lies_in_the_narrow_notices_path"] = bool(narrowed["pills_in_the_way"])
+        c["the_narrow_notice_stands_above_the_pill_in_its_way"] = narrowed["ok"]
+        yield from qa_input.resize_area(window(), chat, width)
+        yield from settle(4)
+        area, region, _ = gui.card_region()
+        plan = gui.host()._active.plan
+    else:
+        c["a_shelf_pill_lies_in_the_narrow_notices_path"] = False   # No chat to drag or no pills drawn: not shown.
     c["the_notice_is_not_modal"] = not [op for op in plan.ops if op[0] == "scrim"]
     c["the_status_bar_offers_the_update"] = update_ui.offer is not None and update_ui.offer.release.version == fx.offered()
     request = next(r for r in fx.server.requests if r.path == "/updates/v1/stable.json")

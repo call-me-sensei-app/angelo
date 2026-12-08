@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 
+#include "BLI_function_ref.hh"
 #include "BLI_sys_types.hh"
 
 #ifdef WITH_INTERNATIONAL
@@ -148,6 +149,8 @@ void BPY_rna_ui_owners_changed(const ScrArea *area_a, const ScrArea *area_b);
  * must restore this exact prior pointer before freeing the temporary context.
  */
 bContext *BPY_context_get();
+/** Main-thread dispatch through a temporary context. Restore the previous context before return. */
+void BPY_run_with_temporary_context(bContext *C, FunctionRef<void()> fn);
 /**
  * Set the global `bpy.context` for Python.
  * \param C: The context to set. In rare cases C can be null.

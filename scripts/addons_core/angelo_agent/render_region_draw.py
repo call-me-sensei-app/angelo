@@ -61,7 +61,7 @@ class ANGELO_OT_render_region_draw(Operator):
         area, region = context.area, context.region
         if area is None or region is None or region.type != 'WINDOW' or _tool["op"] is not None:
             return {'CANCELLED'}
-        self.area_pointer, self.start, self.end = area.as_pointer(), None, None
+        self.area_pointer, self.start, self.end = area.session_uid, None, None
         self.message = HINT if area.type == 'IMAGE_EDITOR' else HINT_CAMERA
         space = bpy.types.SpaceImageEditor if area.type == 'IMAGE_EDITOR' else bpy.types.SpaceView3D
         self._handler = (space, space.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL'))
@@ -74,7 +74,7 @@ class ANGELO_OT_render_region_draw(Operator):
     def modal(self, context, event):
         if input_policy.overlay_passes(event, context.window_manager):
             return {'PASS_THROUGH'}   # A card over the view (the region card) takes its own clicks.
-        if context.area is None or context.area.as_pointer() != self.area_pointer:
+        if context.area is None or context.area.session_uid != self.area_pointer:
             return self._end(context, {'CANCELLED'})
         if event.type in {'ESC', 'RIGHTMOUSE'} and event.value == 'PRESS':
             return self._end(context, {'CANCELLED'})
@@ -124,7 +124,7 @@ class ANGELO_OT_render_region_draw(Operator):
 
 def _draw():
     tool, area, region = _tool["op"], bpy.context.area, bpy.context.region
-    if tool is None or area is None or area.as_pointer() != tool.area_pointer:
+    if tool is None or area is None or area.session_uid != tool.area_pointer:
         return
     if _tool["view"] is None:
         from .card_view import View

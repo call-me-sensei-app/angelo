@@ -16,6 +16,9 @@
  *
  ******************************************************************************/
 
+#include <cstdio>
+#include <fstream>
+
 #include "mantaio.h"
 
 #if OPENVDB == 1
@@ -64,6 +67,71 @@ void *safeGzopen(const char *filename, const char *mode)
   debMsg("safeGzopen not supported without zlib", 1);
   return nullptr;
 #endif  // NO_ZLIB != 1
+}
+
+bool safeGzwrite(void *gzf_ptr, const void *buf, size_t len)
+{
+#if NO_ZLIB != 1
+  if (!gzf_ptr) {
+    return false;
+  }
+  gzFile gzf = (gzFile)gzf_ptr;
+  const unsigned char *bytes = static_cast<const unsigned char *>(buf);
+  size_t remaining = len;
+  while (remaining > 0) {
+    const unsigned int chunk = remaining > 0x40000000U ? 0x40000000U :
+                                                         static_cast<unsigned int>(remaining);
+    const int written = gzwrite(gzf, bytes, chunk);
+    if (written <= 0 || static_cast<unsigned int>(written) != chunk) {
+      return false;
+    }
+    bytes += static_cast<size_t>(written);
+    remaining -= static_cast<size_t>(written);
+  }
+  return true;
+#else
+  (void)gzf_ptr;
+  (void)buf;
+  (void)len;
+  debMsg("safeGzwrite not supported without zlib", 1);
+  return false;
+#endif  // NO_ZLIB != 1
+}
+
+bool safeGzfinish(void *gzf_ptr, bool writes_ok)
+{
+#if NO_ZLIB != 1
+  if (!gzf_ptr) {
+    return false;
+  }
+  gzFile gzf = (gzFile)gzf_ptr;
+  int errnum = Z_OK;
+  gzerror(gzf, &errnum);
+  const int close_status = gzclose(gzf);
+  return writes_ok && (errnum == Z_OK) && (close_status == Z_OK);
+#else
+  (void)gzf_ptr;
+  (void)writes_ok;
+  return false;
+#endif  // NO_ZLIB != 1
+}
+
+bool safeOfstreamFinish(std::ofstream &ofs)
+{
+  ofs.flush();
+  const bool flushed = ofs.good();
+  ofs.close();
+  return flushed && !ofs.fail() && !ofs.bad();
+}
+
+bool safeFcloseWrite(FILE *fp, bool writes_ok)
+{
+  if (!fp) {
+    return false;
+  }
+  const bool flushed = writes_ok && (fflush(fp) == 0) && !ferror(fp);
+  const bool closed = (fclose(fp) == 0);
+  return writes_ok && flushed && closed;
 }
 
 #if defined(OPENVDB)

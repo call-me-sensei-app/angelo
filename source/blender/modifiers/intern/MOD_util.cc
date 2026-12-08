@@ -290,6 +290,7 @@ void modifier_type_init(ModifierTypeInfo *types[])
   INIT_TYPE(GreasePencilBuild);
   INIT_TYPE(GreasePencilTexture);
   INIT_TYPE(Tension);
+  INIT_TYPE(Flesh);
 #undef INIT_TYPE
 }
 

@@ -25,7 +25,7 @@ import unreal
 from . import VERSION, assets, link_client, live
 
 OWNER = "AngeloLink"
-_state = {"client": None, "tick": None, "entries": [], "linked": "", "waiting": "", "next_id": 1, "saving": None,
+_state = {"client": None, "tick": None, "entries": [], "linked": "", "waiting": "", "next_id": 1, "saving": {},
           "scene": 0, "saved_scene": 0,   # The newest live scene's version, and the newest one a save covers.
           "save": None}   # The "save" of Angelo's newest "saved", echoed in the re-import's acknowledgement.
 SAVE_TRIES = 20   # Ticks a re-imported asset's package may stay dirty (its mesh still building) before giving up.
@@ -73,7 +73,7 @@ def stop():
     menus = unreal.ToolMenus.get()
     menus.unregister_owner_by_name(OWNER)
     menus.refresh_all_widgets()
-    _state.update(client=None, tick=None, entries=[], linked="", waiting="", saving=None, scene=0, saved_scene=0)
+    _state.update(client=None, tick=None, entries=[], linked="", waiting="", saving={}, scene=0, saved_scene=0)
 
 
 def _tick(_delta):
@@ -84,40 +84,43 @@ def _tick(_delta):
             _end_live(_state["linked"])
             _state["linked"] = ""
             _notify("The link to Angelo ended: %s" % client.last_error, True)
-    if _state["saving"] is not None:
-        _save_when_built()
+    for package in list(_state["saving"]):
+        _save_when_built(package)
 
 
-def _save_when_built():
-    """Save the re-imported asset's package once Interchange has finished with it: the re-import returns before the
-    mesh is rebuilt, and the build marks the package dirty again (a save right away leaves it unsaved)."""
-    saving = _state["saving"]
+def _save_when_built(package):
+    """Save the re-imported ``package`` once Interchange has finished with it: the re-import returns before the mesh
+    is rebuilt, and the build marks the package dirty again (a save right away leaves it unsaved). Each package waits
+    on its own (``_state["saving"]``, with the save it answers): Angelo can send one asset's "saved", its "ended" and
+    the next asset's "saved" in one poll, and the second re-import must never drop the first one's save."""
+    saving = _state["saving"][package]
     subsystem = unreal.get_editor_subsystem(unreal.EditorAssetSubsystem)
-    asset = subsystem.load_asset(saving["package"])
+    asset = subsystem.load_asset(package)
     manager = unreal.InterchangeManager.get_interchange_manager_scripted()
     if not asset or saving["tries"] >= SAVE_TRIES:
-        _state["saving"] = None
-        _notify("Couldn't save %s after its update." % saving["package"].rsplit("/", 1)[-1], True)
-        _report(saving["package"], "reimport_failed", **_save_echo())
+        del _state["saving"][package]
+        _notify("Couldn't save %s after its update." % package.rsplit("/", 1)[-1], True)
+        _report(package, "reimport_failed", **_save_echo(saving["save"]))
         return
     if manager.is_interchange_active() or manager.is_object_being_imported(asset):
         return
     saving["tries"] += 1
-    if subsystem.save_loaded_asset(asset, True) and not _dirty(saving["package"]):
-        _state["saving"] = None
-        if _state["scene"] <= _state["saved_scene"]:
+    if subsystem.save_loaded_asset(asset, True) and not _dirty(package):
+        del _state["saving"][package]
+        if package == _state["linked"] and _state["scene"] <= _state["saved_scene"]:
             live.clear()   # The asset now holds what the preview showed; a newer live scene keeps its preview.
         _notify("Updated %s from Angelo." % asset.get_name())
-        _report(saving["package"], "reimported", **_save_echo())
+        _report(package, "reimported", **_save_echo(saving["save"]))
 
 
 def _dirty(package):
     return package in [item.get_name() for item in unreal.EditorLoadingAndSavingUtils.get_dirty_content_packages()]
 
 
-def _save_echo():
-    """Which of Angelo's saves a re-import answers ({} for an Angelo that doesn't number them)."""
-    save = _state["save"]
+def _save_echo(save=None):
+    """Which of Angelo's saves a re-import answers (default: the newest "saved"; {} for an Angelo that doesn't
+    number them)."""
+    save = _state["save"] if save is None else save
     return {"save": save} if type(save) is int and save >= 0 else {}
 
 
@@ -211,8 +214,8 @@ def edit_asset(asset, actor=""):
     if not client.ensure_connected():
         _notify(client.last_error, True)
         return False
-    _state["waiting"] = description["package"]
-    client.request(assets.open_request(_new_id(), description, _project_root(), _project_name(), actor))
+    _state["waiting"], _state["waiting_id"] = description["package"], _new_id()   # Only its own answer ends the wait.
+    client.request(assets.open_request(_state["waiting_id"], description, _project_root(), _project_name(), actor))
     return True
 
 
@@ -243,14 +246,18 @@ def _on_message(header, payload):
         _notify("Angelo is asking whether to open %s." % asset.rsplit("/", 1)[-1])
         _bring_angelo_forward()
     elif kind == "opened":
-        _state.update(linked=asset, waiting="", scene=0, saved_scene=0)
+        _state.update(linked=asset, scene=0, saved_scene=0)
+        answer = str(header.get("id", ""))   # None: the agent's request, by asset; never an earlier one's late answer.
+        if (answer == _state.get("waiting_id")) if answer else (_state["waiting"] == asset):
+            _state["waiting"] = ""
         live.set_live(live.available())
         _notify("%s is open in Angelo. %s" % (asset.rsplit("/", 1)[-1], "Your changes show here live; saving there "
                 "updates the asset." if live.available() else "Saving there updates it here."))
     elif kind == "scene" and asset == _state["linked"]:
         _show_scene(asset, int(header.get("version") or 0), payload)
     elif kind == "refused":
-        _state["waiting"] = ""
+        if str(header.get("id", "")) == _state.get("waiting_id"):
+            _state["waiting"] = ""
         if header.get("code") != "superseded":
             _notify(str(header.get("message", "Angelo didn't open the asset.")), True)
     elif kind == "saved" and asset == _state["linked"]:
@@ -297,7 +304,7 @@ def reimport(package, save=True):
     if not done:
         _notify("Couldn't re-import %s." % asset.get_name(), True)
     elif save:
-        _state["saving"] = {"package": package, "tries": 0}   # Saved from the tick once the mesh is built.
+        _state["saving"][package] = {"tries": 0, "save": _state["save"]}   # Saved from the tick once built.
     return done
 
 

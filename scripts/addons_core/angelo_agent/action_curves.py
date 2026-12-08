@@ -72,17 +72,16 @@ def convert(context, operation):
     source = context.resolve(params['source'])
     if source.type not in CONVERTIBLE:
         raise RefusalError('object_convert converts curve and text objects to meshes', code='VALIDATION')
-    if params['source'].startswith('$') and not params['keep_original']:
-        raise RefusalError('Convert a new object with keep_original; do not create and delete it in one program', code='VALIDATION')
     if source.data.bevel_object is not None or source.data.taper_object is not None:
         raise RefusalError('Curves with bevel or taper objects are reviewed Python', code='UNSUPPORTED')
     if source.modifiers:
         raise RefusalError('object_convert CURVE_MODIFIERS: curve modifiers are reviewed Python', code='UNSUPPORTED')
     if _estimated_vertices(source) > MAX_EVALUATED_VERTICES:
         raise RefusalError('The converted mesh would exceed the bounded native capability', code='LIMIT_EXCEEDED')
+    made = params['source'].startswith('$')  # Made by this program: used up once converted (program_temporaries).
     if not params['keep_original']:
         from .action_object_management import require_deletable
-        require_deletable(context, source, 'object_convert')
+        require_deletable(context, source, 'object_convert')  # A made source is checked once, when used up below.
     _update_stage(context)
     depsgraph = context.view_layer.depsgraph
     evaluated = source.evaluated_get(depsgraph)
@@ -97,15 +96,28 @@ def convert(context, operation):
     obj.rotation_euler, obj.rotation_quaternion = source.rotation_euler, source.rotation_quaternion
     obj.rotation_axis_angle = source.rotation_axis_angle
     alias = '$' + params['alias']
+    source_type = source.type
     context.add_object(obj, params['alias'])
+    from .action_object_management import _membership
+    members = _membership(context, params['source'])  # Before a used-up source leaves the stage.
+    used_up = made and not params['keep_original']  # Its record follows the source's own source.
+    origin = context.extras.get('duplicate_sources', {}).get(params['source']) if used_up else params['source']
     if not params['keep_original']:  # First: the replaced source releases its name to this object (program_names).
-        deleted = context.extras.setdefault('deleted', [])
-        if params['source'] not in deleted:
-            deleted.append(params['source'])
+        if used_up:
+            from .program_temporaries import consume
+            consume(context, params['source'], 'object_convert')
+            # Made while its source held the name, Blender gave it a suffix; the source is gone now, so the name is
+            # free, as after Blender's Convert without Keep Original (break-it 747de59edcd M-1).
+            if obj.name != wanted and bpy.data.objects.get(wanted) is None:
+                obj.name = wanted
+        else:
+            deleted = context.extras.setdefault('deleted', [])
+            if params['source'] not in deleted:
+                deleted.append(params['source'])
     name = name_created(context, obj, wanted, alias, bpy.data.objects.get, requested=bool(params['name']))
     if params['name'] and name != params['name']:
         raise RefusalError('object_convert NAME_TAKEN: another object is named ' + repr(params['name'][:64]), code='VALIDATION')
-    from .action_object_management import _membership
-    context.extras.setdefault('duplicate_sources', {})[alias] = params['source']
-    context.extras.setdefault('memberships', {})[alias] = _membership(context, params['source'])
-    return _readback(obj, operation, object=name, created=True, alias=alias, name=name, source_type=source.type)
+    if origin is not None:
+        context.extras.setdefault('duplicate_sources', {})[alias] = origin
+    context.extras.setdefault('memberships', {})[alias] = members
+    return _readback(obj, operation, object=name, created=True, alias=alias, name=name, source_type=source_type)

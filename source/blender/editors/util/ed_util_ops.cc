@@ -14,16 +14,19 @@
 #include "DNA_windowmanager_types.h"
 
 #include "BLI_fileops.hh"
+#include "BLI_map.hh"
 #include "BLI_utildefines.hh"
 #include "BLI_vector.hh"
 
 #include "BLT_translation.hh"
 
+#include "BKE_angelo_free_watch.hh"
 #include "BKE_context.hh"
 #include "BKE_global.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_lib_override.hh"
 #include "BKE_library.hh"
+#include "BKE_main.hh"
 #include "BKE_preview_image.hh"
 #include "BKE_report.hh"
 
@@ -71,6 +74,54 @@ Vector<PointerRNA> ED_operator_get_ids_from_context_as_vec(const bContext *C)
 }
 
 /** \} */
+
+void ED_ids_found_again_foreach(const bContext *C,
+                                const Span<PointerRNA> ids,
+                                const FunctionRef<bool(ID &id)> fn)
+{
+  Vector<std::pair<ID_Type, uint32_t>> found;
+  for (const PointerRNA &idptr : ids) {
+    const ID *id = static_cast<const ID *>(idptr.data);
+    found.append({GS(id->name), id->session_uid});
+  }
+  ED_IDsFoundAgain finder;
+  for (const std::pair<ID_Type, uint32_t> &item : found) {
+    ID *id = finder.find(C, item.first, item.second);
+    if (id != nullptr && !fn(*id)) {
+      return;
+    }
+  }
+}
+
+ED_IDsFoundAgain::ED_IDsFoundAgain(const bContext *C)
+    : gathered_in_(CTX_data_main(C)),
+      gathered_at_(CTX_data_main(C)->angelo_id_free_generation.load(std::memory_order_relaxed))
+{
+}
+
+ID *ED_IDsFoundAgain::find(const bContext *C,
+                           const ID_Type id_type,
+                           const uint32_t session_uid,
+                           ID *hint)
+{
+  Main *bmain = CTX_data_main(C);
+  const uint64_t generation = bmain->angelo_id_free_generation.load(std::memory_order_relaxed);
+  if (hint != nullptr && bmain == gathered_in_ && generation == gathered_at_) {
+    return hint; /* Nothing left this Main since the batch gathered it. */
+  }
+  if (built_for_ != bmain || built_at_ != generation) {
+    by_uid_.clear();
+    ID *id_iter;
+    FOREACH_MAIN_ID_BEGIN (bmain, id_iter) {
+      by_uid_.add(id_iter->session_uid, id_iter);
+    }
+    FOREACH_MAIN_ID_END;
+    built_for_ = bmain;
+    built_at_ = generation;
+  }
+  ID *id = by_uid_.lookup_default(session_uid, nullptr);
+  return (id != nullptr && GS(id->name) == id_type) ? id : nullptr;
+}
 
 /* -------------------------------------------------------------------- */
 /** \name ID Previews
@@ -193,18 +244,16 @@ static void ED_OT_lib_id_load_custom_preview(wmOperatorType *ot)
 
 /**
  * Helper for batch editing previews. Gets selected or active IDs from context and calls \a
- * foreach_id for each ID that supports previews.
+ * foreach_id for each ID that supports previews. Angelo: \a foreach_id returns false when code it ran
+ * (a preview request's handlers or drivers) may have freed IDs; the IDs gathered from the context
+ * may then be gone, so the batch stops.
  */
-static void lib_id_batch_edit_previews(bContext *C, FunctionRef<void(ID *)> foreach_id)
+static void lib_id_batch_edit_previews(bContext *C, FunctionRef<bool(ID *)> foreach_id)
 {
-  Vector<PointerRNA> id_pointers = ED_operator_get_ids_from_context_as_vec(C);
-  for (PointerRNA &idptr : id_pointers) {
-    ID *id = static_cast<ID *>(idptr.data);
-
-    if (lib_id_preview_editing_poll_ex(id, nullptr)) {
-      foreach_id(id);
-    }
-  }
+  /* Angelo: each selected ID is found again before its turn (#ED_ids_found_again_foreach). */
+  ED_ids_found_again_foreach(C, ED_operator_get_ids_from_context_as_vec(C), [&](ID &id) {
+    return !lib_id_preview_editing_poll_ex(&id, nullptr) || foreach_id(&id);
+  });
 }
 
 /**
@@ -280,8 +329,9 @@ static wmOperatorStatus lib_id_generate_preview_exec(bContext *C, wmOperator * /
         BKE_previewimg_clear(preview);
       }
 
-      ui::icon_render_id(C, nullptr, id, ICON_SIZE_PREVIEW, true);
+      return ui::icon_render_id(C, nullptr, id, ICON_SIZE_PREVIEW, true);
     }
+    return true;
   });
 
   WM_event_add_notifier(C, NC_ASSET | NA_EDITED, nullptr);
@@ -337,14 +387,20 @@ static wmOperatorStatus lib_id_generate_preview_from_object_exec(bContext *C, wm
 
   ED_preview_kill_jobs(CTX_wm_manager(C), CTX_data_main(C));
 
-  Object *object_to_render = CTX_data_active_object(C);
+  /* Angelo: found again before each ID's turn, as the IDs are (a request can free it). */
+  const uint32_t object_session_uid = CTX_data_active_object(C)->id.session_uid;
 
+  ED_IDsFoundAgain object_finder;
   lib_id_batch_edit_previews(C, [&](ID *id) {
+    ID *object_to_render = object_finder.find(C, ID_OB, object_session_uid);
+    if (object_to_render == nullptr) {
+      return false;
+    }
     BKE_previewimg_id_free(id);
 
     PreviewImage *preview_image = BKE_previewimg_id_ensure(id);
-    ui::icon_render_id_ex(
-        C, nullptr, &object_to_render->id, ICON_SIZE_PREVIEW, true, preview_image);
+    return ui::icon_render_id_ex(
+        C, nullptr, object_to_render, ICON_SIZE_PREVIEW, true, preview_image);
   });
 
   WM_event_add_notifier(C, NC_ASSET | NA_EDITED, nullptr);
@@ -378,6 +434,7 @@ static bool lib_id_remove_preview_poll(bContext *C)
     if (BKE_previewimg_id_get(id)) {
       has_any_removable = true;
     }
+    return true;
   });
 
   if (!has_any_removable) {
@@ -390,7 +447,10 @@ static bool lib_id_remove_preview_poll(bContext *C)
 
 static wmOperatorStatus lib_id_remove_preview_exec(bContext *C, wmOperator * /*op*/)
 {
-  lib_id_batch_edit_previews(C, [&](ID *id) { BKE_previewimg_id_free(id); });
+  lib_id_batch_edit_previews(C, [&](ID *id) {
+    BKE_previewimg_id_free(id);
+    return true;
+  });
 
   WM_event_add_notifier(C, NC_ASSET | NA_EDITED, nullptr);
 

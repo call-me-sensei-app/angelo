@@ -102,9 +102,11 @@ static bool previewimg_free_or_defer(PreviewImage **prv)
   bool do_delete = true;
 
   /* If a preview is still being rendered, tag it for deferred deletion in
-   * BKE_previewimg_render_end. */
+   * BKE_previewimg_render_end. Angelo: also while it is held (#BKE_previewimg_angelo_hold), for
+   * #BKE_previewimg_angelo_release. */
+  const bool held = (*prv)->runtime->angelo_holds > 0;
   for (int i = 0; i < NUM_ICON_SIZES; i++) {
-    if ((*prv)->runtime->tag[i] & PRV_TAG_DEFERRED_RENDERING) {
+    if (held || ((*prv)->runtime->tag[i] & PRV_TAG_DEFERRED_RENDERING)) {
       (*prv)->runtime->tag[i] |= PRV_TAG_DEFERRED_DELETE;
       do_delete = false;
     }
@@ -542,9 +544,33 @@ void BKE_previewimg_render_end(PreviewImage *prv,
     }
   }
 
-  if (do_delete) {
+  /* Angelo: a held preview is freed when its last hold ends (#BKE_previewimg_angelo_release). */
+  if (do_delete && prv->runtime->angelo_holds == 0) {
     BKE_previewimg_free(&prv);
   }
+}
+
+void BKE_previewimg_angelo_hold(PreviewImage *prv)
+{
+  BLI_assert(BLI_thread_is_main());
+  prv->runtime->angelo_holds++;
+}
+
+bool BKE_previewimg_angelo_release(PreviewImage *prv)
+{
+  BLI_assert(BLI_thread_is_main());
+  BLI_assert(prv->runtime->angelo_holds > 0);
+  prv->runtime->angelo_holds--;
+  bool deleted = false;
+  bool rendering = false;
+  for (int i = 0; i < NUM_ICON_SIZES; i++) {
+    deleted |= (prv->runtime->tag[i] & PRV_TAG_DEFERRED_DELETE) != 0;
+    rendering |= (prv->runtime->tag[i] & PRV_TAG_DEFERRED_RENDERING) != 0;
+  }
+  if (deleted && !rendering && prv->runtime->angelo_holds == 0) {
+    BKE_previewimg_free(&prv);
+  }
+  return !deleted;
 }
 
 bool BKE_previewimg_render_restart(PreviewImage *prv, const int size)

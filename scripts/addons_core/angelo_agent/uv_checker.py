@@ -25,14 +25,13 @@ from .ui_text import n_, rpt_
 TITLE = n_("UV Checker")   # The feature's name, as its operator spells it.
 MENU_WHY = n_("See how textures land on every mesh: grid, texel density or stretch. Materials stay as they are")
 GLYPH = "uv_checker"
-drawn = {}   # window pointer -> on, at its last Director top-bar draw; GUI suites read it.
+drawn = {}   # window session number -> on, at its last Director top-bar draw; GUI suites read it.
 
 
 def largest_view(window):
     """The window's largest 3D view area (Director is that view and the chat), or None."""
     from . import live_windows
-    views = [area for area in live_windows.areas(window) if area.type == 'VIEW_3D']
-    return max(views, key=lambda area: area.width * area.height, default=None)
+    return live_windows.largest_area(window)
 
 
 def target_space(context):
@@ -103,6 +102,9 @@ class ANGELO_OT_uv_checker_toggle(Operator):
     def execute(self, context):
         space = target_space(context)
         space.uv_checker.show = not space.uv_checker.show
+        if not space.uv_checker.show:
+            from . import uv_checker_card
+            uv_checker_card.checker_disabled(space.session_uid)
         _redraw(space)
         from . import chat_toggle
         chat_toggle.redraw_top_bars()   # Director's top-bar button shows the new state.
@@ -119,24 +121,30 @@ class ANGELO_OT_uv_checker(Operator):
                        options={'SKIP_SAVE'})
 
     def execute(self, context):
-        from . import card_host, uv_checker_card
+        from . import card_host, card_scene, uv_checker_card
+        try:   # The meshes it counts are the scene the 3D view it changes draws (card_scene.resolve).
+            scope = card_scene.resolve(context)
+            scope.shown_in(context.window)
+        except card_scene.Refused as why:
+            self.report({'ERROR'}, str(why))
+            return {'CANCELLED'}
         space = target_space(context)
         if space is None:
             self.report({'WARNING'}, rpt_("No 3D view to show a UV checker in"))
             return {'CANCELLED'}
         if self.show and not space.uv_checker.show:
+            uv_checker_card.checker_disabled(space.session_uid)
             space.uv_checker.show = True
             _redraw(space)
         if card_host.is_active(uv_checker_card.KIND):
             return {'FINISHED'}
-        from . import live_target
-        held_scene, held_layer = live_target.scene_ref(context.scene), live_target.view_layer_ref(context.view_layer)
+        held_scene, held_layer = scope.scene_ref, scope.view_layer
 
         def count_missing(settings):   # The card outlives this call: a load frees the scene it was opened on.
             scene, layer = held_scene(), held_layer()
             return meshes_without_map(scene, layer, settings) if scene and layer else (0, [])
         card_host.request(uv_checker_card.UVCheckerCard(
-            space.as_pointer(), uv_map_names(context.scene, context.view_layer), count_missing))
+            space.session_uid, uv_map_names(scope.scene, scope.view_layer()), count_missing), scope=scope)
         card_host.pump(lambda: True)
         return {'FINISHED'}
 
@@ -160,7 +168,7 @@ def draw_director(layout, context):
         return
     layout.separator(factor=2.0)
     on = draw_buttons(layout, area.spaces.active)
-    drawn[window.as_pointer()] = on
+    drawn[window.session_uid] = on
 
 
 def _draw_header(self, context):
@@ -192,7 +200,7 @@ def register():
     bpy.types.VIEW3D_MT_view.append(_draw_view_menu)
     chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
         "uv_checker", TITLE, MENU_WHY, glyph=GLYPH, order=48, section=n_("Inspect"),
-        operator=ANGELO_OT_uv_checker.bl_idname, owner="uv_checker"))
+        operator=ANGELO_OT_uv_checker.bl_idname, owner="uv_checker", opens="card"))
 
 
 def unregister():

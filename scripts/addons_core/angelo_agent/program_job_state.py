@@ -76,6 +76,19 @@ LIMIT_INSTEAD = ("Typed programs keep these bounds so a staged edit is checked a
                  "programs.")
 
 
+def applied(stage, index, apply, operation):
+    """``apply(stage, operation)``, with the index of the operation on every unverified-effect row its kernel added
+    without one (a kernel is handed the operation alone: operator_run, a wrapped kind)."""
+    extras = getattr(stage, "extras", None)
+    known = len(extras.get("unverified_effects", ())) if isinstance(extras, dict) else 0
+    outcome = apply(stage, operation)
+    rows = extras.get("unverified_effects", ()) if isinstance(extras, dict) else ()
+    for row in rows[known:]:
+        if isinstance(row, dict) and row.get("operation") is None:
+            row["operation"] = index
+    return outcome
+
+
 def failure_facts(result, index, operations):
     """A failed program's result with ``failed_operation`` (index and kind of the operation that was being applied,
     never one a failure between operations would name) and, at a bound (LIMIT_EXCEEDED), ``instead``."""
@@ -267,8 +280,9 @@ class PreviewStore:
     def discard(self, identity, owner):
         record = self.take(identity, owner)
         self._dispose(record)
-        return {"success": True, "final": True, "status": "discarded", "preview_id": identity,
-                "scene_changed": False, "partial_changes_possible": False}
+        from .stage_recheck import report_kept
+        return report_kept({"success": True, "final": True, "status": "discarded", "preview_id": identity,
+                            "scene_changed": False, "partial_changes_possible": False}, record["stage"])
 
     def clear(self):
         records = list(self.records.values())

@@ -137,6 +137,12 @@ bool button_label_is_markdown(const Button *button);
 void label_markdown_resolve(ButtonLabel *button);
 
 /**
+ * Angelo: lay out a markdown label's cached text again with the current font, keeping its key. A
+ * layout that is not rebuilt (a retained popup) still paints from the cache after a font reload.
+ */
+void label_markdown_relayout(ButtonLabel &button);
+
+/**
  * Creates invisible link buttons for markdown labels in \a block.
  * Call after layout resolve so button positions are final.
  */

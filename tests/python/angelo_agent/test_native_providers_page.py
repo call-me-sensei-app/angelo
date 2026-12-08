@@ -24,9 +24,9 @@ def model(first_run=False, locked=False):
                   "lines": ["OpenAI · Connected to ChatGPT"], "facts": [("model", "GPT-6.1 Sol by default", "muted"),
                                                                        ("list", "8 models in chat", "muted")],
                   "chip": ("Available in chat", "teal", False), "fix": None,
-                  "icons": [("pencil", "edit", "c1"), ("more", "menu", "c1")]}
+                  "icons": [("pencil", "edit", "c1", "Edit this connection"), ("more", "menu", "c1", "More")]}
     expired = dict(connection, name="Claude", chip=("Sign-in expired", "amber", False), fix=("Sign in again", "reconnect", "c2"),
-                   icons=[("pencil", "edit", "c2"), ("more", "menu", "c2")])
+                   icons=[("pencil", "edit", "c2", "Edit this connection"), ("more", "menu", "c2", "More")])
     switch = {"kind": "switch", "name": "Always allow scripts", "lines": ["Scripts run without asking."], "on": False,
               "action": "toggle", "value": "always_allow_scripts", "enabled": not locked}
     if locked:
@@ -35,7 +35,7 @@ def model(first_run=False, locked=False):
             "attention": [{"title": "Some settings are managed by your organization.", "lines": ["Contact your admin."],
                            "locks": ["Always allow scripts", "Local CLI access"], "glyph": "lock"}] if locked else [],
             "team": {"slim": True, "title": "Angelo team", "lines": ["Sign in with your organization account."],
-                     "button": ("Sign in", "team_sign_in", "")},
+                     "button": ("Sign In", "team_sign_in", "")},
             "sections": [{"title": "Coding agents", "description": "Models that work in Angelo with you.",
                           "rows": [] if first_run else [connection, expired], "add": ("Add", "add", "CODING"),
                           "empty": "No coding agent yet."},
@@ -224,6 +224,35 @@ class StaleMenuHits(unittest.TestCase):
     def test_remove_in_the_open_menu_still_removes(self):
         menu, removed = self.act("menu_remove_confirm", {"id": "c1", "confirm": True})
         self.assertEqual((menu, removed), (None, [{"connection_id": "c1"}]))
+
+    def test_direct_act_propagates_runtime_error_while_modal_catches_it(self):
+        import ast
+        import contextlib
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        path = SOURCES / "providers_page_host.py"
+        node = next(n for n in ast.parse(path.read_text(encoding="utf-8")).body
+                    if isinstance(n, ast.FunctionDef) and n.name == "_act")
+
+        def refuse(*_args, **_kwargs):
+            raise RuntimeError("grant_guard refused")
+
+        scope = {"__package__": "angelo_agent", "__name__": "angelo_agent.providers_page_host", "_menu": {"id": "c1"},
+                 "_open_menu": lambda _id: None, "_model_cache": [1.0, "model"],
+                 "preferences_ui": SimpleNamespace(redraw=lambda: None),
+                 "MENU_OPERATORS": {}, "SIMPLE_OPERATORS": {},
+                 "providers_page_external": SimpleNamespace(ACTIONS=()), "providers_page_rail": SimpleNamespace(ACTIONS=()),
+                 "providers_page_actions": SimpleNamespace(OWN=()),
+                 "bpy": SimpleNamespace(ops=SimpleNamespace(angelo=SimpleNamespace(connection_remove=refuse)),
+                                        context=SimpleNamespace(temp_override=lambda **k: contextlib.nullcontext()))}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), scope)
+        stubs = {"angelo_agent.ui": SimpleNamespace(preferences=lambda: None),
+                 "angelo_agent.providers_sheet": SimpleNamespace(ConnectionSheet=object)}
+        package = sys.modules["angelo_agent"]
+        with patch.dict(sys.modules, stubs), patch.object(package, "ui", stubs["angelo_agent.ui"], create=True), \
+                patch.object(package, "providers_sheet", stubs["angelo_agent.providers_sheet"], create=True):
+            with self.assertRaisesRegex(RuntimeError, "grant_guard refused"):
+                scope["_act"]("menu_remove_confirm", None, None, None, None)
 
 if __name__ == "__main__":
     unittest.main()

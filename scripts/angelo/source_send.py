@@ -3,7 +3,7 @@
 """Which commit a Windows build machine's source tree is, and how a send changes that (windows_source_send.ps1).
 
 A send is a folder the launcher uploads (gcp_windows_source.sh ``send_source``): the archives, the commit's objects,
-``angelo-lfs-real.txt`` (the large files the build needs, which must arrive real), these tools and ``send.json``
+``angelo-lfs-real.txt`` (every Git LFS file of the commit, which must arrive real), these tools and ``send.json``
 (commit, mode, base, branch), written last. The machine keeps, in STATE (``C:\\angelo\\state``):
 
 * ``sent.commit`` and ``sent.tree``: the commit the last send set out to make that tree. Every run that builds or
@@ -13,7 +13,8 @@ A send is a folder the launcher uploads (gcp_windows_source.sh ``send_source``):
   (``input/confirmed-commit``), the one base the launcher computes a delta from. Twice a launcher-written marker
   ("uploaded commit") said a commit had arrived when the send carrying it had been cut off, and the next send was an
   empty delta from it.
-* ``lfs-real.txt``: the sent commit's large files the build needs; the proof fails while any is a Git LFS pointer.
+* ``lfs-real.txt``: the sent commit's Git LFS files; the proof (which reads them from the commit itself) fails
+  while any is a Git LFS pointer.
 
 Commands (exit codes: 0 proven; 1 failed, records unchanged, so a retry or the next send starts from the same
 confirmed commit; 3 the tree is not provably the commit, ``confirmed.commit`` forgotten, so the next send is all of
@@ -76,9 +77,20 @@ def load_send(folder, commit):
     return send
 
 
+def clear_stale_lock(tree):
+    """A receive cut off while git wrote the index (a machine stopped mid-receive) leaves ``.git/index.lock``, and
+    every later receive's git then fails ("Unable to create index.lock: File exists"). ``receive`` runs once at boot,
+    before anything else uses the tree, so no git process can hold it: a lock found here is stale."""
+    lock = Path(tree) / ".git" / "index.lock"
+    if lock.is_file():
+        lock.unlink()
+        print("receive: removed a stale index.lock (an interrupted receive)")
+
+
 def receive(folder, tree, state, commit):
     """Apply the send in ``folder`` to ``tree`` and prove it is ``commit``; returns the exit code."""
     folder, tree = Path(folder), Path(tree)
+    clear_stale_lock(tree)
     send = load_send(folder, commit)
     real = source_tree.read_list(folder / "angelo-lfs-real.txt")
     # Received and proven already (the machine stopped before its boot recorded the send): done, not a mismatch.

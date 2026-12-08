@@ -2158,7 +2158,10 @@ static bool uvedit_live_unwrap_timer_validate(const wmWindowManager *wm)
   if (g_live_unwrap.timer == nullptr) {
     return false;
   }
-  if (BLI_findindex(&wm->runtime->timers, g_live_unwrap.timer) != -1) {
+  /* Angelo: a removed timer stays listed, tagged, until the timer loop that removed it ends. */
+  if (BLI_findindex(&wm->runtime->timers, g_live_unwrap.timer) != -1 &&
+      (g_live_unwrap.timer->flags & WM_TIMER_TAGGED_FOR_REMOVAL) == 0)
+  {
     return false;
   }
   g_live_unwrap.timer = nullptr;

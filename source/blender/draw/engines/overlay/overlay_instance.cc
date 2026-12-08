@@ -514,6 +514,7 @@ void Instance::begin_sync()
   begin_sync_layer(infront);
 
   grid.begin_sync(resources, state);
+  uv_inspect.begin_sync(resources, state);
   anti_aliasing.begin_sync(resources, state);
   xray_fade.begin_sync(resources, state);
 }
@@ -548,6 +549,7 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
         if (in_edit_paint_mode) {
           /* TODO(fclem): Find a better place / condition. */
           layer.mesh_uvs.edit_object_sync(manager, ob_ref, resources, state);
+          uv_inspect.edit_object_sync(manager, ob_ref, resources, state);
         }
         else if (in_object_mode) {
           layer.mesh_uvs.object_sync(manager, ob_ref, resources, state);
@@ -718,6 +720,7 @@ void Instance::end_sync()
   };
   end_sync_layer(regular);
   end_sync_layer(infront);
+  uv_inspect.end_sync(resources, state);
 
   /* WORKAROUND: This prevents bad frame-buffer config inside workbench when xray is enabled.
    * Better find a solution to this chicken-egg problem. */
@@ -857,6 +860,7 @@ void Instance::draw_v2d(Manager &manager, View &view)
 
   background.draw_output(resources.overlay_output_color_only_fb, manager, view);
   grid.draw_line(resources.overlay_output_fb, manager, view);
+  uv_inspect.draw(resources.overlay_output_fb, manager, view);
   regular.mesh_uvs.draw(resources.overlay_output_fb, manager, view);
 
   draw_text(resources.overlay_output_color_only_fb);

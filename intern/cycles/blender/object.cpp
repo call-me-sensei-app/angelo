@@ -178,18 +178,33 @@ Object *BlenderSync::sync_object(blender::ViewLayer &b_view_layer,
     }
   }
 
+  /* The bake target, when this object is it: each reason to leave it out is recorded, so that
+   * the bake can say why it baked nothing. Only the object's own geometry (itself, or the
+   * instances it makes of its evaluated geometry, as curves, text and metaballs do), never an
+   * instance of it made by another object (a collection or Geometry Nodes instance, a particle
+   * duplicate) nor its particle hair: the bake bakes from the first object marked as its target,
+   * and an instance elsewhere would bake the target's texels at the instance's place. */
+  const bool is_bake_target = b_bake_target && b_ob_info.real_object == b_bake_target &&
+                              b_parent == b_bake_target && !use_particle_hair;
+
   /* only interested in object that we can create geometry from */
   if (!object_is_geometry(b_ob_info)) {
+    if (is_bake_target) {
+      bake_target_miss_ = BakeTargetMiss::NO_SURFACE;
+    }
     return nullptr;
   }
 
-  /* Perform object culling. */
+  /* Perform object culling. Simplify's camera and distance culling never leave out the bake
+   * target (the object baked from: the active object, or a Selected to Active source): it is
+   * measured from the scene camera, which a bake does not look through, and the target is the
+   * one object the bake cannot do without. Every other object is culled as in a render. */
   if (object_is_light(b_ob)) {
     if (!show_lights) {
       return nullptr;
     }
   }
-  else if (culling.test(scene, b_ob, tfm)) {
+  else if (!is_bake_target && culling.test(scene, b_ob, tfm)) {
     return nullptr;
   }
 
@@ -222,6 +237,9 @@ Object *BlenderSync::sync_object(blender::ViewLayer &b_view_layer,
 
   /* Don't export completely invisible objects. */
   if (visibility == PATH_RAY_VISIBILITY_NONE) {
+    if (is_bake_target) {
+      bake_target_miss_ = BakeTargetMiss::NO_RAY_VISIBILITY;
+    }
     return nullptr;
   }
 
@@ -295,7 +313,10 @@ Object *BlenderSync::sync_object(blender::ViewLayer &b_view_layer,
   const bool is_caustics_receiver = get_boolean(cobject, "is_caustics_receiver");
   object->set_is_caustics_receiver(is_caustics_receiver);
 
-  object->set_is_bake_target(b_ob_info.real_object == b_bake_target);
+  object->set_is_bake_target(is_bake_target);
+  if (is_bake_target) {
+    bake_target_miss_ = BakeTargetMiss::NONE;
+  }
 
   /* sync the asset name for Cryptomatte */
   blender::Object *parent = b_ob.parent;
@@ -461,6 +482,18 @@ void BlenderSync::sync_objects(blender::Depsgraph &b_depsgraph,
   const bool motion = motion_time != 0.0f;
 
   if (!motion) {
+    /* Until the sync meets the bake target, it is not in the scene. The object iteration never
+     * yields an object not shown in renders itself (Disable in Renders, also animated, or an
+     * instancer whose Show Instancer is off for renders), so that reason is known from the start. */
+    if (b_bake_target) {
+      const int target_visibility = BKE_object_visibility(b_bake_target, blender::DAG_EVAL_RENDER);
+      bake_target_miss_ = (target_visibility & blender::OB_VISIBLE_SELF) ? BakeTargetMiss::NOT_SYNCED :
+                                                                           BakeTargetMiss::NOT_SHOWN;
+    }
+    else {
+      bake_target_miss_ = BakeTargetMiss::NONE;
+    }
+
     /* prepare for sync */
     geometry_map.pre_sync();
     object_map.pre_sync();

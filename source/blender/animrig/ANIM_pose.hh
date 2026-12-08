@@ -16,6 +16,7 @@
 namespace blender {
 
 struct AnimationEvalContext;
+struct FCurve;
 struct Object;
 struct bAction;
 
@@ -61,6 +62,13 @@ void pose_apply_action(Span<Object *> objects,
  * or not.
  */
 bool any_bone_selected(Span<const Object *> objects);
+
+/**
+ * Angelo: whether an F-Curve is eligible for pose blending (not muted, not disabled, not in a
+ * muted channel group, and non-empty). Shared with Pose Library Auto Key so skipped channels are
+ * neither resolved nor keyed.
+ */
+bool pose_fcurve_is_evaluatable(const FCurve &fcu);
 
 /**
  * Get the best slot to read pose data from for the given ID.

@@ -27,7 +27,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parents[2] / "scripts/addons_core"), str(HERE)]
 from angelo_agent import checkpoint_filesystem as cf  # noqa: E402
-from angelo_agent import job_frame_check, job_outputs, job_recovery, job_resume  # noqa: E402
+from angelo_agent import anchored_windows, exclusive_rename, job_frame_check, job_outputs, job_recovery, job_resume  # noqa: E402
 from angelo_agent import job_render_outputs as render_outputs  # noqa: E402
 from angelo_agent.files import FileWorkspace  # noqa: E402
 from angelo_agent.job_store import new_record  # noqa: E402
@@ -98,6 +98,43 @@ class PosixRecovery(unittest.TestCase):
 
     def save(self):
         self.saves += 1
+
+    def test_discard_path_leaves_a_late_replacement_and_the_moved_directory(self):
+        staging = job_outputs.Staging(self.root, self.root / "sequence" / "frame.exr", "late-replacement").create()
+        job_recovery.release(staging)
+        moved = staging.path.with_name("moved")
+        original = staging.path.stat()
+        replacement = []
+
+        def substitute(name):
+            if name == staging.name and not replacement:
+                staging.path.rename(moved)
+                staging.path.mkdir()
+                replacement.append(staging.path.stat())
+
+        remove = cf.remove_entry
+        windows_remove = anchored_windows.WindowsDirectory.remove_entry
+        rename = exclusive_rename.rename
+
+        def before_remove(folder, name):
+            substitute(name)
+            return remove(folder, name)
+
+        def before_windows_remove(folder, name, **options):
+            substitute(name)
+            return windows_remove(folder, name, **options)
+
+        def before_move(source, name, target, new_name):
+            substitute(name)
+            return rename(source, name, target, new_name)
+
+        with patch.object(cf, "remove_entry", before_remove), \
+                patch.object(anchored_windows.WindowsDirectory, "remove_entry", before_windows_remove), \
+                patch.object(exclusive_rename, "rename", before_move):
+            self.assertFalse(job_outputs.discard_path(staging.path, staging.identity))
+        self.assertTrue(os.path.samestat(original, moved.stat()))
+        candidates = [staging.path, *staging.path.parent.glob(".angelo-cleanup-*/" + staging.name)]
+        self.assertTrue(any(path.is_dir() and os.path.samestat(replacement[0], path.stat()) for path in candidates))
 
     def crashed(self, identity="j4", relative="renders/anim", frames=(1, 10), plan=PLAN, done=5, torn=True,
                 legacy=False):

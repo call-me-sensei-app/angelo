@@ -11,9 +11,10 @@
  * that job failed rather than whatever else reached the Info log meanwhile (a person's operator,
  * another script) or a list a fluid bake cleared at its start.
  *
- * `wm_jobs.cc` gathers one #JobReportsCapture per run of the job types it keeps (the Scene-owned
- * types of `_bpy._angelo_jobs`) from the reports that move from that job's lists into the window
- * manager's, and from what remains in them when it ends; at its end it stores the capture under
+ * `wm_jobs.cc` gathers one #JobReportsCapture per run of the job types it keeps
+ * (#job_keeps_reports: every type of `_bpy._angelo_jobs`, each Scene-owned) from the reports that
+ * move from that job's lists into the window manager's, and from what remains in them when it
+ * ends; at its end it stores the capture under
  * (job type, owning Scene's `session_uid`). Everything here runs on the main thread only.
  *
  * Bounds: at most #job_reports_per_run reports per run (when full, a WARNING never displaces an
@@ -41,12 +42,21 @@ inline constexpr int job_report_max_chars = 500;
 /** At most this many ended runs keep their reports until read. */
 inline constexpr int job_reports_records = 8;
 
+/**
+ * Whether runs of `job_type` (an #eWM_JobType) keep their own reports: the one list of job types,
+ * the same as `_bpy._angelo_jobs`'s table (`bpy_angelo_jobs.cc`, pinned equal by
+ * `test_native_job_failure_reports`), so every type the reader accepts is captured.
+ */
+bool job_keeps_reports(int job_type);
+
 /** One ERROR or WARNING of a job run, as a reader that must not depend on the language reads it. */
 struct JobReport {
   /** #RPT_ERROR (any #RPT_ERROR_ALL kind) or #RPT_WARNING. */
   eReportType type;
   /** #Report::message_untranslated when Blender translated the report, else its message. */
   std::string text;
+  /** #Report::message: what the person read in the Info log, in their language (bounded alike). */
+  std::string shown;
 };
 
 /** The ERROR and WARNING reports of one job run, in the order they were reported. */

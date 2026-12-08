@@ -17,11 +17,14 @@ Assumptions, so a reader can check them against the sources:
 * Meshy publishes no per-credit API rate; $0.02 is its Pro plan's rate
   ($20 / 1,000 credits), the plan the API requires, so other plans cost less.
   Textured text-to-3D is a 20-credit preview plus a 10-credit refine.
-* Seedream 5.0 Pro has no published 4K price; the first reference image is
-  free and later ones ($0.003 each) are ignored.
+* Seedream 5.5 and 5.0 Pro on BytePlus ModelArk are priced by actual output pixel tier
+  plus per-input-image charges (5.5: $0.008 per input; 5.0 Pro: first input free, $0.003 each
+  additional input). Seedream 5.0 Flash is flat $0.018 within its supported pixel bounds.
 * fal's TRELLIS 2 (3D, ``fal_3d``) is $0.30 a generation at fal's default resolution 1024 (its page: $0.25, $0.30,
   $0.35 at 512, 1024, 1536; Angelo sends the default). Its multi-view endpoint states no per-request price, so
   several images make it unknown.
+* fal's Hunyuan 3D v3.6 (``fal_3d``, rows dated ``FAL_3D_AS_OF``): text to 3D $2.00 textured (Normal, PBR included)
+  or $0.80 geometry only; one image $1.40 or $0.60. Its pages price the polygon count and texture size not at all.
 * fal video (rows dated ``FAL_AS_OF``, each from its model's own fal page) is billed per second of output, so a
   video's estimate is its rate times the length Angelo asks for (Angelo never sends "auto"). Seedance prices
   by tokens, (width x height x seconds x 24) / 1024, and states per-second rates only for 720p and 1080p; its 480p
@@ -34,7 +37,9 @@ Assumptions, so a reader can check them against the sources:
 """
 
 AS_OF = "2026-10-08"
-FAL_AS_OF = "2026-10-30"
+FAL_AS_OF = "2026-12-03"
+BYTEPLUS_AS_OF = "2026-12-03"
+FAL_3D_AS_OF = "2026-12-01"
 
 OPENAI = "https://developers.openai.com/api/docs/guides/image-generation#calculating-costs"
 GEMINI = "https://ai.google.dev/gemini-api/docs/pricing"
@@ -75,6 +80,29 @@ def _textured(textured, untextured):
     return lambda options, references: textured if options.get("texture", True) else untextured
 
 
+def _seedream_direct(model):
+    """Direct BytePlus Seedream USD estimate from actual requested dimensions and reference count."""
+    def estimate(options, references):
+        if type(references) is not int or references < 0 or references > 4:
+            return None
+        from .studio_state import image_dimensions
+        try:
+            dims = image_dimensions(options.get("aspect") or "1:1", options.get("resolution") or "2K",
+                                    options.get("size") or "", "seedream_api", model)
+            w, h = map(int, dims.split("x"))
+        except ValueError:
+            return None
+        pixels = w * h
+        if model == "dola-seedream-5-5-261028":
+            base = 0.020 if pixels <= 2601123 else 0.035 if pixels <= 4624220 else 0.079
+            return round(base + 0.008 * references, 4) if references else base
+        if model == "dola-seedream-5-0-pro-260628":
+            base = 0.045 if pixels <= 1536 * 1536 else 0.09
+            return round(base + 0.003 * max(0, references - 1), 4) if references > 1 else base
+        return 0.018
+    return estimate
+
+
 # (mode, model) -> {"estimate": f(options, reference_count) -> USD or None, "source": url}
 PRICES = {
     ("openai_images_api", "gpt-image-2.5-flare"): {"estimate": _openai, "source": OPENAI},
@@ -83,8 +111,12 @@ PRICES = {
         "estimate": _by_resolution({"512": 0.045, "1K": 0.067, "2K": 0.101, "4K": 0.151}), "source": GEMINI},
     ("gemini_images_api", "gemini-3-pro-image"): {
         "estimate": _by_resolution({"1K": 0.134, "2K": 0.134, "4K": 0.24}), "source": GEMINI},
+    ("seedream_api", "dola-seedream-5-5-261028"): {
+        "estimate": _seedream_direct("dola-seedream-5-5-261028"), "source": SEEDREAM, "as_of": BYTEPLUS_AS_OF},
     ("seedream_api", "dola-seedream-5-0-pro-260628"): {
-        "estimate": _by_resolution({"2K": 0.09}), "source": SEEDREAM},
+        "estimate": _seedream_direct("dola-seedream-5-0-pro-260628"), "source": SEEDREAM, "as_of": BYTEPLUS_AS_OF},
+    ("seedream_api", "dola-seedream-5-0-flash-260915"): {
+        "estimate": _seedream_direct("dola-seedream-5-0-flash-260915"), "source": SEEDREAM, "as_of": BYTEPLUS_AS_OF},
     ("tripo_api", "P2-20260801"): {"estimate": _textured(1.10, 1.00), "source": TRIPO},
     ("tripo_api", "v3.1-20260211"): {
         "estimate": lambda options, references: ((0.30 if options.get("texture", True) else 0.20) if references
@@ -103,13 +135,14 @@ def _per_second(rates, audio_rates=None, reference_rates=None, reference_audio_r
     (Wan), and None makes it unknown (H3 Max bills a video's reference tokens, which Angelo can't count)."""
     def estimate(options, references):
         given = options.get("reference_video_seconds")   # A negative length: the file's length couldn't be read.
+        factor = 0.6 if video_input == "seedance" else video_input if isinstance(video_input, (int, float)) else None
         if given:
-            if video_input is None or (video_input == "seedance" and (not isinstance(given, (int, float)) or given < 0)):
+            if video_input is None or (factor is not None and (not isinstance(given, (int, float)) or given < 0)):
                 return None
-            if video_input == "seedance":
+            if factor is not None:
                 base = plain(dict(options, duration=1), references)
                 duration = options.get("duration")
-                return None if base is None or type(duration) is not int else round(base * 0.6 * (duration + given), 4)
+                return None if base is None or type(duration) is not int else round(base * factor * (duration + given), 4)
         return plain(options, references)
 
     def plain(options, references):
@@ -140,8 +173,12 @@ PRICES.update({
            video_input="seedance"),
     **_fal("seedance-2.0-fast", "bytedance/seedance-2.0/fast/text-to-video", {"480p": 0.1089, "720p": 0.2419},
            video_input="seedance"),
-    **_fal("seedance-2.5", "bytedance/seedance-2.5/text-to-video", {"480p": 0.2205, "720p": 0.473, "1080p": 1.164},
+    **_fal("seedance-2.0-mini", "bytedance/seedance-2.0/mini/text-to-video", {"480p": 0.0721, "720p": 0.1547},
            video_input="seedance"),
+    **_fal("seedance-2.5", "bytedance/seedance-2.5/text-to-video", {"480p": 0.2205, "720p": 0.473, "1080p": 1.164, "4k": 1.84},
+           video_input="seedance"),
+    **_fal("seedance-2.5-flash", "bytedance/seedance-2.5/flash/text-to-video", {"480p": 0.1345, "720p": 0.3024},
+           video_input=0.614),
     **_fal("h3-max", "minimax/h3-max/text-to-video", {"480P": 0.05, "768P": 0.08, "1080P": 0.16}),
     **_fal("h3-max-turbo", "minimax/h3-max-turbo/text-to-video", {"480P": 0.025, "768P": 0.04, "1080P": 0.08},
            reference_rates={"480P": 0.05, "768P": 0.05, "1080P": 0.05}),
@@ -172,7 +209,7 @@ def _byteplus(model, per_million):
         "estimate": lambda options, references: per_second(
             dict(fal_models.defaults(model), **fal_models.fitted_options(model, fal_models.TEXT, options)), references),
         "rate": lambda options, references: per_second(dict(options, duration=1), references),
-        "source": SEEDREAM, "as_of": FAL_AS_OF}}
+        "source": SEEDREAM, "as_of": BYTEPLUS_AS_OF}}
 
 
 PRICES.update({
@@ -180,9 +217,37 @@ PRICES.update({
     **_byteplus("dreamina-seedance-2-0-fast-260128", {"480p": 5.6, "720p": 5.6}),
     **_byteplus("dreamina-seedance-2-0-mini-260615", {"480p": 3.5, "720p": 3.5}),
     **_byteplus("dreamina-seedance-2-5-260628", {"480p": 10.70, "720p": 10.70, "1080p": 11.7}),
+    **_byteplus("dreamina-seedance-2-5-flash-261115", {"480p": 7.0, "720p": 7.0}),
 })
 PRICES[("fal_api", "trellis-2")] = {"estimate": lambda options, references: 0.30 if references <= 1 else None,
                                     "source": _fal_page("fal-ai/trellis-2"), "as_of": FAL_AS_OF}
+PRICES[("fal_api", "hunyuan-3d-3.6")] = {   # One image, or text; Studio sends no extra views (fal_3d).
+    "estimate": lambda options, references: (None if references > 1 else _textured(1.40, 0.60)(options, references)
+                                             if references else _textured(2.00, 0.80)(options, references)),
+    "source": _fal_page("hunyuan-3d/v3.6/image-to-3d"), "as_of": FAL_3D_AS_OF}
+PRICES[("fal_api", "tripo-p2")] = {
+    "estimate": lambda options, references: None if references > 1 else _textured(1.10, 1.00)(options, references),
+    "source": _fal_page("tripo3d/p2/image-to-3d"), "as_of": FAL_AS_OF}
+PRICES[("fal_api", "tripo-h3.1")] = {
+    "estimate": lambda options, references: (None if references > 4 else _textured(0.30, 0.20)(options, references)
+                                             if references else _textured(0.20, 0.10)(options, references)),
+    "source": _fal_page("tripo3d/h3.1/image-to-3d"), "as_of": FAL_AS_OF}
+PRICES[("fal_api", "meshy-7.1")] = {
+    "estimate": lambda options, references: None if references > 4 else _textured(1.20, 0.80)(options, references),
+    "source": _fal_page("meshy/v7.1/image-to-3d"), "as_of": FAL_AS_OF}
+PRICES[("fal_api", "meshy-t2.5")] = {
+    "estimate": lambda options, references: None if references > 1 else _textured(0.60, 0.20)(options, references),
+    "source": _fal_page("meshy/t2.5/image-to-3d"), "as_of": FAL_AS_OF}
+
+
+def _fal_image_prices():
+    from . import fal_image
+    return {("fal_api", model): {"estimate": (lambda options, references, m=model: fal_image.price(m, options, references)),
+                                 "source": _fal_page(spec["text"]), "as_of": FAL_AS_OF}
+            for model, spec in fal_image.MODELS.items()}
+
+
+PRICES.update(_fal_image_prices())
 
 
 def estimate(mode, model, options, references=0):
@@ -218,16 +283,31 @@ def price(node):
 
 
 def _mode(node):
-    from .provider_registry import SPECS
-    for mode, spec in SPECS.items():
-        if spec.get("kind") in {"IMAGE", "3D", "VIDEO"} and any(m["id"] == node.get("model") for m in spec.get("models", [])):
-            return mode
-    return None
+    from .provider_registry import SPECS, service_mode
+    explicit = node.get("mode")
+    if explicit in SPECS:
+        return service_mode(explicit)
+    model = node.get("model")
+    matches = list(dict.fromkeys(
+        service_mode(mode) for mode, spec in SPECS.items()
+        if spec.get("kind") in {"IMAGE", "3D", "VIDEO"}
+        and any(m["id"] == model for m in spec.get("models", []))
+    ))
+    return matches[0] if len(matches) == 1 else None
+
+
+def prices_as_of(lines):
+    """The date a total of a plan's priced generator lines (``flow_graph.plan``) is as of: its OLDEST row's (a sum
+    is no fresher than its oldest estimate), ``AS_OF`` when none is priced."""
+    dates = [PRICES[(_mode(line), line.get("model"))].get("as_of", AS_OF) for line in lines
+             if line.get("price_each") is not None and (_mode(line), line.get("model")) in PRICES]
+    return min(dates, default=AS_OF)
 
 
 def describe(total, unknown, date=AS_OF):
     """'≈ $1.09', 'at least ≈ $0.52' or 'price unknown', with the table date."""
     if unknown and not total:
         return "price unknown"
-    text = ("at least ≈ $" if unknown else "≈ $") + f"{total:.2f}"
+    from .media_disclosure import amount
+    text = ("at least ≈ $" if unknown else "≈ $") + amount(total)
     return text + f" (estimate, prices as of {date})"

@@ -124,9 +124,8 @@ class GHOST_WindowWayland : public GHOST_Window {
 
   /* Ghost API */
 
-#ifdef USE_EVENT_BACKGROUND_THREAD
-  GHOST_TSuccess swapBufferRelease() override; /* Only for assertion. */
-#endif
+  /** Records the size of the buffer each present attaches. */
+  GHOST_TSuccess swapBufferRelease() override;
 
   uint16_t getDPIHint() override;
 
@@ -218,6 +217,13 @@ class GHOST_WindowWayland : public GHOST_Window {
   GHOST_TSuccess close();
   GHOST_TSuccess notify_size();
   GHOST_TSuccess notify_decor_redraw();
+
+  /**
+   * True when a commit of the main surface outside a present would pair the window's state with a
+   * buffer presented at another size (a protocol error for maximized windows on strict
+   * compositors): leave such a commit to the next present.
+   */
+  bool surface_commit_is_stale() const;
 
   /* WAYLAND utility functions. */
 

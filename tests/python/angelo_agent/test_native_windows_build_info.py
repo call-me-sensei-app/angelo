@@ -24,6 +24,7 @@ from host_test_policy import environment_skip, required_skip
 
 SCRIPTS = Path(__file__).resolve().parents[3] / "scripts/angelo"
 LAUNCHER = (SCRIPTS / "gcp_windows_validate.sh").read_text(encoding="utf-8")
+PROVISION = (SCRIPTS / "gcp_windows_provision.sh").read_text(encoding="utf-8")
 SENDING = (SCRIPTS / "gcp_windows_source.sh").read_text(encoding="utf-8")   # sourced by the launcher
 SOURCE_TREE = SCRIPTS / "source_tree.py"
 BOOTSTRAP = (SCRIPTS / "windows_cloud_bootstrap.ps1").read_text(encoding="utf-8")
@@ -87,14 +88,21 @@ class ScriptTests(unittest.TestCase):
         # Every send carries the commit itself (the machine proves its tree against it before any stage runs).
         send = SENDING[SENDING.index("send_source() {"):SENDING.index("\n}\n", SENDING.index("send_source() {"))]
         self.assertIn('pack_commit "$work" "$base"', send)
-        self.assertIn('"$work/angelo-commit.pack"', send[send.index("g storage cp --quiet \"${files[@]}\""):])
-        for command in ("up() {", "redo() {"):
-            body = LAUNCHER[LAUNCHER.index(command):LAUNCHER.index("\n}\n", LAUNCHER.index(command))]
+        upload_start = send.index('vm_mutate "upload source bundle" storage cp')
+        upload = send[upload_start:send.index("same_commit_still", upload_start)]
+        self.assertIn('"$work/angelo-commit.pack"', upload)
+        for command, script in (("up() {", PROVISION), ("redo() {", LAUNCHER)):
+            start = script.index(command)
+            body = script[start:script.index("\n}\n", start)]
             self.assertIn('send_source "$work" "$nonce"', body)
 
     def test_the_bootstrap_installs_exactly_that_commit(self):
-        stage = BOOTSTRAP[BOOTSTRAP.index("--- 3. Source"):BOOTSTRAP.index("3b. The full-feature build")]
+        sent = BOOTSTRAP.index('    $sentCommit = Get-Meta "angelo-src-commit"')
+        libraries = BOOTSTRAP.index('    $libs = Join-Path $src "lib\\windows_x64"')
+        stage = BOOTSTRAP[sent:libraries]
         self.assertIn('Receive-Send $folder $src $gcloud $bucket $sentCommit', stage)
+        self.assertLess(BOOTSTRAP.index('    Assert-SentTree $src\n', libraries),
+                        BOOTSTRAP.index('    Invoke-StageStep Invoke-ToolkitStage\n'))
         receive = (SCRIPTS / "source_send.py").read_text(encoding="utf-8")
         self.assertIn('source_tree.install_commit(tree, commit, folder / "angelo-commit.pack"', receive)
         tool = SOURCE_TREE.read_text(encoding="utf-8")

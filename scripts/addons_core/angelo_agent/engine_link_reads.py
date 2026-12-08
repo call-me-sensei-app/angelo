@@ -52,7 +52,10 @@ class Lookup:
     def _run(self, function):
         _local.deadline = self.deadline
         try:
-            self._outcome = ("done", function())
+            value = function()
+            # Its time is the deadline: a value that came after it (a slow volume answering in the grace the caller
+            # still waits) is late, never acted on (Open's recheck reads the asset only on a check in time).
+            self._outcome = ("done", value) if time.monotonic() <= self.deadline else ("late", None)
         except Late:
             self._outcome = ("late", None)
         except Exception as error:   # The caller decides; an unexpected one is its own refusal there.

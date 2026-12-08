@@ -60,6 +60,7 @@ BlenderSync::BlenderSync(blender::RenderEngine &b_engine,
       b_data(&b_data),
       b_scene(&b_scene),
       b_bake_target(nullptr),
+      b_bake_depsgraph(nullptr),
       shader_map(scene),
       object_map(scene),
       procedural_map(scene),
@@ -99,9 +100,18 @@ void BlenderSync::tag_update()
   has_updates_ = true;
 }
 
-void BlenderSync::set_bake_target(blender::Object &b_object)
+void BlenderSync::set_bake_target(blender::Object &b_object, blender::Depsgraph &b_depsgraph)
 {
+  /* The bake's sync marks its target object (and sets up the bake's integrator), so it must run
+   * when the target changes even if nothing else did: with Persistent Data the session of an
+   * earlier render is kept, and sync_data would return at once, leaving no object marked and the
+   * bake baking nothing. The further images of one bake keep their target and need no sync. The
+   * depsgraph is compared too, so a new bake's object at a freed one's address still syncs. */
+  if (b_bake_target != &b_object || b_bake_depsgraph != &b_depsgraph) {
+    has_updates_ = true;
+  }
   b_bake_target = &b_object;
+  b_bake_depsgraph = &b_depsgraph;
 }
 
 /* Sync */
@@ -485,6 +495,8 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
     integrator->set_adaptive_threshold(get_float(cscene, "adaptive_threshold"));
     integrator->set_adaptive_min_samples(get_int(cscene, "adaptive_min_samples"));
   }
+  /* Opt-in, final renders only: see Session::run_update_for_next_iteration(). */
+  integrator->set_use_denoise_early_stop(!preview && get_boolean(cscene, "use_denoise_early_stop"));
 
   if (get_boolean(cscene, "use_fast_gi")) {
     if (preview) {

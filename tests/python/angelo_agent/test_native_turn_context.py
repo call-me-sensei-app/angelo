@@ -44,6 +44,7 @@ def make_window(objects, active=None, selected=()):
     scene.objects = SceneObjects(objects)
     scene.frame_current = 1
     layer = FakeID(501, "View layer")
+    layer.angelo_lifetime = f"layer-{layer.session_uid}"
     layer.objects = LayerObjects(objects)
     layer.objects.active = active
     for obj in selected:
@@ -552,7 +553,9 @@ class ConsoleSendTests(unittest.TestCase):
         fake_bpy.ops = SimpleNamespace(console=SimpleNamespace(history_append=lambda **_: events.append(("history",))))
         with patch.dict(sys.modules, {"bpy": fake_bpy, "angelo_agent.ui": fake_ui}), \
                 patch.object(angelo_agent, "ui", fake_ui, create=True), \
-                patch.object(turn_context, "prepare", side_effect=lambda window, chat, message: events.append(("turn", window, chat, message)) or turn):
+                patch.object(turn_context, "prepare", autospec=True,   # The real signature: a call it refuses fails here.
+                             side_effect=lambda window, chat_id=None, clock=None, message="", **options:
+                             events.append(("turn", window, chat_id, message)) or turn):
             console = importlib.import_module("angelo_agent.console")
             with patch.object(console, "bpy", fake_bpy):
                 context = SimpleNamespace(space_data=SimpleNamespace(history=[SimpleNamespace(body="Move it")]))
@@ -570,6 +573,7 @@ class ConsoleSendTests(unittest.TestCase):
     def test_failed_send_is_not_a_planning_boundary(self):
         result, events = self.run_execute(RuntimeError("An agent turn is already running"))
         self.assertEqual(result, {"CANCELLED"})
+        self.assertIn("send", [e[0] for e in events], "the refusal came from the send, not from before it")
         self.assertNotIn(("commit",), events)
 
     def test_external_cli_conversation_refuses_before_building_a_turn_context(self):

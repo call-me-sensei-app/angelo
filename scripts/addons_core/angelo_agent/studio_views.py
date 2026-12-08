@@ -18,7 +18,7 @@ import bpy
 
 from . import live_windows
 
-_windows = {}    # Studio window pointer -> its state
+_windows = {}    # Studio window session number -> its state
 _handlers = []   # the load_pre handler, once registered
 _hooks = []      # what else a file load must stop first (Studio's requests in flight: ``on_load``)
 _chosen = {}     # kind -> (connection, model id): the person's latest model choice in any Studio (``chosen``)
@@ -42,12 +42,12 @@ def _opened():
 
 def _studio_window(area, is_studio):
     """The Studio window whose (first) Studio area ``area`` is, or None."""
-    pointer = area.as_pointer()
+    pointer = area.session_uid
     opened = _opened()
     for window in live_windows.windows(bpy.context.window_manager):
-        if window.as_pointer() in opened:
+        if live_windows.uid(window) in opened:
             first = next((a for a in live_windows.areas(window) if is_studio(a)), None)
-            if first is not None and first.as_pointer() == pointer:
+            if first is not None and first.session_uid == pointer:
                 return window
     return None
 
@@ -56,13 +56,13 @@ def view(views, area, is_studio):
     """The state ``area`` shows. ``views`` (Studio's ``_views``) also lists a Studio window's state under the area
     showing it, for the code that finds a state by area pointer (results of AI Enhance, Fit to My Image)."""
     _watch(views)
-    pointer = area.as_pointer()
+    pointer = area.session_uid
     window = _studio_window(area, is_studio)
     if window is None:
         return views.setdefault(pointer, defaults())
-    state = _windows.get(window.as_pointer())
+    state = _windows.get(window.session_uid)
     if state is None:   # A view made just before the window was known keeps what it has.
-        state = _windows[window.as_pointer()] = views.get(pointer) or defaults()
+        state = _windows[window.session_uid] = views.get(pointer) or defaults()
     views[pointer] = state
     return state
 
@@ -78,12 +78,12 @@ def forget_window(views, window):
 def track(views, busy=()):
     """Studio's pump: drop what belongs to closed windows and freed areas; ``_opened`` keeps live windows only. An
     area in ``busy`` (a request in flight answers to it) keeps its entry until the answer has landed."""
-    live = {w.as_pointer() for w in live_windows.every_window(bpy.context.window_manager)}   # Between screens: kept.
+    live = {live_windows.uid(w) for w in live_windows.every_window(bpy.context.window_manager)}   # Between screens.
     opened = _opened()
     opened.intersection_update(live)
-    for window in [w for w in _windows if w not in opened]:
+    for window in [w for w in _windows if live_windows.session(w) not in opened]:
         forget_window(views, window)
-    alive = {a.as_pointer() for screen in bpy.data.screens for a in live_windows.screen_areas(screen)}
+    alive = {a.session_uid for screen in bpy.data.screens for a in live_windows.screen_areas(screen)}
     for pointer in [p for p in views if p not in alive and p not in busy]:
         views.pop(pointer)
 

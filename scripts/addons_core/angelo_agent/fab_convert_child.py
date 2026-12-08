@@ -27,6 +27,7 @@ import fab_convert_clean as clean  # noqa: E402
 import fab_convert_guard as guard  # noqa: E402
 import fab_convert_material as material  # noqa: E402
 import fab_formats  # noqa: E402
+import fbx_import  # noqa: E402  Python importer, or the native one for ASCII and pre-7.1 FBX.
 import owned_paths  # noqa: E402  A plain sibling too: this script runs with no package (``--python``).
 
 ERRORS = ('UNREADABLE', 'NO_OBJECTS', 'OUTSIDE_REFERENCE', 'LINKED_LIBRARY', 'IMPORTER_MISSING', 'NO_MAPS',
@@ -150,7 +151,9 @@ def import_model(fmt, folder, relative, scale):
         return _blend(path, folder, scale)
     try:
         if fmt.importer == 'fbx':
-            result = bpy.ops.import_scene.fbx(filepath=str(path), use_image_search=False)
+            importer = fbx_import.importer_for(path)
+            options = {"use_image_search": False} if importer == "PYTHON" else {}
+            result = fbx_import.import_fbx(path, textures="FOLDER", root=folder, importer=importer, **options)
         elif fmt.importer == 'obj':
             result = bpy.ops.wm.obj_import(filepath=str(path))
         elif fmt.importer == 'gltf':
@@ -188,9 +191,8 @@ def convert_model(job, fmt, folder, timings):
     images_before = {image.session_uid for image in bpy.data.images}
     for relative in models:
         objects.extend(o for o in import_model(fmt, folder, relative, scale) if o not in objects)
-    # Packed data an importer took from the downloaded file itself, whatever author path it records (re-review r3
-    # G4): Blender's FBX importer packs only the file's own embedded "Content" (import_fbx.blen_read_texture_image),
-    # never a file from disk; a .blend's packed images travel inside the .blend, and appending reads no other file.
+    # FBX packs its own embedded Content and textures read through the held download folder. A .blend's packed
+    # images travel inside the .blend, and appending reads no other file.
     # The USD and glTF importers are not trusted this way: their packed sources must pass source_allowed.
     embedded = {image.session_uid for image in bpy.data.images if fmt.importer in OWN_PACKED_DATA
                 and len(image.packed_files) and image.session_uid not in images_before}

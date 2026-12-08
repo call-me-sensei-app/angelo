@@ -50,7 +50,7 @@ def record_draws():
 
     def draw(layout, context, *args, **kwargs):   # The compact flags too (top_bar_fit).
         state["drawn"] = chat_toggle.chat_state(context.window, context.window_manager.windows)[0]
-        state["drawn_window"] = context.window.as_pointer() if context.window else None
+        state["drawn_window"] = context.window.session_uid if context.window else None
         return original(layout, context, *args, **kwargs)
     chat_toggle.draw = draw
 
@@ -134,6 +134,11 @@ def tick():
         if phase == "manual":
             if not wait(phase, lambda: settled and not director.is_director(window()) and chat_state()[0] == "docked"):
                 return .2
+            # The top bar draws the toggle pressed once the switch is over (director redraws it as the layout lands;
+            # chat_toggle._watch within half a second for what notifies no one): a draw, not the same tick.
+            since = state.setdefault("docked_since", time.monotonic())
+            if state.get("drawn") != "docked" and time.monotonic() - since < 1.5:
+                return .1
             found = chat_state()
             found[2].spaces.active.history[-1].body = DRAFT
             state["side"] = "RIGHT" if found[2].x > window().width / 2 else "LEFT"

@@ -99,8 +99,8 @@ def _tagged(datablock, *props):
     guard = _bpy._angelo_guard
     if not hasattr(guard, "script_set"):
         return "no record in this build"
-    pointer = datablock.as_pointer()
-    return {"originated": guard.script_originated(pointer), **{prop: guard.script_set(pointer, *prop.split(".")) for prop in props}}
+    return {"originated": guard.script_originated(datablock),
+            **{prop: guard.script_set(datablock, *prop.split(".")) for prop in props}}
 
 
 def _midway(run, handlers, source, at_frame=2, **names):

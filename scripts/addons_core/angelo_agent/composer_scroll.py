@@ -39,28 +39,35 @@ _HIT = 3   # Hit width left of the drawn bar: its hover growth (``ui_kit_rows.BA
 BAR_CLEARANCE = ui_kit_rows.BAR_INSET + max(ui_kit_rows.BAR_GROW, _HIT) + 1
 
 
-def clamp(first, total):
-    return max(0, min(int(first), max(0, total - ROWS)))
+def cap(state):
+    """The rows the composer shows in this chat: ``ROWS``, fewer where the chat's room under its header holds fewer
+    (``chat_composer.row_cap``, set each draw; 2.2.0 review C-S2: at Resolution Scale 4 the composer grew under the
+    header)."""
+    return max(1, min(ROWS, int(state.get("composer_cap", ROWS))))
 
 
-def follow(first, caret_row):
+def clamp(first, total, rows=ROWS):
+    return max(0, min(int(first), max(0, total - rows)))
+
+
+def follow(first, caret_row, rows=ROWS):
     """The least move that brings ``caret_row`` into view (none when it is in view)."""
     if caret_row < first:
         return caret_row
-    if caret_row >= first + ROWS:
-        return caret_row - ROWS + 1
+    if caret_row >= first + rows:
+        return caret_row - rows + 1
     return first
 
 
-def wheel(first, carry, travel, line_height, total):
+def wheel(first, carry, travel, line_height, total, rows=ROWS):
     """``(first, carry)`` after the view moved ``travel`` layout units toward earlier rows (``view_up``). Whole rows
     move; the rest carries to the next event, so a slow trackpad swipe still scrolls. An end keeps no carry, so
     turning back moves at once."""
     carry += travel
-    rows = int(carry / line_height)   # Toward zero.
-    carry -= rows * line_height
-    moved = clamp(first - rows, total)
-    if moved != first - rows:
+    rows_moved = int(carry / line_height)   # Toward zero.
+    carry -= rows_moved * line_height
+    moved = clamp(first - rows_moved, total, rows)
+    if moved != first - rows_moved:
         carry = 0.0
     return moved, carry
 
@@ -70,18 +77,18 @@ def shown_first(state, rows, caret_row, draft_key, layout_key=None):
     what the caret follows: (draft, caret) as last drawn. ``layout_key`` is what the wrapping depends on (width,
     size, scale): when it changes, the rows are new, so the view keeps the same text at its top (the source offset
     of the first row shown), and a caret that was in view stays in view."""
-    total = len(rows)
+    total, shown_rows = len(rows), cap(state)
     first = state.get("composer_first", 0)
     if state.get("composer_layout", layout_key) != layout_key and state.get("composer_top") is not None and rows:
         first = max((i for i, (_, offset) in enumerate(rows) if offset <= state["composer_top"]), default=0)
         if state.get("composer_caret_shown"):
-            first = follow(first, caret_row)
+            first = follow(first, caret_row, shown_rows)
     if state.get("composer_seen") != draft_key:
-        first = follow(first, caret_row)
-    first = clamp(first, total)
+        first = follow(first, caret_row, shown_rows)
+    first = clamp(first, total, shown_rows)
     state.update(composer_first=first, composer_seen=draft_key, composer_layout=layout_key,
                  composer_top=rows[first][1] if rows else None,
-                 composer_caret_shown=first <= caret_row < first + ROWS)
+                 composer_caret_shown=first <= caret_row < first + shown_rows)
     return first
 
 
@@ -99,7 +106,7 @@ def row_at(state, y):
         return 0
     first = state.get("composer_first", 0)
     index = math.floor((view["start_y"] - 3 + view["line_height"] - y) / view["line_height"])
-    return first + max(0, min(index, ROWS - 1, view["total"] - first - 1))
+    return first + max(0, min(index, cap(state) - 1, view["total"] - first - 1))
 
 
 def drag_edge(state, y):
@@ -114,7 +121,7 @@ def drag_edge(state, y):
 def scrolls(state):
     """Whether the draft has more rows than the composer shows."""
     view = state.get("composer_view")
-    return bool(view) and view["total"] > ROWS
+    return bool(view) and view["total"] > cap(state)
 
 
 def step(state, rows):
@@ -123,7 +130,7 @@ def step(state, rows):
     if not view:
         return False
     first = state.get("composer_first", 0)
-    moved = clamp(first + rows, view["total"])
+    moved = clamp(first + rows, view["total"], cap(state))
     state["composer_first"] = moved
     if moved != first:
         shown(state)
@@ -136,9 +143,10 @@ def scroll_to(state, where):
     if not view:
         return
     first = state.get("composer_first", 0)
-    target = {"top": 0, "bottom": view["total"], "page_up": first - (ROWS - 1),
-              "page_down": first + (ROWS - 1)}[where]
-    state["composer_first"] = clamp(target, view["total"])
+    shown_rows = cap(state)
+    target = {"top": 0, "bottom": view["total"], "page_up": first - (shown_rows - 1),
+              "page_down": first + (shown_rows - 1)}[where]
+    state["composer_first"] = clamp(target, view["total"], shown_rows)
     shown(state)
 
 
@@ -151,10 +159,10 @@ def shown(state):
 
 def _bar_geometry(state):
     view = state.get("composer_view")
-    if not view or view["total"] <= ROWS:
+    if not view or view["total"] <= cap(state):
         return None
     line_height = view["line_height"]
-    content, visible = view["total"] * line_height, ROWS * line_height
+    content, visible = view["total"] * line_height, cap(state) * line_height
     offset = state.get("composer_first", 0) * line_height
     return view["rect"], content, visible, offset
 
@@ -203,11 +211,11 @@ def handle(event, state, area, x, y, scale=1.0):
     if not view:
         return False
     if event.type in scroll_input.SCROLL_EVENTS:
-        if view["total"] <= ROWS or not _inside(state.get("composer_card"), x, y):
+        if view["total"] <= cap(state) or not _inside(state.get("composer_card"), x, y):
             return False   # A draft that fits: the transcript's, as ever.
         first, carry = wheel(state.get("composer_first", 0), state.get("composer_carry", 0.0),
                              scroll_input.view_up(event, WHEEL_ROWS * view["line_height"], scale),
-                             view["line_height"], view["total"])
+                             view["line_height"], view["total"], cap(state))
         state["composer_first"], state["composer_carry"] = first, carry
         shown(state)
         area.tag_redraw()

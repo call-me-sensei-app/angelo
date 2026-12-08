@@ -145,6 +145,13 @@ TicketMutex *BLI_ticket_mutex_alloc();
 void BLI_ticket_mutex_free(TicketMutex *ticket);
 void BLI_ticket_mutex_lock(TicketMutex *ticket);
 bool BLI_ticket_mutex_lock_check_recursive(TicketMutex *ticket);
+/**
+ * Angelo: take the ticket only when no thread holds it or waits for it (this one included); never blocks.
+ * Returns whether it was taken (#BLI_ticket_mutex_unlock must follow).
+ */
+bool BLI_ticket_mutex_try_lock(TicketMutex *ticket);
+/** Angelo: tickets handed out and not yet returned (the holder and every waiter); for tests and diagnostics. */
+unsigned int BLI_ticket_mutex_outstanding(TicketMutex *ticket);
 void BLI_ticket_mutex_unlock(TicketMutex *ticket);
 
 /* Condition */

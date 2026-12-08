@@ -76,6 +76,8 @@ class BVHMetal : public BVH {
   struct BuildOwner {
     thread_mutex mutex;
     BVHMetal *bvh = nullptr;
+    bool failed = false;
+    string error_msg;
   };
   std::shared_ptr<BuildOwner> build_owner;
 };

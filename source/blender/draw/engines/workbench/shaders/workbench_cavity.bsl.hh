@@ -22,14 +22,13 @@ void cavity_compute([[resource_table]] const workbench::Cavity &cavity,
                     [[resource_table]] const workbench::World &world,
                     ViewMatrices view,
                     sampler2DDepth depth_tx,
-                    sampler2D normal_tx,
+                    float depth,
+                    float3 normal,
                     float2 screenco,
                     float &cavities,
                     float &edges)
 {
   cavities = edges = 0.0f;
-
-  float depth = texture(depth_tx, screenco).x;
 
   /* Early out if background and in front. */
   if (depth == 1.0f || depth == 0.0f) {
@@ -39,7 +38,6 @@ void cavity_compute([[resource_table]] const workbench::Cavity &cavity,
   const WorldData &world_data = world.world_data;
 
   float3 position = view.point_screen_to_view(float3(screenco, depth));
-  float3 normal = workbench::normal_decode(texture(normal_tx, screenco));
 
   float2 jitter_co = (screenco * world_data.viewport_size.xy) * world_data.cavity_jitter_scale;
   float3 noise = texture(cavity.jitter_tx, jitter_co).rgb;
@@ -73,7 +71,7 @@ void cavity_compute([[resource_table]] const workbench::Cavity &cavity,
       continue;
     }
     /* Sample depth. */
-    float s_depth = texture(depth_tx, uvcoords).r;
+    float s_depth = textureLod(depth_tx, uvcoords, 0.0f).r;
     /* Handle Background case */
     bool is_background = (s_depth == 1.0f);
     /* This trick provide good edge effect even if no neighbor is found. */
@@ -85,12 +83,14 @@ void cavity_compute([[resource_table]] const workbench::Cavity &cavity,
     }
 
     float3 dir = s_pos - position;
-    float len = length(dir);
+    float len_sq = dot(dir, dir);
+    float inv_len = inversesqrt(max(len_sq, 1e-12f));
+    float len = len_sq * inv_len;
     float f_cavities = dot(dir, normal);
     float f_edge = -f_cavities;
     float f_bias = 0.05f * len + 0.0001f;
 
-    float attenuation = 1.0f / (len * (1.0f + len * len * world_data.cavity_attenuation));
+    float attenuation = inv_len / (1.0f + len_sq * world_data.cavity_attenuation);
 
     /* use minor bias here to avoid self shadowing */
     if (f_cavities > -f_bias) {

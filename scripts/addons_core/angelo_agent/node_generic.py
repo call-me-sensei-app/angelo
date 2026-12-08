@@ -31,6 +31,7 @@ import math
 import re
 
 from .refusal_codes import RefusalError, refusal_code, refusal_details
+from .rna_fields import property_declarations
 
 TYPE_PATTERN = r"^(?:ShaderNode|GeometryNode|FunctionNode|NodeReroute|NodeGroupInput|NodeGroupOutput)[A-Za-z0-9]*$"
 SOCKET_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9 _.\-()/]{0,63}$"
@@ -292,7 +293,7 @@ def build(tree, definition, image_marker):
             raise NodeRuleError("VALUE_NOT_RETAINED: node setting " + path, code="INTERNAL_ERROR")
     for name, value in definition.get("inputs", {}).items():
         socket = find_socket(node.inputs, name)
-        prop = socket.bl_rna.properties.get("default_value") if socket is not None else None
+        prop = property_declarations(socket.bl_rna).get("default_value") if socket is not None else None
         if prop is None:
             raise NodeRuleError("%s has no settable input %s" % (kind, name), code="VALIDATION")
         rna_rules.write(socket, prop, name, value)

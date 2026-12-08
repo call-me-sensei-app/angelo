@@ -32,7 +32,8 @@ What the person does
   the drag draws a teal rectangle; on release the region renders at once. In a 3D view looking through the scene
   camera the same tool reads the drag against the camera's frame. Escape or a right-click leaves the tool. A region
   smaller than 4 pixels a side is refused in the hint ("That region is too small").
-* **From the chat bar's + menu** (Create: **Render** ▸ **Render region**), the **Render menu** (Render Region Over Last Render)
+* **From the chat bar**: chat bar :menuselection:`+ --> Create --> Render --> Render region`; the **Render menu**
+  (Render Region Over Last Render)
   and F3: ``angelo.render_region`` draws where the last render shows (the render window, else a 3D view through
   the camera; it opens the render window when neither shows). With no render yet, a card asks for a full render first
   and offers it.
@@ -135,6 +136,18 @@ Limits
 * Render results are not part of Blender's Undo: Revert Region is the region's undo, one level deep.
 * While a region render runs, the scene's Render Region settings hold the padded region; an Undo step pushed during
   the render records them, and the render's end restores them on the scene either way.
+* When Angelo rebinds an independent temporary Render window (empty or already showing the Render Result) from another
+  scene — for instance when Preferences > Interface > Temporary Editors > Render In is set to Keep User Interface — it
+  syncs the rebound viewer to the invoking window's scene and active view layer without replacing an occupied Image
+  Editor (including one showing a reference image). By contrast, when another window on the **same scene** already
+  shows the Render Result, Angelo reuses that viewer directly without changing its active view layer; with **Render
+  Single Layer** enabled, the region renders the active view layer of the window the region is drawn in, which can
+  differ from the invoking window's layer when two windows on the same scene are set to different view layers.
+* Blender's Python ``Window`` API exposes no minimized state, so if the chosen Render Result window is minimized, the
+  tool attaches to it; for a viewer that remains minimized, restore the window to use it.
+* If separate-window creation fails and the ``AREA`` fallback picks a non-image area that previously held an inactive
+  Image Editor with a reference image, Blender reactivates that stored Image Editor and assigns Render Result over the
+  reference.
 
 Performance
 ===========
@@ -209,4 +222,8 @@ Validation
   EEVEE, Workbench or ``render.opengl`` to that), and it prints ``ANGELO_RR_STEP`` before every step; ``render_region_probe.py`` runs it per variant, with stock
   controls, to place a crash.
 * Window, Director (the default view): ``test_blender_render_region`` (render window pill, drag, the last render on
-  screen during the region render, the card, bit-identical outside, Revert, a stopped region render keeps the last render).
+  screen during the region render, the card, bit-identical outside, Revert, a stopped region render keeps the last
+  render). Known harness limit: native window hide/restore checks skip on Wayland and non-probe platforms, and on X11
+  do not cover reparenting window managers that lack EWMH ``_NET_SUPPORTING_WM_CHECK`` (the bare-X11 ``XLowerWindow``
+  fallback lowers the client inside its frame without changing root stacking order, so the hide wait can time out
+  there).

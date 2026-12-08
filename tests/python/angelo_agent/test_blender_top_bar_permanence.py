@@ -114,7 +114,7 @@ def flows_shown(since_draws):
     if studio_workspaces.active(window(), "flows"):
         return True
     rows = [arg for area in window().screen.areas if console.is_chat(area)
-            for _, _, arg in chat_view._views.get(area.as_pointer(), {}).get("popup_hits", [])
+            for _, _, arg in chat_view._views.get(area.session_uid, {}).get("popup_hits", [])
             if isinstance(arg, str) and arg.startswith("flows:")]
     return bool(rows) or state.get("flows_menu_draws", 0) > since_draws
 
@@ -129,7 +129,7 @@ def close_flows():
         return
     for area in window().screen.areas:
         if console.is_chat(area):
-            chat_view._views.get(area.as_pointer(), {}).pop("popover", None)
+            chat_view._views.get(area.session_uid, {}).pop("popover", None)
             area.tag_redraw()
     for value in ('PRESS', 'RELEASE'):
         window().event_simulate(type='ESC', value=value, x=window().width // 2, y=window().height // 2)
@@ -139,8 +139,8 @@ def buttons():
     """``{name: (x0, y0, x1, y1)}`` window pixels of Chat, Studio and Flows: they follow each other from Chat's left
     edge (chat_toggle.anchors), each as wide as top_bar_fit recorded it."""
     from angelo_agent import chat_toggle, top_bar_fit
-    left, _, bottom = chat_toggle.anchors[window().as_pointer()]
-    fitted = top_bar_fit.widths.get(window().as_pointer(), {})
+    left, _, bottom = chat_toggle.anchors[window().session_uid]
+    fitted = top_bar_fit.widths.get(window().session_uid, {})
     height = state["top_bar"][3]
     rects, x = {}, left
     for name in ("chat", "studio", "flows"):
@@ -197,10 +197,10 @@ def mode_gap(px, background):
     (top_bar_fit widths); when that slot shows no icon and label, found in the pixels instead (``_mode_gap_found``).
     None when neither finds them."""
     from angelo_agent import chat_toggle, top_bar_fit
-    fitted = top_bar_fit.widths.get(window().as_pointer(), {})
+    fitted = top_bar_fit.widths.get(window().session_uid, {})
     if "mode" not in fitted:
         return None
-    left, _, bottom = chat_toggle.anchors[window().as_pointer()]
+    left, _, bottom = chat_toggle.anchors[window().session_uid]
     x = left + sum(fitted[n][1] * fitted[n][2] for n in ("chat", "studio", "flows") if n in fitted)
     _, units, unit = fitted["mode"]
     height = state["top_bar"][3]
@@ -255,7 +255,7 @@ def visible(px, rect, background):
 def bar_colour(px):
     import numpy
     x, y, w, h = state["top_bar"]
-    flat = px[int(y + h * .3):int(y + h * .7), int(x):int(x + w)].reshape(-1, 3)
+    flat = px[int(y + h - max(2, int(h * .1))):int(y + h), int(x):int(x + w)].reshape(-1, 3)
     keys = flat[:, 0] * 65536 + flat[:, 1] * 256 + flat[:, 2]
     values, counts = numpy.unique(keys, return_counts=True)
     value = int(values[counts.argmax()])
@@ -263,7 +263,7 @@ def bar_colour(px):
 
 
 def ab_area():
-    return next((a for a in window().screen.areas if a.as_pointer() == state.get("ab_area")), None)
+    return next((a for a in window().screen.areas if a.session_uid == state.get("ab_area")), None)
 
 
 def ab_region(area, kind):
@@ -276,7 +276,7 @@ def ab_rects(area):
     from angelo_agent import asset_browser_entry as entry
     region = ab_region(area, 'HEADER')
     corners = {action: qa_hit.rect(qa_hit.RAW, region, rect)   # The entry reads its header's region pixels.
-               for rect, action in entry._hits.get((area.as_pointer(), 'HEADER'), ())}
+               for rect, action in entry._hits.get((area.session_uid, 'HEADER'), ())}
     return {action: (x, y, x + w, y + h) for action, (x, y, w, h) in corners.items()}
 
 
@@ -299,7 +299,7 @@ def header_clear(area, key):
     area.tag_redraw()
     with_pills = pixels(capture("asset-browser-width-%s.png" % key))
     rects = ab_rects(area)
-    labels = entry._drawn.get(area.as_pointer(), {}).get("labels") if rects else None
+    labels = entry._drawn.get(area.session_uid, {}).get("labels") if rects else None
     handle = next((h for h, kind in entry._handles if kind == 'HEADER'), None)
     bpy.types.SpaceFileBrowser.draw_handler_remove(handle, 'HEADER')
     try:
@@ -470,7 +470,7 @@ def tick():
                 apply_look(look)
                 return .4
             if prefs.view.ui_scale != scale or prefs.view.language != language:
-                top_bar_fit.widths.pop(window().as_pointer(), None)   # Re-recorded by the next draw.
+                top_bar_fit.widths.pop(window().session_uid, None)   # Re-recorded by the next draw.
                 prefs.view.ui_scale, prefs.view.language = scale, language
                 return .4
             with bpy.context.temp_override(window=window()):
@@ -479,7 +479,7 @@ def tick():
             from angelo_agent.ui_text import iface_
             key = "%s-%s-%g-%s%s" % (mode, (tab or "").replace(" ", "_"), scale, language,
                                      "-light" if look == "light" else "")
-            drawn = top_bar_fit.widths.get(window().as_pointer(), {}).get("flows")
+            drawn = top_bar_fit.widths.get(window().session_uid, {}).get("flows")
             drawn_since = state.setdefault("drawn_since", {}).setdefault(key, time.monotonic())
             # This language's bar has drawn once its Flows width is recorded again (cleared at the switch) with this
             # language's label, or none at the icon-only level. An empty record is no draw yet: counting it as one
@@ -496,14 +496,14 @@ def tick():
             if time.monotonic() - shown_since < .5:
                 return .2
             path = capture("permanence-%s.png" % key)
-            fitted = top_bar_fit.widths.get(window().as_pointer(), {})
+            fitted = top_bar_fit.widths.get(window().session_uid, {})
             rects = buttons()
             px = pixels(path)
             background = bar_colour(px)
             shares = {name: round(visible(px, rect, background), 3) for name, rect in rects.items()}
             from angelo_agent import flow_open
             from angelo_agent.ui_text import iface_
-            room = top_bar_fit.rooms.get(window().as_pointer(), {})
+            room = top_bar_fit.rooms.get(window().session_uid, {})
             flows_label = fitted.get("flows", ("",))[0]
             from angelo_agent import shortcuts
             keys, chat_label = shortcuts.text(shortcuts.CHAT.idname), fitted.get("chat", ("",))[0]
@@ -528,7 +528,7 @@ def tick():
                 # Flows draws this language's catalogue string (an icon only when the bar went compact).
                 "catalogue": flows_label in ("", iface_(flow_open.TOP_BAR_LABEL)),
                 "visible": shares.get("studio", 0) > VISIBLE and shares.get("flows", 0) > VISIBLE, "shares": shares,
-                "level": top_bar_fit.rooms.get(window().as_pointer(), {}).get("level")}
+                "level": top_bar_fit.rooms.get(window().session_uid, {}).get("level")}
             state["todo"].pop(0)
             if language == "en_US":   # A real click on each, in every place and at both scales.
                 state["click"] = {"key": key, "rects": rects}
@@ -654,7 +654,7 @@ def tick():
                 return .3
             from angelo_agent.editor_types import set_editor
             area = min(window().screen.areas, key=lambda a: a.height)   # The timeline, at the bottom.
-            state["ab_area"], state["ab_was"] = area.as_pointer(), area.ui_type
+            state["ab_area"], state["ab_was"] = area.session_uid, area.ui_type
             set_editor(window(), area, ui_type='ASSETS')
             state["phase"] = "ab_case"
             return .6
@@ -666,7 +666,7 @@ def tick():
                 checks["asset_browser_full_width_shows_the_pills"] = bool(wide) and all(
                     case["labels"] is not None for case in wide)
                 for pointer in state.get("abw_extra", []):   # The halves split off for the sweep.
-                    extra = next((a for a in window().screen.areas if a.as_pointer() == pointer), None)
+                    extra = next((a for a in window().screen.areas if a.session_uid == pointer), None)
                     if extra is not None:
                         with bpy.context.temp_override(window=window(), area=extra):
                             bpy.ops.screen.area_close()
@@ -679,11 +679,11 @@ def tick():
                 finish()
                 return None
             if state["abw_widths"][0] != "wide" and not state.get("abw_split_done"):
-                before = {a.as_pointer() for a in window().screen.areas}
+                before = {a.session_uid for a in window().screen.areas}
                 with bpy.context.temp_override(window=window(), area=ab_area()):
                     bpy.ops.screen.area_split(direction='VERTICAL', factor=0.5)
                 state.setdefault("abw_extra", []).extend(
-                    a.as_pointer() for a in window().screen.areas if a.as_pointer() not in before)
+                    a.session_uid for a in window().screen.areas if a.session_uid not in before)
                 state["abw_split_done"] = True
                 return .6
             state["abw_todo"] = [(1.0, "en_US"), (1.0, "de_DE"), (2.0, "en_US"), (2.0, "de_DE")]
@@ -750,7 +750,7 @@ def tick():
             background = numpy_main(px, ab_region(area, 'HEADER'))
             shares = {action: round(visible(px, rect, background), 3) for action, rect in rects.items()}
             room = entry.header_labels(ab_region(area, 'HEADER').width, scale, area.spaces.active) is not None
-            state.setdefault("ab", {})[key] = {"shares": shares, "drawn": entry._drawn.get(area.as_pointer(), {}),
+            state.setdefault("ab", {})[key] = {"shares": shares, "drawn": entry._drawn.get(area.session_uid, {}),
                                                "visible": len(shares) == 2 and all(v > VISIBLE for v in shares.values()),
                                                "studio": False, "flows": False, "room": room}
             state["ab_key"], state["ab_rects"] = key, rects

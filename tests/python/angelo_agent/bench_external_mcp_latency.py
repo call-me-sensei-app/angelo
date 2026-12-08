@@ -24,7 +24,7 @@ machine, one clock). The first message the client sends creates the conversation
 Run on a quiet machine, Angelo behind other windows::
 
     python3 bench_external_mcp_latency.py --angelo-binary <Angelo.app/Contents/MacOS/Angelo> --out <folder> \\
-        [--rounds 20]
+        [--rounds 20] [--policy-file policy.json]
 """
 
 import argparse
@@ -153,12 +153,15 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--rounds", type=int, default=ROUNDS)
     parser.add_argument("--warmup", type=int, default=WARMUP)
+    parser.add_argument("--policy-file", help="an ANGELO_POLICY_FILE for Angelo (what a policy check costs a request)")
     args = parser.parse_args()
     root = Path(args.out).resolve()
     root.mkdir(parents=True, exist_ok=True)
     angelo_root = root / "angelo"
     angelo_root.mkdir(mode=0o700, exist_ok=True)
     env = isolated_environment(angelo_root)
+    if args.policy_file:   # The isolated environment keeps no ANGELO_* variable of the caller's.
+        env["ANGELO_POLICY_FILE"] = str(Path(args.policy_file).resolve(strict=True))
     binary = Path(args.angelo_binary).resolve(strict=True)
     import app_layout
     resources, python = app_layout.resources(binary), app_layout.python(binary)

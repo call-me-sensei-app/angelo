@@ -14,10 +14,10 @@ Layout is pure (``layout``) so it is tested without Blender; every hit rectangle
 ``state["hits"]`` as ``(rect, action, value)`` for the input handler.
 """
 
+import contextlib
 import math
 
-from . import card_kit as kit, library_fetch
-from .library_catalog import source_name
+from . import card_kit as kit, disclosure_gate, library_fetch, library_overlay_footer, scissor_rect
 from .team_errors import UNTRUSTED_LINE
 from .ui_text import iface_, n_
 
@@ -57,17 +57,18 @@ def active_kind(state):
 SHADOW = (0.0, 0.0, 0.0, 0.32)
 
 
-def layout(region_w, region_h, top, left, right, mode, scale):
+def layout(region_w, region_h, top, left, right, mode, scale, bottom=0.0):
     """``{"pill", "panel", "grid", "chips", "footer"}`` rectangles (x, y, w, h) in region pixels, or None where the
     view is too small. ``top``: the highest usable y (below headers drawn over the view); ``left`` and ``right``: the
-    free span between a toolbar and a sidebar drawn over it. Pure."""
+    free span between a toolbar and a sidebar drawn over it; ``bottom``: the lowest usable y (above the shelf's
+    pills where the panel would cover them, ``clear_of``). Pure."""
     s = scale
     span = right - left
-    if span < 420 * s or top < 260 * s:
+    if span < 420 * s or top - bottom < 260 * s:
         return None
     if mode == "browse":
         width = max(BROWSE_MIN * s, min(BROWSE_MAX * s, span * 0.45, span - 2 * MARGIN * s))
-        panel = (left + MARGIN * s, MARGIN * s, width, top - 2 * MARGIN * s)
+        panel = (left + MARGIN * s, bottom + MARGIN * s, width, top - bottom - 2 * MARGIN * s)
         pill = (panel[0] + PAD * s, panel[1] + panel[3] - PAD * s - PILL_H * s, width - 2 * PAD * s, PILL_H * s)
         chips = (pill[0], pill[1] - 8 * s - CHIPS_H * s, pill[2], CHIPS_H * s)
     else:
@@ -75,13 +76,50 @@ def layout(region_w, region_h, top, left, right, mode, scale):
         pill = (left + (span - width) / 2, top - MARGIN * s - PILL_H * s, width, PILL_H * s)
         if mode is None:
             return {"pill": pill}
-        height = min(PANEL_MAX_H * s, pill[1] - 2 * MARGIN * s)
+        height = min(PANEL_MAX_H * s, pill[1] - bottom - 2 * MARGIN * s)
         panel = (pill[0], pill[1] - 6 * s - height, width, height)
         chips = (panel[0] + PAD * s, panel[1] + panel[3] - PAD * s - CHIPS_H * s, width - 2 * PAD * s, CHIPS_H * s)
     footer = (panel[0], panel[1], panel[2], FOOTER_H * s)
     grid_top = chips[1] - 8 * s
     grid = (panel[0] + PAD * s, footer[1] + footer[3], panel[2] - 2 * PAD * s, grid_top - footer[1] - footer[3])
     return {"pill": pill, "panel": panel, "chips": chips, "grid": grid, "footer": footer}
+
+
+def pills(window, area, region, mirror=None):
+    """The Asset Shelf's pills over this view (Media Studio, Generation Flows; ``asset_shelf_add`` records them as it
+    draws them) as region rects the layout sees: mirrored about ``mirror`` in a mirrored draw."""
+    from . import session_rail_place
+    found = session_rail_place.pill_rects(window, area, region)
+    return [(mirror - x - w, y, w, h) if mirror is not None else (x, y, w, h) for x, y, w, h in found]
+
+
+def clear_of(rects, pills, scale):
+    """The ``bottom`` that keeps ``rects``' panel above every one of ``pills`` (region rects of the shelf's pills, as
+    the layout sees them) it would cover, else 0.0: the panel never hides a pill (the FL-4 keep-clear rule)."""
+    panel = (rects or {}).get("panel")
+    if panel is None:
+        return 0.0
+    under = [y + h for x, y, w, h in pills
+             if x < panel[0] + panel[2] and panel[0] < x + w and y < panel[1] + panel[3] and panel[1] < y + h]
+    return max(under) + 4 * scale if under else 0.0
+
+
+def free_span(area, region, mirror=None):
+    """``(top, left, right)`` in region pixels: below headers and between toolbar and sidebar drawn over the view.
+    ``mirror``: the axis of a mirrored draw (``canvas_rtl.axis()``): the span as that layout sees it, so a panel
+    docked at the layout's left lands beside the sidebar's other side, never under it, in a right-to-left language."""
+    top, left, right = region.height, 0.0, float(region.width)
+    for other in area.regions:
+        if other.width <= 1 or other.height <= 1 or other == region:
+            continue
+        overlaps_y = other.y < region.y + region.height and other.y + other.height > region.y
+        if other.type in {'HEADER', 'TOOL_HEADER'} and overlaps_y and other.y >= region.y + region.height / 2:
+            top = min(top, other.y - region.y)
+        elif other.type == 'TOOLS' and overlaps_y and other.x <= region.x + 4:
+            left = max(left, other.x + other.width - region.x)
+        elif other.type == 'UI' and overlaps_y and other.x + other.width >= region.x + region.width - 4:
+            right = min(right, other.x - region.x)
+    return (top, left, right) if mirror is None else (top, mirror - right, mirror - left)
 
 
 def columns(grid_w, scale):
@@ -125,13 +163,26 @@ def human_bytes(size):
 # -- drawing --------------------------------------------------------------------------------------------------
 
 class Painter:
-    """Text and shapes in region pixels at one interface scale."""
+    """Text and shapes in region pixels at one interface scale. In a right-to-left language the overlay's draw is
+    mirrored (``canvas_rtl.begin``): shapes follow the mirror, text and pictures are drawn upright at their mirrored
+    place (``text``, ``picture``) and scissors are mirrored with it (``clip``)."""
 
     def __init__(self, scale):
         from . import chat_view
         self.s, self.canvas, self.font = scale, chat_view, chat_view._font
+        self.drawn = []   # Every shape's (x, y, w, h) on screen: what this frame covers (preview_preparing avoids it).
+        self.clipped = None   # The scissor shapes are drawn under (``clip``), so a scrolled tile counts only where it shows.
 
     def shape(self, rect, color, radius=0.0):
+        from . import canvas_rtl
+        x, y, w, h = rect[:4]
+        if self.clipped is not None:
+            cx, cy, cw, ch = self.clipped
+            x, y = max(x, cx), max(y, cy)
+            w, h = min(rect[0] + w, cx + cw) - x, min(rect[1] + h, cy + ch) - y
+        if w > 0 and h > 0:   # Kept as on screen: a mirrored draw's layout x is the region's width less its right edge.
+            axis = canvas_rtl.axis()
+            self.drawn.append((x if axis is None else axis - x - w, y, w, h))
         self.canvas.shape(rect[0], rect[1], rect[2], rect[3], color, radius)
 
     def measure(self, value, size):
@@ -142,10 +193,40 @@ class Painter:
         from . import canvas_rtl
         if width is not None:
             value = canvas_rtl.elide(value, lambda part: self.measure(part, size), width)
+        shown = canvas_rtl.visual(value)
         blf.size(self.font, size * self.s)
-        blf.position(self.font, x, y, 0)
         blf.color(self.font, *color)
-        blf.draw(self.font, canvas_rtl.visual(value))
+        with canvas_rtl.upright(x, self.measure(shown, size) if canvas_rtl.mirrored() else 0.0) as left:
+            blf.position(self.font, left, y, 0)
+            blf.draw(self.font, shown)
+
+    def picture(self, texture, x, y, width, height):
+        """A thumbnail or preview: never mirrored, at its (mirrored) place in the layout."""
+        import gpu
+        from gpu_extras.presets import draw_texture_2d
+        from . import canvas_rtl
+        gpu.state.blend_set('ALPHA')
+        with canvas_rtl.upright(x, width) as left:
+            draw_texture_2d(texture, (left, y), width, height)
+
+    @contextlib.contextmanager
+    def clip(self, state, rect):
+        """``with paint.clip(state, rect):`` scissored to ``rect`` (region pixels of the layout), mirrored like the
+        drawing around it; after it, however its draw ends, the scissor is the caller's again (``scissor_rect``: no
+        rectangle left behind to read as a clip to a later field, Markup's on this 3D view) and the shapes after it
+        count whole again. A region draws into its own frame-buffer (``wm_subwindow.cc``: the scissor is the draw rect
+        less the region's origin), so the scissor is region-local: offset by the region's place in the window, it cut
+        thumbnails away in any 3D view not at the window's corner (the review of bcf643173f3)."""
+        from . import canvas_rtl
+        before = self.clipped
+        try:
+            with scissor_rect.clip(*canvas_rtl.scissor(*rect)) as clipping:
+                # What shows, in the layout (cut to any clip around it, empty when nothing does): the shapes drawn
+                # here count only there (``drawn``, which the preview-preparing note avoids).
+                self.clipped = canvas_rtl.drawn(clipping.rect)
+                yield
+        finally:
+            self.clipped = before
 
     def magnifier(self, x, y, color):
         s = self.s
@@ -176,8 +257,10 @@ def draw_pill(paint, state, rect, focused, count):
     else:
         hint = iface_("Search the library") if not focused else iface_("Try “studio HDRI”, “oak chair”, “brick”")
         paint.text(hint, x, baseline, 13, kit.MUTED, room)
-    if focused:
-        caret_x = x + min(room, paint.measure(query[:state.get("caret", len(query))], 13))
+    if focused:   # The caret follows the text's reading direction, also in a mirrored draw (canvas_rtl.caret_offset).
+        from . import canvas_rtl
+        before = paint.measure(query[:state.get("caret", len(query))], 13)
+        caret_x = x + min(room, canvas_rtl.caret_offset(query, before, min(room, paint.measure(query, 13))))
         paint.shape((caret_x + 1 * s, rect[1] + 9 * s, 1.5 * s, rect[3] - 18 * s), kit.TEAL)
         if count is not None and query:
             label = iface_("{count} found", count="{:,}".format(count))
@@ -193,13 +276,20 @@ def draw_frame(paint, panel):
 
 
 def draw_panel(paint, state, rects, library, results, total, status=None):
-    from gpu_extras.presets import draw_texture_2d
     import gpu
     s = paint.s
     panel = rects["panel"]
     draw_frame(paint, rects["panel"])
     _chips(paint, state, rects["chips"])
     grid = rects["grid"]
+    credits_w = paint.measure(iface_("Credits"), 11) + 22 * s
+    extra = 15 * s if footer_rows(paint, state, rects["footer"], library, status) else library_overlay_footer.extra(
+        paint, state, rects["footer"], library, PAD, credits_w)   # The hint's second line, or the item's licence rows.
+    if extra:
+        footer = rects["footer"]
+        rects["footer"] = state["rects"]["footer"] = (footer[0], footer[1], footer[2], footer[3] + extra)
+        grid = (grid[0], grid[1] + extra, grid[2], max(0.0, grid[3] - extra))
+        state["rects"]["grid"] = grid
     if active_kind(state) and library.catalog is not None:
         used = _categories(paint, state, rects["chips"], library.catalog.categories(active_kind(state)))
         grid = (grid[0], grid[1], grid[2], max(0.0, grid[3] - used))
@@ -218,36 +308,32 @@ def draw_panel(paint, state, rects, library, results, total, status=None):
         width = paint.measure(message, 13)
         paint.text(message, grid[0] + max(0, (grid[2] - width) / 2), grid[1] + grid[3] / 2, 13, kit.MUTED, grid[2])
     else:
-        gpu.state.scissor_test_set(True)
-        gpu.state.scissor_set(int(state["region_x"] + grid[0]), int(state["region_y"] + grid[1]),
-                              int(grid[2]), int(grid[3]))
-        selected = state.get("selected")
-        for index, rect in tile_rects(grid, len(results), state.get("scroll", 0.0), s):
-            item = results[index]
-            hovered = state.get("hover") == ("tile", item["id"])
-            chosen = selected == item["id"]
-            image = (rect[0], rect[1] + TITLE_H * s, rect[2], rect[3] - TITLE_H * s)
-            paint.shape(image, kit.FOCUS if chosen else kit.LINE_HOVER if hovered else kit.LINE, 9 * s)
-            inner = (image[0] + 2 * s, image[1] + 2 * s, image[2] - 4 * s, image[3] - 4 * s) if chosen else \
-                (image[0] + s, image[1] + s, image[2] - 2 * s, image[3] - 2 * s)
-            paint.shape(inner, kit.PANEL_HOVER if hovered else kit.PANEL, 8 * s)
-            texture = library.texture(item)
-            if texture is not None:
-                tw, th = texture.width, texture.height
-                fit = min(inner[2] / tw, inner[3] / th)
-                w, h = tw * fit, th * fit
-                gpu.state.blend_set('ALPHA')
-                draw_texture_2d(texture, (inner[0] + (inner[2] - w) / 2, inner[1] + (inner[3] - h) / 2), w, h)
-            badge = ("Fab · " + (iface_("Free") if item.get("price") == "Free" else item["price"]) if item.get("price")
-                     else "Fab") if item.get("source") == "fab" else iface_(KIND_NAMES[item["kind"]])   # i18n: Fab is a name.
-            bw = paint.measure(badge, 9) + 10 * s
-            paint.shape((inner[0] + 5 * s, inner[1] + inner[3] - 21 * s, bw, 16 * s), kit.SCRIM, 5 * s)
-            paint.text(badge, inner[0] + 10 * s, inner[1] + inner[3] - 17 * s, 9, kit.TEXT)
-            paint.text(item["title"], rect[0] + 2 * s, rect[1] + 10 * s, 11, kit.TEXT if chosen else kit.MUTED,
-                       rect[2] - 4 * s)
-            hit(state, (rect[0], max(rect[1], grid[1]), rect[2], min(rect[1] + rect[3], grid[1] + grid[3]) - max(rect[1], grid[1])),
-                "tile", item["id"])
-        gpu.state.scissor_test_set(False)
+        with paint.clip(state, grid):
+            selected = state.get("selected")
+            for index, rect in tile_rects(grid, len(results), state.get("scroll", 0.0), s):
+                item = results[index]
+                hovered = state.get("hover") == ("tile", item["id"])
+                chosen = selected == item["id"]
+                image = (rect[0], rect[1] + TITLE_H * s, rect[2], rect[3] - TITLE_H * s)
+                paint.shape(image, kit.FOCUS if chosen else kit.LINE_HOVER if hovered else kit.LINE, 9 * s)
+                inner = (image[0] + 2 * s, image[1] + 2 * s, image[2] - 4 * s, image[3] - 4 * s) if chosen else \
+                    (image[0] + s, image[1] + s, image[2] - 2 * s, image[3] - 2 * s)
+                paint.shape(inner, kit.PANEL_HOVER if hovered else kit.PANEL, 8 * s)
+                texture = library.texture(item)
+                if texture is not None:
+                    tw, th = texture.width, texture.height
+                    fit = min(inner[2] / tw, inner[3] / th)
+                    w, h = tw * fit, th * fit
+                    paint.picture(texture, inner[0] + (inner[2] - w) / 2, inner[1] + (inner[3] - h) / 2, w, h)
+                badge = ("Fab · " + (iface_("Free") if item.get("price") == "Free" else item["price"]) if item.get("price")
+                         else "Fab") if item.get("source") == "fab" else iface_(KIND_NAMES[item["kind"]])   # i18n: Fab is a name.
+                bw = paint.measure(badge, 9) + 10 * s
+                paint.shape((inner[0] + 5 * s, inner[1] + inner[3] - 21 * s, bw, 16 * s), kit.SCRIM, 5 * s)
+                paint.text(badge, inner[0] + 10 * s, inner[1] + inner[3] - 17 * s, 9, kit.TEXT)
+                paint.text(item["title"], rect[0] + 2 * s, rect[1] + 10 * s, 11, kit.TEXT if chosen else kit.MUTED,
+                           rect[2] - 4 * s)
+                hit(state, (rect[0], max(rect[1], grid[1]), rect[2], min(rect[1] + rect[3], grid[1] + grid[3]) - max(rect[1], grid[1])),
+                    "tile", item["id"])
     _footer(paint, state, rects["footer"], library, total, status)
 
 
@@ -303,44 +389,50 @@ def _button(paint, state, rect, label, action, value=None):
     hit(state, rect, action, value)
 
 
+def _hint(library):
+    count = library.catalog and len(library.catalog.items)
+    return iface_("{count} free assets. Drag one into the scene, or double-click to add it.",
+                  count="{:,}".format(count)) if count else iface_("Free models, materials and HDRIs")
+
+
+def footer_rows(paint, state, rect, library, status=None):
+    """The footer's hint as it is drawn: one row, or two where one doesn't fit its width (``canvas_rtl.rows``, in
+    reading order); a selected item or a status shows other things on one row each."""
+    from . import canvas_rtl
+    if status or library_overlay_footer.subject(state, library) is not None:
+        return None
+    s = paint.s
+    credits = paint.measure(iface_("Credits"), 11) + 22 * s
+    width = rect[2] - 2 * PAD * s - credits - 8 * s
+    rows = canvas_rtl.rows(_hint(library), lambda part: paint.measure(part, 11), width)
+    return rows[:2] if len(rows) > 1 else None
+
+
 def _footer(paint, state, rect, library, total, status=None):
     """``status``: ``(fraction, label)`` of a download or a notice, shown in place of the footer's text (beside
-    Credits) so it never covers the chips or the grid."""
-    s = paint.s
+    Credits) so it never covers the chips or the grid; with an item selected, in its title's row, its licence below."""
+    s, state["disclosed"] = paint.s, None   # Set again only by a pass that draws the selected item's licence whole.
     paint.shape((rect[0] + PAD * s, rect[1] + rect[3] - s, rect[2] - 2 * PAD * s, s), kit.LINE)
-    item = library.get(state.get("selected")) if state.get("selected") else None
+    item = library_overlay_footer.subject(state, library)   # The selected item, else Return's: the first result.
     x, top = rect[0] + PAD * s, rect[1] + rect[3] - 20 * s
     right = rect[0] + rect[2] - PAD * s
     credits = iface_("Credits")
     cw = paint.measure(credits, 11) + 22 * s
     _button(paint, state, (right - cw, rect[1] + (rect[3] - 26 * s) / 2, cw, 26 * s), credits, "credits")
     right -= cw + 8 * s
-    if status:
+    if status and item is None:
         draw_progress(paint, (x, rect[1] + (rect[3] - 24 * s) / 2, right - x, 24 * s), *status)
         return
     if item is None:
         paint.text(iface_("Angelo Library, powered by ToonLab"), x, top, 12, kit.TEXT, right - x)
-        count = library.catalog and len(library.catalog.items)
-        line = iface_("{count} free assets. Drag one into the scene, or double-click to add it.",
-                      count="{:,}".format(count)) if count else iface_("Free models, materials and HDRIs")
-        paint.text(line, x, top - 18 * s, 11, kit.MUTED, right - x)
+        rows = footer_rows(paint, state, rect, library, status)
+        if rows:   # Two lines in a narrow window; each row is already visual (canvas_rtl.rows).
+            for index, row in enumerate(rows):
+                paint.text(row, x, top - (18 + 15 * index) * s, 11, kit.MUTED, right - x)
+            return
+        paint.text(_hint(library), x, top - 18 * s, 11, kit.MUTED, right - x)
         return
-    from . import library_catalog
-    resolution = state.get("resolution", {}).get(item["id"])
-    size = human_bytes(library_catalog.item_bytes(item, resolution))
-    chips = [item.get("resolution")] + list(item.get("resolutions") or {}) if item.get("resolutions") else []
-    chip_w = 34 * s
-    for label in reversed(chips):
-        chip = (right - chip_w, rect[1] + (rect[3] - 24 * s) / 2, chip_w, 24 * s)
-        active = (resolution or item.get("resolution")) == label
-        paint.shape(chip, kit.TEAL_SOFT if active else kit.PANEL, 7 * s)
-        paint.text(label.upper(), chip[0] + 7 * s, chip[1] + 8 * s, 10, kit.TEXT if active else kit.MUTED)
-        hit(state, chip, "resolution", label)
-        right -= chip_w + 4 * s
-    paint.text(item["title"], x, top, 12, kit.TEXT, right - x - 8 * s)
-    cached = iface_("on this computer") if library.cached(item, resolution) else size
-    detail = "%s · %s · %s" % (source_name(item["source"]), item["license"], cached)
-    paint.text(detail, x, top - 18 * s, 11, kit.MUTED, right - x - 8 * s)
+    library_overlay_footer.draw(paint, state, rect, library, status, x, top, right, PAD, cw, hit, draw_progress)
 
 
 def progress_rect(pill, scale):
@@ -356,19 +448,35 @@ def draw_progress(paint, rect, fraction, label):
     paint.text(label, rect[0] + 8 * s, rect[1] + 9 * s, 10, kit.TEXT, rect[2] - 16 * s)
 
 
-def draw_ghost(paint, x, y, texture, title):
-    """What follows the pointer during a drag: the thumbnail and the title."""
-    from gpu_extras.presets import draw_texture_2d
-    import gpu
+def draw_ghost(paint, x, y, texture, title, licence=None, bounds=None, covers=()):   # bounds: (x0, y0, x1, y1).
+    """What follows the pointer during a drag: the thumbnail and the title (``x`` in the layout's, maybe mirrored, pixels).
+    It moves every frame, so it is not part of what the frame keeps covered (``Painter.drawn``): the preview note would
+    jump with it. ``licence``: drawn whole under the title, the ghost kept inside ``bounds`` (the region's width and
+    height) so every row shows; returns whether it did (a drop adds the item only then: disclosure_gate)."""
     s = paint.s
+    mark = len(paint.drawn)
     size = 72 * s
+    text_w = min(220 * s, bounds[2] - bounds[0] - 8 * s) if bounds is not None else 220 * s   # A narrow view wraps it.
+    rows = disclosure_gate.rows(licence, lambda part: paint.measure(part, 10), text_w) if licence else None
     box = (x + 12 * s, y - size - 12 * s, size, size)
+    lowest = (34 + 13 * (len(rows or [None]) - 1)) * s
+    if bounds is not None:   # Its lowest licence row and its right edge stay inside the visible span.
+        box = (max(bounds[0] + 4 * s, min(box[0], bounds[2] - text_w - 4 * s)), max(box[1], bounds[1] + lowest), size, size)
+    if not disclosure_gate.clear_of((box[0], box[1] - lowest, text_w, size + lowest), covers):
+        box = (box[0], y + 12 * s + lowest, size, size)   # Over a HUD below the pointer: above it, licence and all.
     paint.shape((box[0], box[1] - 2 * s, box[2], box[3]), SHADOW, 9 * s)
     paint.shape(box, kit.TEAL, 9 * s)
     paint.shape((box[0] + 2 * s, box[1] + 2 * s, box[2] - 4 * s, box[3] - 4 * s), kit.PANEL, 8 * s)
     if texture is not None:
         fit = min((size - 6 * s) / texture.width, (size - 6 * s) / texture.height)
         w, h = texture.width * fit, texture.height * fit
-        gpu.state.blend_set('ALPHA')
-        draw_texture_2d(texture, (box[0] + (size - w) / 2, box[1] + (size - h) / 2), w, h)
-    paint.text(title, box[0], box[1] - 16 * s, 11, kit.TEXT, 220 * s)
+        paint.picture(texture, box[0] + (size - w) / 2, box[1] + (size - h) / 2, w, h)
+    paint.text(title, box[0], box[1] - 16 * s, 11, kit.TEXT, text_w)
+    for index, row in enumerate(rows or ()):   # A drop adds it: its licence travels with it, whole.
+        paint.text(row, box[0], box[1] - (30 + 13 * index) * s, 10, kit.MUTED)
+    del paint.drawn[mark:]
+    low = box[1] - lowest   # Its extent: picture, title and licence rows as drawn, clear of every region over the view.
+    drawn_w = max(size, disclosure_gate.wide([title] + list(rows or ()), lambda part: paint.measure(part, 11), text_w))
+    whole = rows is not None and disclosure_gate.clear_of((box[0], low, drawn_w, size + lowest), covers) and (
+        bounds is None or (bounds[0] <= box[0] and box[0] + text_w <= bounds[2] + 0.5 and box[1] + size <= bounds[3] + 0.5))
+    return (box[0], low, drawn_w, box[1] + size - low) if whole else None

@@ -80,8 +80,10 @@ class VKBuffer : public NonCopyable {
    * buffer.
    *
    * Will start a new async read-back when there is no read back in progress.
+   * Returns true if the wait completed successfully and `data` was updated.
    */
-  void read_async(VKContext &context, void *data);
+  bool read_async(VKContext &context, void *data);
+  bool read_async(VKContext &context, void *data, size_t byte_size);
 
   /**
    * Free the buffer.
@@ -147,7 +149,7 @@ class VKBuffer : public NonCopyable {
    * Invalidates the mapped memory after writing to it on the device. Only has an effect if the
    * memory is not host coherent.
    */
-  void invalidate_mapped_memory();
+  void invalidate_mapped_memory() const;
 
  private:
   /** Check if this buffer is mapped. */

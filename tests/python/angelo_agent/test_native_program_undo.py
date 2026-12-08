@@ -52,15 +52,71 @@ class CommitUndoCompatibilityTests(unittest.TestCase):
         self.assertEqual(events, [("refused", result)])  # Nothing ran that could change the scene.
         self.assertEqual((result["error_code"], result["scene_changed"], result["partial_changes_possible"]),
                          ("UNSUPPORTED", False, False))
-        self.assertIn("at least one Undo step", result["error"])
+        self.assertEqual(result["refusal_details"]["reason"], "zero_undo_steps")
+        self.assertIn("Set it above 0", result["error"])
         self.assertIsNone(program_undo.undo_disabled(bridge, 1))
         self.assertIsNone(program_undo.undo_disabled(None, 0))  # An older binary's operator owns its Undo.
+
+    def test_history_and_global_undo_are_checked_before_entering_preparation(self):
+        for reason in ("global_undo_off", "no_undo_history", "zero_undo_steps"):
+            with self.subTest(reason=reason):
+                delivered = []
+                host = SimpleNamespace(finish_tool=lambda call, result: delivered.append(result))
+                bridge = SimpleNamespace(history_refusal=lambda: reason)
+                refusal = program_undo.commit(host, object(), object(), "document", "OBJECT", bridge)
+                self.assertEqual(refusal["refusal_details"]["reason"], reason)
+                self.assertFalse(refusal["scene_changed"])
+                self.assertFalse(refusal["partial_changes_possible"])
+                self.assertEqual(len(delivered), 1)
+        self.assertIsNone(program_undo.undo_disabled(SimpleNamespace(history_refusal=lambda: None), 32))
+
+    def test_existing_settings_job_in_a_non_object_mode_refuses_before_native_capture(self):
+        operation = {"kind": "property_set", "target": "scene", "parameters": {"values": {"render.fps": 25}}}
+        job = SimpleNamespace(program={"operations": [operation]})
+        host = SimpleNamespace(native_jobs={"request": job}, finish_tool=lambda *_args: None)
+        call, bridge = SimpleNamespace(id="request"), SimpleNamespace(history_refusal=lambda: None)
+        for mode in ("EDIT", "SCULPT", "TEXTURE_PAINT", "VERTEX_PAINT", "WEIGHT_PAINT"):
+            with self.subTest(mode=mode):
+                bpy = SimpleNamespace(data=SimpleNamespace(objects=[SimpleNamespace(name="Target", mode=mode)]))
+                with patch("angelo_agent.program_dependencies._bpy", return_value=bpy):
+                    result = program_undo.commit(host, call, object(), "document", mode, bridge)
+                self.assertEqual(result["error_code"], "UNSUPPORTED")
+                self.assertFalse(result["scene_changed"])
+                self.assertFalse(result["partial_changes_possible"])
 
     def test_missing_or_malformed_bridge_never_assumes_native_support(self):
         for module in (None, SimpleNamespace(), SimpleNamespace(_angelo_undo=object()),
                        SimpleNamespace(_angelo_undo=SimpleNamespace(begin=lambda: None))):
             with patch.dict(sys.modules, {"_bpy": module}):
                 self.assertIsNone(program_undo.native_bridge())
+
+    def test_settings_failure_asks_native_to_restore_and_never_publishes_a_partial_edit(self):
+        calls = []
+        scope = object()
+        restored = {"undo_published": False, "settings_restored": True}
+
+        def finish(actual, keep, restore):
+            calls.append((actual, keep, restore))
+            return restored
+
+        bridge = SimpleNamespace(finish_synchronized=finish)
+        failure = {"status": "failed", "error": "late check", "mutation_started": True,
+                   "cleanup_pending": True, "partial_changes_possible": True}
+        self.assertEqual(program_undo.finish_settings(bridge, scope, failure, True), restored)
+        self.assertEqual(calls, [(scope, False, True)])
+        with patch("angelo_agent.program_preimages.verify_restore") as verify:
+            result = program_undo.verify_settings_restore(failure, restored, "binding")
+        verify.assert_called_once_with("binding")
+        self.assertEqual(result["error"], "late check")
+        self.assertTrue(result["rollback_verified"])
+        self.assertFalse(result["scene_changed"] or result["partial_changes_possible"])
+
+    def test_a_native_restore_with_failed_readback_requires_recovery(self):
+        with patch("angelo_agent.program_preimages.verify_restore", side_effect=ValueError("unreadable")):
+            result = program_undo.verify_settings_restore({"error": "late check"}, {}, "binding")
+        self.assertEqual(result["error_code"], "RECOVERY_REQUIRED")
+        self.assertTrue(result["partial_changes_possible"])
+        self.assertNotIn("rollback_verified", result)
 
     def exercise(self, *, commit_result=None, begin_error=None, finish_error=None,
                  preflight_result=None, bind_error=None, cleanup_partial=False, close_error=None):
@@ -185,6 +241,50 @@ class CommitUndoCompatibilityTests(unittest.TestCase):
         self.assertTrue(result["undo_published"])
         self.assertEqual(events[-3:], ["close", ("leave", failure), ("callback", result)])
         self.assertIn("native_scope_close_error", result)
+
+    def test_settings_restore_invalidates_scene_queries_and_settles_every_window(self):
+        events = []
+        w1 = SimpleNamespace(screen=SimpleNamespace(is_temporary=False))
+        w2 = SimpleNamespace(screen=SimpleNamespace(is_temporary=False))
+        fake_bpy = SimpleNamespace(context=SimpleNamespace(window_manager=SimpleNamespace(windows=[w1, w2])))
+        call = SimpleNamespace(id="req-settings", mutation_started=False, commit_result=None)
+        job = SimpleNamespace(program={"operations": [{"kind": "property_set", "target": "scene",
+                                                       "parameters": {"values": {"render.fps": 25}}}]})
+        preparation = SimpleNamespace(result=None, binding="binding", document="doc")
+        host = SimpleNamespace(
+            native_jobs={"req-settings": job},
+            enter_native_preparation=lambda *a: preparation,
+            leave_native_preparation=lambda *a, **k: events.append("leave"),
+            native_preparation_callbacks_started=lambda *a: None,
+            commit_native_job=lambda *a, **k: {"status": "failed", "mutation_started": True, "error": "boom"},
+            finish_native_commit=lambda _call, outcome: outcome,
+            finish_tool=lambda *a: None,
+        )
+        bridge = SimpleNamespace(
+            begin_settings=lambda: "scope",
+            finish_synchronized=lambda *_a: {"undo_published": False, "settings_restored": True},
+            close=lambda _s: None,
+        )
+
+        @contextmanager
+        def fake_bind(*_a, **_k):
+            yield SimpleNamespace(main_pointer=123)
+
+        fake_queries = SimpleNamespace(invalidate=lambda: events.append("invalidate"))
+        fake_context = SimpleNamespace(settle=lambda w: events.append(("settle", w)))
+        package = sys.modules["angelo_agent"]
+        with patch.dict(sys.modules, {"bpy": fake_bpy,
+                                      "angelo_agent.scene_queries": fake_queries,
+                                      "angelo_agent.program_context": fake_context}), \
+                patch.object(package, "scene_queries", fake_queries, create=True), \
+                patch.object(package, "program_context", fake_context, create=True), \
+                patch("angelo_agent.program_commit_scope.bind", fake_bind), \
+                patch("angelo_agent.program_undo._settings_failure", return_value=None), \
+                patch("angelo_agent.program_undo.verify_settings_restore",
+                      side_effect=lambda *a, **k: events.append("verify") or {"rollback_verified": True}):
+            outcome = program_undo.commit(host, call, object(), "doc", "OBJECT", bridge)
+        self.assertTrue(outcome["settings_restored"])
+        self.assertEqual(events, ["leave", "verify", "invalidate", ("settle", w1), ("settle", w2)])
 
 
 if __name__ == "__main__":

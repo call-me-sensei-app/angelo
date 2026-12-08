@@ -133,6 +133,21 @@ set(SRC
   tools/bmesh_beautify.hh
   tools/bmesh_bevel.cc
   tools/bmesh_bevel.hh
+  tools/bmesh_bevel_edit.cc
+  tools/bmesh_bevel_edit.hh
+  tools/bmesh_bevel_edit_ambiguity.cc
+  tools/bmesh_bevel_edit_attributes.cc
+  tools/bmesh_bevel_edit_cache.cc
+  tools/bmesh_bevel_edit_detect.cc
+  tools/bmesh_bevel_edit_detect_intern.hh
+  tools/bmesh_bevel_edit_groups.cc
+  tools/bmesh_bevel_edit_intern.hh
+  tools/bmesh_bevel_edit_pairs.cc
+  tools/bmesh_bevel_edit_profile.cc
+  tools/bmesh_bevel_edit_rebevel.cc
+  tools/bmesh_bevel_edit_regions.cc
+  tools/bmesh_bevel_edit_support.cc
+  tools/bmesh_bevel_edit_verify.cc
   tools/bmesh_bisect_plane.cc
   tools/bmesh_bisect_plane.hh
   tools/bmesh_boolean.cc
@@ -213,6 +228,10 @@ if(WITH_GTESTS)
     PROPERTIES COMPILE_DEFINITIONS WITH_GTESTS
   )
   set(TEST_SRC
+    tests/bmesh_bevel_edit_attrs_test.cc
+    tests/bmesh_bevel_edit_regression_test.cc
+    tests/bmesh_bevel_edit_test.cc
+    tests/bmesh_bevel_edit_test_util.hh
     tests/bmesh_core_test.cc
     tests/bmesh_log_test.cc
     tests/bmesh_operator_map_order_test.cc

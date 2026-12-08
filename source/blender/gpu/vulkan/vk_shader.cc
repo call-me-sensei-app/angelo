@@ -535,6 +535,11 @@ VKShader::~VKShader()
   }
   /* Unset not owning handles. */
   vk_descriptor_set_layout_ = VK_NULL_HANDLE;
+
+  /* Invalidate descriptor set reuse tracking in case a new shader interface reuses this address. */
+  if (VKContext *context = VKContext::get()) {
+    context->state_manager_get().is_dirty = true;
+  }
 }
 
 void VKShader::build_shader_module(MutableSpan<StringRefNull> sources,

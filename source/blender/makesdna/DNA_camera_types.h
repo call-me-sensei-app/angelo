@@ -142,6 +142,8 @@ enum eCamera_BGImage_Source : short {
 /* CameraDOFSettings->flag */
 enum eCamera_DOF_Flag : short {
   CAM_DOF_ENABLED = (1 << 0),
+  /** Angelo: focus on the surface under #CameraDOFSettings::autofocus_point (camera_autofocus.cc). */
+  CAM_DOF_AUTOFOCUS = (1 << 1),
 };
 ENUM_OPERATORS(eCamera_DOF_Flag)
 
@@ -186,6 +188,18 @@ struct CameraDOFSettings {
   int aperture_blades = 0;
   eCamera_DOF_Flag flag = {};
   char _pad[2] = {};
+  /**
+   * Angelo autofocus: the frame point whose surface is focused, as an offset from the frame's
+   * centre in shares of its width and height (-0.5 to 0.5; zero, the default and what older files
+   * read, is the centre).
+   */
+  float autofocus_point[2] = {0.0f, 0.0f};
+  /**
+   * Angelo: seconds the focus takes to cover 95% of a change in the keys Bake Autofocus writes (a
+   * rack). Live autofocus follows at once on every frame. Zero (the default) follows at once.
+   */
+  float autofocus_rack_time = 0.0f;
+  char _pad1[4] = {};
 };
 
 struct Camera_Runtime {

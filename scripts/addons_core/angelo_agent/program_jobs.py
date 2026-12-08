@@ -2,19 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Cooperative, main-thread staged programs, independent of Blender's UI.
 
-``poll`` performs bounded units of staging, action and validation work. It never
-commits. The host must call ``commit`` inside one normal UNDO-enabled Blender
-operator. Opt-in native action quanta contain at most eight operations or 4 ms
-of action time, always allowing one operation. Opt-in fused backends then chain
-units (preparation, quanta, checks, read-back) within one poll while its work
-stays under 16 ms, or under the poll's own hydration and suspension cost when
-that is larger (at most 100 ms, ``fused_work_budget``), so one hydration serves
-them all; a poll always completes one unit. Expensive kernels can exceed either
-budget; cancellation is between polls, never inside a kernel. Hydration and
-serialization never spend either budget. An operation the backend says must wait (``operation_waits``: a
-transform during an artist's modal tool) ends the poll before hydration or
-the operation, and a later poll retries it. An immutable pre-request
-checkpoint remains the recovery baseline.
+``poll`` performs bounded staging, action, and validation units (and may invoke a host-supplied ``commit_if_ready``
+synchronously inside the host UNDO operator when a fused APPLY completes in one poll, eliminating redundant
+suspend/rehydrate cycles while guaranteeing suspension on any yield). Opt-in native action quanta run up to 8 ops /
+4 ms; fused polls chain units up to 16 ms (or the residency cost up to 100 ms, ``fused_work_budget``).
 """
 
 import copy
@@ -23,9 +14,12 @@ import uuid
 
 from .exact_fence import HandOff
 from .refusal_codes import error_result, refusal_code
+from .stage_words import public_error, public_result
+from .stage_recheck import cancel_cleanup_error, kept_any, report_kept
+from .wrapped_op_cost import RESIDENCY_KEY
 from .program_job_state import (ProgramError, WriterBusyError, WriterLease, PreviewStore,
                                 WRITER, PREVIEWS, native_preparation_error_result, staged_failure,
-                                _native_error_attributes, resumed_before_writes, failure_facts, staged_refusal)
+                                _native_error_attributes, resumed_before_writes, failure_facts, staged_refusal, applied)
 
 
 MAX_QUANTUM_OPERATIONS = 8
@@ -33,24 +27,13 @@ MAX_QUANTUM_ACTION_SECONDS = .004
 # File-backed yields cost a bundle write/reload and artist depsgraph rebuild; closed stages can instead transfer
 # native ownership. Both still benefit from bounded fused work. Hydration and suspension are not counted.
 MAX_FUSED_POLL_SECONDS = .016
-# Every poll of a staged program pays a fixed hydration and suspension (the
-# stage's exact validation, provenance and ownership transfer), which grows
-# with the stage, not with the poll's work. With 16 ms of work per poll, a
-# 32-object material stage spent most of its time there and, under load, the
-# split into more polls multiplied that cost (doc/angelo/performance.rst,
-# "Amortized poll budget"). A poll whose fixed cost exceeds 16 ms may therefore
-# work as long as that cost, up to this bound on the extra main-thread time.
+# Amortized fused poll bound (doc/angelo/performance.rst): when residency exceeds 16 ms,
+# a poll may work up to its residency cost, capped at 100 ms.
 MAX_AMORTIZED_POLL_SECONDS = .1
 
 
 def fused_work_budget(residency_seconds):
-    """A fused poll's work budget: its hydration plus the last suspension, within [16 ms, 100 ms].
-
-    While residency costs at most 100 ms, a program's total time stays within about twice its work plus one
-    poll's fixed cost, instead of paying that cost once per 16 ms of work; a slower residency is spread over
-    100 ms of work per poll. A cheap residency keeps the 16 ms budget. Measured on the backend's budget clock,
-    like the work itself.
-    """
+    """A fused poll's work budget: its hydration plus the last suspension, within [16 ms, 100 ms]."""
     return min(MAX_AMORTIZED_POLL_SECONDS, max(MAX_FUSED_POLL_SECONDS, residency_seconds))
 # Phases whose units read or write the stage. REVALIDATE and READY_TO_COMMIT never hydrate it.
 _STAGE_PHASES = frozenset({"COPY", "REMAP", "OPERATIONS", "VALIDATE", "READBACK"})
@@ -65,6 +48,7 @@ class ProgramJob:
     """
 
     is_program_job = True
+    supports_direct_commit = True
 
     def __init__(self, backend, program, *, owner=None, previews=PREVIEWS, writer=WRITER, preview=None,
                  approved_obligations=None):
@@ -170,8 +154,8 @@ class ProgramJob:
             if executed and (not coalesce or executed >= MAX_QUANTUM_OPERATIONS or
                              clock() - started >= MAX_QUANTUM_ACTION_SECONDS) or self._next_waits():
                 break
-            self.applying = self.index  # The operation in flight, which a failure names (failure_facts).
-            self.operation_results.append(self.backend.apply(self.stage, operations[self.index]))
+            self.applying = self.index  # The operation in flight, which a failure (failure_facts) and its rows name.
+            self.operation_results.append(applied(self.stage, self.index, self.backend.apply, operations[self.index]))
             self.applying, self.index = None, self.index + 1
             executed += 1
             if self.closed:
@@ -180,11 +164,13 @@ class ProgramJob:
             self.phase, self.index = "VALIDATE", 0
 
     def _error(self, error):
+        error = public_error(self.stage, error)  # Its words in public names; the result's too, below.
         prepared = self._native_preparation_owner is not None
         attributes = _native_error_attributes(error)
         cleanup_error = dict.get(attributes, "cleanup_error", "") if prepared else getattr(error, "cleanup_error", "")
         if prepared and type(cleanup_error) is not str:
             cleanup_error = ""
+        torn_down = self.stage   # What its teardown kept as the document's is reported (stage_recheck).
         if self.stage is not None:
             try:
                 self.backend.discard(self.stage)
@@ -218,7 +204,7 @@ class ProgramJob:
                        "checks": self.check_results}
         failure_facts(self.result, getattr(self, "applying", None), self.program.get("operations"))
         # An unclassified failure, or a classified one wrapping an unclassified
-        # cause (program_storage._hydration_cleanup_error), read no live fingerprint.
+        # cause (program_cleanup._hydration_cleanup_error), read no live fingerprint.
         unclassified = ((failure["error_code"] if prepared else refusal_code(error)) in {"UNKNOWN", "INTERNAL_ERROR"}
                         or (dict.get(attributes, "unclassified_cause") if prepared
                             else getattr(error, "unclassified_cause", False)) is True)
@@ -241,18 +227,17 @@ class ProgramJob:
         if getattr(self.backend, "cleanup_pending", False):
             self.result.update(cleanup_pending=True, partial_changes_possible=True)
             self.result["recovery"] = "Temporary native data cleanup is pending. New staging and checkpoints are blocked; retry cleanup or restore the durable pre-request checkpoint."
+        if staged and rollback_verified and not kept_any(torn_down):   # Nothing written, the binding unchanged.
+            staged_refusal(self.result, self.program.get("operations"), self.accepting_preview)
+        report_kept(self.result, torn_down)   # Last: what the teardown kept is never rewritten away (r9).
         if self.result["partial_changes_possible"]:
             self.result.setdefault("recovery", "Inspect the scene and restore the durable pre-request snapshot if necessary. "
                                    "Do not retry or automatically undo the completed user history.")
-        if staged and rollback_verified:   # Nothing live was written and the binding read back unchanged.
-            staged_refusal(self.result, self.program.get("operations"), self.accepting_preview)
-        return self.result
+        return public_result(self, error)   # The whole refusal the model reads, in public names (stage_words).
 
-    def poll(self):
+    def poll(self, *, commit_if_ready=None):
         if self.closed or self.writer_suspended:   # Suspended: its stage waits for the lease (resume_accepted_writer).
             return self.result if self.closed else self._progress()
-        # A wrong-thread caller must not discard/drop Main ownership while a
-        # legitimate UI-thread poll is in flight. Reject before error cleanup.
         self.backend.ensure_main_thread()
         start = time.perf_counter()
         try:
@@ -263,14 +248,15 @@ class ProgramJob:
                 return self._progress()
             fused = getattr(self.backend, "fuse_phases", False)
             clock = getattr(self.backend, "operation_quantum_clock", time.perf_counter)
+            started_fresh = self.stage is None
             resident, work, budget = False, 0., MAX_FUSED_POLL_SECONDS
             while True:
                 if not resident and self.phase in _STAGE_PHASES:
-                    # Hydrate lazily, once per poll, before the budget clock.
                     if self.stage is not None and hasattr(self.backend, "resume_stage"):
                         hydrating = clock()
                         self.stage = resumed_before_writes(self.backend, self.stage)  # Staging writes nothing live.
-                        budget = fused_work_budget(clock() - hydrating + self._suspension_seconds)
+                        budget = fused_work_budget(residency := clock() - hydrating + self._suspension_seconds)
+                        getattr(getattr(self.stage, "context", None), "extras", {})[RESIDENCY_KEY] = residency
                     resident = True
                 phase, started = self.phase, clock()
                 self._step()
@@ -278,18 +264,36 @@ class ProgramJob:
                 resident = resident or phase == "PREPARE"
                 if not fused or self.closed or self.ready_to_commit or self.waiting or work >= budget:
                     break
-            if not self.closed and self.stage is not None and hasattr(self.backend, "suspend_stage"):
-                # No staged Blender Main ID may survive a yield: a manual edit's
-                # normal Undo snapshot must not encode a hidden agent scene.
+            direct = (commit_if_ready is not None and fused and self.ready_to_commit
+                      and not self.closed and self.stage is not None)
+            if direct:
+                can_resident = getattr(self.backend, "can_commit_resident", None)
+                direct = can_resident is None or bool(can_resident(self.stage, fresh=started_fresh))
+            if direct:
+                self.native_ms += (time.perf_counter() - start) * 1000
+                start = None
+                from . import exact_fence
+                exact_fence.end()   # The commit's operator dispatch updates the view layer (bpy.ops): callbacks.
+                try:
+                    commit_if_ready()
+                finally:
+                    if not self.closed and self.stage is not None and hasattr(self.backend, "suspend_stage"):
+                        suspending = clock()
+                        self.stage = self.backend.suspend_stage(self.stage)
+                        self._suspension_seconds = clock() - suspending
+            elif not self.closed and self.stage is not None and hasattr(self.backend, "suspend_stage"):
                 suspending = clock()
                 self.stage = self.backend.suspend_stage(self.stage)
                 self._suspension_seconds = clock() - suspending
         except Exception as error:
-            self.native_ms += (time.perf_counter() - start) * 1000
+            if start is not None:
+                self.native_ms += (time.perf_counter() - start) * 1000
             return self._error(error)
-        self.native_ms += (time.perf_counter() - start) * 1000
+        if start is not None:
+            self.native_ms += (time.perf_counter() - start) * 1000
         if self.closed:
-            self.result["native_exec_ms"] = round(self.native_ms, 3)
+            if isinstance(self.result, dict):
+                self.result["native_exec_ms"] = round(self.native_ms, 3)
             return self.result
         if self.ready_to_commit:
             return {"success": True, "status": "ready_to_commit", "final": False,
@@ -361,6 +365,8 @@ class ProgramJob:
             if self.index == len(checks):
                 self._check_obligations()
                 self._verified(self.backend.validate_stage, self.stage)
+                from .program_context import stage_proof
+                self.stage_proof = stage_proof(self.stage)   # Its checks hold while this does (stage_proof_holds).
                 self.phase, self.index = ("READY_TO_COMMIT" if self.accepting_preview else "READBACK"), 0
                 if self.accepting_preview:
                     self.ready_to_commit = True
@@ -379,6 +385,7 @@ class ProgramJob:
                                "scene_changed": False, "partial_changes_possible": False,
                                "readable_summary": self.delta.get("summary", "Native staged preview; no live scene edits"),
                                "checks": self.check_results, "operation_results": self.operation_results}
+                report_kept(self.result, record["stage"])
                 self._summarize_checks()
                 for key in ("views", "preview_note"):
                     if key in self.delta:
@@ -394,19 +401,8 @@ class ProgramJob:
             raise ProgramError("Invalid native program phase", code="INTERNAL_ERROR")
 
     def _preview_live_revisions(self):
-        """A PREVIEW changes nothing live: its bound revisions, just re-verified
-        by READBACK, still bind other programs. Accept commits through fresh
-        checks and returns post-commit revisions like any APPLY."""
-        revisions = self.binding.get("revisions") if isinstance(self.binding, dict) else None
-        if not isinstance(revisions, dict):
-            return {}
-        return {"live_revisions": {
-            "status": "UNCHANGED_UNTIL_ACCEPT",
-            "objects": [{"handle": handle, "object_revision": revision, "role": "DECLARED"}
-                        for handle, revision in revisions.items()],
-            "note": ("The live scene is unchanged: these declared revisions still bind other programs while "
-                     "nothing else edits them. Objects this preview would create have no handle until Accept; "
-                     "the accept result carries post-commit handles and revisions.")}}
+        from .program_sync_commit import preview_live_revisions
+        return preview_live_revisions(self.binding)
 
     def commit(self, *, before_apply=None):
         """The sole live mutation entry point; invoke from the host UNDO operator."""
@@ -419,11 +415,16 @@ class ProgramJob:
         try:
             self.backend.ensure_main_thread()
             self.backend.check_context(self.binding)
-            self.backend.verify(self.binding)  # Exact, fresh revisions, immediately before writes.
+            from . import program_context, program_storage   # A resident stage hydrates nothing: final_checks verifies.
+            if not getattr(self.backend, "fences_before_apply", False) or isinstance(self.stage, program_storage.SuspendedStage):
+                program_context.settle(getattr(self.backend, "window", None))   # Whoever calls: the scene as it is now.
+                self.backend.verify(self.binding)  # Exact, fresh revisions, before any hydration or write.
             if hasattr(self.backend, "resume_stage"):
                 self.stage = resumed_before_writes(self.backend, self.stage)
             self._check_obligations()
-            for index, check in enumerate(self.checks):
+            proved = program_context.stage_proof_holds(self.stage, getattr(self, "stage_proof", None))
+            self.backend.stage_proof = getattr(self, "stage_proof", None) if proved else None   # final_checks' too.
+            for index, check in enumerate(() if proved else self.checks):   # Unchanged since validated: the same.
                 outcome = self.backend.validate(self.stage, check)
                 if outcome.get("status") == "unobservable":
                     self.unobservable = getattr(self, "unobservable", set()) | {index}
@@ -441,7 +442,10 @@ class ProgramJob:
                 before_apply()
             self.backend.pending_checks = self.checks  # Re-run on the live objects inside commit (live_checks).
             self.backend.pending_unobservable = set(getattr(self, "unobservable", ()))
-            outcome = self.backend.commit(self.stage)
+            try:
+                outcome = self.backend.commit(self.stage)
+            finally:
+                self.backend.stage_proof = None   # This commit's alone (a backend can serve the next job).
             self.stage = None
             if handed is not None and not handed.ran:  # Handed off and never run, even if cleared: loud.
                 raise ProgramError("The backend committed without the controller's preparation fence", code="INTERNAL_ERROR")
@@ -464,14 +468,13 @@ class ProgramJob:
         if self.closed:
             return self.result  # A completed commit is never automatically undone.
         self.backend.ensure_main_thread()
-        cleanup_error = ""
+        cancel_error, torn_down = None, self.stage
         try:
             self.backend.ensure_main_thread()
             if self.stage is not None:
                 self.backend.discard(self.stage)
         except Exception as error:
-            cleanup_error = (native_preparation_error_result(error)["error"]
-                             if self._native_preparation_owner is not None else str(error))[:1000]
+            cancel_error = error
         finally:
             self.stage = None
             self._release_writer()
@@ -479,20 +482,17 @@ class ProgramJob:
         self.result = {"success": False, "status": "cancelled", "final": True, "program_id": self.id,
                        "cancelled": True, "scene_changed": False, "partial_changes_possible": False,
                        "message": "Stopped before commit; the staged edits were discarded. No live changes were applied."}
-        if cleanup_error:
-            self.result.update(cleanup_error=cleanup_error, cleanup_warning=True,
-                               message="Stopped before commit; no live changes were applied. Temporary data teardown reported a cleanup warning.")
+        if cancel_error is not None:
+            cancel_cleanup_error(self.result, cancel_error, prepared=self._native_preparation_owner is not None)
+        report_kept(self.result, torn_down)
         if getattr(self.backend, "cleanup_pending", False):
             self.result.update(cleanup_pending=True, partial_changes_possible=True,
                                recovery="Temporary native data cleanup is pending. New staging and checkpoints are blocked; retry cleanup or restore the durable pre-request checkpoint.")
         return self.result
 
     def suspend(self):
-        """Remove staged Blender Main IDs before a project/checkpoint save.
-
-        The private bundle is hydrated lazily on a subsequent safe poll. This
-        does not authorize the live edit, and suspended previews own no Main IDs.
-        """
+        """Remove staged Blender Main IDs before a project/checkpoint save; rehydrated lazily on the next safe poll
+        without authorizing live edits, and suspended previews own no Main IDs."""
         if not self.closed and self.stage is not None and hasattr(self.backend, "suspend_stage"):
             self.backend.ensure_main_thread()
             self.stage = self.backend.suspend_stage(self.stage)

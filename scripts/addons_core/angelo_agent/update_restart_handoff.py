@@ -12,7 +12,14 @@ payload validation and platform scripts remain in update_install and its helpers
 import os
 import secrets
 import time
+import traceback
 from pathlib import Path
+
+from . import update_restart_phase as phases
+from .ui_text import n_
+
+CHANGED_BODY = n_("Something changed after the save (an edit, an asset catalog, or a file being opened), so Angelo did "
+                  "not restart. Restart when you are ready.")
 
 
 def quit_native():
@@ -198,26 +205,38 @@ def launch_when_settled(restart, offer, ready, saved):
     accepted): its stamp, the catalogs' generation and every edit event (``_change_handlers``: an undo step, a
     depsgraph update, a load, a save) since. Only the expected save's marking may settle (its catalog write included:
     after a save, catalogs count as edited only when they read unsaved again); any other change stops the hand-over
-    at once (``changed_while_settling``)."""
+    at once (``changed_while_settling``).
+
+    The wait is one phase (``update_restart_phase``, the maintainer's final audit of 2.2.0, P1-13): its edit
+    listeners and its timer go together when it ends, however it ends: its outcome, an error in ``settled`` (the
+    not-started notice), a newer decision, or the add-on's unregister."""
     began, previous = time.monotonic(), []
     decision, generation, edits = restart._document_stamp(), _catalogs_generation(restart), []
     seen = [decision]
+    phase = phases.start(restart.bpy, "settle")
 
     def noting(kind):
         def edited(*_args):
             edits.append(kind)
+        # Persistent (the decorator's mark, set directly as for a stand-in bpy), as the timer below: a File > Open
+        # while this settles is an edit the wait must see, and Blender drops the others at that load (handlers audit
+        # r2 SHOULD 1: the settle then ended with no word, the update card never back).
+        edited._bpy_persistent = True
         return edited
-    noted = [(handlers, noting(kind)) for kind, handlers in zip(CHANGE_KINDS, restart._change_handlers())]
-
-    def end():
-        for handlers, edited in noted:
-            if edited in handlers:
-                handlers.remove(edited)
-
-    for handlers, edited in noted:
-        handlers.append(edited)
+    end = phase.end
 
     def settled():
+        if not phase.live:   # Ended elsewhere (a newer decision, the add-on's unregister): nothing to hand over.
+            return None
+        try:
+            return settle_step()
+        except Exception:
+            traceback.print_exc()
+            end()
+            restart._not_started(restart._ready_module().target(offer))
+            return None
+
+    def settle_step():
         stamp = restart._document_stamp()
         now_generation = _catalogs_generation(restart)
         # The save writes the catalogs (each catalog write or load advances the generation, C's CatalogEditScope):
@@ -245,14 +264,23 @@ def launch_when_settled(restart, offer, ready, saved):
             return None
         previous[:] = [stamp] if marked else []
         return SETTLE_PASS_S
-    restart.bpy.app.timers.register(settled, first_interval=SETTLE_PASS_S)
+    try:
+        for kind in CHANGE_KINDS:
+            phases.add_handler(phase, kind, noting(kind))
+        phase.timer(settled, SETTLE_PASS_S, persistent=True)
+    except Exception:   # Never half a wait: what was registered goes, and the person hears the update did not start.
+        traceback.print_exc()
+        end()
+        restart._not_started(restart._ready_module().target(offer))
 
 
 def changed_while_settling(restart, offer, ready, saved):
-    """The document changed after the person's decision: never handed over. After a save, the save notice (that work
-    is not saved); otherwise the person is asked again: the save card for what is unsaved, else the update card."""
+    """The document changed after the person's decision: never handed over. After a save, a notice that something
+    changed after it (an edit, an asset catalog, or a file opened or only attempted: the save itself succeeded,
+    handlers audit r3-r6); otherwise the person is asked again: the save card for what is unsaved, else the update
+    card."""
     if saved:
-        restart._notice(restart.SAVE_FAILED_TITLE, restart.SAVE_FAILED_BODY)
+        restart._notice(restart.SAVE_FAILED_TITLE, CHANGED_BODY)
         return
     if not ask_to_save(restart, offer, ready):
         from . import update_ui
@@ -307,13 +335,14 @@ def launch(restart, offer, ready):
                       changed=False, original_closed=False,
                       stopping=False, drain_started=None, kill_attempted=False, started=time.monotonic())
         for handlers in restart._change_handlers():
-            if restart._installer_document_changed not in handlers:
+            if not phases.holds(handlers, restart._installer_document_changed):   # Identity: no __eq__ runs.
                 handlers.append(restart._installer_document_changed)
         process = restart.update_install.start(request)
         record["process"] = process
         restart._installer = record  # Retain exact Popen before any timer/card callback can fail.
         live.set_restarting(ready.version)
-        restart.bpy.app.timers.register(restart._poll_installer, first_interval=0.1)
+        # Persistent: a File > Open while the installer runs must not drop the poll that ends the restart.
+        restart.bpy.app.timers.register(restart._poll_installer, first_interval=0.1, persistent=True)
         if not restart.card_host.is_active("update"):
             restart.card_host.request(restart.update_card.UpdateCard(offer, restart.app_version.current(), restart._decide, live=live))
     except Exception:

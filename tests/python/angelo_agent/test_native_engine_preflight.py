@@ -25,6 +25,7 @@ from angelo_agent.engine_rules import evaluate, godot_token, unreal_body_matches
 
 PROFILES = {   # The exporter options engine_preflight.profile gives each target (the rules read only these keys).
     ("GODOT", "GLB"): {"export_apply": True, "export_extras": True, "export_all_influences": True},
+    ("GODOT", "FBX"): {"use_mesh_modifiers": True, "use_custom_props": False},   # Blender's defaults (ufbx reads it)
     ("UNITY", "FBX"): {"use_mesh_modifiers": True, "use_custom_props": True},
     ("UNITY", "GLB"): {"export_apply": True},
     ("UNREAL", "GLB"): {"export_apply": True},
@@ -129,7 +130,7 @@ class RuleScopeTests(unittest.TestCase):
         def scene(name):
             return facts(obj("Rig", "ARMATURE"), armatures=[armature("Rig")],
                          actions=[{"name": name, "users": 1, "fake_user": False, "owners": ["Rig"], "cyclic": True}])
-        self.assertEqual(where(scene("Walk"), "loop_name"), {("GODOT", "GLB")})
+        self.assertEqual(where(scene("Walk"), "loop_name"), {("GODOT", "GLB"), ("GODOT", "FBX")})
         for name in ("Walk-loop", "Walk_loop", "Walk-cycle", "walk_LOOP", "Walk-loop.001", "Run$loop"):
             self.assertEqual(where(scene(name), "loop_name"), set(), name)
 
@@ -171,7 +172,7 @@ class RuleScopeTests(unittest.TestCase):
 
     def test_collision_names_by_engine(self):
         self.assertEqual(where(facts(obj("Wall-colonly", "EMPTY", empty_display="CUBE")), "collision_empty"),
-                         {("GODOT", "GLB")})
+                         {("GODOT", "GLB"), ("GODOT", "FBX")})
         self.assertEqual(where(facts(obj("Wall-colonly")), "collision_empty"), set())   # A mesh works.
         omi = facts(obj("Wall-colonly", "EMPTY", empty_display="CUBE", omi_physics=True))
         self.assertEqual(where(omi, "collision_empty"), set())   # Written as an OMI collider (game_physics).
@@ -188,7 +189,7 @@ class RuleScopeTests(unittest.TestCase):
 
     def test_godot_collision_mesh_with_uneven_scale(self):
         scene = facts(obj("Floor-colonly", scale=[4.0, 4.0, 0.1]))
-        self.assertEqual(where(scene, "collider_scale"), {("GODOT", "GLB")})
+        self.assertEqual(where(scene, "collider_scale"), {("GODOT", "GLB"), ("GODOT", "FBX")})
 
     def test_influences_against_each_engines_limit(self):
         skin = {"object": "Body", "most": 9, "over": {"4": 120, "8": 6, "12": 0},
@@ -226,7 +227,7 @@ class RuleScopeTests(unittest.TestCase):
 
     def test_unsupported_format_is_refused(self):
         with self.assertRaises(ValueError):
-            evaluate(facts(), "GODOT", "FBX", {})
+            evaluate(facts(), "WEB", "FBX", {})   # Godot reads FBX too (4.3 and later; engine_export.rst).
 
 
 class FindingShapeTests(unittest.TestCase):
@@ -313,7 +314,11 @@ class EverydayPathTests(unittest.TestCase):
                     or path.stem.startswith("engine_link"):
                 continue
             source = path.read_text(encoding="utf-8")
-            for hook in ("app.handlers", "app.timers", "draw_handler_add", "def register", "msgbus"):
+            # The engine export's UI registers its operator, File > Export entry and + menu row, and nothing that
+            # runs by itself.
+            hooks = ("app.handlers", "app.timers", "draw_handler_add", "msgbus") + (
+                () if path.stem == "engine_export_ui" else ("def register",))
+            for hook in hooks:
                 self.assertNotIn(hook, source, "%s: %s" % (path.name, hook))
 
 
@@ -609,7 +614,7 @@ class ArgumentTests(unittest.TestCase):
                          {"target": "UNITY", "format": "AUTO", "selection_only": False})
         self.assertEqual(validate_engine(CHECK, {"target": "UNREAL", "format": "FBX", "engine_version": " 5.8 "}),
                          {"target": "UNREAL", "format": "FBX", "engine_version": "5.8", "selection_only": False})
-        for bad in ({}, {"target": "CRYENGINE"}, {"target": "GODOT", "format": "FBX"}, {"target": "WEB",
+        for bad in ({}, {"target": "CRYENGINE"}, {"target": "WEB", "format": "FBX"}, {"target": "WEB",
                     "format": "OBJ"}, {"target": "GODOT", "engine_version": "4\n7"},
                     {"target": "GODOT", "selection_only": "yes"}, {"target": "GODOT", "code": "reimport_weights"},
                     {"target": "GODOT", "code": 7}, {"target": "GODOT", "code": "x" * 65}):

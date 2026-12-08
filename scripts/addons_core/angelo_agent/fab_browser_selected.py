@@ -66,6 +66,7 @@ def open_selected(connection,approved_item,choice,expected_account,stop=None,max
   if prior is None:browser._set_download_sink(tracker.accept)
   else:browser._advance_download_sink(prior,tracker)
   connection._download_tracker=tracker
+  landing.verify()
   # Mark uncertainty before sending: a lost allow acknowledgment cannot imply downloads remained disabled.
   enabled=True
   browser.call('Browser.setDownloadBehavior',{'behavior':'allowAndName','downloadPath':str(landing.path),

@@ -315,6 +315,7 @@ set(LIB
   PRIVATE bf::depsgraph
   PRIVATE bf::dna
   PRIVATE bf::functions
+  PRIVATE bf::geometry
   PRIVATE bf::gpu
   PRIVATE bf::imbuf
   PRIVATE bf::intern::clog
@@ -598,6 +599,8 @@ set(SHADER_SRC_OVERLAY
   engines/overlay/shaders/overlay_edit_uv_edges_vert.glsl
   engines/overlay/shaders/overlay_edit_uv_face_dots_vert.glsl
   engines/overlay/shaders/overlay_edit_uv_faces_vert.glsl
+  engines/overlay/shaders/overlay_edit_uv_inspect_frag.glsl
+  engines/overlay/shaders/overlay_edit_uv_inspect_vert.glsl
   engines/overlay/shaders/overlay_edit_uv_image_mask_frag.glsl
   engines/overlay/shaders/overlay_edit_uv_image_vert.glsl
   engines/overlay/shaders/overlay_edit_uv_stretching_vert.glsl

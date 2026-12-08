@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
+import itertools  # noqa: E402
+_WINDOW_UIDS = itertools.count(1)   # Window stand-ins' session numbers (input_policy keys by them).
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
@@ -19,8 +21,8 @@ from angelo_agent.program_jobs import ProgramJob, PreviewStore, WriterLease
 class CanvasInputPolicyTests(unittest.TestCase):
     def test_passive_canvas_handlers_are_not_foreground_tools(self):
         operators = [SimpleNamespace(bl_idname=n) for n in ("ANGELO_OT_chat_input", "ANGELO_OT_studio_input")]
-        self.assertEqual(active_interactions(SimpleNamespace(modal_operators=operators)), [])
-        self.assertFalse(interaction_active(SimpleNamespace(modal_operators=operators)))
+        self.assertEqual(active_interactions(SimpleNamespace(session_uid=next(_WINDOW_UIDS), modal_operators=operators)), [])
+        self.assertFalse(interaction_active(SimpleNamespace(session_uid=next(_WINDOW_UIDS), modal_operators=operators)))
 
     def test_view_navigation_keys_follow_the_pointer_even_while_the_chat_has_focus(self):
         for key in ("NUMPAD_0", "NUMPAD_1", "NUMPAD_3", "NUMPAD_7", "NUMPAD_PERIOD", "NUMPAD_PLUS", "NUMPAD_MINUS",
@@ -46,12 +48,21 @@ class CanvasInputPolicyTests(unittest.TestCase):
 
     def test_native_transform_and_property_drags_get_priority(self):
         for name in ("TRANSFORM_OT_resize", "transform.translate", "SCREEN_OT_area_move", "WM_OT_context_modal_mouse"):
-            window = SimpleNamespace(modal_operators=[SimpleNamespace(bl_idname="angelo.studio_input"), SimpleNamespace(bl_idname=name)])
+            window = SimpleNamespace(session_uid=next(_WINDOW_UIDS), modal_operators=[SimpleNamespace(bl_idname="angelo.studio_input"), SimpleNamespace(bl_idname=name)])
             self.assertTrue(interaction_active(window))
             self.assertEqual(len(active_interactions(window)), 1)
 
+    def test_a_handler_whose_operator_class_was_removed_is_no_operation(self):
+        # WM_operator_handlers_clear (wm.cc) clears the operator of a handler whose class an add-on unregistered and
+        # frees the handler at the next event; until then Window.modal_operators yields None for it (seen on a
+        # restart Save As File Browser at an add-on reload). An unknown operator still fails closed (below).
+        window = SimpleNamespace(modal_operators=[None])
+        self.assertFalse(interaction_active(window))
+        self.assertEqual(input_policy.operations(SimpleNamespace(windows=[window])), [])
+        self.assertTrue(interaction_active(SimpleNamespace(modal_operators=[None, SimpleNamespace()])))
+
     def test_unknown_modal_tools_fail_closed_and_missing_collection_is_compatible(self):
-        self.assertTrue(interaction_active(SimpleNamespace(modal_operators=[SimpleNamespace()])))
+        self.assertTrue(interaction_active(SimpleNamespace(session_uid=next(_WINDOW_UIDS), modal_operators=[SimpleNamespace()])))
         self.assertFalse(interaction_active(SimpleNamespace()))
         operator = SimpleNamespace(bl_rna=SimpleNamespace(identifier="TRANSFORM_OT_rotate"))
         self.assertEqual(operator_identity(operator), "transform.rotate")
@@ -138,7 +149,7 @@ class RenderOperatorTests(unittest.TestCase):
     """Blender's render operator stays on the modal stack until the next event after its job ended."""
 
     def window(self, *names):
-        return SimpleNamespace(modal_operators=[SimpleNamespace(bl_idname=name) for name in names])
+        return SimpleNamespace(session_uid=next(_WINDOW_UIDS), modal_operators=[SimpleNamespace(bl_idname=name) for name in names])
 
     def blender(self, rendering):
         bpy = ModuleType("bpy")

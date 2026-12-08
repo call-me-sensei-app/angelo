@@ -25,6 +25,7 @@ import os, sys  # noqa: E401  The suite's own folder, for its first import:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
 
+import importlib
 import json
 from pathlib import Path
 import time
@@ -37,7 +38,9 @@ assert "--factory-startup" in sys.argv and not bpy.app.background, "Use the laun
 if os.environ.get("ANGELO_EVAL_AUTHORIZED") != "1" or not os.environ.get("ANGELO_EVAL_CONNECTION_ID"):
     raise SystemExit("eval_live_agent_session.py runs only under eval_live_agent.py with --authorize-billed-runs")
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parents[2] / "scripts/addons_core"), str(HERE)]
+import eval_addon_source as addon_source  # noqa: E402  Which add-on this trial imports (the checkout's or the app's).
+ADDON_SOURCE = os.environ.get(addon_source.ENV, addon_source.CHECKOUT)
+sys.path[:0] = addon_source.session_paths(HERE, ADDON_SOURCE)
 OUT = Path(os.environ["ANGELO_QA_DIR"])
 import eval_returning_user as returning_user  # noqa: E402  (--new-chat-per-task, --request-log)
 returning_user.in_app(OUT)
@@ -72,6 +75,10 @@ bpy.context.preferences.view.show_splash = False
 # Keep Blender's own temporary files (quit.blend recovery) in this trial's directory.
 bpy.context.preferences.filepaths.temporary_directory = str(OUT)
 addon_utils.enable("angelo_agent", default_set=False, persistent=False)
+if (_wrong_addon := addon_source.loaded_problem(sys.modules["angelo_agent"].__file__, ADDON_SOURCE, HERE.parents[2])):
+    (OUT / "trial.json").write_text(json.dumps({"tasks": [], "success": False, "aborted": _wrong_addon}))
+    bpy.ops.wm.quit_blender()
+    raise SystemExit(_wrong_addon)
 from angelo_agent import ui  # noqa: E402
 from angelo_agent.blender_tools import BlenderExecutor  # noqa: E402
 import bench_gpu, eval_approval, eval_effort, eval_grading_live, eval_parallel, eval_rig_tasks as rig  # noqa: E402,E401  (GPU; approval; effort; --parallel-agents; rig arm)
@@ -83,6 +90,8 @@ import scenario_session  # noqa: E402
 import survey_report  # noqa: E402
 from eval_receipts import (ProgressWatch, attempts_since, begin_opening, opening_wait,  # noqa: E402
                            receipt_marker, receipt_since, summarize_receipt, task_extras, warm_up_cursor)
+# Kinds whose case module makes the scene before the message and grades it: prepare(bpy, id), grade(bpy, id).
+HOST_GRADED = {"firsthour": "eval_firsthour_tasks", "light_sky": "eval_light_sky_tasks"}
 
 
 def stop_playback(window):
@@ -121,6 +130,9 @@ class Trial:
         records = ui.connections().records
         if TEAM_MODE:
             return self.on_team_boot(records)
+        if not records:   # A personal model server's store holds no stored connection, only that server.
+            from angelo_agent import personal_endpoint_ui
+            records = personal_endpoint_ui.records()
         if list(records) != [CONNECTION_ID]:
             raise RuntimeError("The isolated connection store must hold exactly the selected connection")
         if records[CONNECTION_ID]["method"] == "API_KEY" and not ui.connection_ready(records[CONNECTION_ID]):
@@ -211,10 +223,16 @@ class Trial:
         fixture = live.prepare_fixture(bpy, scene, task)  # The harness makes it, never the agent.
         if fixture:
             self.record["harness_fixture"] = fixture
-        if task["kind"] == "firsthour":   # The person's state before their message (eval_firsthour_tasks).
-            import eval_firsthour_tasks
-            self.record["harness_fixture"] = ["firsthour:" + eval_firsthour_tasks.prepare(bpy, task["id"])]
+        if task["kind"] in HOST_GRADED:   # The person's state before their message, made by the case's own module.
+            module = importlib.import_module(HOST_GRADED[task["kind"]])
+            with bpy.context.temp_override(window=self.window):
+                self.record["harness_fixture"] = ["%s:%s" % (task["kind"], module.prepare(bpy, task["id"]))]
             scene = self.window.scene
+        attached = None
+        if task["kind"] == "attachment":   # The case's objects and the file the person attaches (eval_attachment_tasks).
+            import eval_attachment_attach, eval_attachment_tasks  # noqa: E401  attach: the person's step.
+            attached = eval_attachment_tasks.prepare(bpy, task["id"], OUT)
+            self.record["harness_fixture"] = ["attachment:" + str({k: v and v.name for k, v in attached.items()})]
         if any(scene.objects.get(name) is None for name in live.required_objects(task)):
             return self.complete("skipped", reason="the object from an earlier task is missing")
         self.grading.before(bpy, scene, task, self.record)  # Fixtures, ground truth and the before-probe.
@@ -223,6 +241,10 @@ class Trial:
                                       "input_isolated": bool(bpy.app.use_event_simulate)}
         self.digest = scene_digest(scene)
         returning_user.next_chat(self, ui, CONNECTION_ID)   # --new-chat-per-task (eval_returning_user)
+        if task["kind"] == "plan":   # A new chat, then Plan first as the + menu starts it (eval_planning_tasks).
+            import eval_planning_tasks
+            self.record["harness_fixture"] = eval_planning_tasks.prepare(self, ui, CONNECTION_ID)
+            self.record["chat"] = self.controller.state["id"]
         self.receipts = receipt_marker(self.controller)
         # The chat editor's send path (console.execute), without its text buffer.
         ui.prepare_controller()
@@ -232,11 +254,15 @@ class Trial:
         self.message_index = len(self.controller.state["messages"])
         if self.scenario is not None:
             self.scenario.attach(self.controller, task, self.record)
+        if attached is not None:   # The paperclip's snapshot or the Folder as context… pick (eval_attachment_tasks).
+            eval_attachment_attach.attach(self.controller, attached)
         turn = None
         if OBSERVATION == "turn-context":
             from angelo_agent import turn_context
             turn = turn_context.prepare(ui.main_window(), self.controller.state["id"], message=task["prompt"])
             observation = turn.observation
+            if attached is not None and attached["folder"] is not None:   # As console.submit adds it (a state field).
+                observation["context_folders"] = eval_attachment_attach.attached_folders(self.controller)
         else:
             # The observation earlier benchmark runs sent (inspect_scene, first 32 objects).
             observation = BlenderExecutor(ui.main_window()).execute("angelo_inspect_scene", {})
@@ -256,38 +282,11 @@ class Trial:
 
     def offer_collaborators(self):
         """Only the approved model on this connection, or none in the delegation set's other arm."""
-        if DELEGATION_MODEL:
-            offered = [dict(entry, models=[m for m in entry["models"] if m["id"] == DELEGATION_MODEL])
-                       for entry in self.controller.collaborators if entry["connection_id"] == CONNECTION_ID]
-            offered = [entry for entry in offered if entry["models"]]
-            if not offered:
-                raise RuntimeError("--approve-delegation %s is not in this connection's model catalog" % DELEGATION_MODEL)
-            self.controller.collaborators = offered
-        elif TASK_SET == "delegation":
-            self.controller.collaborators = []
+        eval_approval.offer_collaborators(self.controller, CONNECTION_ID, DELEGATION_MODEL, TASK_SET)
 
     def answer_approvals(self):
-        for chat, call in eval_parallel.cards(ui, self.controller):   # The lead's, and its workers' by the same rule.
-            lead, key = chat is self.controller, (call.id if chat is self.controller else (chat.state["id"], call.id))
-            if not call.approval or call.executing or call.authorized or key in self.decided:
-                continue
-            if chat._automatic_script(call) or chat._auto_bounded(call):
-                continue  # Trusted, always-allowed or Auto-bounded: the chat runs it itself (Controller.pump_tools).
-            self.decided.add(key)
-            delegation = (CONNECTION_ID, DELEGATION_MODEL) if DELEGATION_MODEL else None
-            decision = (eval_parallel.decide(call.name) if lead else None) or (
-                self.scenario.decide(call.name) if self.scenario is not None
-                else live.approval_decision(call.name, call.arguments, delegation=delegation))
-            if decision == "approve":
-                with bpy.context.temp_override(window=self.window):
-                    result = __import__("angelo_agent.grant_guard").grant_guard.stand_in().approve('EXEC_DEFAULT', True, call_id=call.id, session_id=chat.state["id"])
-                    if 'CANCELLED' in result and call.id in chat.reviewed_calls:
-                        # Reviewed Python takes two clicks: the first opens the script, the second runs it.
-                        __import__("angelo_agent.grant_guard").grant_guard.stand_in().approve('EXEC_DEFAULT', True, call_id=call.id, session_id=chat.state["id"])
-                self.record["approved"].append(call.name if lead else "worker:" + call.name)
-            else:
-                chat.decline_tool(call.id)
-                self.record["declined"].append(call.name if lead else "worker:" + call.name)
+        delegation = (CONNECTION_ID, DELEGATION_MODEL) if DELEGATION_MODEL else None
+        eval_approval.answer_pending(bpy, ui, self, delegation=delegation)
 
     def on_running(self):
         self.answer_approvals()
@@ -302,12 +301,22 @@ class Trial:
         self.record["send_to_idle_ms"] = round((time.monotonic() - self.sent) * 1000, 3)
         self.account()
         if self.controller.connection_error or self.controller.setup_required:
+            if limits.refused_before_request(self.record):   # Nothing reached the model: no trial (provider_refused),
+                self.report.update(invalid=limits.REFUSED, aborted=limits.REFUSED_MESSAGE % limits.evidence(
+                    self.refusal_text()))
+                self.record["invalid"] = limits.REFUSED
+                return self.grade()   # graded and recorded before it is marked invalid, as a limited task is.
             self.report["aborted"] = "Provider sign-in/setup failed; no further billed messages were sent"
             self.complete("error", reason=self.report["aborted"])
             self.index = len(self.tasks)
             return .05
         if self.tasks[self.index]["kind"] == "preview":
             return self.start_accept()
+        task = self.tasks[self.index]
+        if self.scenario is None and task.get("job_wait_s") and self.task_jobs_pending():
+            self.job_started = time.monotonic()   # The jobs the turn started are its result (eval_bake_tasks).
+            self.deadline, self.phase = self.job_started + task["job_wait_s"], "jobs"
+            return .5
         if self.scenario is not None and self.scenario.jobs_pending():
             # A render the turn started is part of its result: grade when Blender's job has ended.
             self.job_started = time.monotonic()
@@ -318,14 +327,18 @@ class Trial:
     def on_jobs(self):
         """A scenario turn's background job: wait for it (at most the scenario's ``JOB_WAIT_S``), then grade."""
         self.answer_approvals()
-        pending = self.scenario.jobs_pending()
+        pending = self.scenario.jobs_pending() if self.scenario is not None else self.task_jobs_pending()
         if pending and time.monotonic() < self.deadline:
             return .5
         self.record["job_wait_ms"] = round((time.monotonic() - self.job_started) * 1000, 3)
         if pending:
             self.record["job_wait_timed_out"] = True
-        return self.grade(note="a background job was still running after %g s" % self.scenario.job_wait_s
-                          if pending else "")
+        wait_s = self.scenario.job_wait_s if self.scenario is not None else self.tasks[self.index]["job_wait_s"]
+        return self.grade(note="a background job was still running after %g s" % wait_s if pending else "")
+
+    def task_jobs_pending(self):
+        import eval_bake_tasks
+        return eval_bake_tasks.jobs_pending(self.controller)
 
     def account(self):
         """A request's figures on every path that ends it, settled or stopped at the cap (break-it E2E-4 M-1, M-3)."""
@@ -339,6 +352,12 @@ class Trial:
         if limit and not (self.controller.connection_error or self.controller.setup_required):  # Sign-in keeps its own.
             self.report.update(invalid=limits.INVALID, aborted=limits.STOPPED_MESSAGE % limit)
             self.record["invalid"] = limits.INVALID
+
+    def refusal_text(self):
+        """What the chat said of the refusal: its newest row since the request that isn't the person's."""
+        rows = [row for row in self.controller.state["messages"][self.first_row:]
+                if isinstance(row, dict) and row.get("role") != "user" and row.get("text")]
+        return rows[-1]["text"] if rows else "sign-in or setup failed"
 
     def on_stopping(self):
         if end.turn_ended(self.controller) and eval_parallel.settled(ui, self.controller) or time.monotonic() > self.deadline:
@@ -364,15 +383,19 @@ class Trial:
         return .05
 
     def on_accepting(self):
-        if time.monotonic() > self.deadline:
+        step = eval_grading_live.accept_step(
+            self.record["accept"], end.turn_ended(self.controller), self.controller.state["messages"][self.first_row:],
+            time.monotonic(), self.accept_started, lambda: receipt_since(self.controller, self.receipts), self.deadline)
+        if step == "stop":   # Still working at the deadline: stop the turn.
             end.stop(self, "accept_timeout")
             self.record["accept"]["timed_out"] = True
             return self.grade(note="the accepted preview did not commit in time")
-        if not end.turn_ended(self.controller):
-            return .05
-        self.record["accept"].update(accept_to_commit_ms=round((time.monotonic() - self.accept_started) * 1000, 3),
-                                     receipt=receipt_since(self.controller, self.receipts))
-        return self.grade()
+        receipt = (self.record["accept"].get("receipt") or {}).get("status", "none")   # In every note.
+        if step == "late_row":   # The turn ended; its row not final by the deadline (accept_step marks it): say so.
+            return self.grade(note="%s (commit receipt: %s)" % (eval_grading_live.ACCEPT_ROW_MISSING, receipt))
+        if step == "grade" and self.record["accept"].get("timed_out"):   # Seen idle only after the deadline.
+            return self.grade(note="the accepted preview was first seen idle late (commit receipt: %s)" % receipt)
+        return self.grade() if step == "grade" else .05
 
     def grade(self, note=""):
         task = self.tasks[self.index]
@@ -393,17 +416,38 @@ class Trial:
                 passed = passed and not missing
         elif route == "scenario":
             passed = self.scenario.grade(bpy, scene, task, self.record, self.workspace(), self.window)
-        elif route == "firsthour":
-            import eval_firsthour_tasks
-            passed, checks = eval_firsthour_tasks.grade(bpy, task["id"])
+        elif route == "bake":
+            import eval_bake_tasks
+            passed, self.record["host_check"] = eval_bake_tasks.grade(bpy, self.controller)
+            self.record["send_to_jobs_done_ms"] = round((time.monotonic() - self.sent) * 1000, 3)
+        elif route == "plan":
+            import eval_planning_tasks
+            from angelo_agent import planning_controls
+            passed, self.record["host_check"] = eval_planning_tasks.grade_task(
+                task, self.controller.state["messages"][self.message_index:],
+                planning_controls.is_planning(self.controller), scene_digest(scene) == self.digest)
+        elif route == "discovery":
+            import eval_discovery_tasks
+            passed, self.record["host_check"] = eval_discovery_tasks.grade(
+                task, self.controller.state["messages"][self.message_index:], scene_digest(scene) != self.digest)
+        elif route in HOST_GRADED:
+            passed, checks = importlib.import_module(HOST_GRADED[route]).grade(bpy, task["id"])
             self.record["host_check"] = {"success": passed, "checks": checks}
+        elif route == "attachment":
+            import eval_attachment_tasks
+            rows = self.controller.state["messages"][self.message_index:]
+            passed, checks = eval_attachment_tasks.grade(bpy, task["id"], rows)
+            self.record["host_check"] = {"success": passed, "checks": checks, "diagnostics": eval_attachment_tasks.diagnostics(rows)}
         else:   # The task's closed checks over the scene (eval_closed_checks).
             passed, self.record["host_check"] = closed_checks(scene, task)
+        if task.get("kind") == "preview":   # Each accept's outcome, the person's continuation included (grading).
+            self.record.update(eval_grading_live.preview_evidence(   # accepts, live changes, the Accept's call id
+                self.controller.state["messages"][self.first_row:], task, self.record.get("accept")))
         passed = self.grading.after(bpy, scene, task, self.record, passed,
                                     self.controller.state["messages"][self.message_index:])
         self.record["host_check_passed"] = passed
         status = "completed" if (self.record.get("receipt") or {}).get("status") == "completed" else "failed"
-        if self.record.get("invalid") == limits.INVALID:  # Its grade kept; invalid, never a failure; exit code 3.
+        if self.record.get("invalid") in (limits.INVALID, limits.REFUSED):  # Grade kept; invalid, never a failure.
             self.record.update(grade=eval_grading_live.grading.state(dict(self.record, status=status), task),
                                graded_status=status)
             return self.complete("invalid", reason=self.report["aborted"])
@@ -436,6 +480,10 @@ class Trial:
               ("trial", "task", "status", "grade", "host_check_passed", "total_ms", "runtime_start")}), flush=True)
         self.index = len(self.tasks) if status == "invalid" or self.record.get("invalid") else self.index + 1  # Limit.
         self.phase = "send"
+        if (self.record.get("kind") == "plan" and self.record.get("host_check_passed") is False
+                and status != "invalid" and eval_diagnostics.asks_why(self)):
+            import eval_ask_why   # Each planning task has its own chat: ask about a miss there, at once.
+            return eval_ask_why.ask_for_task(self, bpy, self.record)
         return .1
 
     def finish(self):

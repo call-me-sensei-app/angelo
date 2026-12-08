@@ -18,6 +18,7 @@ set(INC_SYS
 set(SRC
   intern/action.cc
   intern/action_iterators.cc
+  intern/action_layers.cc
   intern/action_legacy.cc
   intern/action_runtime.cc
   intern/action_selection.cc
@@ -39,6 +40,7 @@ set(SRC
 
   ANIM_action.hh
   ANIM_action_iterators.hh
+  ANIM_action_layers.hh
   ANIM_action_legacy.hh
   ANIM_animdata.hh
   ANIM_armature.hh
@@ -83,6 +85,7 @@ if(WITH_GTESTS)
     intern/action_iterators_test.cc
     intern/action_legacy_test.cc
     intern/action_test.cc
+    intern/angelo_action_slot_users_test.cc
     intern/anim_rna_test.cc
     intern/bone_collections_test.cc
     intern/evaluation_test.cc

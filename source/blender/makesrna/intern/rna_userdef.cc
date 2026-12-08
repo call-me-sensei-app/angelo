@@ -436,6 +436,7 @@ static void rna_userdef_font_update(Main * /*bmain*/, Scene * /*scene*/, Pointer
   BLF_cache_clear();
   ui::reinit_font();
   ui::update_text_styles();
+  WM_main_add_notifier(NC_UI | ND_UI_FONT | NS_UI_FONT_RELOAD, nullptr);
 }
 
 static void rna_userdef_language_update(Main *bmain, Scene * /*scene*/, PointerRNA * /*ptr*/)

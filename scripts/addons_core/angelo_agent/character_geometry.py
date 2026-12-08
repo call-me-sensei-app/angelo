@@ -20,6 +20,7 @@ measuring instead. NumPy only, never ``bpy``: the host reads world-space arrays 
 Facts never pass or fail anything and hold no names or paths: the host adds object names.
 """
 
+from array import array
 import numpy
 
 from . import triangle_distance, view_outline
@@ -39,26 +40,49 @@ def weld(positions, triangles, tolerance):
 
 def shells(triangles, vertex_count):
     """The shell index of each triangle (0, 1, ... in order of first triangle)."""
-    parent = numpy.arange(vertex_count)
-
-    def find(index):
-        root = index
-        while parent[root] != root:
-            root = parent[root]
-        while parent[index] != root:
-            parent[index], index = root, parent[index]
-        return root
-
-    for a, b, c in numpy.asarray(triangles):
-        ra, rb, rc = find(a), find(b), find(c)
-        low = min(ra, rb, rc)
-        parent[ra] = parent[rb] = parent[rc] = low
-    roots = numpy.array([find(a) for a in numpy.asarray(triangles)[:, 0]]) if len(triangles) else numpy.zeros(0, int)
-    _unique, ids = numpy.unique(roots, return_inverse=True)
-    order = {}
-    for value in ids:
-        order.setdefault(int(value), len(order))
-    return numpy.array([order[int(value)] for value in ids], dtype=numpy.int64)
+    tri_arr = numpy.asarray(triangles)
+    n_tris = len(tri_arr)
+    if not n_tris:
+        return numpy.zeros(0, dtype=numpy.int64)
+    code = "q" if vertex_count >= (1 << 31) else "i"
+    parent = array(code, range(vertex_count))
+    chunk = 4096
+    for start in range(0, n_tris, chunk):
+        for a, b, c in tri_arr[start:start + chunk].tolist():
+            ra = a
+            while parent[ra] != ra:
+                parent[ra] = parent[parent[ra]]
+                ra = parent[ra]
+            rb = b
+            while parent[rb] != rb:
+                parent[rb] = parent[parent[rb]]
+                rb = parent[rb]
+            rc = c
+            while parent[rc] != rc:
+                parent[rc] = parent[parent[rc]]
+                rc = parent[rc]
+            low = ra if ra <= rb else rb
+            if rc < low:
+                low = rc
+            parent[ra] = parent[rb] = parent[rc] = low
+    remap = array(code, [-1]) * vertex_count
+    next_id = 0
+    out = numpy.empty(n_tris, dtype=numpy.int64)
+    for start in range(0, n_tris, chunk):
+        buf = []
+        for a in tri_arr[start:start + chunk, 0].tolist():
+            root = a
+            while parent[root] != root:
+                parent[root] = parent[parent[root]]
+                root = parent[root]
+            sid = remap[root]
+            if sid < 0:
+                sid = next_id
+                remap[root] = sid
+                next_id += 1
+            buf.append(sid)
+        out[start:start + len(buf)] = buf
+    return out
 
 
 def signed_volume(positions, triangles):
@@ -69,30 +93,37 @@ def signed_volume(positions, triangles):
 def _orientation(faces):
     """(sign per face, closed) for one shell's faces (welded indices): +1/-1 relative to its first face, by walking
     shared edges; a non-manifold edge (three or more faces) is not walked across."""
+    face_list = numpy.asarray(faces).tolist()
     edges = {}
-    for index, (a, b, c) in enumerate(faces):
+    for index, (a, b, c) in enumerate(face_list):
         for u, v in ((a, b), (b, c), (c, a)):
-            edges.setdefault((min(u, v), max(u, v)), []).append((index, (u, v)))
+            key = (u, v) if u <= v else (v, u)
+            bucket = edges.get(key)
+            if bucket is None:
+                edges[key] = [(index, u, v)]
+            else:
+                bucket.append((index, u, v))
     closed = all(len(users) == 2 for users in edges.values())
-    sign = numpy.zeros(len(faces), dtype=numpy.int8)
-    for seed in range(len(faces)):
+    n_faces = len(face_list)
+    sign = numpy.zeros(n_faces, dtype=numpy.int8)
+    for seed in range(n_faces):
         if sign[seed]:
             continue
         sign[seed] = 1
         stack = [seed]
         while stack:
             face = stack.pop()
-            a, b, c = faces[face]
+            a, b, c = face_list[face]
+            f_sign = int(sign[face])
             for u, v in ((a, b), (b, c), (c, a)):
-                users = edges[(min(u, v), max(u, v))]
+                users = edges[(u, v) if u <= v else (v, u)]
                 if len(users) != 2:
                     continue
-                other, direction = users[0] if users[1][0] == face else users[1]
+                other, du, dv = users[0] if users[1][0] == face else users[1]
                 if other == face or sign[other]:
                     continue
                 # Consistent neighbours cross a shared edge in opposite directions.
-                same_way = direction == (u, v)
-                sign[other] = -sign[face] if same_way else sign[face]
+                sign[other] = -f_sign if (du == u and dv == v) else f_sign
                 stack.append(other)
     return sign, closed
 
@@ -110,22 +141,28 @@ def check(positions, triangles, *, weights=None, height=None, weld_tolerance=Non
     welded = weld(positions, triangles, weld_tolerance or max(height * 1e-6, 1e-9))
     shell_of = shells(welded, int(welded.max()) + 1)
     count = int(shell_of.max()) + 1
-    centroids = positions[triangles].mean(axis=1)
+    tri_positions = positions[triangles]
+    centroids = tri_positions.mean(axis=1)
+    # Single stable sort + split partitions faces by shell in O(F log F) instead of O(F * S) scans,
+    # preserving ascending face indices per shell identically to flatnonzero(shell_of == shell).
+    order = numpy.argsort(shell_of, kind="stable")
+    shell_counts = numpy.bincount(shell_of, minlength=count)
+    faces_of = numpy.split(order, numpy.cumsum(shell_counts[:-1])) if count > 1 else [order]
     facts = []
-    tris_of, verts_of = {}, {}
     for shell in range(count):
-        faces = numpy.flatnonzero(shell_of == shell)
-        tris_of[shell] = triangles[faces]
-        verts_of[shell] = numpy.unique(triangles[faces])
+        faces = faces_of[shell]
         sign, closed = _orientation(welded[faces])
-        minority = faces[sign == (-1 if (sign == 1).sum() >= (sign == -1).sum() else 1)]
+        pos_count = int(numpy.count_nonzero(sign == 1))
+        neg_count = int(numpy.count_nonzero(sign == -1))
+        majority = 1 if pos_count >= neg_count else -1
+        minority = faces[sign == -majority]
         if len(minority):
             facts.append({"code": "flipped_faces", "severity": "WARN", "shell": shell, "count": int(len(minority)),
                           "faces": minority[:MAX_FACES_LISTED].tolist(),
                           "where": centroids[minority[:MAX_WHERE]].round(5).tolist(), "measured": {}})
         if closed:
-            majority = 1 if (sign == 1).sum() >= (sign == -1).sum() else -1
-            consistent = numpy.where((sign == majority)[:, None], triangles[faces], triangles[faces][:, ::-1])
+            shell_tris = triangles[faces]
+            consistent = numpy.where((sign == majority)[:, None], shell_tris, shell_tris[:, ::-1])
             volume = signed_volume(positions, consistent)
             if volume < 0:
                 facts.append({"code": "inward_shell", "severity": "WARN", "shell": shell, "count": int(len(faces)),
@@ -135,14 +172,14 @@ def check(positions, triangles, *, weights=None, height=None, weld_tolerance=Non
     touch = TOUCH_SHARE * height
     work = {"node_pairs": 0, "triangle_pairs": 0}
     if count > 1:
-        tree = triangle_distance.Tree(positions[triangles], shell_of)
+        tree = triangle_distance.Tree(tri_positions, shell_of)
         near = triangle_distance.touching(tree, count, touch, work=work)
         floating = [shell for shell in range(count) if not near[shell]]
         if len(floating) == count:   # No two shells touch: the largest is the model the others float from.
-            floating.remove(max(range(count), key=lambda shell: len(tris_of[shell])))
+            floating.remove(max(range(count), key=lambda shell: int(shell_counts[shell])))
         for shell in floating:
-            faces = numpy.flatnonzero(shell_of == shell)
-            part = triangle_distance.Tree(positions[triangles[faces]], shell_of[faces])
+            faces = faces_of[shell]
+            part = triangle_distance.Tree(tri_positions[faces], shell_of[faces])
             gap = triangle_distance.gap(part, tree, shell, work=work)
             facts.append({"code": "floating_part", "severity": "WARN", "shell": shell, "count": int(len(faces)),
                           "faces": faces[:MAX_FACES_LISTED].tolist(),
@@ -150,9 +187,10 @@ def check(positions, triangles, *, weights=None, height=None, weld_tolerance=Non
                           "measured": {"gap": round(gap, 6), "touch": round(touch, 6)}})
     if weights is not None:
         weights = numpy.asarray(weights, dtype=numpy.float64)
+        tri_weighted = (weights[triangles] > 0).any(axis=1)
         for shell in range(count):
-            if not (weights[verts_of[shell]] > 0).any():
-                faces = numpy.flatnonzero(shell_of == shell)
+            faces = faces_of[shell]
+            if not tri_weighted[faces].any():
                 facts.append({"code": "unweighted_part", "severity": "WARN", "shell": shell, "count": int(len(faces)),
                               "faces": faces[:MAX_FACES_LISTED].tolist(),
                               "where": [centroids[faces].mean(axis=0).round(5).tolist()], "measured": {}})

@@ -21,6 +21,8 @@
 #include <vector>
 
 #include "bpy_angelo_guard_confine_journal.hh"
+#include "bpy_angelo_guard_confine_native_init.hh"
+#include "bpy_angelo_guard_confine_pipeline.hh"
 #include "bpy_angelo_guard_confine_record.hh"
 
 namespace blender::angelo_guard {
@@ -82,6 +84,9 @@ static PyObject *type_module(PyObject *type)
 
 static int journaling_setattro(PyObject *type, PyObject *name, PyObject *value)
 {
+  if (sealed_class_refused(type)) {
+    return -1; /* A gated module's class (pipeline_install.cc): its judges call its methods. */
+  }
   if ((journaling() || journaling_late()) && PyType_Check(type) && PyUnicode_Check(name)) {
     PyObject *raised = PyErr_GetRaisedException();
     PyObject *names = ((PyTypeObject *)type)->tp_dict;
@@ -93,11 +98,10 @@ static int journaling_setattro(PyObject *type, PyObject *name, PyObject *value)
      * patching its C++ classes). Any other change (a body a script ran itself, or one after it seeded installed
      * code) is journaled and put back exactly. */
     bool definition = false;
-    if (extension_initializing > 0) {
-      PyFrameObject *innermost = PyEval_GetFrame(); /* Borrowed. */
-      PyCodeObject *code = innermost ? PyFrame_GetCode(innermost) : nullptr;
-      definition = code == nullptr || !agent_code(code);
-      Py_XDECREF(code);
+    if (native_initializing_package(type_module(type))) {
+      /* Its own native code, under the frame it began with (no callback run inside it), on a class of the package
+       * being initialized (no callback of C callables alone passes another package's class as a definition). */
+      definition = true;
     }
     if (!definition) {
       /* A fresh, unseeded installed import (journal.cc) changing a class of its own package (or a Blender RNA

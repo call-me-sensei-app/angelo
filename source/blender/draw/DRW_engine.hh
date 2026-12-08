@@ -17,6 +17,7 @@ namespace blender {
 struct ARegion;
 struct Depsgraph;
 struct DRWData;
+struct GPUContext;
 struct GPUMaterial;
 struct GPUOffScreen;
 struct GPUVertFormat;
@@ -149,6 +150,8 @@ void DRW_mutexes_exit();
  * and GPUTextures. (See #141253) */
 void DRW_lock_start();
 void DRW_lock_end();
+/** Angelo: #DRW_lock_start without waiting: false when another thread holds the draw lock (QA contention). */
+bool DRW_angelo_lock_try_start();
 
 /* Critical section for gpu::Shader usage. Can be removed when we have threadsafe gpu::Shader
  * class. */
@@ -176,6 +179,19 @@ bool DRW_gpu_context_try_enable();
  */
 bool DRW_gpu_context_is_enabled();
 void DRW_gpu_context_disable();
+/**
+ * Angelo: bind the draw GPU context on the main thread without waiting and without nesting: refused (false, nothing
+ * changed) when the draw lock or the context's own lock is held or awaited by any thread, this one included (a
+ * render, its callbacks, a draw already in progress), when the context does not exist, or when \a previous (the
+ * context the caller found bound before anything it did, a GPU start included) is another context than this one (its
+ * owner is using it). #DRW_angelo_gpu_context_leave(previous) restores \a previous: none, or this context left bound
+ * by an earlier release without a window.
+ */
+bool DRW_angelo_gpu_context_try_enter(GPUContext *previous);
+void DRW_angelo_gpu_context_leave(GPUContext *previous);
+/** Angelo: #DRW_gpu_context_disable_ex for the end of a GPU start whose caller had nothing bound: the viewport
+ * context is unbound (Blender's binding, then the system's) while the start still holds the draw locks. */
+void DRW_angelo_gpu_context_disable_unbound();
 
 #ifdef WITH_XR_OPENXR
 /* XXX: see comment on #DRW_system_gpu_context_get() */

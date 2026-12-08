@@ -13,7 +13,7 @@ import uuid
 import threading
 import time
 
-from . import private_roots
+from . import private_roots, storage
 from .fab_browser_process import BrowserUnavailable
 from .fab_browser_profile_windows import PrivateWindowsProfile, _WindowsProfileAPI
 from .team_library_files import MAX_BYTES
@@ -235,49 +235,56 @@ class _WindowsDownloadAPI(_WindowsProfileAPI):
         self._check(self.k.SetFilePointerEx(handle, 0, None, 0), 'DOWNLOAD_REWIND')
 
 
-class _LandingProfile(PrivateWindowsProfile):
-    """Reuse the accepted held-tree cleanup owner; only root creation differs from profiles."""
-    def __init__(self, *, _api):
-        self._lock = threading.RLock()
-        self._api = _api
-        self.path = self.identity = self._sid = None
-        self._deleted = self._marked = False
-        self._paths = ()
-        self._handles = []
-        self._cleanup_handles = [None] * 65
-        scratch = Path(private_roots.scratch_root()).absolute()
-        if not scratch.drive or str(scratch.drive).startswith('\\\\') or len(scratch.parents) > 64:
-            raise DownloadFileUnavailable('DOWNLOAD_LANDING_ROOT', owner=self)
-        self._paths = tuple(reversed(scratch.parents)) + (scratch,)
-        self._handles = [None] * (len(self._paths) + 1)
-        private_roots.declare(private_roots.FAB_BROWSER_PREFIX, scratch)
-        try:
-            self._sid = self._api.current_sid()
-            for index, path in enumerate(self._paths):
-                self._handles[index] = ctypes.c_void_p()
-                self._api.open_directory_into(path, self._handles[index])
-                self._api.information(self._handles[index])
-            self.path = scratch / (private_roots.FAB_BROWSER_PREFIX + uuid.uuid4().hex)
-            self._handles[-1] = ctypes.c_void_p()
-            if not self._api.create_directory_into(self._handles[-2], self.path.name, self._sid,
-                                                    self._handles[-1]):
-                self.path = None
-                raise DownloadFileUnavailable('DOWNLOAD_LANDING_COLLISION', owner=self)
-            self.identity = self._api.information(self._handles[-1])
-            self._api.verify_acl(self._handles[-1], self._sid)
-        except BaseException as error:
-            _retained(error, self)
-            raise
-
+class _CreatedRoot(PrivateWindowsProfile):
     def remove(self, deadline):
         with self._lock:
-            # A failed first identity query may be retried ONLY through the original FILE_CREATED
-            # handle, never by opening whichever object currently occupies its pathname.
+            # A failed identity query can retry only the original FILE_CREATED handle.
             if (self.path is not None and self.identity is None and self._handles and
                     self._api.created_root(self._handles[-1])):
                 self.identity = self._api.information(self._handles[-1])
                 self._api.verify_acl(self._handles[-1], self._sid)
             return super().remove(deadline)
+
+
+class _LandingProfile(_CreatedRoot):
+    """Hold the configured scratch ancestors separately from the removable landing."""
+    def __init__(self, *, _api):
+        self._lock = threading.RLock()
+        self._api = _api
+        self.path = self.identity = self._sid = None
+        self._deleted = self._marked = False
+        self._handles = [None]
+        self._cleanup_handles = [None] * 65
+        from .fab_browser_windows_store_setup import _ParentPins
+        self._parent = _ParentPins.__new__(_ParentPins)
+        try:
+            data = Path(storage.data_directory())
+            scratch = data / private_roots.SCRATCH
+            _ParentPins.__init__(self._parent, scratch, frozenset((data, scratch)))
+            private_roots.declare(private_roots.FAB_BROWSER_PREFIX, scratch)
+            self._sid = self._api.current_sid()
+            if self._sid != self._parent._sid:
+                raise DownloadFileUnavailable('DOWNLOAD_LANDING_ROOT', owner=self)
+            self.path = scratch / (private_roots.FAB_BROWSER_PREFIX + uuid.uuid4().hex)
+            self._handles[-1] = ctypes.c_void_p()
+            if not self._api.create_directory_into(self._parent._handles[-1], self.path.name, self._sid,
+                                                    self._handles[-1]):
+                self.path = None
+                raise DownloadFileUnavailable('DOWNLOAD_LANDING_COLLISION', owner=self)
+            self.identity = self._api.information(self._handles[-1])
+            self.verify()
+        except BaseException as error:
+            _retained(error, self)
+            raise
+
+    def verify(self):
+        self._parent.verify()
+        return super().verify()
+
+    def remove(self, deadline):
+        with self._lock:
+            super().remove(deadline)
+            self._parent.release()
 
 
 class Landing:
@@ -306,6 +313,10 @@ class Landing:
         self._profile.verify()
         if self._profile.identity != self.identity:
             raise DownloadFileUnavailable('DOWNLOAD_LANDING_CHANGED', owner=self)
+
+    def verify(self):
+        with self._lock:
+            self._verify()
 
     def remove(self):
         """Caller must first prove whole browser/Job drain; terminal+deny is not root removal proof."""

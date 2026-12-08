@@ -140,8 +140,8 @@ class ReleaseTests(Handlers):
         start-up build never ran, and every layout_after waited its 10 s."""
         steps = []
         collapse = mock.Mock(side_effect=lambda *args: iter_steps(steps))
-        self.ui._dock_metadata = {0x77: True}
-        area = SimpleNamespace(as_pointer=lambda: 0x77)
+        self.ui._dock_widened = {0x77: True}
+        area = SimpleNamespace(as_pointer=lambda: 0x77, session_uid=0x77)
         with mock.patch.object(chat_hide.docking, "collapse_chat", collapse), \
                 mock.patch.object(chat_hide.live_windows, "deferred",
                                   lambda manager, pointer, step: lambda: step(self.window)), \

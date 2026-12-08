@@ -15,7 +15,9 @@ density (points per square metre, Poisson-disk spaced) is multiplied by its rule
 
 ``band`` is the Map Range node's Smooth Step (Hermite) that ``scatter_nodes`` builds; the factors here are that math
 for the rule audit and tests. Layers are placed in order and each avoids the earlier ones' points by the sum of
-their collision radii (``collision_radius``). A biome file (``angelo-biome/1``, JSON) holds layers whose assets are
+their collision radii (``collision_radius``). A layer's ``wind`` (0 to 1, default 1) is how much it sways when
+the system has wind (``scatter_wind``): 0 for stones, less for stiff trees than for grass. A biome file
+(``angelo-biome/1``, JSON) holds layers whose assets are
 Library items (``library_id``, or a ``query`` resolved when it is applied) or objects by ``object_name``; it never
 holds a scene handle, so it means the same in any file.
 
@@ -30,6 +32,7 @@ import numpy as np
 
 from . import read_only
 from .refusal_codes import RefusalError
+from .ui_text import n_
 
 BIOME_SCHEMA = "angelo-biome/1"
 MAX_BIOME_BYTES = 64 * 1024
@@ -39,6 +42,8 @@ MAX_ASSETS = 16
 MAX_DENSITY = 100.0      # Points per square metre: grass blades are a texture or a hair system, not instances.
 MAX_SPACING = 10.0
 DEFAULT_SPACING = 1.0    # Collision radius multiplier: 1 lets footprints touch.
+DEFAULT_WIND = 1.0       # How much a layer sways when its system has wind (scatter_wind): 0 still (stones), 1 fully.
+WIND_RANGE = "wind (how much the layer sways, 0 to 1)"   # i18n: a parameter name with its range
 DEFAULT_TRANSFORM = {"scale": [0.8, 1.2], "align": 0.0, "yaw": True, "tilt": 0.0}
 RULES = ("slope", "height", "mask", "distance", "noise")
 ASSET_KEYS = ("object", "library_id", "query", "object_name")
@@ -47,10 +52,71 @@ KINDS = ("model",)
 
 class ScatterError(RefusalError):
     partial_changes_possible = False
+    display = None   # (template, fields) for a refusal shown translated (``refusal``); the text stays English.
+
+
+def english(value):
+    """A refusal field as the agent reads it: a ``(template, fields)`` reason filled in, in English, recursively."""
+    if isinstance(value, tuple) and len(value) == 2 and isinstance(value[0], str) and isinstance(value[1], dict):
+        return value[0].format(**{key: english(item) for key, item in value[1].items()})
+    return value
+
+
+def refusal(template, code="VALIDATION", **fields):
+    """A refusal whose English text is ``template`` filled with ``fields``, keeping both so the interface can show it
+    in its language (``shown``) while the agent and logs read the English."""
+    error = ScatterError(english((template, fields)), code=code)
+    error.display = (template, fields)
+    return error
+
+
+def shown(error):
+    """``error`` in the interface language: its template translated when it has one, else its English text."""
+    from .ui_text import iface_
+    display = getattr(error, "display", None)
+    if not display:
+        return str(error)
+
+    def text(value):
+        if isinstance(value, tuple) and len(value) == 2 and isinstance(value[0], str) and isinstance(value[1], dict):
+            return iface_(value[0], **{key: text(item) for key, item in value[1].items()})
+        return value
+    return text(display)
 
 
 def _error(message):
     return ScatterError(message, code="VALIDATION")
+
+
+# -- seeds -------------------------------------------------------------------------------------------------------
+SEED_RANGE = 2 ** 31            # Every allowed seed, 0 to 2^31 - 1.
+MIX = (1_103_515_245, 2_654_435_761)   # Odd: multiplying by either is one-to-one modulo 2^31.
+USES = (0, 2, 3, 4, 5, 6)       # A layer's random choices: points, viewport share, asset, yaw, tilt, scale.
+SAME_STREAM = n_("Layers {first} and {second} would draw the same random numbers (their seeds line up); change "
+                 "either layer's seed")
+
+
+def offset(*values):
+    """A whole-number offset in ``[0, 2^31)`` from up to two whole ``values``, one-to-one in each with the other fixed
+    (``v0 * MIX[0] + v1 * MIX[1]`` modulo 2^31, both multipliers odd)."""
+    if len(values) > len(MIX):
+        raise ValueError("offset takes at most %d values" % len(MIX))
+    return sum(int(value) * multiplier for value, multiplier in zip(values, MIX)) % SEED_RANGE
+
+
+def stream_offsets(layers):
+    """Every random stream's offset in a system (``{(layer index, use): offset}``): the layer's seed and the choice,
+    ``offset(seed, index * 16 + use)``. Within a layer they always differ; two layers whose seeds line up could share
+    one, which is refused, so no two streams of one system ever coincide."""
+    out, owner = {}, {}
+    for index, layer in enumerate(layers):
+        for use in USES:
+            value = offset(layer["seed"], index * 16 + use)
+            if value in owner and owner[value] != index:
+                raise refusal(SAME_STREAM, first=layers[owner[value]]["name"], second=layer["name"])
+            owner[value] = index
+            out[(index, use)] = value
+    return out
 
 
 # -- the rules' math --------------------------------------------------------------------------------------------
@@ -107,6 +173,57 @@ def factor(rules, normals, positions, masks=None, distances=None, bounds=None):
     if "distance" in rules and distances is not None:
         out *= distance_factor(distances, rules["distance"])
     return out
+
+
+def lean(layer, surface_slope=90.0):
+    """The largest angle a layer can lean an instance from upright: its random tilt (each of its two tilt angles
+    reaches ``tilt``, and leaning by ``a`` and ``b`` about X and Y turns the up axis by ``arccos(cos a cos b)``) plus
+    its alignment to the surface (``align`` times the steepest slope it can stand on, ``surface_slope`` degrees from
+    ``scatter_system.steepest_slope``, up to 180 for an overhang), capped at 90 degrees only after both are added
+    (half aligned to a 150 degree overhang leans 75)."""
+    transform = layer.get("transform", {})
+    tilt = math.radians(min(max(transform.get("tilt", 0.0), 0.0), 90.0))
+    leaning = math.acos(min(1.0, math.cos(tilt) ** 2))
+    leaning += transform.get("align", 0.0) * math.radians(min(max(surface_slope, 0.0), 180.0))
+    return min(leaning, math.pi / 2)
+
+
+def origin_radius(corners, scale_max, spacing=1.0, planar=True, leaning=0.0):
+    """How far an asset reaches from its instance's origin, at the layer's largest scale, times ``spacing``: the
+    farthest of its bounding-box ``corners`` (in its own space), across the ground (``planar``: for spacing, which
+    every yaw turns about the origin) or in 3D (for culling). Across the ground, an instance leaning up to
+    ``leaning`` radians (``lean``: tilt and alignment to the surface) reaches at most ``hypot(x, y) + |z|
+    sin(leaning)`` from its origin, so two tall leaning posts never meet. A mesh off its origin reaches that far too,
+    which a width about the box's centre missed."""
+    points = np.asarray(corners, dtype=np.float64).reshape(-1, 3)
+    if planar:
+        reach = np.hypot(points[:, 0], points[:, 1]) + np.abs(points[:, 2]) * math.sin(leaning)
+    else:
+        reach = np.linalg.norm(points, axis=1)
+    return float(reach.max()) * scale_max * spacing
+
+
+# -- Make Editable's size (scatter_realize) ------------------------------------------------------------------------
+# Measured on the build VM (56 cores, background; doc/angelo/scatter.rst "Make Editable cost"): 9,851 objects took
+# 1.06 s, +287 MB and 0.47 s per frame change after; 94,161 took 15.0 s, +2,690 MB and 5.5 s. The larger run's rates
+# (0.16 ms, 29 KB and 0.06 ms an object) are used, so the estimate is never low at the sizes that ask.
+ASK_ABOVE = 10_000
+SECONDS_PER_OBJECT, KB_PER_OBJECT, FRAME_SECONDS_PER_OBJECT = 0.00016, 29.0, 0.00006
+LARGE = n_("{count} objects take about {seconds} s and {memory} to make, and each frame change then about {frame} "
+           "s. Make them anyway, or lower the Density Scale or cull to the camera first")
+
+
+def estimate(total, scene_objects):
+    """What making ``total`` objects costs, as measured: seconds, megabytes, and seconds per frame change after."""
+    return {"seconds": total * SECONDS_PER_OBJECT, "megabytes": total * KB_PER_OBJECT / 1024.0,
+            "frame": (total + scene_objects) * FRAME_SECONDS_PER_OBJECT}
+
+
+def ask(total, cost):
+    """The refusal that asks before making ``total`` objects (above ``ASK_ABOVE``), with ``cost`` (``estimate``)."""
+    memory = "%.1f GB" % (cost["megabytes"] / 1024.0) if cost["megabytes"] >= 1024 else "%d MB" % cost["megabytes"]
+    return refusal(LARGE, code="LIMIT_EXCEEDED", count=total, seconds="%.0f" % max(1.0, cost["seconds"]),
+                   memory=memory, frame="%.1f" % cost["frame"])
 
 
 def collision_radius(dimensions, scale_max, spacing):
@@ -177,6 +294,14 @@ def _rules(rules, handles):
     return out
 
 
+# The asset draw compares a 32-bit float random value in [0, 1) with running shares of the weights (normalised, so
+# their scale never matters): its steps are about 2^-24, so a share of a millionth (16 or more steps) always has values
+# that draw it.
+MIN_WEIGHT_SHARE = 1e-6
+WEIGHT_SHARE = n_("Layer {name}: each asset's weight must be at least a millionth of the layer's total, or it is "
+                  "never drawn")
+
+
 def _asset(item, in_file, handles):
     if not isinstance(item, dict):
         raise _error("Each asset is an object")
@@ -232,7 +357,7 @@ def check_layer(value, in_file=False, handles=_handle):
     what)`` checks an object handle (the typed operation resolves it)."""
     if not isinstance(value, dict):
         raise _error("Each layer is an object")
-    allowed = {"name", "assets", "density", "spacing", "rules", "transform", "seed"}
+    allowed = {"name", "assets", "density", "spacing", "rules", "transform", "seed", "wind"}
     unknown = set(value) - allowed
     if unknown:
         raise _error("A layer takes: " + ", ".join(sorted(allowed)) + " (not " + ", ".join(sorted(unknown)) + ")")
@@ -245,14 +370,20 @@ def check_layer(value, in_file=False, handles=_handle):
     seed = value.get("seed", 0)
     if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2 ** 31:
         raise _error("seed is a whole number from 0 to 2147483647")
+    checked = [_asset(item, in_file, handles) for item in assets]
+    total = sum(item["weight"] for item in checked)
+    if any(item["weight"] < total * MIN_WEIGHT_SHARE for item in checked):
+        raise refusal(WEIGHT_SHARE, name=name.strip())
     return {"name": name.strip(),
-            "assets": [_asset(item, in_file, handles) for item in assets],
-            "density": _number(value.get("density"), "density (points per square metre)", 0.0, MAX_DENSITY,
-                               low_open=True),
+            "assets": checked,
+            "density": _number(value.get("density"),
+                               "density (points per square metre)",   # i18n: part of a refusal the agent reads
+                               0.0, MAX_DENSITY, low_open=True),
             "spacing": _number(value.get("spacing", DEFAULT_SPACING), "spacing", 0.0, MAX_SPACING),
             "rules": _rules(value.get("rules", {}), handles),
             "transform": _transform(value.get("transform", {})),
-            "seed": seed}
+            "seed": seed,
+            "wind": _number(value.get("wind", DEFAULT_WIND), WIND_RANGE, 0.0, 1.0)}
 
 
 def check_layers(layers, in_file=False, handles=_handle):
@@ -263,6 +394,7 @@ def check_layers(layers, in_file=False, handles=_handle):
     for name in names:
         if names.count(name) > 1:
             raise _error("The layer name %s is used twice; name each layer once (names tell the facts apart)" % name)
+    stream_offsets(out)
     return out
 
 

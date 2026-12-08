@@ -1558,10 +1558,62 @@ static void idp_foreach_property_recurse(IDProperty *id_property_root,
   }
 }
 
+static thread_local IDPropertyWalkScope *idprop_walk_scope = nullptr;
+
+IDPropertyWalkScope::IDPropertyWalkScope(FunctionRef<bool(int, int64_t)> visit)
+    : visit(visit), previous_(idprop_walk_scope)
+{
+  idprop_walk_scope = this;
+}
+
+IDPropertyWalkScope::~IDPropertyWalkScope()
+{
+  idprop_walk_scope = previous_;
+}
+
+static void idp_foreach_property_bounded(IDProperty *root,
+                                         const int type_filter,
+                                         const int depth,
+                                         const FunctionRef<void(IDProperty *)> callback,
+                                         IDPropertyWalkScope &scope)
+{
+  if (root == nullptr || scope.stopped) {
+    return;
+  }
+  const bool group_array = root->type == IDP_ARRAY && root->subtype == IDP_GROUP;
+  const int64_t items = root->type == IDP_ARRAY && !group_array ? 1 + int64_t(root->len) : 1;
+  if (!scope.visit(depth, items)) {
+    scope.stopped = true;
+    return;
+  }
+  if (type_filter == 0 || ((1 << root->type) & type_filter)) {
+    callback(root);
+  }
+  if (root->type == IDP_GROUP) {
+    for (IDProperty &child : root->data.group) {
+      idp_foreach_property_bounded(&child, type_filter, depth + 1, callback, scope);
+      if (scope.stopped) {
+        break;
+      }
+    }
+  }
+  else if (root->type == IDP_IDPARRAY || group_array) {
+    for (int i = 0; i < root->len && !scope.stopped; i++) {
+      IDProperty *child = group_array ? static_cast<IDProperty **>(IDP_array_voidp_get(root))[i] :
+                                        &IDP_property_array_get(root)[i];
+      idp_foreach_property_bounded(child, type_filter, depth + 1, callback, scope);
+    }
+  }
+}
+
 void IDP_foreach_property(IDProperty *id_property_root,
                           const int type_filter,
                           const FunctionRef<void(IDProperty *id_property)> callback)
 {
+  if (idprop_walk_scope != nullptr) {
+    idp_foreach_property_bounded(id_property_root, type_filter, 0, callback, *idprop_walk_scope);
+    return;
+  }
   idp_foreach_property_recurse(id_property_root, type_filter, 0, callback);
 }
 
@@ -2288,8 +2340,13 @@ IDPropertyUIData *IDP_TryConvertUIData(IDPropertyUIData *src,
         case IDP_UI_DATA_TYPE_FLOAT:
           return src;
         case IDP_UI_DATA_TYPE_ID:
-        case IDP_UI_DATA_TYPE_STRING:
-          return convert_base_ui_data(src, dst_type);
+        case IDP_UI_DATA_TYPE_STRING: {
+          /* Angelo: freed as every other branch frees its source (it leaked a float's UI data, 76 bytes, each
+           * time a float property became a string or ID one; gap-twist-220). Upstream main still has it. */
+          IDPropertyUIData *dst = convert_base_ui_data(src, dst_type);
+          ui_data_free(src, src_type);
+          return dst;
+        }
         case IDP_UI_DATA_TYPE_INT: {
           auto clamp_double_to_int = [](const double value) {
             return int(std::clamp<double>(value, INT_MIN, INT_MAX));

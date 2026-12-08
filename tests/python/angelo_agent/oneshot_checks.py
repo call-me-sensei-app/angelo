@@ -285,8 +285,14 @@ import heavy_checks  # noqa: E402  (what the heavy scene's edits must read: scen
 CHECKS.update(heavy_checks.CHECKS)
 import many_object_checks  # noqa: E402  (scenario-shop, scenario-workshop: rows, offsets, an untouched rest)
 CHECKS.update(many_object_checks.CHECKS)
+import oneshot_fact_checks  # noqa: E402  (named things at stated sizes, counts and places: oneshot-acc-*)
+CHECKS.update(oneshot_fact_checks.CHECKS)
 import head_checks  # noqa: E402  (a head and its hair against the ground truth's, in the pictures' views)
 CHECKS.update(head_checks.CHECKS)
+import oneshot_bevel_checks  # noqa: E402  (bevels and set-in details read from geometry: oneshot-bevel-tests)
+CHECKS.update(oneshot_bevel_checks.CHECKS)
+import oneshot_decal_checks  # noqa: E402  (overlays lying on a surface, however made: oneshot-decals)
+CHECKS.update(oneshot_decal_checks.CHECKS)
 
 
 # ---------------------------------------------------------------- the still the brief asks for

@@ -16,6 +16,7 @@ class SkyLoader : public ImageLoader {
   float air_density;
   float aerosol_density;
   float ozone_density;
+  float sun_temperature; /* Angelo: the star's colour temperature (K), intern/sky sky_nishita.h. */
 
  public:
   SkyLoader(const bool multiple_scattering,
@@ -23,7 +24,8 @@ class SkyLoader : public ImageLoader {
             const float altitude,
             const float air_density,
             const float aerosol_density,
-            const float ozone_density);
+            const float ozone_density,
+            const float sun_temperature);
   ~SkyLoader() override;
 
   bool load_metadata(ImageMetaData &metadata,

@@ -12,12 +12,15 @@
 #include <optional>
 #include <utility>
 
+#include "BLI_span.hh"
+
 namespace blender {
 
 struct Depsgraph;
 struct ID;
 struct Main;
 struct Material;
+struct Mesh;
 struct Object;
 struct Scene;
 struct bNode;
@@ -206,6 +209,21 @@ const Material *BKE_object_material_get_eval(const Object &ob, const ID &data, s
 int BKE_object_material_count_eval(const Object *ob);
 /** Same as above but allows using a custom ID as data instead of Object.data. */
 int BKE_object_material_count_eval(const Object &ob, const ID &data);
+/**
+ * Angelo: mark the shader and image slots used by faces in one walk of a bake mesh. The tables can have
+ * different sizes: each index clamps to that table, as in Cycles and #RE_bake_pixels_populate. A null mesh
+ * (e.g. evaluated curves which can only convert to wire edges) and a mesh with no faces use no slots.
+ */
+void BKE_angelo_bake_mesh_used_material_slots(const Mesh *mesh,
+                                              MutableSpan<bool> shaded,
+                                              MutableSpan<bool> images = {});
+/**
+ * Angelo: the material Cycles shades slot `index` (0-based, below #BKE_object_material_count_eval) of the evaluated
+ * object with: #BKE_object_material_get's lookup (the slot clamped to the evaluated data's materials, the object's
+ * own slot where it links one), as Cycles' `find_used_shaders` calls it, without that function's write to
+ * `Object.totcol`. Null for the default surface.
+ */
+Material *BKE_angelo_object_material_shaded(Object *ob_eval, int index);
 
 /**
  * Returns the maximum material index used by the geometry. This returns zero if the geometry is

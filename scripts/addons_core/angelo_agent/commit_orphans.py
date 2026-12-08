@@ -193,7 +193,8 @@ _COLLECTIONS = None
 
 
 def _identity(block):
-    """``(collection, name, address, session uid)`` of ``block``, None for no block, ``()`` for one already freed."""
+    """``(collection, name, session uid)`` of ``block``, None for no block, ``()`` for one already freed. Never its
+    address: a block made after a free can have the freed one's."""
     if block is None:
         return None
     try:
@@ -202,7 +203,7 @@ def _identity(block):
             kind = kind.base
         if kind is None:
             return ()
-        return _collections()[kind.identifier], block.name, int(block.as_pointer()), int(block.session_uid)
+        return _collections()[kind.identifier], block.name, int(block.session_uid)
     except ReferenceError:
         return ()
 
@@ -211,9 +212,9 @@ def _alive(identity):
     """The block ``identity`` names when it is still in the file (one lookup by name, not a walk), else None."""
     if not identity:
         return None
-    collection, name, pointer, uid = identity
+    collection, name, uid = identity
     block = getattr(_bpy().data, collection).get(name)   # A freed local name: no block, or another one.
-    if block is None or block.library is not None or int(block.as_pointer()) != pointer or block.session_uid != uid:
+    if block is None or block.library is not None or block.session_uid != uid:
         return None
     return block
 

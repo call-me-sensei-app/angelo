@@ -555,6 +555,25 @@ an OpenAI connection therefore ends every turn with a typed plan under
 plans"; ``codex_plan`` and ``strict_schema``), and the host writes the closing
 message.
 
+A completed typed-plan turn ends with the model's reply or a closing notice. A
+final plan that only repeats edits already run in the turn
+(``codex_plan._repeats``), or has no operations, with a blank reply and no host
+certificate, ends with the neutral ``plan_notice.FINISHED`` ("Native plan
+finished..."), never "Changes applied" from a receipt that only says a change
+may have begun. The turn's end posts it (``turn_end.ending``), after it knows
+whether a step was still waiting at its approval card: such a step gets the
+end's own account instead, and a card the person answered meanwhile leaves the
+neutral notice, so there is always exactly one; no other ender (the person's
+Stop, a tool step's error row, a replayed end) adds a second
+(``turn_end.closed``). This holds in a window's chat; a worker-hosted chat ends
+as in 2.2.0. Known limits, as in 2.2.0: a turn the service ends as
+interrupted with no reply and no Stop from the person shows no closing row; a
+correction whose blank final plan repeats an edit made during the correction
+closes with the account of the corrected plan's own steps only; a
+worker-hosted chat's empty or repeat-only final plan with a blank reply, no
+certificate and no step waiting at its card ends with no closing row; and Remove
+Connection mid-request can end a window or worker chat with no closing row.
+
 Measured with ``codex_prompt_probe.py --task edit`` (no model call,
 codex-cli 0.160.0, ``gpt-6-astra``, scripted model, first request of a
 thread):

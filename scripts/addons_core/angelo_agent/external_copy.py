@@ -16,7 +16,7 @@ Angelo knows have theirs (``DEFAULT_CLIENT``), and each Copy setup for another M
 06259fa, where the launcher answered "not connected" to a copied snippet. Standard library only.
 """
 
-from . import external_setup, managed_policy
+from . import app_policy, external_setup, managed_policy
 from .external_clients import APPS, AppRegistry, DEFAULT_CLIENT
 from . import grant_guard as _grant_guard  # noqa: E402  (the entry behind a grant: grant_guard.entry)
 
@@ -55,8 +55,10 @@ def copy_setup(state_directory, app, python, client=""):
     for external apps off; ``OSError`` when the connection can't be saved (nothing new is left behind)."""
     if app not in APPS:
         raise ValueError("Not an app Angelo knows")
-    if not managed_policy.current().allow_local_cli_access:
-        raise PermissionError("Turned off by your organization.")
+    policy = managed_policy.current()
+    if not policy.allow_local_cli_access or not app_policy.app_allowed(policy, app):
+        name = "allow_local_cli_access" if not policy.allow_local_cli_access else "allow_external_apps"
+        raise PermissionError(managed_policy.off_reason(policy, name, managed_policy.CLI_OFF))   # A Text: said as is.
     registry = AppRegistry(state_directory)
     records = registry.load()
     name = client_for(records, app, client)

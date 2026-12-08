@@ -260,7 +260,7 @@ class CandidateWindowAtTheCaret(ComposerIme):
 
     def test_a_waiting_composer_holds_no_session(self):
         from angelo_agent import composer_ime
-        composer_ime._ATTACHED[self.context.window.as_pointer()] = composer_tests.AREA
+        composer_ime._ATTACHED[self.context.window.session_uid] = composer_tests.AREA
         self.state["focused"] = True
         with mock.patch.object(self.view, "_scale", self.SCALE):
             composer_ime.place(self.state, 10, 10, 10, False)

@@ -10,6 +10,7 @@ badges, and the purity the writer's task-memory cache relies on.
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+import file_times  # A stamp put back exactly, or an error (file_times.py).
 from host_waits import CAP_S  # noqa: E402  A completion wait's cap: only a hang reaches it.
 
 import json
@@ -317,7 +318,7 @@ class WriterTests(Case):
         data[data.index(b"call-1")] = ord("C")  # Same size, other bytes, written in place.
         with open(self.store.path, "r+b") as handle:
             handle.write(data)
-        os.utime(self.store.path, ns=(status.st_atime_ns, status.st_mtime_ns))
+        file_times.set_path_times(self.store.path, ns=(status.st_atime_ns, status.st_mtime_ns))
         with self.assertRaises(session_journal.JournalTaken):   # The change time moved (APFS, ext4); other bytes.
             self.edit(2)
         self.assertEqual(self.store.path.read_bytes(), bytes(data))

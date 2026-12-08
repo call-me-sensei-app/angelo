@@ -4,7 +4,6 @@
 
 import sys
 
-import angelo_identity
 import bpy
 from bpy.types import Header, Menu, Panel
 
@@ -31,7 +30,11 @@ class TOPBAR_HT_upper_bar(Header):
         window = context.window
         screen = context.screen
 
-        TOPBAR_MT_editor_menus.draw_collapsible(context, layout)
+        fit = sys.modules.get("angelo_agent.top_bar_fit") or sys.modules.get("top_bar_fit")
+        if fit is not None and fit.menus_folded(context):   # Angelo: no room for the menus beside its buttons.
+            layout.menu("TOPBAR_MT_editor_menus", icon='COLLAPSEMENU')
+        else:
+            TOPBAR_MT_editor_menus.draw_collapsible(context, layout)
 
         layout.separator(type='LINE')
 
@@ -122,16 +125,17 @@ class TOPBAR_MT_editor_menus(Menu):
         else:
             layout.menu("TOPBAR_MT_blender", text="Angelo")
 
-        layout.menu("TOPBAR_MT_file")
-        layout.menu("TOPBAR_MT_edit")
+        for idname in self.menus():
+            layout.menu(idname)
 
-        layout.menu("TOPBAR_MT_render")
-
+    @staticmethod
+    def menus():
+        """The menus drawn after the application menu, in order: Angelo's top-bar fitting measures these same ones
+        (``angelo_agent.top_bar_fit``; 2.2.0: a fixed list missed Project)."""
+        found = ["TOPBAR_MT_file", "TOPBAR_MT_edit", "TOPBAR_MT_render"]
         if bpy.data.project:
-            layout.menu("TOPBAR_MT_project")
-
-        layout.menu("TOPBAR_MT_window")
-        layout.menu("TOPBAR_MT_help")
+            found.append("TOPBAR_MT_project")
+        return found + ["TOPBAR_MT_window", "TOPBAR_MT_help"]
 
 
 class TOPBAR_MT_blender(Menu):
@@ -741,6 +745,7 @@ class TOPBAR_MT_help(Menu):
         layout.operator("wm.url_open_preset", text="Blender Manual").type = 'BLENDER_MANUAL'
 
         if show_developer:
+            import angelo_identity
             layout.operator(
                 "wm.url_open",
                 text="Blender Developer Documentation",

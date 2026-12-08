@@ -52,14 +52,17 @@ def evaluate_check(reader, check):
     obj = resolve_target(reader.context, check["target"])
     if kind == "object_exists":
         return (obj is not None) == check["expected"], {"exists": obj is not None}
-    if obj is None:
-        return False, {"exists": False}
+    if obj is None:   # The check's own object; "exists" alone may be a shape key's or another block's (W-21).
+        return False, {"exists": False, "target_exists": False}
     if kind == "property":
         return evaluate_property(reader, obj, check)
     if kind == "world_settings":
         return evaluate_world(reader, obj, check)
     if kind in ANIMATION_CHECKS:
         return evaluate_animation(reader, obj, check)
+    if kind == "shape_key_audit":
+        from .shape_key_ops import evaluate_audit
+        return evaluate_audit(reader, obj, check)
     if kind == "visibility":
         from .action_visibility import evaluate
         try:
@@ -137,8 +140,13 @@ def evaluate_check(reader, check):
         metrics = mesh.setdefault("degeneracy", {})
         epsilon = check["epsilon"]
         if epsilon not in metrics:
-            reader.spend(len(mesh["areas"]) + len(mesh["lengths"]))
-            metrics[epsilon] = (sum(a <= epsilon for a in mesh["areas"]), sum(e <= epsilon for e in mesh["lengths"]))
+            areas, lengths = mesh["areas"], mesh["lengths"]
+            reader.spend(len(areas) + len(lengths))
+            if hasattr(areas, "dtype") and hasattr(lengths, "dtype"):
+                import numpy as np
+                metrics[epsilon] = (int(np.count_nonzero(areas <= epsilon)), int(np.count_nonzero(lengths <= epsilon)))
+            else:
+                metrics[epsilon] = (sum(a <= epsilon for a in areas), sum(e <= epsilon for e in lengths))
         faces, edges = metrics[epsilon]
         return faces <= check["max_faces"] and edges <= check["max_edges"], {"degenerate_faces": faces, "zero_length_edges": edges, "scope": "BASE_MESH_LOCAL"}
     if kind == "curve_counts":
@@ -148,6 +156,9 @@ def evaluate_check(reader, check):
         mesh = reader.mesh(obj)
         counts = {"vertices": mesh["vertices"], "edges": mesh["edge_count"], "faces": mesh["face_count"]}
         return all(check[key]["minimum"] <= value <= check[key]["maximum"] for key, value in counts.items()), {**counts, "scope": "BASE_MESH"}
+    if kind in ("mesh_section", "mesh_clearance"):
+        from .action_spatial import evaluate_spatial_check
+        return evaluate_spatial_check(reader, obj, check)
     if kind == "mesh_manifold":
         mesh = reader.mesh(obj)
         metrics = reader.topology(mesh)

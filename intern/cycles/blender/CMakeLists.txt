@@ -5,6 +5,8 @@
 set(INC
   ..
   ../../../source/blender/makesrna
+  # bpy_rna.hh: Blender data arrives as objects, never as numbers (python.cpp).
+  ../../../source/blender/python/intern
   # RNA_prototypes.hh
   ${CMAKE_BINARY_DIR}/source/blender/makesrna
 )

@@ -44,7 +44,7 @@ from angelo_agent import scene_queries as queries  # noqa: E402
 from angelo_agent.refusal_codes import RefusalError  # noqa: E402
 from angelo_agent.scene_settings import scene_handle, settings_revision  # noqa: E402
 from angelo_agent.tool_specs import validate_call  # noqa: E402
-from program_qa_helpers import no_stages, commit_operator  # noqa: E402
+from program_qa_helpers import no_stages, commit_operator, commit_qa_job  # noqa: E402
 
 report = {"checks": {}, "cases": {}, "paid_requests": 0, "binary_path": bpy.app.binary_path,
           "version": bpy.app.version_string}
@@ -130,7 +130,7 @@ def run(operations, writes=()):
 def committed(operations, writes=()):
     staged, job = run(operations, writes)
     if job is not None and staged.get("ready_to_commit"):
-        bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+        commit_qa_job(job)
         staged = job.result or staged
     return {"status": staged.get("status"), "error": str(staged.get("error") or "")}
 

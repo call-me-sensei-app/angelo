@@ -95,8 +95,9 @@ def _simplify(value):
     # Each ratio is reduced from LOD0; they are listed from the largest down, as a LOD chain runs.
     ratios = sorted(set(ratios), reverse=True)
     methods = value.get("methods", list(METHODS))
-    if (not isinstance(methods, list) or not methods or len(set(methods)) != len(methods)
-            or any(m not in METHODS for m in methods)):
+    if (not isinstance(methods, list) or not methods
+            or any(type(m) is not str or m not in METHODS for m in methods)
+            or len(set(methods)) != len(methods)):
         raise ValueError("simplify.methods must list MESHOPT and/or DECIMATE once each")
     out = {"ratios": ratios, "methods": [m for m in METHODS if m in methods],
            "uv_weight": DEFAULT_UV_WEIGHT, "normal_weight": DEFAULT_NORMAL_WEIGHT, "skin_weight": DEFAULT_SKIN_WEIGHT,

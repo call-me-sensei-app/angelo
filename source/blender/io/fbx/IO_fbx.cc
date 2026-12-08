@@ -28,7 +28,7 @@ static void report_duration(const char *job, const TimePoint &start_time, const 
   fmt::print("\n");
 }
 
-void FBX_import(bContext *C, const FBXImportParams &params)
+bool FBX_import(bContext *C, const FBXImportParams &params)
 {
   TimePoint start_time = Clock::now();
   Main *bmain = CTX_data_main(C);
@@ -37,8 +37,9 @@ void FBX_import(bContext *C, const FBXImportParams &params)
   if (scene) {
     view_layer = CTX_data_view_layer(C);
   }
-  io::fbx::importer_main(bmain, scene, view_layer, params);
+  const bool imported = io::fbx::importer_main(bmain, scene, view_layer, params);
   report_duration("import", start_time, params.filepath);
+  return imported;
 }
 
 }  // namespace blender

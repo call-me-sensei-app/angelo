@@ -20,21 +20,33 @@ set(SRC
   bpy.cc
   bpy_angelo_clipboard.cc
   bpy_angelo_desktop.cc
+  bpy_angelo_id_ownership.cc
   bpy_angelo_jobs.cc
   bpy_angelo_jobs_caches.cc
   bpy_angelo_jobs_guard.cc
   bpy_angelo_jobs_work.cc
   bpy_angelo_update_quit.cc
   bpy_angelo_live.cc
+  bpy_angelo_draw_scope.cc
   bpy_angelo_live_bounds.cc
   bpy_angelo_live_camera.cc
   bpy_angelo_live_draw.cc
   bpy_angelo_live_hold.cc
   bpy_angelo_live_instances.cc
+  bpy_angelo_updates.cc
   bpy_angelo_meshopt.cc
   bpy_angelo_metadata.cc
   bpy_angelo_digest.cc
+  bpy_angelo_driver_scan.cc
+  bpy_angelo_fingerprint.cc
+  bpy_angelo_listen.cc
+  bpy_angelo_listen_install.cc
   bpy_angelo_guard_authority_core.cc
+  bpy_angelo_guard_authority_keys.cc
+  bpy_angelo_guard_authority_covers.cc
+  bpy_angelo_guard_authority_ledger.cc
+  bpy_angelo_guard_authority_pointer.cc
+  bpy_angelo_guard_authority_tickets.cc
   bpy_angelo_saved.cc
   bpy_angelo_picture.cc
   bpy_angelo_read.cc
@@ -45,16 +57,26 @@ set(SRC
   bpy_angelo_reduce.cc
   bpy_angelo_reduce_decimate.cc
   bpy_angelo_reduce_geometry.cc
+  bpy_angelo_scatter_paint.cc
+  bpy_angelo_scatter_paint_cast.cc
+  bpy_angelo_uv_inspect.cc
   bpy_angelo_renamed_api.cc
   bpy_angelo_stage.cc
   bpy_angelo_stage_layers.cc
   bpy_angelo_stage_relink.cc
+  bpy_angelo_texels.cc
+  bpy_angelo_texels_image.cc
+  bpy_angelo_texels_read.cc
   bpy_angelo_undo.cc
+  bpy_angelo_wake.cc
   bpy_angelo_checkpoint.cc
   bpy_angelo_checkpoint_binding.cc
   bpy_angelo_guard.cc
   bpy_angelo_autorun_trust.cc
   bpy_angelo_guard_authority.cc
+  bpy_angelo_guard_authority_ledger_py.cc
+  bpy_angelo_guard_authority_surfaces_py.cc
+  bpy_angelo_guard_authority_wm.cc
   bpy_angelo_guard_confine.cc
   bpy_angelo_guard_strict.cc
   bpy_angelo_guard_confine_attr.cc
@@ -63,11 +85,17 @@ set(SRC
   bpy_angelo_guard_confine_deferred.cc
   bpy_angelo_guard_confine_environ.cc
   bpy_angelo_guard_confine_changes.cc
+  bpy_angelo_guard_confine_chats.cc
+  bpy_angelo_guard_confine_chats_code.cc
+  bpy_angelo_guard_confine_folder_records.cc
   bpy_angelo_guard_confine_folders.cc
   bpy_angelo_guard_confine_hook.cc
   bpy_angelo_guard_confine_journal.cc
   bpy_angelo_guard_confine_journal_planted.cc
   bpy_angelo_guard_confine_links.cc
+  bpy_angelo_guard_confine_moves.cc
+  bpy_angelo_guard_confine_wrap_move.cc
+  bpy_angelo_guard_confine_wrap_cycles.cc
   bpy_angelo_guard_confine_tree.cc
   bpy_angelo_guard_confine_leftovers.cc
   bpy_angelo_guard_confine_beside.cc
@@ -77,22 +105,44 @@ set(SRC
   bpy_angelo_guard_confine_carriers.cc
   bpy_angelo_guard_confine_paths.cc
   bpy_angelo_guard_confine_modules.cc
+  bpy_angelo_guard_confine_native_init.cc
   bpy_angelo_guard_confine_origins.cc
   bpy_angelo_guard_confine_steering.cc
   bpy_angelo_guard_confine_reparse.cc
   bpy_angelo_guard_confine_tagged.cc
+  bpy_angelo_guard_confine_writer_context.cc
+  bpy_angelo_guard_confine_writer_keys.cc
+  bpy_angelo_guard_confine_writer_restore.cc
+  bpy_angelo_guard_confine_writer_restore.hh
   bpy_angelo_guard_confine_trace_hooks.cc
   bpy_angelo_guard_confine_winpath.cc
-  bpy_angelo_guard_confine_writable.cc
+  bpy_angelo_guard_confine_writable_access.cc
+  bpy_angelo_guard_confine_writable_paths.cc
+  bpy_angelo_guard_confine_writable_python.cc
+  bpy_angelo_guard_confine_writable_vouches.cc
   bpy_angelo_guard_confine_writers.cc
+  bpy_angelo_guard_confine_ctypes.cc
+  bpy_angelo_guard_confine_defs.cc
+  bpy_angelo_guard_confine_pointers.cc
+  bpy_angelo_guard_confine_render.cc
+  bpy_angelo_guard_thread_clock.cc
+  bpy_angelo_guard_confine_wrap_address.cc
   bpy_angelo_guard_confine_vouches.cc
   bpy_angelo_guard_confine_logging.cc
   bpy_angelo_guard_confine_owned.cc
   bpy_angelo_guard_confine_opaque.cc
   bpy_angelo_guard_confine_pipeline_install.cc
   bpy_angelo_guard_confine_pipeline_ocio.cc
+  bpy_angelo_guard_confine_pipeline_ocio_originals.cc
+  bpy_angelo_guard_confine_pipeline_oiio.cc
+  bpy_angelo_guard_confine_pipeline_sealed.cc
+  bpy_angelo_guard_confine_pipeline_slots.cc
   bpy_angelo_guard_confine_pipeline_special.cc
   bpy_angelo_guard_confine_pipeline_table.cc
+  bpy_angelo_guard_confine_pipeline_text.cc
+  bpy_angelo_guard_confine_pipeline_arguments.cc
+  bpy_angelo_guard_confine_pipeline_entries.cc
+  bpy_angelo_guard_confine_pipeline_unclassified.cc
   bpy_angelo_guard_confine_process.cc
   bpy_angelo_guard_confine_signals.cc
   bpy_angelo_guard_confine_provenance.cc
@@ -135,6 +185,7 @@ set(SRC
   bpy_driver_bytecode.cc
   bpy_geometry_set.cc
   bpy_gizmo_wrap.cc
+  bpy_gltf_fast.cc
   bpy_inline_shader_nodes.cc
   bpy_interface.cc
   bpy_interface_atexit.cc
@@ -170,6 +221,7 @@ set(SRC
   bpy.hh
   bpy_angelo_clipboard.hh
   bpy_angelo_desktop.hh
+  bpy_angelo_id_ownership.hh
   bpy_angelo_jobs.hh
   bpy_angelo_jobs_caches.hh
   bpy_angelo_jobs_guard.hh
@@ -177,10 +229,16 @@ set(SRC
   bpy_angelo_update_quit.hh
   bpy_angelo_live.hh
   bpy_angelo_live_part.hh
+  bpy_angelo_updates.hh
   bpy_angelo_meshopt.hh
   bpy_angelo_metadata.hh
   bpy_angelo_digest.hh
+  bpy_angelo_driver_scan.hh
+  bpy_angelo_fingerprint.hh
+  bpy_angelo_listen.hh
   bpy_angelo_guard_authority_core.hh
+  bpy_angelo_guard_authority_types.hh
+  bpy_angelo_guard_authority_py.hh
   bpy_angelo_saved.hh
   bpy_angelo_picture.hh
   bpy_angelo_read.hh
@@ -191,31 +249,44 @@ set(SRC
   bpy_angelo_reduce.hh
   bpy_angelo_reduce_decimate.hh
   bpy_angelo_reduce_geometry.hh
+  bpy_angelo_scatter_paint.hh
+  bpy_angelo_uv_inspect.hh
   bpy_angelo_renamed_api.hh
   bpy_angelo_renamed_api_table.inc
   bpy_angelo_stage.hh
   bpy_angelo_stage_layers.hh
   bpy_angelo_stage_relink.hh
+  bpy_angelo_texels.hh
+  bpy_angelo_texels_guard.hh
+  bpy_angelo_texels_image.hh
   bpy_angelo_undo.hh
+  bpy_angelo_wake.hh
   bpy_angelo_checkpoint.hh
   bpy_angelo_checkpoint_binding.hh
   bpy_angelo_guard.hh
   bpy_angelo_guard_authority.hh
+  bpy_angelo_draw_scope.hh
   bpy_angelo_guard_confine.hh
   bpy_angelo_guard_confine_automount.hh
+  bpy_angelo_guard_confine_test_names.hh
+  bpy_angelo_guard_confine_value_history.hh
   bpy_angelo_guard_confine_changes.hh
   bpy_angelo_guard_confine_intern.hh
+  bpy_angelo_guard_confine_wrappers.hh
   bpy_angelo_guard_strict.hh
   bpy_angelo_guard_confine_journal.hh
+  bpy_angelo_guard_confine_native_init.hh
   bpy_angelo_guard_confine_links.hh
   bpy_angelo_guard_confine_tree.hh
   bpy_angelo_guard_confine_native.hh
   bpy_angelo_guard_confine_paths.hh
+  bpy_angelo_guard_confine_chats_code.hh
   bpy_angelo_guard_confine_pipeline.hh
   bpy_angelo_guard_confine_record.hh
   bpy_angelo_guard_confine_remote.hh
   bpy_angelo_guard_confine_vouches.hh
   bpy_angelo_guard_confine_winpath.hh
+  bpy_angelo_guard_confine_writable_intern.hh
   bpy_angelo_guard_sha256.hh
   bpy_app.hh
   bpy_app_alembic.hh
@@ -238,6 +309,7 @@ set(SRC
   bpy_driver_bytecode.hh
   bpy_geometry_set.hh
   bpy_gizmo_wrap.hh
+  bpy_gltf_fast.hh
   bpy_inline_shader_nodes.hh
   bpy_interface_pycache.hh
   bpy_intern_string.hh
@@ -272,6 +344,7 @@ set(SRC
 
 set(LIB
   PRIVATE bf::asset_system
+  PRIVATE bf::geometry
   PRIVATE bf::blenkernel
   PRIVATE bf::blenlib
   PRIVATE bf::blenloader
@@ -283,8 +356,13 @@ set(LIB
   bf_editor_animation
   bf_editor_interface
   bf_editor_object
+  bf_editor_uvedit
+  bf_editor_sculpt_paint  # Angelo: ED_imapaint_dirty_region for _angelo_texels.
   bf_editor_space_api
+  bf_editor_space_image  # Angelo: the image Undo tiles for _angelo_texels.
+  bf_editor_transform  # Angelo: the snap ray cast for _angelo_scatter_paint.cast.
   bf_editor_util  # Angelo: ED_editors_flush_edits for _angelo_saved.write_only.
+  bf_editor_render  # Angelo: ED_preview_document_depsgraph_jobs for _angelo_jobs.document_previews.
   PRIVATE bf::functions
   PRIVATE bf::gpu
   PRIVATE bf::imbuf
@@ -560,10 +638,14 @@ if(WITH_EXPERIMENTAL_FEATURES)
   add_definitions(-DWITH_EXPERIMENTAL_FEATURES)
 endif()
 
-# Keep the existing Sculpt recovery fixture hooks in native test builds.
+# Keep fixture hooks in native test builds.
 if(WITH_GTESTS)
   set_source_files_properties(bpy_angelo_undo.cc bpy_angelo_checkpoint.cc
                               PROPERTIES COMPILE_DEFINITIONS WITH_GTESTS)
+  if(APPLE)
+    set_source_files_properties(bpy_angelo_guard_confine_owned.cc
+                                PROPERTIES COMPILE_DEFINITIONS WITH_GTESTS)
+  endif()
 endif()
 
 blender_add_lib(bf_python "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")
@@ -576,21 +658,38 @@ if(WITH_GTESTS)
     bpy_angelo_checkpoint_binding_test.cc
     bpy_angelo_clipboard_test.cc
     bpy_angelo_guard_authority_core_test.cc
+    bpy_angelo_guard_authority_keys_test.cc
+    bpy_angelo_guard_authority_ledger_test.cc
+    bpy_angelo_guard_authority_frames_test.cc
     bpy_angelo_guard_authority_covers_test.cc
     bpy_angelo_guard_authority_routing_test.cc
     bpy_angelo_guard_confine_automount_test.cc
     bpy_angelo_guard_confine_changes_test.cc
+    bpy_angelo_guard_confine_chats_test.cc
     bpy_angelo_guard_confine_links_test.cc
+    bpy_angelo_guard_confine_moves_test.cc
+    bpy_angelo_guard_confine_owned_test.cc
     bpy_angelo_guard_confine_tree_test.cc
     bpy_angelo_guard_confine_paths_test.cc
     bpy_angelo_guard_confine_remote_test.cc
     bpy_angelo_guard_confine_reparse_win_test.cc
     bpy_angelo_guard_confine_vouches_test.cc
     bpy_angelo_guard_confine_winpath_test.cc
+    bpy_angelo_guard_confine_writer_registry_test.cc
+    bpy_angelo_guard_confine_writer_restore_context_test.cc
+    bpy_angelo_guard_confine_writer_restore_test.cc
+    bpy_angelo_guard_confine_writers_test.cc
     bpy_angelo_guard_sha256_test.cc
     bpy_angelo_jobs_caches_test.cc
+    bpy_angelo_listen_test.cc
     bpy_angelo_read_scalar_const_test.cc
   )
+  set_source_files_properties(bpy_angelo_guard_confine_writer_registry_test.cc PROPERTIES
+    COMPILE_DEFINITIONS "ANGELO_RNA_GENERATED_DIR=\"${CMAKE_BINARY_DIR}/source/blender/makesrna/intern\"")
+  if(WITH_CODEC_FFMPEG)
+    # RNA defines FFmpegSettings.format only with FFmpeg (makesrna's WITH_FFMPEG).
+    set_property(SOURCE bpy_angelo_guard_confine_writer_registry_test.cc APPEND PROPERTY COMPILE_DEFINITIONS WITH_FFMPEG)
+  endif()
   set(TEST_INC
     ${INC}
     ${CMAKE_CURRENT_SOURCE_DIR}

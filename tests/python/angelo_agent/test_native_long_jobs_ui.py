@@ -173,7 +173,7 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(message["title"], "Render frames 1–24")
         self.assertIn("1280×720 pixels", message["body"])
         self.assertIn("64 samples (Cycles)", message["body"])  # The host's facts, not the model's claim.
-        self.assertIn("Writes renders/walk in this chat's file workspace", message["body"])
+        self.assertIn("Writes renders/walk in this chat's own folder", message["body"])
         self.assertNotIn("locked", message["warning"])
         export = approval_message("angelo_job_start", {"kind": "EXPORT_USD", "output": "a.usd", "_facts": {}})
         self.assertIn("interface stays locked", export["warning"])
@@ -194,7 +194,7 @@ class ApprovalTests(unittest.TestCase):
         on_disk = approval_message("angelo_job_start", {"kind": "BAKE_SIMULATION", "target": "h", "output": "caches/smoke",
                                                         "_facts": {"objects": ["Smoke"], "disk": True}})["body"]
         self.assertIn("Bakes to disk; these simulations then read their cache from the folder below, by a path from "
-                      "this file. An earlier packed bake is replaced.\nWrites caches/smoke in this chat's file workspace",
+                      "this file. An earlier packed bake is replaced.\nWrites caches/smoke in this chat's own folder",
                       on_disk)
         self.assertNotIn("packed into this file", on_disk)
         with Translated():
@@ -210,7 +210,7 @@ class ApprovalTests(unittest.TestCase):
                                                       "output": "bakes/normal", "_facts": facts})["body"].split("\n")
         self.assertEqual(plain[:4], ["16 samples (Cycles)", "From High, Bolts onto Low",
                                      "Extrusion 0.05, no max ray distance", "Into: Normal"])
-        self.assertIn("Writes bakes/normal in this chat's file workspace (new; nothing is overwritten)", plain)
+        self.assertIn("Writes bakes/normal in this chat's own folder (new; nothing is overwritten)", plain)
         caged = approval_message("angelo_job_start", {"kind": "BAKE_TEXTURE", "target": "h", "_facts": dict(
             facts, cage="Cage", ray_distance=1.5)})["body"]
         self.assertIn("Cage: Cage", caged)

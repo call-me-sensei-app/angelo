@@ -9,6 +9,19 @@ this file whenever such a file is added or renamed.
 
 # Native entry points the runner never launches, with the reason.
 EXCLUDED = {
+    "showcase_light_sky.py": "Sky and Sun and the light tools' showcase renders (Cycles, minutes); run by hand.",
+    "fab_linux_live.py": "LIVE, no account: the Linux Fab owners against the installed Chrome, outside Blender; run by "
+                         "hand on a Linux desktop (doc/angelo/fab.rst, Linux).",
+    "fab_linux_gui_live.py": "LIVE, signed in: Fab in the running app on the Fab QA machine with its kept sign-in; run "
+                             "by hand there, never through the runner (its isolated home has no sign-in).",
+    "fab_linux_relay_bench.py": "LIVE, no account: Chrome through Angelo's X11 relay against Chrome given the display "
+                                "directly, outside Blender; run by hand on a Linux desktop (doc/angelo/fab.rst, Linux).",
+    "fab_status_log.py": "LIVE QA aid: records the Fab panel's closed state fields while a person uses Angelo (no "
+                         "account or page data); started by hand with --python on the Fab QA machine.",
+    "fab_linux_ui_capture.py": "In-app capture driver for the Fab panel's signed-out states on the Fab QA machine "
+                               "(X11 and Wayland, several languages and window sizes); run by hand there.",
+    "chat_clipboard_desktop.py": "Prepares the disposable Windows system clipboard proof and verifies the running app's "
+                                 "loaded sources; run by hand.",
     "kill_recovery_driver.py": "Kills, quits or fills the disk under a running render and relaunches (VFX audit A1); run by hand.",
     "blender_kill_recovery.py": "The in-app half of kill_recovery_driver.py; that driver launches it.",
     "bench_external_mcp_latency.py": "Per-call latency of Angelo's MCP server against stock Blender + MCP; run alone.",
@@ -20,11 +33,15 @@ EXCLUDED = {
     "bench_commit_orphans.py": "Per-commit cost and memory of freeing replaced data on the production commit path "
                                "(about 30,000 IDs), against a build without it; run alone on a quiet machine.",
     "bench_parallel_workers.py": "Worker Blender start time, tool-call round trip and memory per worker; run alone.",
+    "bench_chat_workspace.py": "What a chat's own folder costs a script in the app: a run and an open for a chat and "
+                               "for none, ABAB on one build; background Blender, run alone on a quiet machine.",
     "bench_rna_hot_paths.py": "Comparative RNA hot-path instruction and time measurements; run through Mac 1's "
                               "performance queue, separately from functional suites.",
     "bench_uv_checker.py": "The viewport UV checker's draw time: off against main (ABAB) and on against a stock "
                            "checker material; launches builds, run alone on a quiet machine.",
     "bench_uv_checker_draw.py": "The in-app half of bench_uv_checker.py; that driver launches it.",
+    "bench_pixel_art.py": "Pixel Art's set-up time by triangles (20 trials a size, p95) for the pixel_art "
+                          "declaration's input_bound; background Blender, run alone on a quiet machine.",
     "bench_uv_pack_heldout.py": "Pack Islands' Search against Blender's packer as shipped on the held-out UV meshes "
                                 "(ABAB, rule fixed before its first run); background Blender, run alone.",
     "bench_engine_preflight.py": "Export time with and without the engine preflight on a production-size scene (ABAB), "
@@ -69,7 +86,20 @@ EXCLUDED = {
     "parallel_dry_run.py": "Unbilled GUI dry run of both parallel-benchmark arms behind a scripted model; Mac 1 or a VM.",
     "parallel_dry_run_session.py": "In-app driver started only by parallel_dry_run.py; refuses to run otherwise.",
     "check_external_mcp_clients.py": "LIVE, billed: Claude Code and Codex calling Angelo over MCP; run by hand.",
+    "check_app_policy_live.py": "LIVE, billed: a Claude Code allowed, then refused by the AI app policy; run by hand.",
+    "bench_app_policy.py": "The AI app and add-on policy's per-call cost (no Blender, no model); run alone.",
+    "measure_cli_round_trip.py": "The local CLI transport's round-trip time on this machine (Unix socket or named "
+                                 "pipe), no Angelo or model; run by hand or by gcp_windows_mcp_live.sh on an idle "
+                                 "machine.",
     "check_mcp_hidden_window.py": "LIVE, billed: a hidden-window Angelo through its MCP launcher on macOS; run by hand.",
+    "check_mcp_hidden_window_windows.py": "LIVE, billed by default (Claude Code and Angelo's agent): a hidden-window "
+                                          "Angelo through its MCP launcher on Windows, in a signed-in desktop session "
+                                          "(the Windows VM's proof); --unbilled runs only the model-free steps; run "
+                                          "by hand.",
+    "measure_hidden_startup.py": "Unbilled: a hidden-window session's start-up time through the app's own launcher "
+                                 "(macOS and Windows); run by hand on an idle machine.",
+    "measure_startup_breakdown.py": "Unbilled: where an Angelo start's time goes on this machine (the parts "
+                                    "measure_hidden_startup.py is made of); run by hand on an idle machine.",
     'team_cache_key_probe.py': 'Unbilled wire-level probe of the team cache key (fake console and gateway); run by hand.',
     "prompt_route_probe.py": "Unbilled: records what routes no trial covers send (fake endpoints) for prompt_audit.py.",
     "probe_downgrade_checkpoint_formats.py": "Manual: whether a RELEASED app (its own add-on) still lists and Restores "
@@ -89,14 +119,22 @@ EXCLUDED = {
     "benchmark_blender_native_graph_build.py": "Native graph build benchmark; run alone after builds/tests stop.",
     "benchmark_blender_native_depsgraph.py": "Native graph performance benchmark; run alone after builds/tests stop.",
     "benchmark_blender_agent_execution.py": "Performance benchmark; run alone after builds/tests stop.",
+    "benchmark_blender_detail_bounds.py": "The Detail Kit's limits timed at their sizes (20 trials); run alone, by hand.",
     "benchmark_blender_fingerprint.py": "Performance benchmark; run alone after native measurements stop.",
     "benchmark_confinement.py": "Per-script confinement cost (ABAB against a base build); run alone, by hand.",
+    "measure_atlas_grow.py": "Measures bake_maps_atlas.grow's peak memory (the source of GROW_TEXEL_BYTES); run by hand.",
+    "measure_sky_keys_playback.py": "Playback cost of keyed and still Sky and Sun skies (frame_set, small renders); "
+                                    "run by hand, numbers recorded in sky_atmosphere.rst.",
     "measure_sky_table.py": "Re-measures world_light_table.SKY_TABLE (Cycles renders) for a new Blender; run by hand.",
     "measure_parts_check.py": "Measures the parts check on the research characters (the gate on parts_check.READY); "
-                              "billed on a subscription, run by hand under its pre-registration.",
+                              "billed on a subscription, run by hand under its pre-registration in a background "
+                              "Blender with a connection.",
     "measure_parts_ground.py": "Measures Fit to My Image on the research characters (the gate on parts_ground.MEASURED); "
                                "billed on a subscription, run by hand under its pre-registration.",
     "benchmark_blender_operator_run_work.py": "Growth of operator_run's phase-5 operators at n and 4n; run alone.",
+    "benchmark_bake_pairs.py": "Two high-to-low pieces as two BAKE_MAPS jobs, one job of pairs and one job of pairs "
+                               "into one texture set, interleaved over rounds: the measured return of pairs and atlas "
+                               "(long_jobs.rst, \"Many pieces high to low\"). Run by hand with a GUI app.",
     "benchmark_bake_auto_smooth.py": "Objects sharing a mesh before and after Bake Auto Smooth (Blender #153195); "
                                      "background, run alone.",
     "benchmark_blender_read_tools.py": "Time and answer size of the live read tools on a given .blend; run alone.",
@@ -105,6 +143,8 @@ EXCLUDED = {
     "make_human_base_meshes.py": "Makes the bundled Human Base Meshes and their table from Blender's archive; stock Blender, by hand.",
     "face_report.py": "Host CLI: the face and hair one-shots' per-feature errors from a run's saved checks; no Blender.",
     "benchmark_blender_request_host_time.py": "Per-request host time on a production-size scene; run alone.",
+    "benchmark_blender_wrapped_ops.py": "Wrapped operations per-kind timing grid across bone/frame/constraint axes; run alone on a quiet machine.",
+    "benchmark_blender_wrapped_op_bounds.py": "Wrapped operations validation grid and machine-factor bounds benchmark; run alone on a quiet machine.",
     "benchmark_blender_sculpt.py": "Performance benchmark of sculpt batching.",
     "benchmark_blender_sculpt_audit.py": "Serial performance benchmark; run alone.",
     "benchmark_blender_snapshot_cost.py": "Performance benchmark of request snapshots; run alone.",
@@ -135,8 +175,6 @@ EXCLUDED = {
     "probe_live_page_waits.py": "How often a live session page reads a picture that never becomes whole, on a real "
                                 "clock (real sleeps, 90 s), per volume kind's change-clock verdict; run by hand.",
     "eval_live_agent.py": "BILLED live-agent latency launcher; needs --authorize-billed-runs and a connection.",
-    "measure_parts_check.py": "Subscription-billed measurement of the parts check's accuracy (gate on parts_check.READY); "
-                              "run by hand in a background Blender with a connection.",
     "live_media_smoke.py": "BILLED live fal video, TRELLIS and BytePlus video smokes through the real job code "
                            "(cents to a dollar a case); needs --authorize-billed-runs and the provider keys.",
     "live_flow_smoke.py": "BILLED one-shot live Generation Flow run (3 images + 1 model); needs ANGELO_QA_LIVE_GENAI=1 and --authorize-billed-generation.",
@@ -162,6 +200,8 @@ EXCLUDED = {
                         "this checkout's add-on (doc/angelo/web_export.rst, Validation); run by a slot."),
     "web_look_compare.py": "Background-Blender helper laying gui_web_look.py's pictures side by side; explicit only.",
     "bench_web_look.py": "Timed web export benchmark (doc/angelo/performance.rst, web look); run by a slot.",
+    "bench_autofocus_hook.py": ("Timed cost of the camera autofocus pass per frame and per edit, off (base or branch) "
+                                "and on (doc/angelo/camera_look.rst, Autofocus); run by a slot."),
     "make_web_tone_known.py": "Writes web_tone_known.py in Blender's bundled Python; explicit only.",
     "gui_web_export_wait.py": ("Windowed check that an explicit web export waits for the World's picture without "
                                "holding the main thread, with a stalled worker (doc/angelo/web_export.rst, The "
@@ -227,6 +267,10 @@ EXCLUDED = {
                              "the Mac and the Windows VM (doc/angelo/final_runs.rst); explicit only.",
     "tension_map_playback.py": "Tension map playback fps in a window (stock Blender and Angelo, same scene as "
                                "tension_map_bench.py); timed runs under Mac 1's lock only (doc/angelo/tension_map.rst).",
+    "flesh_bench.py": "Flesh per-frame cost and playback fps on an animated 200k-vertex character (and its cage), "
+                      "viewport and EEVEE renders; timed runs under Mac 1's lock only (doc/angelo/flesh.rst).",
+    "anim_layers_bench.py": "Animation layers: frame-change cost of a 60-bone layered Action, for the A/B against a "
+                            "build without layers (doc/angelo/animation_layers.rst, Cost); explicit only.",
     "tension_map_bench.py": "Tension map per-frame evaluation in stock Blender and Angelo on the same generated "
                             "scene (none, Geometry Nodes workaround, Tension modifier); timed runs under Mac 1's lock "
                             "only (doc/angelo/tension_map.rst).",
@@ -239,30 +283,60 @@ EXCLUDED = {
                                    "in the open file; by hand with an output folder and a size.",
     "redo_packed_linked_repro.py": "Plain Blender Redo on packed linked data (BREAKIT-C7A-13 M1), Angelo's add-on "
                                    "disabled; run by test_blender_redo_packed_linked_tracking, or by hand.",
+    "bench_scatter_paint_vs_stock.py": "Foliage paint brush beside stock Curves Sculpt Density at 100,000 existing "
+                                       "elements (windowed with --enable-event-simulate); run alone on a quiet "
+                                       "benchmark machine.",
 }
 
 # Imported fixture/helper modules and host runners: not entry points.
 HELPERS = frozenset({
+    "addon_server_probe.py",   # Host tests: AllowAddOnServers armed in a fresh interpreter (test_native_addon_servers).
+    "address_identity_flow.py", "address_identity_summary.py",   # One function's transfer and callable summary.
+    "address_identity_reading.py", "address_identity_solver.py",   # Address reader source index and worklist.
+    "fence_getter_addon.py",   # In-app: a test add-on whose getter reads an object outside the closure (struct_lifetime).
+    "address_identity_audited.py",   # Host tests: the proof ledger, one claim per audited source site (same).
+    "address_identity_calls.py", "address_identity_cfg.py",   # The reader's call resolution and control-flow graphs.
+    "address_identity_contracts.py",   # The reader's producer contracts: each native field's domain (same).
+    "address_identity_expressions.py", "address_identity_values.py", "address_identity_heap.py",   # Reader transfers.
+    "address_identity_gate_dump.py",   # Manual timing and finding digest for the full address-identity gate.
+    "address_baseline_r12.py",   # The gate's ratchet: R12's address sites, per function, to convert in 2.4.0.
+    "run_address_identity_gate.py",   # Explicit release gate, with cross-process caching on CI.
+    "flesh_fixture_rig.py",   # Flesh suites and bench: rigs any standing humanoid mesh (doc/angelo/flesh.rst).
+    "flesh_reads_support.py",   # test_blender_flesh_reads / test_blender_flesh_inputs: report, scenes, programs.
+    "flesh_scene.py",   # Flesh suites, live set and bench: a bundled body, its animation, a seat and a hand.
     "linux_elf_fixtures.py",   # Host tests: small valid ELF files for the Linux release checks (elf_info).
+    "face_rig_heads.py", "eval_face_tasks.py",   # Synthetic heads for Face Expressions' host and Blender tests.
+    "face_rig_gui_parts.py", "face_keys_parts.py",   # Face Expressions' GUI and keys suites' shared fixtures and steps.
     "codex_config_keys.py",   # Every key of the pinned Codex config schema, classified (codex_config_keys test).
     "angelo_guard_twin.py",   # Host tests: the grant authority's Python twin (suite_isolation installs it).
+    "startup_heap.py",   # Host tests: a migration test's collections walk only its own objects (lease sweep cost).
     "grant_inventory.py",   # The grant inventory's lists and scanners: the host test and its in-app suite.
+    "look_legacy_fixture.py", "look_legacy_rows.py",   # test_blender_look_legacy_camera: a 2.1.0 look, its rows.
+    "gcp_windows_fake_cloud.py", "gcp_windows_fake_storage.py",  # Isolated Windows release-tool fixtures.
+    "gcp_windows_fake_iam.py",   # The signing hold's Cloud IAM reads, for the same fixtures.
+    "gcp_windows_fake_guest.py",   # The builder guest's published outcomes, for the same fixtures.
+    "gcp_windows_dry_run_fixture.py",   # The shared launcher fixture of the dry-run and signing-hold host tests.
     "grant_call_sites.py",   # Every grant operator call in the add-on and the scope that reaches it (host test).
     "qa_canvas_grant.py",   # A canvas grant pressed as the person presses it; a scripted one refused.
     # The agent-script confinement's attacks (doc/angelo/script_confinement.rst): the child the host test runs, its
     # table of attacks, and how a test admits a run as Angelo's approval would.
     "confinement_attacks.py", "attacks_table.py", "confinement_attacks_admit.py", "escapes_table.py",
+    "chat_workspace_scenario.py",   # Chats stay apart: the host test's child and the in-app suite's scenario.
     # test_blender_script_confinement's native-library cases: FFmpeg URLs, sound servers.
     "confinement_network_cases.py", "confinement_sound_server_cases.py", "confinement_mixed_name_cases.py",
     "confinement_loader_cases.py", "confinement_link_cases.py", "confinement_lookup_cases.py",
-    "confinement_move_cases.py", "confinement_audit_probe.py",
+    "confinement_move_cases.py", "confinement_protected_move_cases.py", "confinement_audit_probe.py",
+    "confinement_persistence_cases.py", "confinement_identity_cases.py",
     "child_blender.py",   # A child Angelo running a suite's code from its own file (escapes_*).
     "cpython_audit_table.py", "confinement_descriptor_cases.py",   # Generated from CPython's source (scripts/angelo/generate_cpython_audit_table.py).
     "escapes_later.py",
     "escapes_after.py", "escapes_sinks.py", "escapes_trust.py", "escapes_review.py", "escapes_review2.py",
     "escapes_loading.py", "escapes_provenance.py", "escapes_review3.py",
     "escapes_review4.py", "escapes_angelo_io.py", "escapes_review5.py", "escapes_review5_angelo.py",
-    "native_inventory.py", "pipeline_cases.py", "pipeline_inventory.py",
+    "native_inventory.py", "pipeline_cases.py", "pipeline_inventory.py", "pipeline_inventory_other.py",
+    "unpublished_hooks.py",   # A suite's extra cases from marked folders beside this one, when the tree has them.
+    "colour_classified.py",   # Every colour-library callable judged, refused or audited (confinement_pipeline).
+    "colour_enumeration.py",   # The colour libraries' callables for scripts/angelo/colour_audit.py (and their walk).
     "essentials_dirty_undo.py",
     "escapes_provenance_person.py",   # escapes_provenance's child for the person's Forget (its own harness flag).
     "escapes_review5_sinks.py",   # Piece 9 (ii): a planted target left by every cleanup (the escapes suite).
@@ -273,9 +347,14 @@ HELPERS = frozenset({
     "escapes_review9.py",   # Its re-read: output paths a script sets are recorded, writers in them, templates (escapes).
     "escapes_review10.py",   # Re-read 4: multires and Save Sequence gated, typed tags, browser functions (escapes).
     "layout_double.py",   # UILayout's own calls, for every suite that draws a page without a window.
+    "external_mcp_looks.py",   # test_blender_external_mcp's looks phase: the card's states per language@size.
     "view_scroll.py",     # A View2D scroll by a chosen distance (view2d.scroll_* ignore one).
     "escapes_writers_data.py",   # test_blender_confinement_writers' round-3 checks: data a path is built from.
+    "chat_workspace_writer_cases.py",   # test_blender_chat_folder_writers' current values and held-out writers.
+    "chat_workspace_writer_regressions.py",  # File Output and RNA update regressions for the same suite.
+    "chat_workspace_writer_r12.py",     # Mantaflow, Geometry Nodes batch, and linked-subfolder regressions for the same suite.
     "escapes_writers.py",   # test_blender_confinement_writers' delta checks: writers reading their path in a job.
+    "native_access_engines.py",   # test_blender_native_access: render engine lifecycle and Cycles' merge.
     "escapes_review7_links.py",   # Piece 10 re-review, item 4: links a script makes (the escapes suite).
     "escapes_review7_callbacks.py",   # Piece 10 re-review, NITs: callbacks with other threads' data (escapes).
     "escapes_p10c4_export.py",   # Piece 10, export group: renders, views, jobs, Studio by C's facts (escapes suite).
@@ -285,10 +364,18 @@ HELPERS = frozenset({
     "destructive_sinks.py",   # test_native_destructive_sinks: the sinks exit and cleanup paths reach, by ast.
     "fab_formats_samples.py",   # test_blender_fab_formats: Fab-format samples written by Blender's own exporters.
     "fab_fake_clock.py",   # The Fab browser host tests' clock (manual window, Windows proof, diagnostics).
+    "fab_posix_facts.py",   # The POSIX Fab owner suites' fixture: macOS's stand-in process facts on Linux too.
+    "fab_profile_allocation_fixtures.py",   # Fab retirement fixtures for allocated browser profiles.
     "hosted_worker_chat.py", "hosted_codex_stand_in.py", "hosted_rail_turns.py",
     "pump_blocking.py",   # The worker suites' pump checks: time a UI pump spends blocked, not its wall time.
     "host_waits.py",   # Host tests' waits on a completion signal, capped only against a hang.
+    "source_pins.py",   # A pinned definition's digest from its normalized source, the same on every Python.
+    "host_shards.py",  # CI's host-test shards balanced by measured time (host_test_seconds.json).
+    "host_cxx.py",     # The C++ compiler host tests compile with: one that compiles its own standard library.
     "own_checkout.py",   # Git about the tree under test only, never a repository around it (suite_isolation).
+    "own_binary.py",   # Which executable is Angelo, never a stale Blender beside it (the GUI and background suites).
+    "package_isolation.py",   # Test-support helper imported by host tests (stubbed_modules: restores the angelo_agent package
+                              # after a sys.modules patch); not an entry point.
     # run_host_tests' loader: a file's tests run while the product imports the module objects that file holds.
     "host_file_modules.py",
     "blender_stand_in.py",   # Host tests: operator modules imported against a stand-in for Blender's modules.
@@ -299,27 +386,60 @@ HELPERS = frozenset({
     "concurrent_edit_oracle.py", "concurrent_edit_payload.py", "concurrent_edit_runtime.py",
     "studio_workflows_evidence.py",   # test_blender_studio_workflows' evidence-run steps
     "bake_maps_fixtures.py",   # test_blender_bake_maps_*: block-image materials and the synchronous texture set
+    "bake_copy_scope_fixtures.py",   # test_blender_bake_output_safety / bake_maps_agent_start: copy scope & restore checks
+    "bake_guard_fixtures.py",   # test_blender_bake_maps_job: guarded bake input / lock-hold fixtures
+    "bake_identity_fixtures.py",   # test_blender_bake_maps_job / agent_start: material & image identity fixtures
+    "bake_launch_fixtures.py",   # test_blender_bake_maps_agent_start: Controller approval & stale-start fixtures
+    "bake_legacy_copy_fixtures.py",   # test_blender_bake_output_safety: legacy copy refusal fixtures
+    "bake_light_fixtures.py",   # test_blender_bake_light_node_maps, test_blender_bake_light_sessions: scenes, Case
+    "bake_card_qa.py",   # test_blender_bake_card_states, test_blender_bake_maps_job: the card clear of what it bakes
+    "bake_stop_qa.py",   # test_blender_bake_maps_job: a Stop cut its check's render short, by the render's own pace
+    "card_corner_qa.py",   # bake_card_qa, face_rig_gui_parts: every corner layout of a card judged by the rule
+    "library_pictures_qa.py",   # test_blender_library: the thumbnails each overlay frame really drew
+    "update_corner_qa.py",   # test_blender_update_crash: where the update notice should stand, from what is drawn
+    "qa_plus_menu_shapes.py",   # qa_plus_menu's compositor: the menu's shapes and glyphs judged in the finished frame
+    "qa_text_draws.py",   # Chat and card GUI suites: the text each draw really submitted to blf, its box and scissor
     "heldout_meshes.py",   # The held-out UV meshes: bench_uv_pack_heldout and test_blender_uv_layout's margin picks
-    "job_frame_fixtures.py", "hand_fixtures.py", "hand_fixture_scenes.py", "eval_rig_tasks.py",
-    "engine_link_compare.py", "engine_link_compare_session.py", "eval_steer.py",
+    "job_frame_fixtures.py", "hand_fixtures.py", "hand_fixture_scenes.py", "eval_rig_tasks.py", "eval_autorig_tasks.py",
+    "hand_grab_placements.py",   # Hand Grab's placement grid: host clearance tests and the in-app rig and displayed suites
+    "eval_detail_tasks.py",   # The live eval's detail set: its fixture and outcome checks
+    "eval_motion_tasks.py", "eval_motion_words_tasks.py", "eval_pixel_art_tasks.py", "eval_flesh_tasks.py",
+    "eval_anim_layer_tasks.py",   # The live eval's anim-layers set: its fixture scenes and graded check
+    "engine_link_compare.py", "engine_link_compare_session.py", "eval_steer.py", "eval_bake_tasks.py",
     "rail_main_costs.py",   # test_blender_rail_main_view's cost cases
     'program_completion_fixtures.py',
     "runtime_identity.py",   # eval_live_agent plan.agent_runtime: which Codex file a live eval's app runs
-    "agent_runtime_fixtures.py", "animation_fakes.py", "external_app_env.py", "bench_mcp_codex.py", "bench_mcp_grading.py", "bench_mcp_report.py", "bench_mcp_trial.py",
+    "agent_runtime_fixtures.py", "animation_fakes.py", "external_app_env.py", "local_endpoint.py", "store_subset.py", "bench_mcp_codex.py", "bench_mcp_grading.py", "bench_mcp_report.py", "bench_mcp_trial.py",
     "bench_mcp_scenario.py", "bench_cold_warm.py", "bench_integrity.py",
     "coverage_prefix.py", "crash_dialog.py", "crash_fixtures.py", "native_crash.py", "start_record_checks.py", "settings_import_phases.py", "settings_import_crash_phases.py",
     "settings_import_broken_phases.py", "prefs_quit_phases.py",
     "gpu_startup_phases.py",
     "first_launch_frames_phases.py", "first_launch_frames_probe.py", "cold_bytecode.py", "splash_frames.py",
     "popup_pixels.py",
+    "pixel_art_fixtures.py",   # Pixel Art background suites: a two-quad mesh, the state a refused Make keeps
     "claude_code_errors.py", "claude_protocol_fixtures.py", "eval_agent_tasks.py", "eval_live_tasks.py",
+    "eval_live_endpoints.py",   # The connections eval_live_agent uses without a profile copy (team, personal server).
     "eval_firsthour_tasks.py", "eval_reports.py",   # First-hour cases and the report a case starts from.
+    "eval_light_sky_tasks.py",   # One-message lighting cases (light-sky-<case> task sets), graded by closed checks.
+    "sky_light_scenes.py",   # Scenes and measurements of test_blender_sky_light and test_blender_sky_light_eevee.
+    "qa_sky_light.py",   # test_blender_sky_light_card (GUI): its scenes, person-like input and captures.
+    "sky_scene_kit.py",   # test_blender_sky_scene_data and _users: the person's World, a scene's snapshot, a copy.
+    "light_rig_owner_kit.py",   # test_blender_light_rig_owner and _shadow: the rig scene, the operator, snapshots.
+    "eval_leaks.py",   # The eval leak scan test_native_eval_leaks runs (benchmark integrity).
+    "eval_leaks_calls.py",   # eval_leaks: the bpy.ops.angelo calls an entry states (split, 500 lines).
+    "eval_leaks_values.py",   # eval_leaks: the numbers and vectors an entry states, however written.
+    "eval_planning_tasks.py",   # --task-set planning: Plan first's routes, graded on the plan card (plan_mode.rst).
+    "eval_engine_export_tasks.py",   # --task-set engine-export: scene fixtures and checks of the files it writes.
+    "eval_attachment_tasks.py",   # Attachment cases: a file the person attaches that the scene needs.
+    "eval_attachment_fixes.py",   # The attachment cases' reference fixes, for test_blender_attachment_cases.
+    "eval_attachment_attach.py",   # The person's attach step for the live eval (eval_live_agent_session).
     "eval_closed_checks.py",   # The trial driver's closed-check grading (moved out of eval_live_agent_session).
+    "eval_helper_tasks.py",   # Quick Helpers' held-out task set: fixtures and geometric checks (helpers.rst).
     "firsthour_run.py",   # BILLED: one arm of the first-hour cases (eval_live_agent per case) and the table.
-    "eval_live_journeys.py", "eval_animation_tasks.py", "eval_node_tasks.py", "eval_operator_tasks.py", "eval_request_log.py",
+    "eval_live_journeys.py", "eval_live_guards.py", "eval_animation_tasks.py", "eval_node_tasks.py", "eval_operator_tasks.py", "eval_request_log.py",
     "eval_quality_loop.py",  # Shared within-turn iteration directive for prospective one-shot evaluations.
     "eval_returning_user.py", "eval_approval.py", "eval_effort.py", "eval_diagnostics.py", "eval_ask_why.py", "mcp_request_parameters.py",
-    "eval_warm_up.py", "bench_warm_up.py", "bench_addon_pin.py", "eval_abnormal_end.py", "eval_trace_export.py",
+    "eval_warm_up.py", "bench_warm_up.py", "bench_addon_pin.py", "eval_addon_source.py", "eval_abnormal_end.py", "eval_trace_export.py",
     "eval_stream_counts.py", "eval_provider_limits.py", "eval_codex_logs.py", "codex_log_fixtures.py", "eval_receipts.py", "eval_survey_tasks.py", "survey_report.py",
     # The grading contract (doc/angelo/native_coverage.rst, "Grading contract"): answers, result checks, fixtures.
     "eval_answers.py", "eval_grading.py", "eval_grading_live.py", "survey_checks.py", "survey_checks_motion.py",
@@ -329,14 +449,18 @@ HELPERS = frozenset({
     "worker_process_fake_worker.py",   # test_native_worker_process_ended's stand-in worker Blender
     "fake_c_libraries.py", "fake_nt_files.py", "fake_provider_cli.py", "fake_team_console.py", "file_name_rules.py",
     "fake_native_binding.py",   # the stand-in native checkpoint content binding (capture_hasher, capture_bind)
+    "fake_acp_agent.py",   # the stand-in Antigravity ACP process (test_native_antigravity_*, test_native_gemini_*)
+    "cli_stubs.py",   # every CLI-discovery stub folder completed from cli_runtime.RUNTIMES (test_native_cli_stub_registry)
+    "antigravity_fixtures.py",   # the Gemini subscription host tests' account store, context and direct request
     "content_binding_fixtures.py",   # test_blender_checkpoint_content_binding's rewrite, hooks and Sculpt owner
     "file_times.py",
     "fresh_shader.py",   # shader code new in every run, for timings that claim an uncompiled shader
     "app_layout.py",   # a built app's per-version resources folder and bundled Python, read from the app
     "fake_team_library.py", "fake_usage_reports.py", "endpoint_tool_layout.py", "team_host_fence.py", "gui_launch.py", "headless_page.py", "identity_fixtures.py", "long_jobs_fixtures.py",
     "long_session_cost_model.py", "long_session_timers.py", "loopback_server.py", "macos_window.py", "measured_results.py", "notices_fakes.py",
-    "native_addon_guard.py", "native_suite_checks.py", "native_suite_inputs.py", "native_suite_manifest.py", "native_suite_other_files.py",
-    "native_suite_paths.py", "native_suite_process.py",
+    "native_addon_guard.py", "native_suite_checks.py", "native_suite_inputs.py", "native_suite_manifest.py", "native_suite_manifest_motion.py",
+    "native_suite_other_files.py",
+    "native_suite_paths.py", "native_suite_process.py", "native_suite_quit_watch.py",
     "native_suite_harness.py",   # which suites stand in for the person through C's harness scope (the runner's flag)
     "qa_person.py",   # an in-app suite's action as the person: C's harness scope
     "native_suite_summary.py",
@@ -346,7 +470,11 @@ HELPERS = frozenset({
     "perf_counters.py", "perf_ratchet.py", "picture_fakes.py", "plan_budgets.py", "plan_output_accounting.py",
     "production_jobs_fixtures.py",
     "production_jobs_harness.py", "program_production_helpers.py", "program_qa_helpers.py", "rig_layouts_qa.py",
-    "parallel_workers_qa.py", "composer_hint_qa.py", "composer_gui_review.py", "parallel_live_cases.py",
+    "program_commit_waves_cases.py",   # The Waves typed operations' cases of test_blender_program_commit_effects.
+    "program_commit_waves_fixtures.py",   # Their fixtures and measurements.
+    "parallel_workers_qa.py", "composer_hint_qa.py", "composer_gui_review.py",
+    "composer_gui_overlay.py",   # Simulated crossed releases and click ownership across chat and overlays.
+    "parallel_live_cases.py",
     "eval_parallel.py", "parallel_kits.py", "parallel_variants.py", "parallel_instance_parts.py",
     "parallel_merge_privacy_links.py",
     "parallel_merge_privacy_media.py",
@@ -367,17 +495,47 @@ HELPERS = frozenset({
     # test_blender_rail_positions: its geometry rules (pure, host-tested), in-app fixtures, run state and stages.
     "rail_positions_checks.py", "rail_positions_fixture.py", "rail_positions_run.py", "rail_positions_stages.py",
     "prefs_read_back.py",   # A new Angelo's reading of the agent add-on's saved preferences, launched by a GUI suite.
+    "grant_focus_tree.py", "grant_focus_flow.py", "grant_focus_judge.py",   # test_native_grant_focus_surfaces' reading.
     "qa_humanoid.py",   # Procedural humanoids and a walk for test_blender_retarget and test_blender_ik_controls.
+    "qa_pose_cases.py",   # The Pose Body cases its reviews raised, for test_blender_body_pose_r1.
+    "motion_clip_fixtures.py",   # Synthetic and one real motion clip (forward kinematics), generated-motion tests.
+    "motion_walk_fixture.json",   # The real walk motion_clip_fixtures.real_walk rebuilds (Kimodo-made for these tests).
+    "motion_stand_in_worker.py",   # The motion worker's protocol without a model, for test_blender_motion_job.
+    "motion_job_harness.py",   # The MOTION job's rig stage and apply without the model (test_blender_motion_control_rig).
+    "motion_control_qa.py",    # Independent world-space and time-dependent checks for the control-rig suite.
+    "qa_control_rig.py",       # Hand-built custom IK control rig fixture for control-rig in-between suites.
+    "motion_gui_jobs.py",      # The MOTION job with a stand-in worker, for the motion job and file-change GUI suites.
+    "motion_held_clips.py",    # Held-out edits of the real walk for the control-rig suite (test_blender_motion_control_rig).
+    "rig_auto_shapes.py",   # Standing characters from known joints for the auto-rig tests (host and background).
     "qa_clip_files.py",   # A clip set read back (glTF animations, clip FBX via the importer) for the clip suites.
     "qa_boot.py", "qa_fixtures.py", "qa_flow_view.py", "qa_frames.py", "qa_input.py", "qa_machine.py", "qa_operator.py",
     "qa_waits.py", "qa_stale_frames.py", "installed_engine_fixture.py",
     "module_namespace.py",   # What an add-on module imports, for tests that run part of it in a namespace they build.
     "qa_hit.py",   # A surface's coordinates in window pixels: the inverse of each surface's input (GUI).
+    "card_gallery.py",   # Host tests: a factory per card class card_host shows (the card draw, scale, RTL tests).
+    "decal_audit_support.py",   # test_blender_decal_bake_audit / test_blender_decal_identity: hosts and the run.
+    "decal_bake_audit_layouts.py",   # test_blender_decal_bake_audit: slot layouts, owners, edited outputs, UV maps.
+    "decals_suite_support.py", "decals_suite_bake.py",   # test_blender_decals: its scenes and checks, its bake-down.
+    "detail_evidence_support.py",   # test_blender_detail_evidence*, _frame_native: report, scenes, raw record reads.
+    "detail_evidence_gui_support.py",   # test_blender_detail_evidence_gui: the frame handler's timing wrappers.
+    "decals_card_support.py",   # test_blender_decals_card (GUI): its window, person-like input and the card hits.
+    "decal_pictures_gui_support.py",   # test_blender_decal_pictures_gui (GUI): its pictures, the chat, the browser.
+    "decal_pictures_suite_support.py",   # test_blender_decal_pictures (background): pictures, plates, placement.
+    "decal_pictures_suite_cases.py",     # test_blender_decal_pictures (background): the reviews' and audit's cases.
+    "decal_pictures_suite_later.py",     # test_blender_decal_pictures (background): reviews r4 and r5.
+    "decal_pictures_suite_r9.py",        # test_blender_decal_pictures (background): review r9.
+    "qa_look.py",   # The one way a GUI suite changes the interface language or scale (test_native_gui_look_pin), and
+                    # the shared GUI appearance capture and restoration.
+    "qa_capture_looks.py",   # Each capture of a language variant drawn in its language (run_native_suites).
+    "shelf_gui_facts.py",   # What the pointer over the empty shelf's button met (test_blender_shelf_empty).
+    "window_tooltip_gui_fixture.py", "window_tooltip_gui_stock.py",  # test_blender_window_tooltip_gui.
+    "window_tooltip_gui_popups.py",  # test_blender_window_tooltip_gui: font reload under retained popups.
     "qa_auth.py",   # A GUI suite owns the sign-in status its connect rows read (test_native_suite_owned_status).
     "strict_click_probe.py",   # test_blender_strict_person_click's probes: the OS pointer, the covering menu.
     "splat_mesh_cases.py",   # test_blender_splat_mesh's cases beyond the shapes: grid placements, the gate, budgets.
     "qa_library_mirror.py",   # An Angelo Library mirror served from a GUI suite's own process (no network).
     "qa_plus_menu.py", "plus_menu_features.py",   # The + menu's fold and next move (GUI); its features read from source (host).
+    "reach_paths.py",   # Structured + menu path walker and doc/guide checker (test_native_feature_reach_paths).
     "format_curve_fixtures.py", "rendered_view_sample_checks.py",
     "read_tools_fakes.py", "read_tools_fixtures.py", "read_tools_stand_ins.py", "rendered_view_case.py",
     "rendered_view_fakes.py", "rendered_view_fixtures.py", "replay_fast_tier_cases.py", "replay_refused_plans.py",
@@ -397,6 +555,12 @@ HELPERS = frozenset({
     "render_kernel_reuse.py",   # test_blender_render_kernels: a child's kernel reuse, judged the same on every backend.
     # Every suite's and host test's first import, and what it applies: no real provider login without an opt-in.
     "suite_isolation.py", "provider_isolation.py", "relaunch_exit.py",
+    "team_library_import_clicks.py",   # Attachment GUI fixture's live Team Library steps.
+    "team_library_windows_fixture.py",  # Windows GUI handoff and OS-held private cleanup witness.
+    "team_refresh_marks_v210.py",   # Shipped 2.1.0 team_refresh_marks fixture (test_native_team_signin_ids, _generations).
+    "attachment_folder_delivery_fixture.py",  # Held folder delivery in the attachment GUI fixture.
+    "attachment_recovery_fixture.py",  # Terminal request checkpoint cases in the attachment GUI fixture.
+    "attachment_recovery_requests.py",  # Fresh isolated request admission in the attachment GUI fixture.
     "thread_failures.py",   # suite_isolation, host tests: a thread's uncaught exception fails the test.
     "crash_reports.py",   # run_native_suites: macOS crash reports of a suite's processes, kept beside it.
     "provider_accounts.py", "account_fixtures.py",   # The account a billed profile is signed in to; test sign-ins.
@@ -406,15 +570,21 @@ HELPERS = frozenset({
     "save_identity_stand_in.py",   # A save naming the file it wrote, stood in (document, engine link, headless).
     "script_pixel_fixtures.py", "script_review_fixtures.py", "sculpt_undo_admission_cases.py",
     "addon_stand_in_import.py",   # host tests: add-on modules imported against a stand-in bpy, put back or settled
+    "addon_registration.py",   # host tests: whether __init__.py registers and unregisters a module (at once or deferred)
     "sealed_tables.py",   # a sealed add-on table replaced for a test or benchmark (read_only.seal)
     "landing_classification.py",   # test_native_dialog_consent: every timer and drain, landing results or not
     "rna_none_pointer_cases.py", "rna_none_pointer_controls.py",   # test_blender_rna_none_pointer_params, in Blender
     "edit_tool_inventory.py",   # test_native_edit_tool_inventory: every main-thread callback of the add-on, by AST.
+    "timer_returns.py",   # test_native_timer_returns: what every timer callback of Angelo's can return, by AST.
+    "timer_scopes.py",   # timer_returns' name resolution: what each name in Angelo's Python is bound to, by AST.
+    "rtl_catalogue_braces.py",   # test_native_rtl_catalogue_braces: where Blender's RTL catalogues' fields fill.
+    "app_handler_scan.py",   # test_native_app_handlers: every write to a Blender app-handler list, by AST.
     "prune_installed_addon.py",   # the release stage's host step before its native suites (stale installed add-on files)
     "run_native_suites.py", "snapshot_fixtures.py", "strict_plan_vectors.py", "team_library_fixtures.py",
     "token_accounting.py", "turn_recovery_fixtures.py", "translation_cards.py", "update_crash_gui.py", "update_crash_scenes.py", "update_fixtures.py",
     "update_line_scene.py",
-    "update_e2e_common.py", "update_e2e_driver.py", "update_e2e_macos.py", "update_e2e_windows.py",
+    "update_e2e_common.py", "update_e2e_driver.py", "update_e2e_linux.py", "update_e2e_macos.py",
+    "update_e2e_windows.py",
     "ui_kit_gallery_card.py", "ui_kit_gallery_fields.py", "ui_kit_gallery_rows.py",
     "window_chrome.py", "windows_cli_checks.py", "windows_ntfs_checks.py",
     "ps_stderr_lint.py",   # The Windows VM scripts' native-stderr check (test_native_windows_bench_stage.py).
@@ -449,6 +619,32 @@ HELPERS = frozenset({
     "scenario_oneshot_footbridge_conflict.py", "scenario_oneshot_bridge_conflict.py",
     "scenario_oneshot_mini_camera.py", "scenario_oneshot_mini_cube.py", "scenario_oneshot_mini_footbridge.py",
     "scenario_oneshot_mini_footbridge_arched.py", "scenario_oneshot_mini_lighting.py", "scenario_oneshot_tree.py",
+    # The bevel one-shots (doc/angelo/oneshot_tests.rst, "Bevel tests"): start scenes, graders and the three tests.
+    "bevel_scenes.py", "oneshot_bevel_checks.py", "scenario_oneshot_bevel_widen.py", "scenario_oneshot_bevel_remove.py",
+    "scenario_oneshot_detail_set.py",
+    # The Edit Bevels card's GUI suites: shared helpers and the refused-bevel mesh (doc/angelo/bevel_edit.rst).
+    "bevel_card_qa.py", "bevel_edit_refused_scene.py", "bevel_edit_mixed_scene.py",
+    "bevel_proof_steps.py",  # The combined Edit Bevels / Insert Detail proof's fixtures and state reads.
+    "detail_insert_curved_cases.py",  # Insert Detail on curved targets made and placed by script (unevaluated).
+    "detail_insert_curved_shapes_cases.py",  # Follow Surface with applied, raised-origin and multi-piece details.
+    # The Edit Bevels background suite's later cases (mixed bevels, shape keys, hidden geometry, hooks).
+    "bevel_edit_bg_cases.py",
+    "bevel_edit_round4_cases.py", "detail_insert_round4_cases.py",
+    "detail_insert_round6_cases.py", "bevel_edit_round6_gui.py",
+    "bevel_edit_round7_gui.py",
+    "detail_insert_visibility_cases.py",  # Insert Detail with an eye-hidden, viewport-disabled or excluded detail.
+    "bevel_edit_hook_cases.py",  # Hooks at rest and moved, for the card preview's admission.
+    "detail_insert_preservation_cases.py",  # Insert Detail keeps unrelated target shells inside the detail's bounds.
+    # The build-accuracy tests (oneshot_accuracy): their requests, held-out set, grader, report and test modules.
+    "oneshot_accuracy.py", "oneshot_accuracy_held_out.py", "oneshot_fact_checks.py", "oneshot_accuracy_report.py",
+    "scenario_oneshot_acc_bedroom.py", "scenario_oneshot_acc_bench.py", "scenario_oneshot_acc_classroom.py",
+    "scenario_oneshot_acc_counter.py", "scenario_oneshot_acc_crates.py", "scenario_oneshot_acc_desk.py",
+    "scenario_oneshot_acc_dining.py", "scenario_oneshot_acc_fence.py", "scenario_oneshot_acc_lamps.py",
+    "scenario_oneshot_acc_lighthouse.py", "scenario_oneshot_acc_market.py", "scenario_oneshot_acc_parking.py",
+    "scenario_oneshot_acc_planter.py", "scenario_oneshot_acc_room.py", "scenario_oneshot_acc_rug.py",
+    "scenario_oneshot_acc_shelf.py", "scenario_oneshot_acc_stage.py", "scenario_oneshot_acc_stairs.py",
+    "scenario_oneshot_acc_tv.py", "scenario_oneshot_acc_vase.py",
+    "oneshot_decal_checks.py", "scenario_oneshot_decals.py", "scenario_oneshot_decals_tank.py",
     # The heavy cases: the castle one-shot and the dense castle scene's five edits, and the native-reads benchmark.
     "castle_checks.py", "castle_kit.py", "castle_variants.py", "scenario_oneshot_castle.py",
     "heavy_checks.py", "heavy_plan.py", "heavy_report.py", "heavy_scene.py", "heavy_scene_blend.py",
@@ -467,4 +663,9 @@ HELPERS = frozenset({
     "scenario_oneshot_hair_long.py", "scenario_oneshot_hair_short.py", "scenario_oneshot_head_anime.py",
     "scenario_oneshot_head_portrait.py", "scenario_oneshot_head_stylised.py",
     "wrapped_op_contract.py",   # Host checks for plain-data typed-operation declarations (WRAPPED_OPS).
+    "wrapped_cost_fit.py",   # The wrapped kinds' time costs from the grid (test_native_wrapped_op_cost imports it).
+    "wrapped_op_guard_mutations.py",   # Reverts each runner guard and requires its Blender case to fail.
+    "wrapped_ops_qa.py",   # Shared QA fixture and runner helpers for test_blender_wrapped_ops* suites.
+    "wrapped_op_registration_fixture.py",   # The child script of the ownership suite's registration rollback cases.
+    "eval_discovery_tasks.py",   # Live discovery eval task definitions; imported by eval drivers.
 })

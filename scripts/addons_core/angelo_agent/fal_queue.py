@@ -53,25 +53,44 @@ class Handle:
         return asdict(self)
 
 
-def handle_from(saved):
-    """A saved handle, re-checked exactly as when it was first received (a tampered job-state.json is refused)."""
+def handle_from(saved, model=None):
+    """A saved handle, re-checked exactly as when it was first received (a tampered job-state.json is refused). With
+    ``model`` (the record's), the request must be one Angelo submits that model to, so a record never follows, nor
+    saves, another model's request."""
     try:
         endpoint, identity = saved["endpoint"], saved["request_id"]
         urls = {name: saved[name] for name in _SUFFIXES}
     except (KeyError, TypeError):
         raise GenerationError(n_("This video's saved fal request is incomplete; check your fal dashboard")) from None
+    if model is not None and endpoint not in endpoints_of(model):
+        raise GenerationError(n_("This saved fal request was made for another model; check your fal dashboard"))
     return checked_handle(endpoint, dict(urls, request_id=identity))
 
 
+def endpoints_of(model):
+    """The endpoints Angelo submits ``model`` to (a fal video, 3D or image model); empty for any other."""
+    from . import fal_3d, fal_image
+    if model in fal_3d.MODELS:
+        return {fal_3d.MODELS[model][key] for key in ("image", "multi", "text") if fal_3d.MODELS[model][key]}
+    if model in fal_image.MODELS:
+        return {fal_image.MODELS[model][key] for key in ("text", "edit") if fal_image.MODELS[model][key]}
+    spec = fal_models.MODELS.get(model)
+    return set(spec["endpoints"].values()) if spec else set()
+
+
 def admitted(endpoint):
-    """Whether Angelo submits to ``endpoint``: a video model's (``fal_models``) or a 3D model's (``fal_3d``)."""
-    from . import fal_3d
-    return endpoint in fal_models.ENDPOINTS or endpoint in fal_3d.ENDPOINTS
+    """Whether Angelo submits to ``endpoint``: video (``fal_models``), 3D (``fal_3d``) or image (``fal_image``)."""
+    from . import fal_3d, fal_image
+    return endpoint in fal_models.ENDPOINTS or endpoint in fal_3d.ENDPOINTS or endpoint in fal_image.ENDPOINTS
 
 
 def app_of(endpoint):
-    from . import fal_3d
-    return fal_3d.APP if endpoint in fal_3d.ENDPOINTS else fal_models.app_of(endpoint)
+    from . import fal_3d, fal_image
+    if endpoint in fal_3d.ENDPOINTS:
+        return fal_3d.app_of(endpoint)
+    if endpoint in fal_image.ENDPOINTS:
+        return fal_image.app_of(endpoint)
+    return fal_models.app_of(endpoint)
 
 
 def checked_handle(endpoint, response):
@@ -207,4 +226,39 @@ def output_file(value, field):
         raise GenerationError(n_("fal finished but returned no file; check your fal dashboard before trying again"))
     public_url(url)
     return url
+
+
+def output_model(value):
+    """The public HTTPS GLB URL of a fal 3D output (``model_glb``, ``model_mesh``, or ``model_urls.glb``)."""
+    if isinstance(value, dict):
+        for field in ("model_glb", "model_mesh"):
+            found = value.get(field)
+            url = found.get("url") if isinstance(found, dict) else None
+            if isinstance(url, str):
+                public_url(url)
+                return url
+        urls = value.get("model_urls")
+        if isinstance(urls, dict):
+            for key in ("glb", "pbr_model", "model"):
+                found = urls.get(key)
+                url = found.get("url") if isinstance(found, dict) else found
+                if isinstance(url, str):
+                    public_url(url)
+                    return url
+    raise GenerationError(n_("fal finished but returned no file; check your fal dashboard before trying again"))
+
+
+def output_images(value):
+    """The public HTTPS URLs of a fal image output (``{"images": [{"url": ...}]}``, at most 4)."""
+    items = value.get("images") if isinstance(value, dict) else None
+    if not isinstance(items, list) or not items:
+        raise GenerationError(n_("fal finished but returned no file; check your fal dashboard before trying again"))
+    urls = []
+    for item in items[:4]:
+        url = item.get("url") if isinstance(item, dict) else None
+        if not isinstance(url, str):
+            raise GenerationError(n_("fal finished but returned no file; check your fal dashboard before trying again"))
+        public_url(url)
+        urls.append(url)
+    return urls
 

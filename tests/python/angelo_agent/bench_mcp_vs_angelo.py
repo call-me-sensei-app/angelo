@@ -629,7 +629,7 @@ def trial_done(output, side, trial):
     except (OSError, ValueError):
         return False
     report = data if side == "mcp" else ((data.get("trials") or [{}])[0] if isinstance(data, dict) else {})
-    return isinstance(report, dict) and report.get("invalid") != limits.INVALID
+    return isinstance(report, dict) and not limits.invalid(report)
 
 
 def set_aside(output, side, trial, into="interrupted"):

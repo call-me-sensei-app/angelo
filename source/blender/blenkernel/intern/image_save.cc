@@ -38,6 +38,7 @@
 #include "BKE_image_save.hh"
 #include "BKE_library.hh"
 #include "BKE_main.hh"
+#include "BKE_angelo_writer_inputs.hh"
 #include "BKE_report.hh"
 #include "BKE_scene.hh"
 
@@ -344,7 +345,7 @@ static void imbuf_save_post(ImBuf *ibuf, ImBuf *colormanaged_ibuf)
 static bool angelo_writer_refused(ReportList *reports, const char *filepath)
 {
   if (const char *refusal = angelo_writers::refusal(filepath)) {
-    BKE_reportf(reports, RPT_ERROR, "%s: '%s'", refusal, filepath);
+    BKE_angelo_report_write_error(reports, refusal, filepath);
     errno = EACCES;
     return true;
   }
@@ -355,6 +356,8 @@ static bool image_save_single(ReportList *reports,
                               Image *ima,
                               ImageUser *iuser,
                               const ImageSaveOptions *opts,
+                              const ImageTile *tile,
+                              const bool argument_path,
                               bool *r_colorspace_changed)
 {
   void *lock;
@@ -395,6 +398,20 @@ static bool image_save_single(ReportList *reports,
   /* we need renderresult for exr and rendered multiview */
   rr = BKE_image_acquire_renderresult(opts->scene, ima);
   const bool is_mono = !(rr ? RE_ResultIsMultiView(rr) : BKE_image_is_multiview(ima));
+  /* The base comes from the file argument or Image.filepath (also exposed as filepath_raw). The argument
+   * replaces sequence and movie filename generation, while tile numbers and separate-view suffixes still
+   * contribute when the writer expands that base. */
+  const bool source_names_path = tile || (!argument_path && ELEM(ima->source, IMA_SRC_MOVIE, IMA_SRC_SEQUENCE));
+  using angelo_writers::InputKind;
+  using angelo_writers::Property;
+  const angelo_writers::Input inputs[] = {
+      argument_path ? angelo_writers::Input{InputKind::Location, nullptr, nullptr, Property::None} :
+                      angelo_writers::Input{InputKind::Location, &ima->id, ima, Property::Image_filepath},
+      {InputKind::Refinement, source_names_path ? &ima->id : nullptr, ima, Property::Image_source},
+      {InputKind::Refinement, tile ? &ima->id : nullptr, tile, Property::UDIMTile_number},
+  };
+  const Span base_inputs(inputs, ARRAY_SIZE(inputs));
+  const angelo_writers::InputScope scope(base_inputs, argument_path);
   const bool is_exr_rr = rr && ELEM(imf->imtype, R_IMF_IMTYPE_OPENEXR, R_IMF_IMTYPE_MULTILAYER) &&
                          RE_HasFloatPixels(rr);
   const bool is_multilayer = is_exr_rr && (imf->imtype == R_IMF_IMTYPE_MULTILAYER);
@@ -511,6 +528,15 @@ static bool image_save_single(ReportList *reports,
       bool ok_view = false;
       const char *view = rr ? (static_cast<RenderView *>(BLI_findlink(&rr->views, i)))->name :
                               (static_cast<ImageView *>(BLI_findlink(&ima->views, i)))->name;
+      Vector<angelo_writers::Input, 4> view_inputs(base_inputs);
+      if (const Scene *scene = opts->scene) {
+        const auto *render_view = static_cast<const SceneRenderView *>(
+            BLI_findstring(&scene->r.views, view, offsetof(SceneRenderView, name)));
+        if (render_view) {
+          view_inputs.append({InputKind::NamePart, &scene->id, render_view, Property::SceneRenderView_file_suffix});
+        }
+      }
+      const angelo_writers::InputScope view_scope(view_inputs, argument_path);
 
       if (is_exr_rr) {
         BKE_scene_multiview_view_filepath_get(&opts->scene->r, opts->filepath, view, filepath);
@@ -672,18 +698,7 @@ bool BKE_image_save(
 
   bool colorspace_changed = false;
 
-  /* Angelo: what the saved file's path is built from (BLI_angelo_writers.hh): the image's file (the tag, also what
-   * Save, Save All and the close dialog's "save modified images" write to) and the view suffixes of a multi-view
-   * save. Not its name: the path never uses it (the re-read of cf5befe2877, M6: a name is an input only where the path uses it). A save the person aims elsewhere in a file browser is their
-   * pick. */
-  angelo_writers::Input inputs[] = {{&ima->id, ima, "Image", "filepath"},
-                                    {&ima->id, nullptr, "Image", "filepath_raw"},
-                                    {&ima->id, nullptr, "Image", "source"},
-                                    {opts->scene ? &opts->scene->id : nullptr,
-                                     nullptr,
-                                     "SceneRenderView",
-                                     "file_suffix"}};
-  const angelo_writers::InputScope scope(inputs);
+  const bool argument_path = angelo_writers::ArgumentPath::is_for(opts);
 
   eUDIM_TILE_FORMAT tile_format;
   char *udim_pattern = nullptr;
@@ -703,7 +718,7 @@ bool BKE_image_save(
   /* Save images */
   bool ok = false;
   if (ima->source != IMA_SRC_TILED) {
-    ok = image_save_single(reports, ima, iuser, opts, &colorspace_changed);
+    ok = image_save_single(reports, ima, iuser, opts, nullptr, argument_path, &colorspace_changed);
   }
   else {
     /* Save all the tiles. */
@@ -713,7 +728,7 @@ bool BKE_image_save(
           tile_opts.filepath, udim_pattern, tile_format, tile.tile_number);
 
       iuser->tile = tile.tile_number;
-      ok = image_save_single(reports, ima, iuser, &tile_opts, &colorspace_changed);
+      ok = image_save_single(reports, ima, iuser, &tile_opts, &tile, argument_path, &colorspace_changed);
       if (!ok) {
         break;
       }
@@ -991,6 +1006,13 @@ bool BKE_image_render_write_exr(ReportList *reports,
       const bool half_float = (imf && imf->depth == R_IMF_CHAN_DEPTH_16);
       const bool pass_half_float = half_float && pass_RGBA;
 
+      /* Angelo: a pass a render stopped early never filled (stopped during its sync: the status bar's cancel, a job
+       * stop or its time budget) has no buffer. Skip it, as the compositing result above does, instead of reading
+       * through a null buffer: a bake check picture stopped mid-render crashed here (b6edc4dae33 recheck 4). */
+      if (!render_pass.ibuf || !render_pass.ibuf->float_data()) {
+        continue;
+      }
+
       /* Color-space conversion only happens on RGBA passes. */
       const float *output_rect = render_pass.ibuf->float_data();
       StringRefNull colorspace = IMB_colormanagement_role_colorspace_name_get(
@@ -1196,6 +1218,7 @@ bool BKE_image_render_write(ReportList *reports,
   else if (is_mono || (image_format.views_format == R_IMF_VIEWS_INDIVIDUAL)) {
     int view_id = 0;
     for (const RenderView *rv = rr->views.first(); rv; rv = rv->next, view_id++) {
+      bool view_ok;
       char filepath[FILE_MAX];
       if (is_mono) {
         STRNCPY(filepath, filepath_basis);
@@ -1205,12 +1228,12 @@ bool BKE_image_render_write(ReportList *reports,
       }
 
       if (is_exr_rr) {
-        ok = BKE_image_render_write_exr(
+        view_ok = BKE_image_render_write_exr(
             reports, rr, filepath, &image_format, save_as_render, rv->name, -1);
-        image_render_print_save_message(reports, filepath, ok, errno);
+        image_render_print_save_message(reports, filepath, view_ok, errno);
 
         /* optional preview images for exr */
-        if (ok && (image_format.flag & R_IMF_FLAG_PREVIEW_JPG)) {
+        if (view_ok && (image_format.flag & R_IMF_FLAG_PREVIEW_JPG)) {
           image_format.imtype = R_IMF_IMTYPE_JPEG90;
           image_format.depth = R_IMF_CHAN_DEPTH_8;
 
@@ -1223,7 +1246,7 @@ bool BKE_image_render_write(ReportList *reports,
           ibuf->color_mode = ImColorMode::RGB;
           IMB_colormanagement_imbuf_for_write(ibuf, save_as_render, false, &image_format);
 
-          ok = image_render_write_stamp_test(
+          view_ok = image_render_write_stamp_test(
               reports, scene, rr, ibuf, filepath, &image_format, stamp);
 
           IMB_freeImBuf(ibuf);
@@ -1234,12 +1257,13 @@ bool BKE_image_render_write(ReportList *reports,
 
         IMB_colormanagement_imbuf_for_write(ibuf, save_as_render, false, &image_format);
 
-        ok = image_render_write_stamp_test(
+        view_ok = image_render_write_stamp_test(
             reports, scene, rr, ibuf, filepath, &image_format, stamp);
 
         /* imbuf knows which rects are not part of ibuf */
         IMB_freeImBuf(ibuf);
       }
+      ok &= view_ok;
     }
   }
   else { /* R_IMF_VIEWS_STEREO_3D */

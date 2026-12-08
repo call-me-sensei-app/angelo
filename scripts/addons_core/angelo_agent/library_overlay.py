@@ -24,11 +24,11 @@ from bpy.app.handlers import persistent
 from bpy.types import Operator
 
 from . import fab_overlay, grant_guard, input_policy, library_actions as actions, live_windows
-from . import library_overlay_draw as look
+from . import library_overlay_draw as look, library_overlay_footer, library_overlay_ghost, scissor_rect
 
 IDENTITY = "angelo.library_input"
 NOTICE_SECONDS = 4.0
-_views = {}         # area pointer -> state
+_views = {}         # area session number -> state
 _handlers = []
 _starting = set()
 _drag = {}          # The window's drag: {"item", "window", "x", "y", "resolution", "started"}
@@ -42,9 +42,9 @@ def enabled():
 
 
 def state_for(area):
-    state = _views.get(area.as_pointer())
+    state = _views.get(area.session_uid)
     if state is None:
-        state = _views[area.as_pointer()] = {"mode": None, "query": "", "caret": 0, "kind": None, "scroll": 0.0,
+        state = _views[area.session_uid] = {"mode": None, "query": "", "caret": 0, "kind": None, "scroll": 0.0,
                                              "source": "all", "selected": None, "resolution": {}, "hits": [], "focused": False}
     return state
 
@@ -52,22 +52,6 @@ def state_for(area):
 def main_region(area):
     regions = [r for r in area.regions if r.type == 'WINDOW' and r.width > 1 and r.height > 1]
     return max(regions, key=lambda r: (r.width * r.height, r.x, r.y)) if regions else None
-
-
-def _free_span(area, region, scale):
-    """``(top, left, right)`` in region pixels: below headers and between toolbar and sidebar drawn over the view."""
-    top, left, right = region.height, 0.0, float(region.width)
-    for other in area.regions:
-        if other.width <= 1 or other.height <= 1 or other == region:
-            continue
-        overlaps_y = other.y < region.y + region.height and other.y + other.height > region.y
-        if other.type in {'HEADER', 'TOOL_HEADER'} and overlaps_y and other.y >= region.y + region.height / 2:
-            top = min(top, other.y - region.y)
-        elif other.type == 'TOOLS' and overlaps_y and other.x <= region.x + 4:
-            left = max(left, other.x + other.width - region.x)
-        elif other.type == 'UI' and overlaps_y and other.x + other.width >= region.x + region.width - 4:
-            right = min(right, other.x - region.x)
-    return top, left, right
 
 
 def results(state):
@@ -85,31 +69,43 @@ def results(state):
 
 
 # -- drawing --------------------------------------------------------------------------------------------------
+@scissor_rect.hosted   # All of the callback: Blender's scissor and masks as found, put back (P1-11).
 def _draw():
     global draws, last_error
     context = bpy.context
     area, region, window = context.area, context.region, context.window
     if area is None or region is None or window is None or region.type != 'WINDOW' or not enabled():
         return
+    library_overlay_ghost.forget(_drag, area, region)   # Any pass of the proof's region, drawn or not, ends it.
     if region != main_region(area) or context.mode != 'OBJECT' or _covered(area):
-        _views.pop(area.as_pointer(), None) if region == main_region(area) else None
+        _views.pop(area.session_uid, None) if region == main_region(area) else None
         return
     import gpu
+    from . import canvas_rtl
     try:
         from . import chat_view
         scale = chat_view.ui_scale()
         state = state_for(area)
-        state["hits"], state["window"] = [], window.as_pointer()
-        state["region_x"], state["region_y"] = region.x, region.y
-        top, left, right = _free_span(area, region, scale)
-        dragging = bool(_drag) and _drag.get("window") == window.as_pointer()
+        state.update(hits=[], window=window.session_uid, disclosed=None, region_x=region.x, region_y=region.y)
+        # Mirrored in a right-to-left language (``end`` in ``finally``); input maps the pointer back with this axis.
+        canvas_rtl.begin(region.width)
+        state["mirror"] = canvas_rtl.axis()
+        state["covers"] = library_overlay_ghost.covers(area, region, state["mirror"])   # HUD, sidebar, docked strips.
+        top, left, right = look.free_span(area, region, state["mirror"])
+        dragging = bool(_drag) and _drag.get("window") == window.session_uid
         mode = None if dragging and state["mode"] == "search" else state["mode"]
         rects = look.layout(region.width, region.height, top, left, right, mode, scale)
+        bottom = max(look.clear_of(rects, look.pills(window, area, region, state["mirror"]), scale),
+                     library_overlay_ghost.shelf_top(area, region))   # Above the shelf or a bottom header too.
+        if bottom:   # Over the shelf's pills: laid out again above them.
+            rects = look.layout(region.width, region.height, top, left, right, mode, scale, bottom) or rects
         rects = fab_overlay.adjust(rects, state, scale) if rects else rects
-        state["rects"] = rects
+        state["rects"], state["blocked"] = rects, library_overlay_ghost.blocker(   # A card or shelf over the panel.
+            window, area, region, (rects or {}).get("panel"), state["mirror"])
         if rects is None:
+            library_overlay_ghost.draw(_drag, window, area, region, state, scale)   # No panel here: its ghost still.
             return
-        paint = look.Painter(scale)
+        paint = state["paint"] = look.Painter(scale)   # Its shapes: what preview_preparing avoids.
         gpu.state.blend_set('ALPHA')
         count = None
         pending = state.get("progress")
@@ -132,19 +128,16 @@ def _draw():
         look.draw_pill(paint, state, rects["pill"], state["focused"], count)
         if status and "footer" not in rects:
             look.draw_progress(paint, look.progress_rect(rects["pill"], scale), *status)
-        if dragging and region.x <= _drag["x"] < region.x + region.width and region.y <= _drag["y"] < region.y + region.height:
-            from . import library_host
-            item = _drag["item"]
-            look.draw_ghost(paint, _drag["x"] - region.x, _drag["y"] - region.y, library_host.library().texture(item),
-                            item["title"])
-        draws += 1   # Its controls as C's consent regions (grant_guard: the Fab Connect click's ticket).
-        grant_guard.canvas_regions(window, region, "library:%d" % area.as_pointer(), state["hits"], 1, False, "library.")
+        library_overlay_ghost.draw(_drag, window, area, region, state, scale)   # Its licence whole: a drop adds it.
+        draws += 1   # Its controls as C's consent regions (grant_guard: the Fab Connect click's ticket), mirrored as drawn.
+        grant_guard.canvas_regions(window, region, "library:%d" % area.session_uid, state["hits"], 1,
+                                   state["mirror"] is not None, "library.")
         _ensure_input(window)
     except Exception as error:   # A failed overlay never breaks the view's own drawing.
         last_error = str(error)
         print("Angelo Library overlay draw:", error)
     finally:
-        gpu.state.scissor_test_set(False)
+        canvas_rtl.end()
         gpu.state.blend_set('NONE')
 
 
@@ -157,7 +150,7 @@ def _covered(area):
 
 
 def _ensure_input(window):
-    pointer = window.as_pointer()
+    pointer = window.session_uid
     if pointer in _starting or input_policy.handler_running(window, IDENTITY):
         return
     _starting.add(pointer)
@@ -172,7 +165,7 @@ def _ensure_input(window):
         except RuntimeError as error:
             print("Angelo Library input:", error)
         return None
-    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer, start), first_interval=0.0)
+    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), start), first_interval=0.0)
 
 
 def redraw_all():
@@ -188,6 +181,11 @@ def _area_at(window, x, y):
             if region is not None and region.x <= x < region.x + region.width and region.y <= y < region.y + region.height:
                 return area, region
     return None, None
+
+
+def _layout_point(state, region, event):   # The pointer as the last draw's (maybe mirrored) layout sees it.
+    from . import canvas_rtl
+    return canvas_rtl.layout_point(event, region, state.get("mirror") if state is not None else None)
 
 
 def _hit(state, x, y):
@@ -249,9 +247,9 @@ def click(window, area, region, state, action, value, double=False):
         state["focused"] = state["mode"] is not None
     elif action == "retry":
         library.ensure_catalog(refresh=True)
-    elif action == "resolution":
-        if state.get("selected"):
-            state["resolution"][state["selected"]] = value
+    elif action == "resolution":   # The footer's item, selected or Return's default (library_overlay_footer).
+        if (subject := library_overlay_footer.subject(state, library)) is not None:
+            state["resolution"][subject["id"]] = value
     elif action == "credits":
         bpy.ops.angelo.library_credits('INVOKE_DEFAULT')
     elif action == "tile" and isinstance(value, str) and value.startswith("fab:"):
@@ -259,7 +257,7 @@ def click(window, area, region, state, action, value, double=False):
     elif action == "tile":
         state["selected"] = value
         item = library.get(value)
-        if double and item is not None:
+        if double and item is not None and library_overlay_footer.proved(state, item, window, area, region):
             actions.add(window, area, region, item)
             if state["mode"] == "search":
                 close(state)
@@ -274,14 +272,14 @@ class ANGELO_OT_library_input(Operator):
     bl_options = {'INTERNAL'} | input_policy.modal_options(bl_idname)
 
     def invoke(self, context, event):
-        self.window = context.window.as_pointer()
+        self.window = context.window.session_uid
         self.press = None
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
     def modal(self, context, event):
         window = context.window
-        if window is None or window.as_pointer() != self.window:
+        if window is None or window.session_uid != self.window:
             return {'PASS_THROUGH'}
         if input_policy.overlay_passes(event, context.window_manager):   # Timers, window events, the quit key.
             return {'PASS_THROUGH'}
@@ -292,8 +290,8 @@ class ANGELO_OT_library_input(Operator):
         if input_policy.canvas_blocking(window):
             return {'PASS_THROUGH'}
         area, region = _area_at(window, event.mouse_x, event.mouse_y)
-        state = _views.get(area.as_pointer()) if area is not None else None
-        x, y = (event.mouse_x - region.x, event.mouse_y - region.y) if region is not None else (0, 0)
+        state = _views.get(area.session_uid) if area is not None else None
+        x, y = _layout_point(state, region, event)
         over = state is not None and _inside_panel(state, x, y)
         focused = next((s for s in _views.values() if s.get("focused") and s.get("window") == self.window), None)
         if event.type in {'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE'}:
@@ -309,7 +307,7 @@ class ANGELO_OT_library_input(Operator):
             target = _hit(state, x, y)
             if (target and target[0] == "tile" and state.get("source") != "fab"
                     and not str(target[1]).startswith("fab:")):
-                self.press = (area.as_pointer(), target[1], event.mouse_x, event.mouse_y)
+                self.press = (area.session_uid, target[1], event.mouse_x, event.mouse_y)
             if target:   # In the press's ticket scope when it minted one (grant_guard.ticketed).
                 grant_guard.ticketed("library.", target[0], target[1], click, window, area, region, state, target[0],
                                      target[1], double=event.value == 'DOUBLE_CLICK')
@@ -319,7 +317,7 @@ class ANGELO_OT_library_input(Operator):
             return {'RUNNING_MODAL'} if over else {'PASS_THROUGH'}
         if over and event.type in {'WHEELUPMOUSE', 'WHEELDOWNMOUSE', 'TRACKPADPAN'} and state.get("mode"):
             from . import scroll_input
-            self.scroll(state, -scroll_input.view_up(event, 48))
+            self.scroll(state, -scroll_input.view_up(event, 48), notch=event.type != 'TRACKPADPAN')
             area.tag_redraw()
             return {'RUNNING_MODAL'}
         if over and event.type in {'RIGHTMOUSE', 'MIDDLEMOUSE'}:
@@ -353,15 +351,16 @@ class ANGELO_OT_library_input(Operator):
                     area.tag_redraw()
         return {'PASS_THROUGH'}
 
-    def scroll(self, state, step):
+    def scroll(self, state, step, notch=False):
         rects = state.get("rects") or {}
         grid = rects.get("grid")
         if not grid:
             return
         from . import chat_view
         if state.get("source") == "fab":
-            key = "fab_scroll" if state.get("fab_detail") else "scroll"
-            state[key] = max(0.0, state.get(key, 0.0) + step)
+            if state.get("fab_detail"):
+                return fab_overlay.scroll_versions(state, step, notch, chat_view.ui_scale())
+            state["scroll"] = max(0.0, state.get("scroll", 0.0) + step)
             return
         _library, found, _total = results(state)
         limit = max(0.0, look.content_height(grid[2], len(found), chat_view.ui_scale()) - grid[3])
@@ -408,7 +407,7 @@ class ANGELO_OT_library_input(Operator):
         if query != state["query"]:
             state.update(query=query[:200], scroll=0.0, selected=None)
             if state.get("source") == "fab":
-                state.update(fab_detail=False, fab_requested_item=None, fab_scroll=0.0)
+                state.update(fab_detail=False, fab_requested_item=None, fab_scroll=0, fab_pan=0.0)
         state["caret"] = max(0, min(len(state["query"]), caret))
         redraw_all()
         return {'RUNNING_MODAL'}   # Never a shortcut behind a focused search field.
@@ -418,14 +417,14 @@ class ANGELO_OT_library_input(Operator):
             return  # Fab requires its explicit current version and visible review facts.
         from . import library_host
         shown = state.get("shown") or []
-        identity = state.get("selected") or (shown[0] if shown else None)
+        identity = state.get("selected") or (shown[0] if shown else None)   # The footer's subject: one Return adds.
         if isinstance(identity, str) and identity.startswith("fab:"):
             fab_overlay.open_from_all(window, state, identity)   # As its click: Fab's details, with Add to scene.
             return
         item = library_host.library().get(identity) if identity else None
-        live = actions._live(window.as_pointer(), next((p for p, s in _views.items() if s is state), 0))
-        if item is None or live is None:
-            return
+        live = actions._live(window.session_uid, next((p for p, s in _views.items() if s is state), 0))
+        if item is None or live is None or not library_overlay_footer.proved(state, item, window, live[1], live[2]):
+            return   # Selected first: Return adds it once the footer drew its licence whole (disclosure_gate).
         actions.add(window, live[1], live[2], item)
         if state["mode"] == "search":
             close(state)
@@ -439,15 +438,16 @@ class ANGELO_OT_library_input(Operator):
             _end_drag(window)
             return {'RUNNING_MODAL'}
         if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
-            item = _drag["item"]
-            source = _views.get(_drag.get("area"))
+            item, source_area, started = _drag["item"], _drag["area"], _drag["started"]
+            disclosed, source = _drag.get("disclosed"), _views.get(source_area)
             _end_drag(window)
             area, region = _area_at(window, event.mouse_x, event.mouse_y)
-            state = _views.get(area.as_pointer()) if area is not None else None
-            if area is None or (state is not None and _inside_panel(state, event.mouse_x - region.x,
-                                                                    event.mouse_y - region.y)):
+            state = _views.get(area.session_uid) if area is not None else None
+            if area is None or region != main_region(area) or disclosed != (item["id"], area.session_uid,
+                                                                        region.session_uid, started) or (
+                    state is not None and _inside_panel(state, *_layout_point(state, region, event))):
                 return {'RUNNING_MODAL'}   # Dropped back on the panel, or outside every 3D view: nothing happens.
-            if source is not None and area.as_pointer() != _drag.get("area"):
+            if source is not None and area.session_uid != source_area:
                 state_for(area)["resolution"].update(source["resolution"])
             actions.add(window, area, region, item, at=(event.mouse_x - region.x, event.mouse_y - region.y))
             return {'RUNNING_MODAL'}
@@ -460,7 +460,7 @@ def begin_drag(window, area_pointer, item):
     if state.get("source") == "fab":
         return False
     library_host.library().prefetch(item, state.get("resolution", {}).get(item["id"]))
-    _drag.update(item=item, window=window.as_pointer(), area=area_pointer, x=0, y=0, started=time.monotonic())
+    _drag.update(item=item, window=window.session_uid, area=area_pointer, x=0, y=0, started=time.monotonic())
     try:
         window.cursor_modal_set('HAND')
     except (RuntimeError, TypeError):

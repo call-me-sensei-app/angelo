@@ -371,3 +371,30 @@ def delegation_value(lead_prices, helper_prices, work):
     alone = work.get("lead_rounds_saved", 0) * work["lead_round_usd"] + carried(work.get("bulk", 0))
     return {"consult_usd": round(consult, 6), "alone_usd": round(alone, 6), "helper_usd": round(helper, 6),
             "pays_off": consult < alone}
+
+
+WORKER_TIERS = ("fast", "balanced")
+
+
+def worker_tier_model(models, runtime, tier="balanced"):
+    """Pick the cheapest model of ``tier`` ("fast" or "balanced") in ``models`` for ``runtime``, or None.
+
+    Stays strictly inside the connection's own catalog (``models``). If ``tier == "fast"``
+    is unavailable on this connection, falls back to ``"balanced"`` before returning None.
+    """
+    if tier not in WORKER_TIERS:
+        raise ValueError("worker tier must be one of " + ", ".join(WORKER_TIERS))
+    from . import model_profiles
+    ids = model_profiles.catalog_ids(models)
+    candidates = []
+    for canonical, catalog_id in ids.items():
+        facts = model_profiles.MODELS[canonical]
+        if facts["runtime"] != runtime:
+            continue
+        candidates.append({"id": catalog_id, "tier": facts["tier"], "prices": facts.get("prices")})
+    order = ("fast", "balanced") if tier == "fast" else ("balanced",)
+    for target in order:
+        matching = sorted((m for m in candidates if m["tier"] == target), key=_within_tier)
+        if matching:
+            return matching[0]["id"]
+    return None

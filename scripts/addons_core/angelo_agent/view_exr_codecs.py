@@ -96,21 +96,20 @@ def decode(path, part, names, compression):
                         env=_environment())
     except OSError:
         raise ExrError("the file is %s, and its decoder could not be started" % what) from None
-    expired = threading.Event()
+    timer, filled, answer, finished = None, 0, None, False
+    try:   # One owner of the child from its start: every way out stops it (unless answered), closes and reaps it.
+        expired = threading.Event()
 
-    def stop():
-        expired.set()
-        process.kill()
-    timer = threading.Timer(TIMEOUT, stop)
-    try:
-        timer.start()
-    except RuntimeError:   # No thread for its deadline: the decoder never runs unbounded (``thread_start``).
-        process.kill()
-        process.wait()
-        process.stdout.close()
-        raise ExrError("the file is %s, and its decoder could not be started" % what) from None
-    buffer, filled, answer = bytearray(wanted), 0, None
-    try:
+        def stop():
+            expired.set()
+            _kill(process)
+        timer = threading.Timer(TIMEOUT, stop)
+        timer.daemon = True   # A watchdog: a quit never waits for its deadline.
+        try:
+            timer.start()
+        except RuntimeError:   # No thread for its deadline: the decoder never runs unbounded (``thread_start``).
+            raise ExrError("the file is %s, and its decoder could not be started" % what) from None
+        buffer = bytearray(wanted)
         head = process.stdout.readline(4097)
         try:
             answer = json.loads(head) if head.endswith(b"\n") else None
@@ -127,15 +126,21 @@ def decode(path, part, names, compression):
             extra = process.stdout.read(1) if filled == wanted else b""
         else:
             extra = b""
+        finished = True
+    except MemoryError:   # The buffer (up to MAX_OUTPUT), a read or the watchdog: the application goes on.
+        raise ExrError("the file is %s and its channels (%d MB) did not fit in memory" % (what, wanted >> 20)) from None
     finally:
-        timer.cancel()
+        if timer is not None:
+            timer.cancel()
+        if not finished:
+            _kill(process)   # Nothing will read its answer: never wait on a child blocked writing to the pipe.
+        process.stdout.close()   # A child still writing gets a broken pipe instead of blocking.
         if process.poll() is None:
             try:
                 process.wait(timeout=2)   # A decoder that answered has only to exit.
             except subprocess.TimeoutExpired:
-                process.kill()
+                _kill(process)
         process.wait()
-        process.stdout.close()
     if expired.is_set():
         raise ExrError("the file is %s and decoding it took over %d s, so it was stopped" % (what, TIMEOUT))
     if not isinstance(answer, dict):
@@ -149,5 +154,20 @@ def decode(path, part, names, compression):
         raise ExrError("the file is %s and its decoder stopped while reading it; the file may be damaged" % what)
     if answer.get("width") != width or answer.get("height") != height or filled != wanted or extra:
         raise ExrError("the file is %s and its decoder returned a picture of the wrong size" % what)
-    planes = numpy.frombuffer(buffer, dtype="<f4").reshape(len(names), height, width)
-    return {name: planes[index] for index, name in enumerate(names)}
+    try:
+        planes = numpy.frombuffer(buffer, dtype="<f4").reshape(len(names), height, width)
+        return {name: planes[index] for index, name in enumerate(names)}
+    except MemoryError:
+        raise ExrError("the file is %s and its channels (%d MB) did not fit in memory" % (what, wanted >> 20)) from None
+
+
+def _kill(process):
+    """End the decoder (with its tree on Windows) and, even when ending the tree fails, the decoder itself, so
+    reaping it never waits on a live child."""
+    try:
+        process.kill()
+    except Exception:   # taskkill missing, timed out, or no memory to start it.
+        try:
+            subprocess.Popen.kill(process)
+        except OSError:
+            pass   # Already gone.

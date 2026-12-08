@@ -259,7 +259,7 @@ class StudioTabsTests(unittest.TestCase):
         held, timers, ran = [object()], [], []
         modules = types.SimpleNamespace(director=types.SimpleNamespace(_timer=None),
                                         ui=types.SimpleNamespace(_layout_timer=held[0]))
-        window = types.SimpleNamespace(as_pointer=lambda: 7, screen=types.SimpleNamespace(areas=[], is_temporary=False))
+        window = types.SimpleNamespace(as_pointer=lambda: 7, session_uid=7, screen=types.SimpleNamespace(areas=[], is_temporary=False))
         bpy = types.SimpleNamespace(app=types.SimpleNamespace(timers=types.SimpleNamespace(
             register=lambda f, first_interval: timers.append(f))),
             context=types.SimpleNamespace(window_manager=types.SimpleNamespace(windows=[window])))

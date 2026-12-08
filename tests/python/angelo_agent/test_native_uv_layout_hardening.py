@@ -86,7 +86,7 @@ class Endings(unittest.TestCase):
     def test_a_failed_cleanup_still_ends_it(self):
         close = _function(_tree("uv_layout_job.py"), "_close", "Layout")
         self.assertTrue(_calls_inside_try(close, "uv_layout.finish("))
-        restore = _function(_tree("uv_layout.py"), "_restore")
+        restore = _function(_tree("uv_layout_snapshot.py"), "restore")
         self.assertIn("missed.append(name)", ast.unparse(restore))
         self.assertNotIn("bpy.data.objects[name]", ast.unparse(restore))   # .get: a renamed mesh is named, not raised
 
@@ -105,15 +105,16 @@ class Endings(unittest.TestCase):
         self.assertLess(source.index("self._layout.fail("), source.index("self._layout.abandon("))
         self.assertLess(source.index("is_interface_locked"), source.index("self._layout.abandon("))
 
-    def test_the_job_consults_the_lock_before_entering_edit_mode(self):
+    def test_the_job_consults_the_lock_and_never_reenters_edit_mode(self):
         poll = ast.unparse(_function(_tree("job_uv_layout.py"), "poll", "UvLayoutRunner"))
-        self.assertLess(poll.index("is_interface_locked"), poll.index("mode_set(mode='EDIT')"))
+        self.assertIn("is_interface_locked", poll)
+        self.assertNotIn("mode_set(", poll)
 
     def test_the_topology_check_runs_at_c_speed(self):
         """Every re-read compares each mesh's topology (review 2, NIT-4). At 1M corners on the pool VM, under one
         load: a Python walk over the corners 468 ms; reading them per loop (``MeshLoop.vertex_index``) 113 ms; the
         ``.corner_vert`` attribute array 0.4 ms (the copy into the scratch mesh 16, the faces' starts 9)."""
-        topology = ast.unparse(_function(_tree("uv_layout.py"), "_topology"))
+        topology = ast.unparse(_function(_tree("uv_layout_snapshot.py"), "mesh_topology"))
         self.assertIn("foreach_get(", topology)
         self.assertIn("attributes.get('.corner_vert')", topology)
         self.assertLess(topology.index(".corner_vert"), topology.index("'vertex_index'"))   # Per loop: only a fallback.

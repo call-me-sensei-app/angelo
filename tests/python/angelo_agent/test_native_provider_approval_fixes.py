@@ -11,15 +11,18 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts/addons_core'))
+from angelo_agent.approval_review import review_card
 from angelo_agent.approvals import approval_details, approval_message
 from angelo_agent.controller import Controller
 from angelo_agent.plan_schema import PlanRejected
 from angelo_agent.protocol import RpcError
 from angelo_agent.providers import ClaudeProvider, _ClaudeSculptEvidence, CLAUDE_PLAN_REJECTIONS, CLAUDE_SCULPT_IMAGE_LIMIT
 from angelo_agent.tool_specs import validate_call
+from angelo_agent.worker_consent import approval_digest
 
 
 def step():
@@ -53,6 +56,33 @@ def observation(controller, name, *, angle='FRONT', frame=None):
 
 
 class SculptApprovalFixTests(unittest.TestCase):
+    def test_expanded_cards_show_the_exact_submitted_handle_and_controls(self):
+        handle = 'scn:12:148'
+        submitted = {'object': handle, 'mesh_revision': 'a' * 64}
+        for name, args in (
+            ('angelo_sculpt_batch', dict(submitted, **step())),
+            ('angelo_sculpt_program', dict(submitted, steps=[step(), step()])),
+            ('angelo_prepare_sculpt', dict(submitted, add_levels=2)),
+        ):
+            with self.subTest(tool=name):
+                original = copy.deepcopy(args)
+                call = SimpleNamespace(id='sculpt', name=name, arguments=args, target_labels={handle: 'Unlabeled hull'},
+                                       invocation_digest='fixture', document=None, precondition=None)
+                digest = approval_digest(call)
+                self.assertIsNotNone(digest)
+
+                def wrap(value, *_):
+                    return tuple((line, 0) for line in value.split('\n'))
+
+                title, _, rows = review_card(call, 1, 400, 14, 0, 1, wrap, True)
+                details = '\n'.join(line for line, _ in rows)
+                self.assertIn('Unlabeled hull', title.value)
+                self.assertIn(handle, details.splitlines()[0])
+                self.assertIn(submitted['mesh_revision'], details)
+                self.assertEqual(approval_details(name, original), details)
+                self.assertEqual(original, args)
+                self.assertEqual(digest, approval_digest(call))
+
     def test_every_material_control_is_distinguishable_in_summary_and_details(self):
         original = program()['arguments']
         variations = {

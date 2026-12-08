@@ -33,7 +33,7 @@ sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 sys.path.insert(0, str(ROOT / "scripts/angelo"))
 sys.path.insert(0, str(HERE))
 from angelo_agent import chat_add_layout as layout, chat_add_nav as nav, chat_destinations as cd  # noqa: E402
-from angelo_agent import rtl_text, text_layout  # noqa: E402
+from angelo_agent import rtl_text, text_layout, ui_text  # noqa: E402
 from i18n import languages, po  # noqa: E402
 from plus_menu_features import shipped_features  # noqa: E402
 
@@ -67,12 +67,21 @@ def measure(text, size):
 
 
 def wrap(text, width, size):
+    """Lines as the canvas wraps them (``canvas_wrap.iter_wrap``): right-to-left text in reading order, each line
+    back in its visual form (``rtl_text.rows_to_visual``; 2.2.0: a one-word Arabic title broken in a narrow menu read
+    in the wrong order)."""
+    if rtl_text.has_rtl(text) or rtl_text.strip_isolates(text) != text:
+        return rtl_text.rows_to_visual(text, lambda part: measure(part, size), width)
+    return _wrap(text, width, size, lambda part: measure(part, size))
+
+
+def _wrap(text, width, size, measured):
     lines, rest = [], text
     while rest:
         low, high = 1, len(rest)
         while low < high:
             middle = (low + high + 1) // 2
-            low, high = (middle, high) if measure(rest[:middle], size) <= width else (low, middle - 1)
+            low, high = (middle, high) if measured(rest[:middle]) <= width else (low, middle - 1)
         cut = text_layout.line_break(rest, low)
         lines.append(rest[:cut].rstrip())
         rest = rest[cut:].lstrip(" ")
@@ -86,11 +95,12 @@ def reading(lines):
     return "".join(text.split()).replace("​", "")
 
 
-def catalogue(path):
+def catalogue(path, context=""):
     if not path.exists() or path.read_bytes().startswith(b"version https://git-lfs"):
         return {}
     _header, entries = po.read(str(path))
-    return {entry.id: entry.str for entry in entries if entry.str and not entry.obsolete and not entry.ctxt}
+    return {entry.id: entry.str for entry in entries
+            if entry.str and not entry.obsolete and (entry.ctxt or "") == context}
 
 
 ENGLISH = "en_US"
@@ -99,14 +109,16 @@ LANGUAGE_CODES = (ENGLISH,) + tuple(language.code for language in languages.LANG
 
 @functools.lru_cache(maxsize=None)
 def translator(code):
-    """Text as the canvas shows it in ``language`` (``ui_text.iface_``: Blender's catalogue asked first, then Angelo's;
-    ``n_`` constants carry no context)."""
+    """Text as the canvas shows it in ``language`` (``ui_text.iface_``: Angelo's "Angelo" context first, then
+    Blender's catalogue, then Angelo's; 2.2.0: the model skipped the context, so the + menu's short "Search" was
+    measured as Angelo's word while German showed Blender's "Suchbereich")."""
     if code == ENGLISH:
         return lambda message: message
     language = languages.BY_CODE[code]
     blender = catalogue(ROOT / "locale/po" / (language.po + ".po"))
     angelo = catalogue(ROOT / "locale/angelo/po" / (language.po + ".po"))
-    return lambda message: blender.get(message) or angelo.get(message) or message
+    own = catalogue(ROOT / "locale/angelo/po" / (language.po + ".po"), ui_text.ANGELO)
+    return lambda message: own.get(message) or blender.get(message) or angelo.get(message) or message
 
 
 def empty_groups():
@@ -314,7 +326,7 @@ class KeyTests(unittest.TestCase):
 
     def press(self, popup, kind, rtl=False, text=""):
         from types import SimpleNamespace
-        event = SimpleNamespace(type=kind, unicode=text, ctrl=False, oskey=False, shift=False)
+        event = SimpleNamespace(type=kind, value='PRESS', unicode=text, ctrl=False, oskey=False, shift=False)
         return nav.key(popup, event, rtl=rtl)
 
     def stops(self):
@@ -386,8 +398,57 @@ class RegistryTests(Registered):
         note = "word " * 120
         geometry = layout.place(shown, measure, wrap, *SCREENS["1440x900"], notes=(note,))
         self.assertGreaterEqual(geometry["strip_lines"], len(wrap(note, geometry["rect"][2] - 28, layout.WHY)))
-        tiny = layout.place(shown, measure, wrap, 230, 300, 120)
-        self.assertGreaterEqual(tiny["list_rect"][3], layout.PAGE_HEADER + layout.PAGE_ROW)
+        # Placed as the menu is drawn (chat_add_layout.fit, 2.2.0): however short the chat, the menu stays inside it, its
+        # grid keeps a row of tiles and a page keeps its header and one row (``page_rect``: before the grid's cue band).
+        from angelo_agent import chat_add_draw
+        sectioned = [dict(item, section_id=entry["section"]) for item, entry in zip(shown, cd.entries())]
+        _, tiny = layout.fit(sectioned, measure, wrap, 230, 300, 120, chat_add_draw.collapsed_tile)
+        self.assertGreaterEqual(tiny["page_rect"][3], layout.PAGE_HEADER + layout.PAGE_ROW)
+        self.assertGreaterEqual(tiny["list_rect"][3], layout.DENSE_CELL)
+        top = layout.SNUG if tiny["covers_composer"] else layout.TOP_MARGIN   # Covering it: a snug margin (CW-9).
+        self.assertLessEqual(tiny["rect"][1] + tiny["rect"][3], 300 - top + 0.5)
+
+
+class FoldedControlsTests(Registered):
+    def test_the_composers_folded_controls_lead_the_grid_and_never_collapse(self):
+        """2.2.0 uiux CW-6: what a narrow chat took off its toolbar was a click away there, so in the menu it comes
+        first and stays a tile of its own, however small the room (it was laid after every collapsed tile, or folded
+        into a This chat tile after Share)."""
+        from angelo_agent import chat_add_draw
+        folded = (("approval", "Ask for approval"), ("model", "GPT-6.1 Sol Mittel"))
+        entries = cd.entries(folded=folded)
+        shown = [dict(entry, title=entry["label"], why=entry.get("subtitle") or "", section=entry["section"],
+                      section_id=entry["section"]) for entry in entries]
+        shortened = 0
+        for width, height in ((420, 700), (230, 300), (160, 260), (90, 220)):
+            placed, geometry = layout.fit(shown, measure, wrap, width, height, 120, chat_add_draw.collapsed_tile)
+            grid = [item for item in placed if item.get("placement", "grid") == "grid"]
+            self.assertEqual([item.get("value") for item in grid[:2]], ["approval", "model"], (width, height))
+            self.assertNotIn(cd.THIS_CHAT, geometry["collapsed"], (width, height))
+            # uiux CW-7: each says its current choice under its whole title, its row tall enough for both; a
+            # shortened title (CW-10) or a list too short for one whole such row leaves it to the tooltip.
+            self.assertGreaterEqual(geometry["list_rect"][3] + 0.5,
+                                    max(cell["rect"][3] + 2 for cell in geometry["cells"]), "a whole row shows")
+            fell_back = not any(item.get("value_line") for item in placed)   # Too short for one such whole row.
+            for cell in geometry["cells"]:
+                item = placed[cell["index"]]
+                if item.get("action") != "popup_add_composer":
+                    continue
+                if fell_back:   # The choice then goes to the tooltip: the tile counts as shortened.
+                    self.assertFalse(cell.get("choice"), (width, height))
+                    self.assertTrue(cell["elided"], (width, height, item["value"]))
+                    continue
+                if cell["lines"] and reading(cell["lines"]) != reading([item["title"]]):
+                    self.assertFalse(cell.get("choice"), "a shortened title leaves its choice to the tooltip (CW-10)")
+                    self.assertTrue(cell["elided"])
+                    shortened += 1
+                    continue
+                self.assertTrue(cell.get("choice"), (width, height, item["value"]))
+                self.assertTrue(cell["choice"] == item["why"] or cell["choice"].endswith("…"))
+                self.assertGreaterEqual(cell["rect"][3] + 2, (len(cell["lines"]) + 1) * layout.TITLE_LINE + 10)
+                if cell["choice"] != item["why"]:
+                    self.assertTrue(cell["elided"], "an elided choice shows whole where the tile is pointed at")
+        self.assertGreater(shortened, 0, "the sizes include a tile too narrow for its title (CW-10)")
 
 
 class CrossingTests(unittest.TestCase):
@@ -415,6 +476,192 @@ class CrossingTests(unittest.TestCase):
         self.assertEqual(len(qa_plus_menu.invisible(before, ground)), 2)
         after = [disc, ("shape", (8.6, 8.6, 14.8, 14.8), chat_add_menu.opening()), ("stroke", (8, 15, 16, 1.4), ui_tokens.TEAL)]
         self.assertEqual(qa_plus_menu.invisible(after, ground), [])
+
+    def test_an_item_only_the_lists_rule_hides_is_not_reported_and_others_are(self):
+        """The F4 Mac round (2.2.0): Insert Detail's glyph at the Model list's bottom edge. Its arc's two apex strokes
+        sat at the list's scissor; their points inside it were under the footer's line (drawn over the list's last row)
+        and the glyph's own block, so they read as invisible on a row the list just cuts (d6c1755433d's check reports
+        exactly the Mac boxes here). Without the line they show: the list's own rule alone hides them, as rows scroll
+        under it by design. Anything hidden for another reason, however near an edge, is still reported."""
+        import math
+        import qa_plus_menu
+        from angelo_agent import ui_tokens
+        ground = (0.165, 0.165, 0.165, 1)
+
+        def detail_glyph(tx, ty, clip):   # chat_add_menu.draw_glyph("detail"), as recorded (frame-buffer pixels).
+            teal = ui_tokens.TEAL
+            items = [("shape", (tx, ty, 32, 32), ui_tokens.TEAL_SOFT, 8, clip)]
+            for step in range(10):
+                a0, a1 = math.pi * (0.15 + 0.7 * step / 10), math.pi * (0.15 + 0.7 * (step + 1) / 10)
+                items.append(("stroke", (tx + 16 + 14 * math.cos(a0), ty - 2 + 14 * math.sin(a0),
+                                         tx + 16 + 14 * math.cos(a1), ty - 2 + 14 * math.sin(a1), 1.8), teal, 0, clip))
+            items.append(("shape", (tx + 12, ty + 12, 8, 7), teal, 2, clip))
+            return items
+
+        tx, ty = 28.0, 215.04   # The Mac finding's two apex strokes: boxes (43.1 | 40.0, 225.8, 4.9, 2.1).
+        # Wherever the list's scissor and its footer line fell around them (d6c1755433d's check flagged the strokes
+        # with the edge at 226.24, the line on it), they are cut by the scissor, or judged and hidden only by the
+        # footer's line (seen without it), so never reported.
+        for edge in (225.5, 226.0, 226.24, 226.5):
+            for line in (edge, edge - 0.5, edge + 0.5):
+                list_clip = (20, edge, 400, 300)
+                footer_line = ("shape", (21.0, line, 398.0, 1.0), ui_tokens.HIGHLIGHT, 0, (0, 0, 440, 600))
+                self.assertEqual(qa_plus_menu.invisible(detail_glyph(tx, ty, list_clip) + [footer_line], ground), [],
+                                 (edge, line))
+        list_clip = (20, 226, 400, 300)
+        footer_line = ("shape", (21.0, 226.0, 398.0, 1.0), ui_tokens.HIGHLIGHT, 0, (0, 0, 440, 600))
+        # Held out. The same glyph wholly inside a list: judged and clean.
+        whole = (20, 190, 400, 300)
+        self.assertEqual(qa_plus_menu.invisible(detail_glyph(tx, ty, whole), ground), [])
+        # A teal stroke wholly on the teal block is caught.
+        hidden = ("stroke", (tx + 14, ty + 15, tx + 18, ty + 15, 1.2), ui_tokens.TEAL, 0, whole)
+        self.assertEqual(len(qa_plus_menu.invisible(detail_glyph(tx, ty, whole) + [hidden], ground)), 1)
+        # Near an edge but whole (review of 7b08ed4ef8e): a vertical teal stroke ending 1.2 px inside the top of a
+        # search list, over an opaque teal backing, is caught; one the scissor cuts is not judged.
+        clip = (0, 0, 100, 100)
+        backing = ("shape", (10, 80, 20, 20), ui_tokens.TEAL, 0, clip)
+        near = ("stroke", (20, 90, 20, 98.8, 2.0), ui_tokens.TEAL, 0, clip)
+        self.assertEqual(len(qa_plus_menu.invisible([backing, near], ground)), 1)
+        crossing = ("stroke", (20, 90, 20, 100.6, 2.0), ui_tokens.TEAL, 0, clip)
+        self.assertEqual(qa_plus_menu.invisible([backing, crossing], ground), [])
+        # A popup's rim drawn to its own scissor, hidden by a fill grown to the same bounds, is caught, a list's
+        # footer line inside the popup or not (it is no rule at the rim's own edges).
+        rim = ("shape", (0, 0, 100, 100), ui_tokens.HIGHLIGHT, 15, clip)
+        fill = ("shape", (0, 0, 100, 100), ui_tokens.MUTED, 15, clip)
+        inner_line = ("shape", (1, 30, 98, 1), ui_tokens.HIGHLIGHT, 0, clip)
+        self.assertEqual(len(qa_plus_menu.invisible([rim, fill], ground)), 1)
+        self.assertEqual(len(qa_plus_menu.invisible([rim, fill, inner_line], ground)), 1)
+        # At the list's bottom: a stroke under its own footer line scrolls under it by design (not judged); one hidden
+        # by any other opaque shape there (a block, not a line) is caught.
+        under = ("stroke", (40, 226.5, 46, 226.5, 1.0), ui_tokens.TEAL, 0, list_clip)
+        self.assertEqual(qa_plus_menu.invisible([under, footer_line], ground), [])
+        block = ("shape", (38, 226, 12, 4), ui_tokens.MUTED, 0, (0, 0, 440, 600))
+        self.assertEqual(len(qa_plus_menu.invisible([under, block], ground)), 1)
+        # An opening painted in its backing's own opaque colour (1.0.8's Bake Maps glyph), scrolled so the footer line
+        # covers only its lowest pixels, is still caught: without the line it is just as invisible.
+        backing = ("shape", (40, 226, 20, 20), ui_tokens.TEAL, 0, list_clip)
+        opening = ("shape", (45, 227.2, 9.6, 9.6), ui_tokens.TEAL, 0, list_clip)   # Opaque, the backing's RGB.
+        thick_line = ("shape", (21.0, 226.0, 398.0, 2.0), ui_tokens.HIGHLIGHT, 0, (0, 0, 440, 600))
+        found = qa_plus_menu.invisible([backing, opening, thick_line], ground)
+        self.assertEqual([box for _, box, _ in found], [[45, 227.2, 9.6, 9.6]])
+
+    def test_an_invisible_finding_says_what_hid_it(self):
+        """A failed visibility check carries its evidence (the audit's JSON), so a Mac-only finding is diagnosed
+        without a rerun: the item's clip, its points inside the clip, and the layers over and under them."""
+        import qa_plus_menu
+        from angelo_agent import ui_tokens
+        ground = (0.165, 0.165, 0.165, 1)
+        clip = (0, 0, 100, 100)
+        stroke = ("stroke", (10, 50, 30, 2), ui_tokens.TEAL, 0.0, clip)
+        cover = ("shape", (5, 45, 40, 12), ui_tokens.MUTED, 0.0, None)   # Opaque, drawn after it.
+        (kind, box, colour, why), = qa_plus_menu.invisible([stroke, cover], ground, explain=True)
+        self.assertEqual((kind, why["clip"]), ("stroke", [0, 0, 100, 100]))
+        self.assertEqual((box, why["painted"]), ([9, 50, 32, 2], [10, 50, 30, 2]))   # Padded box; what it paints.
+        self.assertTrue(why["points"])
+        self.assertEqual([(layer["order"], layer["kind"], layer["box"]) for layer in why["layers"]],
+                         [("after", "shape", [5, 45, 40, 12])])
+        self.assertEqual(qa_plus_menu.invisible([stroke, cover], ground), [("stroke", box, colour)])   # Unchanged.
+
+    def test_a_cut_out_seen_where_it_covers_a_shape_is_visible(self):
+        # Shape Cut's glyph (2.2.0): a round bite in the tile's colour over a block's corner. Held only by the tile, it
+        # was judged against the tile alone and called invisible in 27 states of the b6edc4dae33 Mac 1 audit.
+        import qa_plus_menu
+        from angelo_agent import chat_add_menu, ui_tokens
+        ground = (0.165, 0.165, 0.165, 1)
+        tile = ("shape", (0, 0, 32, 32), chat_add_menu.opening())
+        block = ("shape", (6, 6, 18, 18), ui_tokens.TEAL)
+        bite = ("shape", (14, 14, 14, 14), chat_add_menu.opening())
+        self.assertEqual(qa_plus_menu.invisible([tile, block, bite], ground), [])
+        # Held out: the same bite off the block (nothing but the tile under it) is still caught, and so is one over a
+        # second shape that is itself the tile's colour; a bite wholly inside the block stays visible.
+        self.assertEqual(len(qa_plus_menu.invisible([tile, block, ("shape", (25, 25, 6, 6), chat_add_menu.opening())],
+                                                    ground)), 1)
+        same = ("shape", (2, 2, 10, 10), chat_add_menu.opening())
+        self.assertEqual(len(qa_plus_menu.invisible([tile, same, ("shape", (8, 8, 8, 8), chat_add_menu.opening())],
+                                                    ground)), 2)
+        self.assertEqual(qa_plus_menu.invisible([tile, block, ("shape", (10, 10, 6, 6), chat_add_menu.opening())],
+                                                ground), [])
+
+    def test_a_cut_out_whose_contrast_a_later_shape_masks_is_caught(self):
+        # The review of a8e4be4adc2: a gray mask drawn over the teal block under every point of the cut-out leaves the
+        # cut-out nothing to differ from (the mask itself is seen, over the block); zero alpha draws nothing; each
+        # point composites its own alpha. Literal colours: the tokens follow the theme.
+        import qa_plus_menu
+        ground, gray, teal = (0.165, 0.165, 0.165, 1), (0.2, 0.2, 0.2, 1), (0.2, 0.7, 0.65, 1)
+        tile, block = ("shape", (0, 0, 32, 32), gray), ("shape", (6, 6, 18, 18), teal)
+        mask, cut = ("shape", (10, 10, 17, 17), gray), ("shape", (14, 14, 16, 16), gray)
+        self.assertEqual(qa_plus_menu.invisible([tile, block, mask, cut], ground), [("shape", [14, 14, 16, 16],
+                                                                                    [0.2, 0.2, 0.2, 1])])
+        self.assertEqual(qa_plus_menu.invisible([tile, block, cut], ground), [])   # unmasked: seen over the block
+        clear = ("shape", (14, 14, 16, 16), (0.2, 0.7, 0.65, 0.0))
+        self.assertEqual(len(qa_plus_menu.invisible([tile, block, clear], ground)), 1)
+        faint = ("shape", (14, 14, 16, 16), (0.2, 0.2, 0.2, 0.05))   # Over teal, too faint to differ there.
+        self.assertEqual(len(qa_plus_menu.invisible([tile, block, faint], ground)), 1)
+
+    def test_a_cut_out_is_judged_in_the_finished_frame_and_its_clip(self):
+        # The review of f4a849770ff: a cut-out a later opaque shape covers is not seen, and contrast outside the
+        # list's clip does not count (the recorder keeps the GPU scissor in force as each shape's clip).
+        import qa_plus_menu
+        ground, gray, teal = (0.165, 0.165, 0.165, 1), (0.2, 0.2, 0.2, 1), (0.2, 0.7, 0.65, 1)
+        tile, block, cut = ("shape", (0, 0, 32, 32), gray), ("shape", (6, 6, 18, 18), teal), \
+            ("shape", (14, 14, 16, 16), gray)
+        covered = qa_plus_menu.invisible([tile, block, cut, ("shape", (6, 6, 18, 18), teal)], ground)
+        self.assertIn(("shape", [14, 14, 16, 16], [0.2, 0.2, 0.2, 1]), covered)
+        # Only whole items are judged (recheck 4: an icon cut at a scrolled list's edge may show nothing by design):
+        # one wholly inside its clip is judged there, one its clip cuts is not.
+        whole_in = ("shape", (14, 14, 16, 16), gray, 0, (0, 0, 40, 40))
+        cut_seen = ("shape", (14, 14, 16, 16), teal, 0, (0, 0, 40, 40))   # Teal over teal: caught.
+        self.assertEqual(qa_plus_menu.invisible([tile, block, whole_in], ground), [])
+        found = qa_plus_menu.invisible([tile, ("shape", (0, 0, 32, 32), teal), cut_seen], ground)
+        self.assertIn([14, 14, 16, 16], [item[1] for item in found])   # (The tile under the teal block is hidden too.)
+        for clip in ((0, 20, 40, 20), (0, 25, 40, 20)):   # Cut by its scissor: not judged, seen or not.
+            self.assertEqual(qa_plus_menu.invisible([tile, block, ("shape", (14, 14, 16, 16), gray, 0, clip)],
+                                                    ground), [])
+
+    def test_a_rounded_cut_out_is_judged_only_where_it_draws(self):
+        # A disc's corners lie outside it: a round cut-out over a block's corner is seen only if its round part is.
+        import qa_plus_menu
+        ground, gray, teal = (0.165, 0.165, 0.165, 1), (0.2, 0.2, 0.2, 1), (0.2, 0.7, 0.65, 1)
+        tile, block = ("shape", (0, 0, 40, 40), gray), ("shape", (0, 0, 12, 12), teal)
+        # The box (10, 10, 14, 14) touches the block only at its corner, outside the 7 px round.
+        self.assertEqual(len(qa_plus_menu.invisible([tile, block, ("shape", (10, 10, 14, 14), gray, 7)], ground)), 1)
+        self.assertEqual(qa_plus_menu.invisible([tile, block, ("shape", (4, 4, 14, 14), gray, 7)], ground), [])
+
+    def test_strokes_are_judged_by_the_line_they_paint(self):
+        # The review of bcf643173f3: strokes were skipped as covers when their box was wider and taller than 3 px, so
+        # a six-pixel teal stroke across a cut-out could fill it and both passed; and the + glyph's two crossed strokes
+        # were each judged at their middle only, where the other covers it (both reported invisible in recheck 3).
+        import qa_plus_menu
+        ground, gray, teal = (0.165, 0.165, 0.165, 1), (0.2, 0.2, 0.2, 1), (0.2, 0.7, 0.65, 1)
+        tile, block = ("shape", (0, 0, 40, 40), gray), ("shape", (6, 6, 24, 24), teal)
+        cut = ("shape", (14, 15, 4.8, 4.8), gray)
+        bar = ("stroke", (4, 17.4, 36, 17.4, 6), teal)   # Over the cut-out, end to end.
+        found = qa_plus_menu.invisible([tile, block, cut, bar], ground)
+        self.assertEqual([item[0] for item in found], ["shape"], found)   # The cut-out, never the bar.
+        slanted = ("stroke", (4, 4, 36, 36, 1.5), teal)   # A diagonal line covers only its own band.
+        self.assertEqual(qa_plus_menu.invisible([tile, block, cut, slanted], ground), [])
+        plus = [tile, ("stroke", (9, 16, 23, 16, 1.8), teal), ("stroke", (16, 9, 16, 23, 1.8), teal)]
+        self.assertEqual(qa_plus_menu.invisible(plus, ground), [])
+
+    def test_a_one_pixel_border_is_seen_and_a_hidden_one_is_not(self):
+        import qa_plus_menu
+        ground, edge, fill = (0.165, 0.165, 0.165, 1), (0.23, 0.23, 0.23, 1), (0.165, 0.165, 0.165, 1)
+        framed = [("shape", (0, 0, 200, 300), edge, 8), ("shape", (1, 1, 198, 298), fill, 7)]
+        self.assertEqual(qa_plus_menu.invisible(framed, ground), [])
+        flush = [("shape", (0, 0, 200, 300), edge, 8), ("shape", (0, 0, 200, 300), fill, 8)]   # Wholly covered.
+        self.assertEqual(len(qa_plus_menu.invisible(flush, ground)), 1)
+
+    def test_a_stroke_is_seen_only_inside_its_scissor(self):
+        import qa_plus_menu
+        ground, gray, teal = (0.165, 0.165, 0.165, 1), (0.2, 0.2, 0.2, 1), (0.2, 0.7, 0.65, 1)
+        tile = ("shape", (0, 0, 40, 40), gray)
+        # Wholly inside its scissor, a teal stroke over teal is caught and over the tile is seen; cut by its scissor
+        # it is not judged (recheck 4).
+        stroke = ("stroke", (20, 4, 20, 16, 2), teal, 0, (0, 0, 40, 20))
+        self.assertEqual(len(qa_plus_menu.invisible([tile, ("shape", (0, 0, 40, 20), teal), stroke], ground)), 1)
+        self.assertEqual(qa_plus_menu.invisible([tile, ("shape", (0, 0, 40, 10), teal), stroke], ground), [])
+        cut = ("stroke", (20, 10, 20, 30, 2), teal, 0, (0, 0, 40, 20))
+        self.assertEqual(qa_plus_menu.invisible([tile, ("shape", (0, 0, 40, 20), teal), cut], ground), [])
 
     def test_text_past_the_popups_sides_is_caught(self):
         import qa_plus_menu
@@ -457,6 +704,40 @@ class TwoLinesTests(unittest.TestCase):
         self.assertEqual([line.replace("​", "") for line in lines], ["ライブブラウザー", "プレビュー"])
         unmarked = text_layout.two_lines("ライブブラウザープレビュー", self.width, 120)
         self.assertFalse(any(line[0] in "ーァィゥェォッャュョ" for line in unmarked), unmarked)
+
+
+class StepTests(unittest.TestCase):
+    """qa_plus_menu.step, the GUI suites' person walking to a feature: a group tile outside what the top level draws (a
+    short window's chat, where the top level scrolls) is wheeled to, down or back up, then opened, and a tile the
+    list never reaches is reported missing (native-autorig and native-fbx GUI proofs, 2026-11-27)."""
+
+    def view(self, tiles, drawn, scroll, max_scroll=180):
+        """The top level listing ``tiles`` (its rows) and drawing those in ``drawn``."""
+        rows = [{"kind": "group", "action": "popup_add_group", "value": group} for group in tiles]
+        hits = [((20, 400 - 60 * i, 120, 48), "popup_add_group", group) for i, group in enumerate(drawn)]
+        return {"popover": {"kind": "add", "page": None, "rows": rows, "scroll": scroll,
+                            "layout": {"rect": (12, 120, 420, 340), "max_scroll": max_scroll}},
+                "popup_hits": hits}
+
+    def step(self, view):
+        import qa_plus_menu
+        return qa_plus_menu.step(view, "popup_add_open", "rig_auto", group="rig", now=100.0)
+
+    def setUp(self):
+        import qa_plus_menu
+        qa_plus_menu._sent.clear()
+
+    def test_a_group_tile_below_the_fold_is_wheeled_down_to_then_opened(self):
+        tiles = ["model", "texture", "rig"]
+        self.assertEqual(self.step(self.view(tiles, ["model", "texture"], 0)), ("scroll", (12, 120, 420, 340)))
+        self.assertEqual(self.step(self.view(tiles, ["texture", "rig"], 90)), ("open", (20, 340, 120, 48)))
+
+    def test_a_group_tile_above_the_fold_is_wheeled_back_up_to(self):
+        tiles = ["rig", "model", "texture"]
+        self.assertEqual(self.step(self.view(tiles, ["model", "texture"], 90)), ("scroll_up", (12, 120, 420, 340)))
+
+    def test_a_tile_the_list_never_reaches_is_missing(self):
+        self.assertEqual(self.step(self.view(["model", "texture"], ["model", "texture"], 180)), ("missing", None))
 
 
 if __name__ == "__main__":

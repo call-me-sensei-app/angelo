@@ -66,6 +66,7 @@ def showcase_under_card():
     check("showcase_input_handler_above_the_card", hero is not None and card is not None and hero < card)
     check("card_paints_the_showcase_beneath", connect_hero._yields(connect_hero._state["area"]))
     path = capture("showcase-under-card")
+    check("caption_clear_of_the_card", caption_clear("showcase-under-card"))
     x, y = card_point("continue")
     report["continue_pixel"] = colour = splash_frames.pixel_at(path, x, y)
     check("card_drawn_over_the_showcase", all(abs(c - t * 255) < 40 for c, t in zip(colour, (0.169, 0.769, 0.749))))
@@ -81,10 +82,7 @@ def look_control():
     yield 0.6
     for language in ("en", "ar"):
         if language == "ar":
-            click_card("language_menu")
-            yield 0.5
-            arabic = next(v for a, v in card_actions() if a == "language" and v.startswith("ar"))
-            click_card("language", arabic)
+            yield from choose_language("ar")
             yield Until(lambda: bpy.context.preferences.view.language.startswith("ar") and card_ready("setup"),
                         "Arabic")
             yield 0.8
@@ -96,15 +94,62 @@ def look_control():
             name = "look-%s-%s" % (look, language)
             report["rects"][name] = control_rect("look")
             capture(name)
+            check(name + "_caption_clear_of_the_card", caption_clear(name))
             check(name + "_selected", card_host._active.card.effects.look() == look)
         click_card("look", "dark")
         yield Until(lambda: not light(), "the dark look", limit=5)
         yield 0.4
-    click_card("language_menu")
-    yield 0.5
-    click_card("language", "en_US")
+    yield from choose_language("en_US")
     yield Until(lambda: bpy.context.preferences.view.language == "en_US", "English")
     yield 0.6
+
+
+def choose_language(prefix):
+    """Open the setup card's language menu and pick the first language whose identifier starts with ``prefix``. Waits
+    for the open menu's entries instead of a fixed pause, and a menu that never lists one fails the phase by name
+    ("Timed out waiting for the language menu to list ..."), with the identifiers it did list in the report."""
+    click_card("language_menu")
+
+    def listed():
+        shown = [v for a, v in card_actions() if a == "language"]
+        report.setdefault("language_menu", {})[prefix] = shown
+        return any(v.startswith(prefix) for v in shown)
+    yield Until(listed, "the language menu to list a language starting %r" % prefix, limit=5)
+    click_card("language", next(v for v in report["language_menu"][prefix] if v.startswith(prefix)))
+
+
+def caption_clear(name):
+    """The showcase's caption, as last drawn, lies fully clear of the open card and inside its picture, or is not
+    drawn: never partly beneath the card (both rectangles in region pixels, canvas orientation)."""
+    from angelo_agent import card_host, connect_hero
+    plan = connect_hero._state.get("plan") or {}
+    cover = card_host._active.plan.card if card_host._active and card_host._active.plan else None
+    caption, image = plan.get("caption", "unrecorded"), plan.get("image")
+    report.setdefault("captions", {})[name] = {"caption": caption, "card": cover, "image": image}
+    if caption is None:
+        return True
+    if caption == "unrecorded" or cover is None or image is None:
+        return False
+    (x, y, w, h), (cx, cy, cw, ch), (ix, iy, iw, ih) = caption, cover, image
+    apart = x + w <= cx or cx + cw <= x or y + h <= cy or cy + ch <= y
+    return apart and ix <= x and x + w <= ix + iw and iy <= y and y + h <= iy + ih
+
+
+def phase_narrow():
+    """A first launch in a narrow window, in English, German (a long caption) and Arabic (mirrored): the setup card
+    over the showcase never has the showcase's caption partly beneath it."""
+    from angelo_agent import connect_hero
+    yield Until(lambda: card_ready("setup"), "the setup card")
+    yield Until(connect_hero.is_shown, "the showcase", limit=20)
+    yield 0.6
+    for language in ("en", "de", "ar"):
+        if language != "en":
+            yield from choose_language(language)
+            yield Until(lambda: bpy.context.preferences.view.language.startswith(language) and card_ready("setup"),
+                        language)
+            yield 0.8
+        capture("narrow-" + language)
+        check("narrow_%s_caption_clear_of_the_card" % language, caption_clear("narrow-" + language))
 
 
 def phase_second():
@@ -196,7 +241,7 @@ def chat_text_pixels(path):
     rgb = popup_pixels.load(path)
     k = rgb.shape[1] / window().width
     rows = {}
-    for rect, action, value in chat_view._views.get(area.as_pointer(), {}).get("hits", []):
+    for rect, action, value in chat_view._views.get(area.session_uid, {}).get("hits", []):
         if not str(action).startswith("welcome"):
             continue
         from qa_input import chat_rect   # The chat's points as window pixels (its scale, right to left mirrored).
@@ -209,7 +254,13 @@ def chat_text_pixels(path):
         blf.size(chat_view._font, 12)
     fonts = {"font": chat_view._font, "mono": chat_view._mono, "reloads": font_watch.checks["reloads"],
              "files": files, "measures": blf.dimensions(chat_view._font, "M")[0] if chat_view._font else None}
-    return {"rows": rows, "fonts": fonts, "ok": len(rows) >= 3 and all(count >= 30 for count in rows.values())}
+    # As many rows as the welcome lists here and now (first_run.connect_options: a provider shows only when this
+    # machine has it, so a VM with no CLI or subscription shows Team and API key alone), never a fixed count:
+    # ``>= 3`` (10-23) failed every check on such a machine although each card drew its text (2026-11-28).
+    from angelo_agent import chat_welcome, ui
+    expected = len(chat_welcome._options(ui))
+    return {"rows": rows, "expected_rows": expected, "fonts": fonts,
+            "ok": len(rows) >= max(1, expected) and all(count >= 30 for count in rows.values())}
 
 
 def card_kind():
@@ -241,6 +292,14 @@ def phase_cold():
           and os.path.realpath(prefix) == os.path.realpath(wanted))
     report["cold"]["loader_compiled"] = compiled = cold_bytecode.probe_loader(app_root=os.path.dirname(sys.prefix))
     check("cold_launch_shipped_loader_reads_every_module_it_serves", compiled == [])
+    package = sys.modules.get("angelo_agent")   # Which loader brought the package in, and from where (a miss says).
+    loader = getattr(getattr(package, "__spec__", None), "loader", None)
+    report["cold"]["package"] = {"file": getattr(package, "__file__", None), "loader": type(loader).__name__,
+                                 "loader_module": type(loader).__module__, "shipped_loader": cold_bytecode.shipped_loader(
+                                     package) if package else None,
+                                 "shipped_bytecode": cold_bytecode.shipped_bytecode(package.__file__)
+                                 if package and isinstance(getattr(package, "__file__", None), str) else None,
+                                 "meta_path": [type(finder).__name__ for finder in sys.meta_path][:6]}
     check("angelo_add_on_loaded_from_shipped_bytecode", "angelo_agent" in audit["loaded_shipped"])
 
 
@@ -389,4 +448,4 @@ AT_PYTHON = {"pixel-control": _pixel_control_setup, "failed-start": _failed_star
 
 PHASES = {"warm": phase_warm, "second": phase_second, "cold": phase_cold, "finder": phase_finder,
           "finder-late": phase_finder_late, "cli": phase_cli, "opted-out": phase_opted_out,
-          "pixel-control": phase_pixel_control, "failed-start": phase_failed_start}
+          "pixel-control": phase_pixel_control, "failed-start": phase_failed_start, "narrow": phase_narrow}

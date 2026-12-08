@@ -15,6 +15,7 @@
 #  include "device/metal/util.h"
 
 #  include <Metal/Metal.h>
+#  include <atomic>
 
 CCL_NAMESPACE_BEGIN
 
@@ -28,8 +29,17 @@ class MetalDevice : public Device {
   id<MTLCommandQueue> mtlGeneralCommandQueue = nil;
   id<MTLCounterSampleBuffer> mtlCounterSampleBuffer = nil;
   string source[PSO_NUM];
+  string source_fingerprint[PSO_NUM];
   string kernels_md5[PSO_NUM];
   string global_defines_md5[PSO_NUM];
+  string library_defines_md5[PSO_NUM];
+  string library_source_fingerprint[PSO_NUM];
+  mutable string dispatched_compile_md5[PSO_NUM];
+  std::shared_ptr<const MetalKernelSnapshot> kernel_snapshot[PSO_NUM];
+  bool specialization_dispatched = false;
+  uint64_t specialization_requested_gen = 0;
+  uint64_t specialization_completed_gen = 0;
+  int specialization_requested_max_level = int(PSO_GENERIC);
 
   bool capture_enabled = false;
 
@@ -68,17 +78,21 @@ class MetalDevice : public Device {
 #  if defined(MAC_OS_VERSION_15_0)
   API_AVAILABLE(macos(15.0), ios(18.0))
   id<MTLResidencySet> mtlResidencySet = nil;
-  bool mtlResidencySet_dirty = false;
+  std::atomic<bool> mtlResidencySet_dirty{false};
   /* Guards mtlResidencySet mutations (may be reached from multiple threads). */
   std::mutex mtlResidencySet_mutex;
 #  endif
+
+  std::atomic<uint64_t> md5_generation{0};
 
   uint64_t kernel_features = 0;
   bool using_nanovdb = false;
   int max_threads_per_threadgroup;
 
   int mtlDevId = 0;
-  bool has_error = false;
+  std::atomic<bool> has_error{false};
+  std::atomic<bool> cancelled_{false};
+  std::mutex error_mutex_;
 
   struct MetalMem {
     device_memory *mem = nullptr;
@@ -108,11 +122,27 @@ class MetalDevice : public Device {
   static std::map<int, MetalDevice *> active_device_ids;
 
   static bool is_device_cancelled(const int device_id);
+  static bool has_any_active_device(const std::vector<int> &device_ids);
+  static void report_kernel_compile_error(const std::vector<int> &device_ids,
+                                          MetalPipelineType pso_type,
+                                          const string &kernels_md5,
+                                          const string &error);
 
   static MetalDevice *get_device_by_ID(const int device_idID,
                                        thread_scoped_lock &existing_devices_mutex_lock);
 
+  bool is_cancelled() const
+  {
+    return cancelled_.load(std::memory_order_acquire);
+  }
+
+  std::shared_ptr<const MetalKernelSnapshot> get_kernel_snapshot(
+      MetalPipelineType pso_type) const;
+
+  const string &error_message() override;
+
   bool is_ready(string &status) const override;
+  void wait_ready(int timeout_ms) const override;
 
   void cancel() override;
 
@@ -136,7 +166,8 @@ class MetalDevice : public Device {
                            uint64_t kernel_features,
                            string *source = nullptr);
 
-  void refresh_source_and_kernels_md5(MetalPipelineType pso_type);
+  void refresh_source_and_kernels_md5(MetalPipelineType pso_type,
+                                      const KernelData *data_override = nullptr);
 
   void make_source(MetalPipelineType pso_type, uint64_t kernel_features);
 
@@ -159,7 +190,9 @@ class MetalDevice : public Device {
 
   void optimize_for_scene(Scene *scene) override;
 
-  static void compile_and_load(const int device_id, MetalPipelineType pso_type);
+  static void compile_and_load(const int device_id,
+                               MetalPipelineType pso_type,
+                               bool *async_tracked = nullptr);
 
   /* ------------------------------------------------------------------ */
   /* low-level memory management */

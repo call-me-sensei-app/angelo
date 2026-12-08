@@ -17,6 +17,16 @@ from bpy.app.translations import pgettext_rpt as rpt_
 # ########## Datablock previews... ##########
 
 
+
+def _child_environment(env=None):
+    # Angelo: another Angelo starts as the executable itself, with the environment the person's launch gave this one
+    # (angelo_agent.app_launch: on Linux the package's library folder and the launcher's TBB preload).
+    try:
+        from angelo_agent.app_launch import child_environment
+    except ImportError:
+        return env
+    return child_environment(env, bpy.app.binary_path)
+
 class WM_OT_previews_batch_generate(Operator):
     """Generate selected .blend file's previews"""
     bl_idname = "wm.previews_batch_generate"
@@ -124,7 +134,7 @@ class WM_OT_previews_batch_generate(Operator):
                 cmd.append("--no_data_intern")
             if not self.use_backups:
                 cmd.append("--no_backups")
-            if subprocess.call(cmd):
+            if subprocess.call(cmd, env=_child_environment()):
                 self.report({'ERROR'}, rpt_("Previews generation process failed for file '{:s}'!").format(blen_path))
                 context.window_manager.progress_end()
                 return {'CANCELLED'}
@@ -234,7 +244,7 @@ class WM_OT_previews_batch_clear(Operator):
                 cmd.append("--no_data_intern")
             if not self.use_backups:
                 cmd.append("--no_backups")
-            if subprocess.call(cmd):
+            if subprocess.call(cmd, env=_child_environment()):
                 self.report({'ERROR'}, rpt_("Previews clear process failed for file '{:s}'!").format(blen_path))
                 context.window_manager.progress_end()
                 return {'CANCELLED'}

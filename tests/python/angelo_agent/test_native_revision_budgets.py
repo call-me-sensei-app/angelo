@@ -167,8 +167,63 @@ class WorkClockTests(unittest.TestCase):
         clock = work_clock.WorkClock(thread_clock=None)
         waits_for_a_cpu(0.05)
         self.assertLess(clock(), turn_context.REVISION_BUDGET_SECONDS, "Waiting for a CPU spends no process time")
-        busy(0.05)
+        busy(0.06)
         self.assertGreaterEqual(clock(), 0.05)
+
+    def test_a_refused_thread_clock_bounds_the_work_from_the_start(self):
+        """On macOS the thread clock is a ctypes call, which the script guard refuses while a reviewed script runs
+        (12-02: Boolean rows went unmeasured): a clock made there bounds the work instead of raising."""
+        def refused():
+            raise PermissionError("An agent script can't load native code.")
+        clock = work_clock.WorkClock(thread_clock=refused)
+        waits_for_a_cpu(0.05)
+        self.assertLess(clock(), turn_context.REVISION_BUDGET_SECONDS, "Waiting for a CPU spends no process time")
+        busy(0.06)
+        self.assertGreaterEqual(clock(), 0.05)
+
+    def test_a_thread_clock_refused_later_falls_back_for_the_rest_of_the_clock(self):
+        calls = []
+
+        def refused_after_the_first():   # Made outside a script; read inside one.
+            calls.append(1)
+            if len(calls) > 1:
+                raise PermissionError("An agent script can't load native code.")
+            return 0.0
+        clock = work_clock.WorkClock(thread_clock=refused_after_the_first)
+        busy(0.06)
+        first = clock()
+        self.assertGreaterEqual(first, 0.05, "the upper bound counts from the clock's creation")
+        self.assertGreaterEqual(clock(), first)
+        self.assertEqual(len(calls), 2, "a refused reader is not called again")
+
+    def test_code_a_reviewed_script_runs_under_reaches_native_calls_only_through_a_guarded_clock(self):
+        """The hooks ``script_after.Observing`` holds while a script runs: a ctypes call there is refused by the
+        script guard (12-02, macOS: WorkClock's thread reader, and every Boolean row went unmeasured). They import no
+        module that makes ctypes calls except ``work_clock``, and every read of its thread clock can fall back."""
+        import ast
+        package = Path(work_clock.__file__).parent
+        native = {path.stem for path in package.glob("*.py") if "ctypes" in path.read_text(encoding="utf-8")}
+        hooks = ("script_after", "script_booleans", "script_operator_time", "script_rename_watch", "file_trust",
+                 "script_document", "script_mesh_check")
+        reached = {}
+        for hook in hooks:
+            tree = ast.parse((package / (hook + ".py")).read_text(encoding="utf-8"))
+            names = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.level == 1:
+                    names |= {node.module.split(".")[0]} if node.module else {alias.name for alias in node.names}
+                elif isinstance(node, ast.Import):
+                    names |= {alias.name for alias in node.names if alias.name == "ctypes"}
+            if names & (native | {"ctypes"}) - {"work_clock"}:
+                reached[hook] = sorted(names & (native | {"ctypes"}) - {"work_clock"})
+        self.assertEqual(reached, {})
+        tree = ast.parse(Path(work_clock.__file__).read_text(encoding="utf-8"))
+        guarded = {id(call) for node in ast.walk(tree) if isinstance(node, ast.Try)
+                   for stmt in node.body for call in ast.walk(stmt) if isinstance(call, ast.Call)}
+        reads = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                 and node.func.attr == "_thread_clock"]
+        self.assertTrue(reads)
+        self.assertEqual([node.lineno for node in reads if id(node) not in guarded], [])
 
 
 if __name__ == "__main__":

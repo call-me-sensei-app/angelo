@@ -18,9 +18,10 @@ earlier cap of 3 could leave), unless the object was already above it when it
 was staged: then a program may edit or lower it but not raise it. A Bevel of
 ``s`` segments grows the bound at most
 ``(s + 1)^2 + 4`` times (strips, corner patches and odd-segment centre
-polygons), ``2 (s + 1)^2 + 4`` with arc or patch miters. Blender 5.2's worst
-cases over primitives, Suzanne, every miter and affect mode and 1-8 segments, a
-cube each time, measure ``(s + 1)^2 + 1/3`` and ``(2s + 1)(s + 1)``. A
+polygons), ``3 (s + 1)^2 + 4`` with arc or patch miters (derived from the
+miters' corner rebuild, ``bevel_factor``). Blender 5.2's worst cases over
+primitives, Suzanne, every miter and affect mode and 1-8 segments measure
+``(s + 1)^2 + 1/3``, ``(2s + 1)(s + 1)`` and ``7s^2/3 + 3s``. A
 Boolean's result is estimated as both operands plus the smaller one for the cut
 (Exact, Float and Manifold results measured at most 1.04 times both operands),
 because a sound bound of its intersection curve before evaluation is quadratic
@@ -29,20 +30,40 @@ its evaluated result is held to the budget after the update instead
 (``assert_evaluated``).
 """
 
+from functools import partial
+
 from .refusal_codes import RefusalError
 from .action_catalog import geometry_node_work
-from .action_context import _mesh, _counts, _require_subdivision
+from .action_context import _mesh, _counts, _require_subdivision, _check_counts
+from .action_flesh_dependencies import (COLLIDER_KINDS, NON_GEOMETRY_OBJECTS, collider_modifier_problem,
+                                        collider_stack_bound, collection_label, curve_collider_work,
+                                        flesh_contact_checks, budget_note, free_profile_handles,
+                                        record_contact_checks, surface_collider_work)
 from .action_node_graphs import _node_parameters
 from .action_schema_types import (MAX_EVALUATED_BONES, MAX_EVALUATED_VERTICES, MAX_RENDER_VERTICES,
                                   MAX_SUBDIVISION_LEVELS, MAX_SUBDIVISION_RENDER_LEVELS)
+from .generic_settings import DEFORM_MODIFIERS
+
+# Collider kinds with no bound before evaluation (maintainer ruling 2026-12-05: refused in 2.3.0, planned for 2.4.0).
+UNBOUNDED_KINDS = {'FONT': ': a text\'s glyph outlines come from its font, unknown before evaluation',
+                   'META': ': a metaball\'s surface comes from its whole family across objects'}
+# Keep the one-collider workload admissible up to the evaluated vertex budget.
+MAX_FLESH_CONTACT_CHECKS = flesh_contact_checks(MAX_EVALUATED_VERTICES, 1)
+# These prefixes preserve mesh topology or have a proven loop-scale bound. Some other stack estimates
+# (e.g. Boolean cuts) are only verified after evaluation, too late to bound Flesh's input in the same pass.
+# The generators listed have proven factors below (Opus collider review R2: a sculpted or mirrored body).
+FLESH_BOUNDED_PREFIX = (DEFORM_MODIFIERS - {'DECIMATE', 'WELD', 'MASK', 'BUILD', 'PARTICLE_SYSTEM'}
+                        | {'SUBSURF', 'CURVE', 'SHRINKWRAP', 'MIRROR', 'MULTIRES', 'BEVEL', 'ARRAY', 'SOLIDIFY',
+                           'TRIANGULATE'})
 
 
 def _modifier_bound(context, obj, extra=None, replacing=None, visiting=None, shape_override=None, render=None,
-                    prospective=False):
+                    prospective=False, contact_checks=None):
     """The staged (viewport) bound of ``obj``'s stack; ``render`` collects its render-over-viewport factor.
 
-    The outermost call holds the stack to the render-time ceiling (module docstring). ``prospective``: the stack
-    already holds an operation's new or reconfigured modifier, so it is not the stack as the stage found it.
+    The outermost call holds the stack to the render-time ceiling. ``prospective``: the stack already holds an
+    operation's new or reconfigured modifier. ``contact_checks`` can accumulate Flesh's checks across the stage;
+    each directly staged object contributes its own modifiers once.
     """
     mesh = _mesh(context, obj, readonly=True)  # Counts only: linked copies may share the data.
     outermost, render = render is None, [1] if render is None else render
@@ -53,6 +74,8 @@ def _modifier_bound(context, obj, extra=None, replacing=None, visiting=None, sha
     counts = shape_override or dict(_counts(mesh), loops=len(mesh.loops))
     bound = max(counts['vertices'], counts['edges'] * 2, counts['faces'] * 4, counts.get('loops', 0))
     particles = 0  # Particle points are separate geometry beside the mesh the stack passes on.
+    shares, contact_shares = {}, {}   # BVH input & contact checks per collection (never multiplies with modifiers).
+    flesh_checks, prefix_bounded, unobserved = 0, True, False
     entries = [(modifier.type, modifier) for modifier in obj.modifiers if modifier != replacing]
     if extra:
         entries.append((extra['type'], extra['settings']))
@@ -61,18 +84,22 @@ def _modifier_bound(context, obj, extra=None, replacing=None, visiting=None, sha
         if kind == 'SUBSURF':
             levels, rendered = ((settings['levels'], settings['render_levels']) if is_dict
                                 else (settings.levels, settings.render_levels))
-            if levels > MAX_SUBDIVISION_LEVELS or rendered > MAX_SUBDIVISION_RENDER_LEVELS:
-                raise RefusalError('Existing subdivision exceeds the bounded native capability (viewport levels up '
-                                   'to %d, render levels up to %d)' % (MAX_SUBDIVISION_LEVELS, MAX_SUBDIVISION_RENDER_LEVELS),
-                                   code='LIMIT_EXCEEDED')
-            _require_subdivision(max(levels, rendered))
-            bound *= 4 ** levels  # The stage evaluates viewport levels only.
+            bound *= _subdivision_factor(levels, rendered)  # The stage evaluates viewport levels only.
             render[0] *= 4 ** max(0, rendered - levels)
         elif kind == 'MIRROR':
             axes = settings['axes'] if is_dict else list(settings.use_axis)
-            bound *= 2 ** sum(axes)
-        elif kind == 'SOLIDIFY':
-            bound *= 3
+            # A bisect splits faces along the plane first: 4 more per bisected axis (action_flesh_dependencies).
+            bisect = (False,) * 3 if is_dict else getattr(settings, 'use_bisect_axis', (False,) * 3)
+            cuts = sum(1 for on, cut in zip(axes, bisect) if on and cut)
+            bound *= 2 ** sum(axes) * 4 ** cuts
+        elif kind == 'SOLIDIFY':   # Simple: 4 (two shells, rims); Complex: 16 (MOD_solidify_nonmanifold).
+            bound *= 4 if is_dict or getattr(settings, 'solidify_mode', 'EXTRUDE') == 'EXTRUDE' else 16
+        elif kind == 'TRIANGULATE':   # Faces <= corners - 2F: every loop-scale term at most 4 times.
+            bound *= 4
+        elif kind == 'DECIMATE':   # Collapse triangulates every face first (bmesh_decimate_collapse).
+            mode = settings.get('decimate_type', 'COLLAPSE') if is_dict else settings.decimate_type
+            ratio = settings.get('ratio', 1.0) if is_dict else settings.ratio
+            bound *= 4 if mode == 'COLLAPSE' and ratio < 1.0 else 1
         elif kind == 'BEVEL':
             segments = settings['segments'] if is_dict else settings.segments
             if segments > 8:
@@ -114,7 +141,7 @@ def _modifier_bound(context, obj, extra=None, replacing=None, visiting=None, sha
             iterations = settings['iterations'] if is_dict else settings.iterations
             if not is_dict and settings.object is not None:
                 context.assert_staged(settings.object)
-            bound *= (steps + 1) * iterations
+            bound *= 3 * max((steps + 1) * iterations - (iterations - 1), 2)   # MOD_screw: V, E and F per step.
         elif kind == 'SHRINKWRAP':
             targets = [context.resolve(settings['target'])] if is_dict else [settings.target, settings.auxiliary_target]
             for target in targets:
@@ -141,6 +168,23 @@ def _modifier_bound(context, obj, extra=None, replacing=None, visiting=None, sha
             particles += modifier_points(context, obj, settings,
                                          lambda target: _modifier_bound(context, target, visiting=visiting,
                                                                         render=render))
+        elif kind == 'FLESH':
+            if unobserved:   # Review tk-flesh5 MUST 8: Flesh's input could change under the same observed revision.
+                raise RefusalError('FLESH needs an observed input: a custom Bevel profile before it has free or '
+                                   'aligned handles, whose positions are not part of the body\'s revision in this '
+                                   'version (set them to Auto or Vector)', code='UNSUPPORTED')
+            if not is_dict and settings.collection is not None:
+                members_for = getattr(context, 'flesh_members', None)
+                members = members_for(obj, settings) if members_for is not None else settings.collection.all_objects
+                topology, count = flesh_collider_work(members)
+                cname = collection_label(context, settings.collection)
+                shares[cname] = shares.get(cname, 0) + topology
+                if count:
+                    if not prefix_bounded:
+                        raise RefusalError('FLESH contact needs a bounded body modifier stack', code='UNSUPPORTED')
+                    checks = flesh_contact_checks(bound, count)
+                    flesh_checks += checks
+                    contact_shares[cname] = contact_shares.get(cname, 0) + checks
         elif kind == 'CURVE':
             curve = context.resolve(settings['object']) if is_dict else settings.object
             if curve is not None:
@@ -159,11 +203,108 @@ def _modifier_bound(context, obj, extra=None, replacing=None, visiting=None, sha
         elif is_dict and kind not in {'ARMATURE', 'SMOOTH', 'LAPLACIANSMOOTH', 'WEIGHTED_NORMAL', 'NORMAL_EDIT',
                                       'DISPLACE', 'TRIANGULATE', 'DECIMATE', 'WELD'}:
             raise RefusalError('Existing modifier topology is outside the bounded native capability', code='UNSUPPORTED')
-        if bound + particles > MAX_EVALUATED_VERTICES:
-            raise RefusalError('Modifier stack exceeds the conservative evaluated topology budget', code='LIMIT_EXCEEDED')
+        if bound + particles + sum(shares.values()) > MAX_EVALUATED_VERTICES:
+            raise RefusalError('Modifier stack exceeds the conservative evaluated topology budget'
+                               + budget_note(bound + particles, shares, MAX_EVALUATED_VERTICES), code='LIMIT_EXCEEDED')
+        prefix_bounded = prefix_bounded and kind in FLESH_BOUNDED_PREFIX
+        unobserved = unobserved or (not is_dict and free_profile_handles(settings))
+    record_contact_checks(contact_checks, flesh_checks, contact_shares, MAX_FLESH_CONTACT_CHECKS)
     if outermost and render[0] > 1:
         _hold_render_bound(context, obj, bound * render[0], extra is None and replacing is None and not prospective)
     return bound
+
+
+def _subdivision_factor(levels, rendered):
+    if levels > MAX_SUBDIVISION_LEVELS or rendered > MAX_SUBDIVISION_RENDER_LEVELS:
+        raise RefusalError('Existing subdivision exceeds the bounded native capability (viewport levels up '
+                           'to %d, render levels up to %d)' % (MAX_SUBDIVISION_LEVELS, MAX_SUBDIVISION_RENDER_LEVELS),
+                           code='LIMIT_EXCEEDED')
+    _require_subdivision(max(levels, rendered))
+    return 4 ** levels
+
+
+def _mesh_work(mesh):
+    return max(len(mesh.vertices), 2 * len(mesh.edges), 4 * len(mesh.polygons), len(mesh.loops))
+
+
+def flesh_collider_work(objects, depsgraph=None):
+    """Total BVH input in staged mesh loop-scale units, and the number of mesh colliders.
+
+    Before evaluation charge a proven bound. After evaluation count actual faces and corners, including the
+    triangles in n-gons that four times the face count alone would miss. Each collider builds its own BVH.
+    """
+    total, count = 0, 0
+    for obj in objects:
+        if obj.type not in COLLIDER_KINDS:   # What MOD_flesh never presses with (an Empty, an armature, a volume).
+            continue
+        if obj.type in ('CURVE', 'SURFACE') and depsgraph is None:   # Charged as the mesh it evaluates to.
+            work = curve_collider_work(obj) if obj.type == 'CURVE' else surface_collider_work(obj)
+            total, count = total + work, count + 1
+            if total > MAX_EVALUATED_VERTICES:
+                raise RefusalError('FLESH collider BVHs exceed the evaluated topology budget (%r)' % obj.name[:64],
+                                   code='LIMIT_EXCEEDED')
+            continue
+        problem = ('a %s collider is not supported in this version (only meshes, curves and surfaces%s)'
+                   % (obj.type, UNBOUNDED_KINDS.get(obj.type, '')) if obj.type not in ('MESH', 'CURVE', 'SURFACE')
+                   else next(filter(None, map(collider_modifier_problem, obj.modifiers)), None))
+        if problem:
+            raise RefusalError('FLESH collider %r needs a mesh with bounded topology: %s' % (obj.name[:64], problem),
+                               code='UNSUPPORTED')
+        if obj.type in ('CURVE', 'SURFACE'):   # Evaluated: the mesh Blender built.
+            evaluated = obj.evaluated_get(depsgraph).to_mesh()
+            try:
+                total, count = total + _mesh_work(evaluated), count + 1
+            finally:
+                obj.evaluated_get(depsgraph).to_mesh_clear()
+            if total > MAX_EVALUATED_VERTICES:
+                raise RefusalError('FLESH collider BVHs exceed the evaluated topology budget', code='LIMIT_EXCEEDED')
+            continue
+        mesh = obj.data if depsgraph is None else obj.evaluated_get(depsgraph).data
+        bound = _mesh_work(mesh)
+        if depsgraph is None:
+            _check_counts(len(mesh.vertices), len(mesh.edges), len(mesh.polygons))
+            bound = collider_stack_bound(obj, bound, _subdivision_factor, bevel_factor, MAX_EVALUATED_VERTICES,
+                                         partial(_over_budget, 'FLESH collider BVHs', obj))
+        total += bound
+        count += 1
+        if total > MAX_EVALUATED_VERTICES:
+            raise RefusalError('FLESH collider BVHs exceed the evaluated topology budget', code='LIMIT_EXCEEDED')
+    return total, count
+
+
+def _over_budget(what, obj):
+    raise RefusalError('%s exceed the evaluated topology budget (%r)' % (what, obj.name[:64]), code='LIMIT_EXCEEDED')
+
+
+def flesh_dependency_work(objects, colliders=0):
+    """What the colliders' dependencies (a target mesh, a lattice, an armature, a pivot) cost to evaluate in the
+    stage, added to the colliders' own ``colliders`` work against the same budget: a mesh by its own stack under the
+    collider rule, a curve or surface as the mesh it becomes, lattice points, bones; an Empty nothing."""
+    total = colliders
+    for obj in objects:
+        name = obj.name[:64]
+        if obj.type == 'MESH':
+            problem = next(filter(None, map(collider_modifier_problem, obj.modifiers)), None)
+            if problem:
+                raise RefusalError('FLESH collider dependency %r: %s' % (name, problem), code='UNSUPPORTED')
+            total += collider_stack_bound(obj, _mesh_work(obj.data), _subdivision_factor, bevel_factor,
+                                          MAX_EVALUATED_VERTICES, partial(_over_budget, 'FLESH collider BVHs and '
+                                                                          'what they read', obj))
+        elif obj.type == 'CURVE':
+            total += curve_collider_work(obj)
+        elif obj.type == 'SURFACE':
+            total += surface_collider_work(obj)
+        elif obj.type == 'LATTICE':
+            total += obj.data.points_u * obj.data.points_v * obj.data.points_w
+        elif obj.type == 'ARMATURE':
+            total += len(obj.data.bones)
+        elif obj.type not in NON_GEOMETRY_OBJECTS:
+            raise RefusalError('FLESH collider dependency %r: a %s is not supported in this version' % (name, obj.type),
+                               code='UNSUPPORTED')
+        if total > MAX_EVALUATED_VERTICES:
+            raise RefusalError('FLESH collider BVHs and what they read exceed the evaluated topology budget (%r)'
+                               % name, code='LIMIT_EXCEEDED')
+    return total
 
 
 def _hold_render_bound(context, obj, value, existing):
@@ -192,23 +333,39 @@ def render_factor(obj):
             factor *= 4 ** max(0, modifier.render_levels - modifier.levels)
     return factor
 
-
-
 def bevel_factor(segments, mitered=False):
-    """How many times a Bevel of ``segments`` can grow the loop-scale bound (module docstring)."""
-    return (segments + 1) ** 2 * (2 if mitered else 1) + 4
+    """How many times a Bevel of ``segments`` can grow the loop-scale bound (module docstring). Arc and patch miters
+    add up to ``2·b_v + 1`` boundary vertices and ``s`` loops per rebuilt corner (bmesh_bevel): the derived ceiling
+    is ``3(s + 1)² + 4`` (Fable collider review Q2), above the measured ``(2s + 1)(s + 1)`` and ``7s²/3 + 3s`` (Opus)
+    at every segment count; ``2(s + 1)² + 4`` undercharged from 6 segments."""
+    if not mitered:
+        return (segments + 1) ** 2 + 4
+    return 3 * (segments + 1) ** 2 + 4
 
 
 def assert_evaluated(depsgraph, objects):
-    """After an update: every staged Boolean result is within the budget its estimate does not prove."""
+    """After an update: check Boolean results and the evaluated mesh inputs to Flesh's BVHs."""
     for obj in objects:
-        if obj.type == 'MESH' and any(modifier.type == 'BOOLEAN' and modifier.show_viewport for modifier in obj.modifiers):
-            mesh = obj.evaluated_get(depsgraph).data
-            if max(len(mesh.vertices), len(mesh.edges) * 2, len(mesh.polygons) * 4, len(mesh.loops)) > MAX_EVALUATED_VERTICES:
-                raise RefusalError('Boolean result exceeds the evaluated topology budget', code='LIMIT_EXCEEDED')
+        if obj.type != 'MESH':
+            continue
+        boolean, collections = False, []
+        for modifier in obj.modifiers:
+            if modifier.type == 'BOOLEAN' and modifier.show_viewport:
+                boolean = True
+            elif modifier.type == 'FLESH' and modifier.show_viewport and modifier.collection is not None:
+                collections.append(modifier.collection)
+        if not (boolean or collections):
+            continue
+        body_work = _mesh_work(obj.evaluated_get(depsgraph).data)
+        if boolean and body_work > MAX_EVALUATED_VERTICES:
+            raise RefusalError('Boolean result exceeds the evaluated topology budget', code='LIMIT_EXCEEDED')
+        if collections:
+            work = sum(flesh_collider_work(collection.all_objects, depsgraph)[0] for collection in collections)
+            if work + body_work > MAX_EVALUATED_VERTICES:
+                raise RefusalError('FLESH body and collider BVHs exceed the evaluated topology budget', code='LIMIT_EXCEEDED')
 
 
-def assert_evaluation_budget(context, obj, drivers=True):
+def assert_evaluation_budget(context, obj, drivers=True, *, contact_checks=None):
     """Fail closed BEFORE any depsgraph update, including transform/UV programs.
 
     ``drivers``: also scan every staged datablock for drivers. That scan does
@@ -225,16 +382,42 @@ def assert_evaluation_budget(context, obj, drivers=True):
     if drivers:
         assert_staged_drivers(context)
     if obj.type == 'MESH':
-        return _modifier_bound(context, obj)
+        return _modifier_bound(context, obj, contact_checks=contact_checks)
     if obj.type == 'ARMATURE' and len(obj.data.bones) > MAX_EVALUATED_BONES:
         raise RefusalError('Existing armature exceeds the bounded evaluation budget', code='LIMIT_EXCEEDED')
-    if obj.type in {'GREASEPENCIL', 'CURVES'} and len(obj.modifiers):
-        # Grease Pencil and hair modifiers (arrays, node groups) have no native evaluation bound.
+    if obj.type == 'GREASEPENCIL' and len(obj.modifiers):
+        if all(modifier.type == 'LINEART' for modifier in obj.modifiers):
+            total = 0
+            for modifier in obj.modifiers:
+                if modifier.source_type == 'OBJECT':
+                    src = modifier.source_object
+                    if src is None:
+                        raise RefusalError('Line Art OBJECT modifier requires a valid source_object', code='VALIDATION')
+                    if src not in context.owned_ids or src.type != 'MESH':
+                        raise RefusalError('Line Art source_object must be a staged mesh in this program',
+                                           code='UNSUPPORTED')
+                    try:
+                        context.assert_staged(src)
+                    except RefusalError as err:
+                        raise RefusalError(str(err), code='UNSUPPORTED') from None
+                    total += _modifier_bound(context, src)
+                elif modifier.source_type in ('COLLECTION', 'SCENE'):
+                    for member in context.collection.objects:
+                        if member.type == 'MESH' and member in context.owned_ids:
+                            total += _modifier_bound(context, member)
+                else:
+                    raise RefusalError(f'Unsupported Line Art source_type: {modifier.source_type!r}', code='UNSUPPORTED')
+            if total > MAX_EVALUATED_VERTICES:
+                raise RefusalError('Line Art evaluated source geometry exceeds the bounded work limit',
+                                   code='LIMIT_EXCEEDED')
+            return total
+        raise RefusalError('Existing Grease Pencil or hair-curve modifiers are outside the bounded native capability',
+                           code='UNSUPPORTED')
+    if obj.type == 'CURVES' and len(obj.modifiers):
+        # Hair-curve modifiers (arrays, node groups) have no native evaluation bound.
         raise RefusalError('Existing Grease Pencil or hair-curve modifiers are outside the bounded native capability',
                            code='UNSUPPORTED')
     return 0
-
-
 
 def assert_staged_drivers(context):
     """Before any evaluation: every driver on every ID the stage owns (and the node tree each embeds) is native and
@@ -268,11 +451,11 @@ def stage_reach(context):
         return lambda block: True
     owned = set()
     for block in context.owned_ids:
-        owned.add(block.as_pointer())
+        owned.add(int(block.session_uid))
         tree = getattr(block, 'node_tree', None)
         if tree is not None and getattr(tree, 'is_embedded_data', False):
-            owned.add(tree.as_pointer())
-    return lambda block: block.as_pointer() in owned
+            owned.add(int(tree.session_uid))
+    return lambda block: int(block.session_uid) in owned
 
 
 def assert_stage_budgets(context):
@@ -283,12 +466,17 @@ def assert_stage_budgets(context):
     """
     from .stage_borrowing import assert_unanimated
     assert_unanimated(context)  # Live materials the stage reads in place: still unanimated, so never evaluated.
+    binding = getattr(context, 'collider_binding', None)
+    if binding is not None and binding.roots:
+        # Reference meshes already belong to the private scene before an operation assigns a Flesh pointer.
+        flesh_collider_work({obj for collection in context.collection.children for obj in collection.objects})
     staged_objects = list(context.collection.objects)
-    context.members = {staged.as_pointer() for staged in staged_objects}
+    context.members = {int(staged.session_uid) for staged in staged_objects}
+    contact_checks = [0, {}]
     try:
         assert_staged_drivers(context)   # Once, and also for a stage that holds no object (a World edit).
         for staged in staged_objects:
-            assert_evaluation_budget(context, staged, drivers=False)
+            assert_evaluation_budget(context, staged, drivers=False, contact_checks=contact_checks)
     finally:
         context.members = None
 

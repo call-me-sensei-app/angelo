@@ -139,7 +139,8 @@ class CallSiteTests(unittest.TestCase):
         known = {"studio_assets_mesh.py", "engine_link_import.py", "studio_host.py", "studio_asset_ops.py",
                  "team_library_import.py", "library_import.py", "asset_stock_import.py",
                  "engine_reimport.py",   # The preflight's read-back: gltf_checks.check_file before the importer.
-                 "fab_convert_child.py"}   # The Fab converter child: check_file in import_model, above.
+                 "fab_convert_child.py",   # The Fab converter child: check_file in import_model, above.
+                 "attachment_file.py"}   # Names the loader a script uses in its result's note; it imports nothing.
         found = {p.name for p in ADDON.glob("*.py") if "import_scene.gltf(" in p.read_text(encoding="utf-8")}
         self.assertEqual(found - known, set())
 

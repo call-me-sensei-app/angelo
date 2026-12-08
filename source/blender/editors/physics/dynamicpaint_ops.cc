@@ -306,6 +306,7 @@ struct DynamicPaintBakeJob {
   DynamicPaintCanvasSettings *canvas;
 
   int success;
+  bool write_failure_reported;
   double start;
 };
 
@@ -327,6 +328,9 @@ static void dpaint_bake_endjob(void *customdata)
   G.is_rendering = false;
 
   WM_locked_interface_set(G_MAIN->wm.first(), false);
+  if (job->write_failure_reported) {
+    return;
+  }
 
   /* Bake was successful:
    * Report for ended bake and how long it took */
@@ -349,7 +353,8 @@ static void dpaint_bake_endjob(void *customdata)
  * Do actual bake operation. Loop through to-be-baked frames.
  * Returns 0 on failure.
  */
-static void dynamicPaint_bakeImageSequence(DynamicPaintBakeJob *job)
+static void dynamicPaint_bakeImageSequence(DynamicPaintBakeJob *job,
+                                           const angelo_writers::RefusalScope &writes)
 {
   DynamicPaintSurface *surface = job->surface;
   Object *cObject = job->ob;
@@ -362,6 +367,7 @@ static void dynamicPaint_bakeImageSequence(DynamicPaintBakeJob *job)
   frames = surface->end_frame - surface->start_frame + 1;
   if (frames <= 0) {
     STRNCPY_UTF8(canvas->error, N_("No frames to bake"));
+    job->success = 0;
     return;
   }
 
@@ -375,7 +381,10 @@ static void dynamicPaint_bakeImageSequence(DynamicPaintBakeJob *job)
   ED_update_for_newframe(job->bmain, job->depsgraph);
 
   /* Init surface */
-  if (!dynamicPaint_createUVSurface(scene, surface, job->progress, job->do_update)) {
+  if (writes.message() ||
+      !dynamicPaint_createUVSurface(scene, surface, job->progress, job->do_update))
+  {
+    input_scene->r.cfra = orig_frame;
     job->success = 0;
     return;
   }
@@ -389,7 +398,7 @@ static void dynamicPaint_bakeImageSequence(DynamicPaintBakeJob *job)
     /* If user requested stop, quit baking */
     if (G.is_break) {
       job->success = 0;
-      return;
+      break;
     }
 
     /* Update progress bar */
@@ -399,9 +408,11 @@ static void dynamicPaint_bakeImageSequence(DynamicPaintBakeJob *job)
     /* calculate a frame */
     input_scene->r.cfra = frame;
     ED_update_for_newframe(job->bmain, job->depsgraph);
-    if (!dynamicPaint_calculateFrame(surface, job->depsgraph, scene, cObject, frame)) {
+    if (writes.message() ||
+        !dynamicPaint_calculateFrame(surface, job->depsgraph, scene, cObject, frame))
+    {
       job->success = 0;
-      return;
+      break;
     }
 
     /*
@@ -418,7 +429,10 @@ static void dynamicPaint_bakeImageSequence(DynamicPaintBakeJob *job)
         BLI_path_frame(filepath, sizeof(filepath), frame, 4);
 
         /* save image */
-        dynamicPaint_outputSurfaceImage(surface, filepath, 0);
+        if (!dynamicPaint_outputSurfaceImage(surface, filepath, 0)) {
+          job->success = 0;
+          break;
+        }
       }
       /* secondary output */
       if (surface->flags & MOD_DPAINT_OUT2 && surface->type == MOD_DPAINT_SURFACE_T_PAINT) {
@@ -428,13 +442,18 @@ static void dynamicPaint_bakeImageSequence(DynamicPaintBakeJob *job)
         BLI_path_frame(filepath, sizeof(filepath), frame, 4);
 
         /* save image */
-        dynamicPaint_outputSurfaceImage(surface, filepath, 1);
+        if (!dynamicPaint_outputSurfaceImage(surface, filepath, 1)) {
+          job->success = 0;
+          break;
+        }
       }
     }
   }
 
   input_scene->r.cfra = orig_frame;
-  ED_update_for_newframe(job->bmain, job->depsgraph);
+  if (job->success) {
+    ED_update_for_newframe(job->bmain, job->depsgraph);
+  }
 }
 
 static void dpaint_bake_startjob(void *customdata, wmJobWorkerStatus *worker_status)
@@ -446,6 +465,7 @@ static void dpaint_bake_startjob(void *customdata, wmJobWorkerStatus *worker_sta
   job->progress = &worker_status->progress;
   job->start = BLI_time_now_seconds();
   job->success = 1;
+  angelo_writers::RefusalScope writes;
 
   G.is_break = false;
 
@@ -460,37 +480,47 @@ static void dpaint_bake_startjob(void *customdata, wmJobWorkerStatus *worker_sta
      * its output names and format. */
     const ID *owner = job->ob ? &job->ob->id : nullptr;
     /* The bake runs on the evaluated canvas: the tag names the surface the person edits (their typed folder). */
-    const void *original_surface = job->surface;
+    const DynamicPaintSurface *original_surface = job->surface;
     const Object *original = job->ob ? DEG_get_original(job->ob) : nullptr;
-    const DynamicPaintModifierData *pmd =
-        original ? reinterpret_cast<const DynamicPaintModifierData *>(
-                       BKE_modifiers_findby_type(original, eModifierType_DynamicPaint)) :
-                   nullptr;
-    if (pmd != nullptr && pmd->canvas != nullptr && job->canvas != nullptr) {
-      int index = 0;
-      for (const DynamicPaintSurface &surface : job->canvas->surfaces) {
-        if (&surface == job->surface) {
-          break;
-        }
-        index++;
-      }
-      for (const DynamicPaintSurface &surface : pmd->canvas->surfaces) {
-        if (index-- == 0) {
-          original_surface = &surface;
-          break;
+    const ModifierData *modifier = original && job->canvas && job->canvas->pmd ?
+                                       BKE_modifiers_findby_persistent_uid(
+                                           original, job->canvas->pmd->modifier.persistent_uid) :
+                                       nullptr;
+    if (modifier && modifier->type == eModifierType_DynamicPaint) {
+      const auto *pmd = reinterpret_cast<const DynamicPaintModifierData *>(modifier);
+      if (pmd->canvas) {
+        for (const DynamicPaintSurface &surface : pmd->canvas->surfaces) {
+          if (STREQ(surface.name, job->surface->name)) {
+            original_surface = &surface;
+            break;
+          }
         }
       }
     }
-    const angelo_writers::Input inputs[] = {{owner, original_surface, "DynamicPaintSurface", "image_output_path"},
-                                            {owner, nullptr, "DynamicPaintSurface", "output_name_a"},
-                                            {owner, nullptr, "DynamicPaintSurface", "output_name_b"},
-                                            {owner, nullptr, "DynamicPaintSurface", "image_fileformat"}};
-    const angelo_writers::InputScope scope(inputs);
-    dynamicPaint_bakeImageSequence(job);
+    using angelo_writers::InputKind;
+    using angelo_writers::Property;
+    const bool writes_primary = (job->surface->flags & MOD_DPAINT_OUT1) != 0;
+    const bool writes_secondary = (job->surface->flags & MOD_DPAINT_OUT2) &&
+                                  job->surface->type == MOD_DPAINT_SURFACE_T_PAINT;
+    const angelo_writers::Input inputs[] = {
+        {InputKind::Location, owner, original_surface, Property::DynamicPaintSurface_image_output_path},
+        {InputKind::NamePart, writes_primary ? owner : nullptr, original_surface, Property::DynamicPaintSurface_output_name_a},
+        {InputKind::NamePart, writes_secondary ? owner : nullptr, original_surface, Property::DynamicPaintSurface_output_name_b},
+        {InputKind::Refinement, owner, original_surface, Property::DynamicPaintSurface_image_fileformat}};
+    const char *directory = job->surface->image_output_path;
+    const angelo_writers::DerivedPath output{directory, directory, true};
+    const angelo_writers::InputScope scope(inputs, false, &output);
+    dynamicPaint_bakeImageSequence(job, writes);
+  }
+
+  if (writes.message()) {
+    job->success = 0;
+    writes.report();
+    job->write_failure_reported = true;
   }
 
   worker_status->do_update = true;
-  worker_status->stop = false;
+  worker_status->stop = !job->success;
 }
 
 /*
@@ -527,7 +557,7 @@ static wmOperatorStatus dynamicpaint_bake_exec(bContext *C, wmOperator *op)
   canvas->error[0] = '\0';
   canvas->flags |= MOD_DPAINT_BAKING;
 
-  DynamicPaintBakeJob *job = MEM_new_uninitialized<DynamicPaintBakeJob>("DynamicPaintBakeJob");
+  DynamicPaintBakeJob *job = MEM_new_zeroed<DynamicPaintBakeJob>("DynamicPaintBakeJob");
   job->bmain = CTX_data_main(C);
   job->scene = scene_eval;
   job->depsgraph = depsgraph;

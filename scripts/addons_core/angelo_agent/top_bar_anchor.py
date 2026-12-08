@@ -34,7 +34,7 @@ class _Anchors(dict):
 
 
 anchors = _Anchors()
-_live = {}   # window pointer -> (screen pointer, region, scale, units, unit) from the toggle's last draw.
+_live = {}   # window session number -> (screen session number, region, scale, units, unit) from the toggle's last draw.
 
 
 def _live_rect(pointer):
@@ -42,10 +42,10 @@ def _live_rect(pointer):
     if entry is None:
         return None
     screen, region, scale, units, unit = entry
-    window = live_windows.find(bpy.context.window_manager, pointer, live=False)
+    window = live_windows.find(bpy.context.window_manager, live_windows.session(pointer), live=False)
     if window is not None and window.screen is None:
         return None   # Between screens: the entry is kept for the window's next frame.
-    if window is None or window.screen.as_pointer() != screen:
+    if window is None or int(window.screen.session_uid) != screen:
         _live.pop(pointer, None)   # Closed, or another screen: the region may be gone.
         return None
     try:
@@ -63,13 +63,13 @@ def record(context, region, units, unit):
     view = region.view2d
     scale = context.preferences.system.ui_scale
     rect = anchor_rect(region.x, region.y, scale, units, unit, lambda x: view.view_to_region(x, 0, clip=False)[0])
-    pointer = context.window.as_pointer()
+    pointer = context.window.session_uid
     if dict.get(anchors, pointer) != rect:
         # The region's view settles a draw after its layout (Director's flush-right content): a changed anchor asks
         # for one more top-bar draw, so the kept value settles too (reads go through the view: _Anchors).
         _settle_anchor_later()
     anchors[pointer] = rect
-    _live[pointer] = (context.window.screen.as_pointer(), region, scale, units, unit)
+    _live[pointer] = (int(context.window.screen.session_uid), region, scale, units, unit)
 
 
 _anchor_settling = [False]

@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Media Studio's attachment tiles get their pictures here, prepared away from drawing (1.0.8 audit P2).
+"""Media Studio's attachment tiles, and the chat's attachment pictures, get them here, prepared away from drawing
+(1.0.8 audit P2).
 
 A draw callback only asks: ``texture(path)`` returns a ready ``Preview`` or None, and on None the path is queued.
 Nothing in a draw loads, decodes, resizes or uploads. A main-thread timer (``pump``) works through the queue
@@ -206,8 +207,13 @@ def _wake():
 
 
 def _redraw():
-    from . import studio
+    """A picture became ready: Media Studio and every chat (its attachment chips, cards and step lines) redraw."""
+    import bpy
+    from . import console, live_windows, studio
     studio.redraw()
+    for _window, area in live_windows.window_areas(bpy.context.window_manager):
+        if console.is_chat(area):
+            area.tag_redraw()
 
 
 _previews = None

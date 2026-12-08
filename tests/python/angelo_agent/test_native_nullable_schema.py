@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parents[2] / "scripts/addons_core"), str(HERE)]
 from angelo_agent import codex_plan, strict_schema
 from angelo_agent.schema_compaction import compact_nullable_scalars, compact_schema
-from strict_plan_vectors import GATE_OUTPUTS, NAMED, union_vectors
+from strict_plan_vectors import GATE_OUTPUTS, NAMED, OUTPUT_SCHEMA_CAP, union_vectors
 
 try:
     import jsonschema
@@ -76,11 +76,8 @@ class NullableSchemaTests(unittest.TestCase):
         expanded = [strict_schema.inline_references(value) for value in (before, after)]
         self.assertEqual(property_orders(expanded[0]), property_orders(expanded[1]))
         self.assertEqual(list(before["$defs"]), list(after["$defs"]))
-        # 37,065 B: the recipe and transform short forms (+1,707 B), mesh_bend's name (+12 B), the web export
-        # (+41 B), angelo_library_import's name (+24 B), angelo_app_feature's (+21 B), the engine preflight's two
-        # (+20 B), the two engine link tools' (+21 B) and angelo_download's (+14 B; test_native_codex_plan's budget
-        # says why).
-        self.assertLessEqual(len(json.dumps(after, separators=(",", ":"))), 37141)
+        # The same cap as test_native_codex_plan (its history there): one constant, so the two never drift.
+        self.assertLessEqual(len(json.dumps(after, separators=(",", ":"))), OUTPUT_SCHEMA_CAP)
         self.assertLess(len(json.dumps(after)), len(json.dumps(before)))
         validators = [jsonschema.Draft202012Validator(schema) for schema in (before, after, *expanded)]
         for schema in (before, after, *expanded):

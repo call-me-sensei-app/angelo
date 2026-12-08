@@ -76,6 +76,7 @@ struct ParticleKey;
 struct ParticleSystem;
 struct PointCache;
 struct PTCacheMem;
+struct ReportList;
 struct RigidBodyWorld;
 struct Scene;
 struct SoftBody;
@@ -398,10 +399,11 @@ void BKE_ptcache_quick_cache_all(struct Main *bmain,
                                  struct ViewLayer *view_layer);
 
 /**
- * Bake cache or simulate to current frame with settings defined in the baker.
- * if bake is not given run simulations to current frame.
+ * Bake the cache or simulate to the current frame. Report failed writes to `reports` when supplied,
+ * or through the job's usual report route otherwise.
+ * \return True if no failed write was recorded.
  */
-void BKE_ptcache_bake(struct PTCacheBaker *baker);
+bool BKE_ptcache_bake(struct PTCacheBaker *baker, ReportList *reports = nullptr);
 
 /**
  * Convert disk cache to memory cache.

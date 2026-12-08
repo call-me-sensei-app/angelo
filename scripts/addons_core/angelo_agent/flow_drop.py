@@ -50,7 +50,8 @@ def image_file(image, directory):
     os.makedirs(owned_paths.require_writable(directory), exist_ok=True)
     target = os.path.join(directory, "image" + SUFFIXES.get(image.file_format, ".png"))
     owned_paths.require_writable(target)
-    image.save(filepath=target, save_copy=True)
+    with owned_paths.angelo_writes(target):   # A copy at the path Angelo named, whoever's image it is.
+        image.save(filepath=target, save_copy=True)
     return target
 
 

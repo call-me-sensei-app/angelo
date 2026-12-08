@@ -34,6 +34,10 @@ bool BLI_timer_is_registered(uintptr_t uuid);
 /** Returns False when the timer does not exist (anymore). */
 bool BLI_timer_unregister(uintptr_t uuid);
 
+/** Mark a registered timer due immediately on the next #BLI_timer_execute() pass.
+ * Main thread only. Returns True when at least one active matching timer was marked due. */
+bool BLI_timer_wake_now(uintptr_t uuid);
+
 /** Execute all registered functions that are due. */
 void BLI_timer_execute();
 

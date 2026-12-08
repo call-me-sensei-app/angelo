@@ -9,10 +9,19 @@ retained and blocks cleanup; it cannot be repaired by falling back to the old ru
 from .fab_catalog import FabError
 
 
+DETAIL = ('cleanup_code', 'cleanup_reason', 'operation_failure', 'producer_diagnostic')
+
+
 class TransitionFailed(FabError):
-    def __init__(self, owner):
+    def __init__(self, owner, cause=None):
         super().__init__('UNAVAILABLE')
         self.owner = owner  # Private exact cleanup ownership, never a public fact or readiness Boolean.
+        # The first failure's closed code and its cleanup detail reach the person's console (fab_failure_report).
+        code = getattr(cause, 'code', None)
+        self.cause_code = code if isinstance(code, str) and code.isupper() else None
+        for name in DETAIL:
+            if hasattr(cause, name):
+                setattr(self, name, getattr(cause, name))
 
 
 class UnknownTransition:
@@ -45,7 +54,7 @@ def acknowledge(owner, transport, stop):
             transport.revoke()  # Cached in-memory revocation, not browser or account I/O.
         owner.acknowledge_user_login(completed=True)
     except BaseException as error:
-        raise TransitionFailed(getattr(error, 'owner', None) or owner) from error
+        raise TransitionFailed(getattr(error, 'owner', None) or owner, error) from error
     if current_mode == 'managed':
         return owner  # Existing managed acknowledgement path, never a fallback for a manual runtime.
     try:
@@ -53,7 +62,7 @@ def acknowledge(owner, transport, stop):
     except BaseException as error:
         # The owner contract retains old profile/new runtime together when partially transferred.
         partial = getattr(error, 'owner', None)
-        raise TransitionFailed(partial if partial is not None else UnknownTransition(owner)) from error
+        raise TransitionFailed(partial if partial is not None else UnknownTransition(owner), error) from error
     try:
         valid = current is not owner and mode(current) == 'managed'
     except BaseException:

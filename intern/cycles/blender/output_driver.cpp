@@ -50,7 +50,9 @@ bool BlenderOutputDriver::read_render_tile(const Tile &tile)
     }
   }
 
-  RE_engine_end_result(&b_engine_, b_rr, false, false, false);
+  /* Angelo: reading a bake's inputs is no result: ended cancelled, nothing is copied back to the bake, so only
+   * sampled output counts as delivered (engine.cc render_result_to_bake). */
+  RE_engine_end_result(&b_engine_, b_rr, b_engine_.bake.targets != nullptr, false, false);
 
   return true;
 }
@@ -101,9 +103,17 @@ void BlenderOutputDriver::write_render_tile(const Tile &tile)
 
   vector<float> pixels(static_cast<size_t>(tile.size.x) * tile.size.y * 4);
 
+  /* Angelo: a bake's result is its Combined pass. One Cycles cannot read (a tile read back from disk without it)
+   * fails the bake instead of writing zeros Blender would take as baked. */
+  const bool baking = b_engine_.bake.targets != nullptr;
+
   /* Copy each pass. */
   for (blender::RenderPass &b_pass : b_rlay->passes) {
     if (!tile.get_pass_pixels(b_pass.name, b_pass.channels, pixels.data())) {
+      if (baking && strcmp(b_pass.name, "Combined") == 0) {
+        RE_engine_report(&b_engine_, 1 << 5, "Cycles could not read a bake's result back; nothing was baked");
+        b_engine_.flag |= blender::RE_ENGINE_BAKE_ERROR;
+      }
       memset(pixels.data(), 0, pixels.size() * sizeof(float));
     }
     if (b_pass.ibuf && b_pass.ibuf->float_data()) {

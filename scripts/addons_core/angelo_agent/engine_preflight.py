@@ -82,6 +82,8 @@ def profile(target, fmt, params=None):
     from .engine_link_assets import GLTF_DURABLE
     if target == "WEB":
         return dict(WEB_PROFILE)
+    if target == "GODOT" and fmt == "FBX":
+        return dict(FBX_DEFAULTS)   # Godot reads FBX itself (ufbx, 4.3 and later): no Blender profile of its own.
     if target == "GODOT":
         from .godot_link_assets import godot_options
         return godot_options(params or {})

@@ -50,10 +50,15 @@ class ClaudeSystemPromptTests(unittest.TestCase):
                 self.assertIs(request["systemPromptSnapshot"], False)
 
     def test_the_plan_route_s_system_prompt_is_exactly_the_claude_text(self):
-        # The bytes test_native_per_model_text pins, and nothing else: no runtime text before or after them.
+        # The bytes test_native_per_model_text pins, plus the default lean TS reference (and exact legacy text with =0).
+        from unittest.mock import patch
+        from angelo_agent.claude_plan_guidance import for_tools, lean_tail
         context = SimpleNamespace(turn_options=None, state={"provider": "claude_subscription", "options": {}})
         prompt, = claude_session("claude", context)[1]["request"]["systemPrompt"]
-        self.assertEqual(prompt, CLAUDE_BASE_INSTRUCTIONS + CLAUDE_PLAN_INSTRUCTIONS + claude_tail(None))
+        self.assertEqual(prompt, CLAUDE_BASE_INSTRUCTIONS + for_tools(None) + claude_tail(None) + lean_tail(None))
+        with patch.dict("os.environ", {"ANGELO_LEAN_PLAN_SCHEMA": "0"}):
+            legacy, = claude_session("claude", context)[1]["request"]["systemPrompt"]
+            self.assertEqual(legacy, CLAUDE_BASE_INSTRUCTIONS + CLAUDE_PLAN_INSTRUCTIONS + claude_tail(None))
 
     def test_a_context_s_own_base_is_the_start_of_the_whole_prompt(self):
         context = SimpleNamespace(turn_options=None, state={"provider": "claude_api", "options": {}},

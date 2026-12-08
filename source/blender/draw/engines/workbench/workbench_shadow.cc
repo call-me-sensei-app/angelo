@@ -26,11 +26,14 @@
 
 namespace blender::workbench {
 
-void ShadowPass::ShadowView::setup(View &view, float3 light_direction, bool force_fail_method)
+void ShadowPass::ShadowView::setup(View &view,
+                                   const float4x4 &cull_winmat,
+                                   float3 light_direction,
+                                   bool force_fail_method)
 {
   force_fail_method_ = force_fail_method;
   light_direction_ = light_direction;
-  sync(view.viewmat(), view.winmat());
+  sync(view.viewmat(), cull_winmat);
 
   /* Prepare frustum extruded in the negative light direction,
    * so we can test regular bounding boxes against it for culling. */
@@ -173,6 +176,12 @@ void ShadowPass::ShadowView::setup(View &view, float3 light_direction, bool forc
   extruded_frustum_.planes_count = faces_result.size();
 
   extruded_frustum_.push_update();
+
+  /* Install the actual jittered view matrices for shadow volume rasterization while keeping the
+   * conservatively padded culling planes/corners intact. */
+  data_[0].winmat = view.winmat();
+  data_[0].wininv = view.wininv();
+  dirty_ = true;
 }
 
 bool ShadowPass::ShadowView::debug_object_culling(Object *ob)
@@ -261,7 +270,13 @@ void ShadowPass::ShadowView::compute_visibility(ObjectBoundsBuf &bounds,
       GPU_storagebuf_bind(fail_visibility_buf_,
                           GPU_shader_get_ssbo_binding(shader, "fail_visibility_buf"));
     }
+    if (dirty_ && !procedural_) {
+      dirty_ = false;
+      data_.push_update();
+      culling_.push_update();
+    }
     GPU_uniformbuf_bind(data_, DRW_VIEW_UBO_SLOT);
+    GPU_uniformbuf_bind(culling_, DRW_VIEW_CULLING_UBO_SLOT);
     GPU_compute_dispatch(shader, divide_ceil_u(resource_len, DRW_VISIBILITY_GROUP_SIZE), 1, 1);
     GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
   }
@@ -293,12 +308,14 @@ void ShadowPass::init(const SceneState &scene_state, SceneResources &resources)
 {
   enabled_ = scene_state.draw_shadows;
   use_raytracing_ = scene_state.shadows_use_rt;
-  needs_rt_update_ = use_raytracing_ && (!shadow_as_ || scene_state.updated);
+  render_finished_ = scene_state.render_finished;
+  force_rt_rebuild_ = scene_state.depsgraph_reset;
   if (!use_raytracing_) {
     shadow_as_ = nullptr;
-  }
-  else if (needs_rt_update_) {
-    shadow_as_ = gpu::TopLevelASPtr(GPU_ray_tracing_tlas_alloc("WorkbenchShadowTLAS"));
+    bound_shadow_as_ = nullptr;
+    raytrace_ps_synced_ = false;
+    cached_rt_instances_.clear();
+    pending_rt_instances_.clear();
   }
 
   if (!enabled_) {
@@ -332,7 +349,7 @@ void ShadowPass::init(const SceneState &scene_state, SceneResources &resources)
   resources.world_buf.shadow_add = 1.0f - resources.world_buf.shadow_mul;
 }
 
-void ShadowPass::sync(SceneResources &resources)
+void ShadowPass::sync(SceneResources & /*resources*/)
 {
   if (!enabled_) {
     return;
@@ -349,19 +366,15 @@ void ShadowPass::sync(SceneResources &resources)
 #endif
 
   if (use_raytracing_) {
-    raytrace_ps_.init();
-    raytrace_ps_.state_set(DRW_STATE_DEPTH_ALWAYS | DRW_STATE_STENCIL_ALWAYS |
-                           DRW_STATE_WRITE_STENCIL);
-    raytrace_ps_.state_stencil(0xFF, 0xFF, 0xFF);
-    raytrace_ps_.shader_set(ShaderCache::get().shadow_raytrace.get());
-    raytrace_ps_.bind_texture("depth_tx", &resources.depth_tx);
-    raytrace_ps_.bind_texture("normal_tx", &gbuffer_normal_ref);
-    raytrace_ps_.bind_ubo("pass_data", pass_data_);
-    raytrace_ps_.bind_tlas("shadow_as", shadow_as_.get());
-    raytrace_ps_.draw_procedural(GPU_PRIM_TRIS, 1, 3);
-
+    if (!render_finished_) {
+      pending_rt_instances_.clear();
+    }
     return;
   }
+
+  has_pass_ = false;
+  has_fail_ = false;
+  has_forced_fail_ = false;
 
   pass_ps_.init();
   pass_ps_.state_set(depth_pass_state);
@@ -409,11 +422,19 @@ void ShadowPass::object_sync(SceneState &scene_state,
 
   Object *ob = ob_ref.object;
   if (use_raytracing_) {
-    if (needs_rt_update_) {
-      if (blender::gpu::BottomLevelAS *blas = DRW_cache_object_surface_blas_get(ob)) {
-        for (int i : IndexRange(ob_ref.instances_count())) {
-          shadow_as_->add_instance(*blas, ob_ref.object_to_world(i));
-        }
+    /* Always collect eligible casters on every sync so viewport-local visibility, SpaceView3D
+     * switches, Sculpt PBVH, and timed BLAS cache evictions are tracked without relying on
+     * depsgraph update counters alone. */
+    if (scene_state.updated &&
+        (ob_ref.recalc_flags(scene_state.prev_depsgraph_update) & ID_RECALC_GEOMETRY) != 0)
+    {
+      force_rt_rebuild_ = true;
+    }
+    if (blender::gpu::BottomLevelAS *blas = DRW_cache_object_surface_blas_get(ob)) {
+      const int count = ob_ref.instances_count();
+      pending_rt_instances_.reserve(pending_rt_instances_.size() + count);
+      for (int i : IndexRange(count)) {
+        pending_rt_instances_.append({blas, ob_ref.object_to_world(i)});
       }
     }
     return;
@@ -448,6 +469,11 @@ void ShadowPass::object_sync(SceneState &scene_state,
   if (!force_fail_pass) {
     PassMain::Sub &ps = *get_pass_ptr(PASS, is_manifold);
     ps.draw_expand(geom_shadow, prim, tri_len, 1, handle);
+    has_pass_ = true;
+    has_fail_ = true;
+  }
+  else {
+    has_forced_fail_ = true;
   }
 
   gpu::Batch *geom_faces = DRW_cache_object_surface_get(ob);
@@ -457,11 +483,146 @@ void ShadowPass::object_sync(SceneState &scene_state,
   get_pass_ptr(fail_type, is_manifold, false)->draw_expand(geom_shadow, prim, tri_len, 1, handle);
 }
 
-void ShadowPass::end_sync()
+void ShadowPass::end_sync(SceneResources &resources)
 {
-  if (use_raytracing_) {
-    shadow_as_->build();
+  if (!use_raytracing_ || render_finished_) {
+    return;
   }
+
+  auto invalidate_rt_shadow = [&]() {
+    shadow_as_ = nullptr;
+    bound_shadow_as_ = nullptr;
+    raytrace_ps_synced_ = false;
+    cached_rt_instances_.clear();
+  };
+
+  /* Compare caster membership, monotonic BLAS generation UIDs (evaluated post-extraction after
+   * BLAS build), and instance ID validity to guard against pointer reuse (ABA) and evictions. */
+  bool topology_changed = !shadow_as_ || !shadow_as_->is_valid() || force_rt_rebuild_ ||
+                          pending_rt_instances_.size() != cached_rt_instances_.size();
+  if (!topology_changed) {
+    for (int64_t i : pending_rt_instances_.index_range()) {
+      const RTPendingInstance &pending = pending_rt_instances_[i];
+      const RTInstanceRecord &cached = cached_rt_instances_[i];
+      if (pending.blas != cached.blas || pending.blas->uid() != cached.blas_uid ||
+          cached.id.id < 0)
+      {
+        topology_changed = true;
+        break;
+      }
+    }
+  }
+
+  if (topology_changed) {
+    gpu::TopLevelASPtr new_tlas(GPU_ray_tracing_tlas_alloc("WorkbenchShadowTLAS"));
+    Vector<RTInstanceRecord> new_records;
+    bool build_ok = (new_tlas != nullptr);
+    if (build_ok) {
+      new_records.reserve(pending_rt_instances_.size());
+      for (const RTPendingInstance &inst : pending_rt_instances_) {
+        gpu::InstanceID id = new_tlas->add_instance(*inst.blas, inst.transform);
+        if (id.id < 0) {
+          build_ok = false;
+          break;
+        }
+        new_records.append({inst.blas, inst.blas->uid(), inst.transform, id});
+      }
+      if (build_ok) {
+        new_tlas->build();
+        build_ok = new_tlas->is_valid();
+      }
+    }
+    if (build_ok) {
+      shadow_as_ = std::move(new_tlas);
+      cached_rt_instances_ = std::move(new_records);
+    }
+    else {
+      invalidate_rt_shadow();
+    }
+  }
+  else {
+    bool any_transform_changed = false;
+    for (int64_t i : pending_rt_instances_.index_range()) {
+      if (pending_rt_instances_[i].transform != cached_rt_instances_[i].transform) {
+        shadow_as_->update_instance(cached_rt_instances_[i].id,
+                                    pending_rt_instances_[i].transform);
+        any_transform_changed = true;
+      }
+    }
+    if (any_transform_changed) {
+      shadow_as_->build();
+      if (shadow_as_->is_valid()) {
+        for (int64_t i : pending_rt_instances_.index_range()) {
+          cached_rt_instances_[i].transform = pending_rt_instances_[i].transform;
+        }
+      }
+      else {
+        invalidate_rt_shadow();
+      }
+    }
+  }
+
+  if (shadow_as_ && shadow_as_->is_valid() &&
+      (!raytrace_ps_synced_ || bound_shadow_as_ != shadow_as_.get()))
+  {
+    raytrace_ps_.init();
+    raytrace_ps_.state_set(DRW_STATE_DEPTH_ALWAYS | DRW_STATE_STENCIL_ALWAYS |
+                           DRW_STATE_WRITE_STENCIL);
+    raytrace_ps_.state_stencil(0xFF, 0xFF, 0xFF);
+    raytrace_ps_.shader_set(ShaderCache::get().shadow_raytrace.get());
+    raytrace_ps_.bind_texture("depth_tx", &resources.depth_tx);
+    raytrace_ps_.bind_texture("normal_tx", &gbuffer_normal_ref);
+    raytrace_ps_.bind_ubo("pass_data", pass_data_);
+    raytrace_ps_.bind_tlas("shadow_as", shadow_as_.get());
+    raytrace_ps_.draw_procedural(GPU_PRIM_TRIS, 1, 3);
+    bound_shadow_as_ = shadow_as_.get();
+    raytrace_ps_synced_ = true;
+  }
+}
+
+void ShadowPass::pre_draw(Manager &manager,
+                          View &view,
+                          const float4x4 &cull_winmat,
+                          bool force_fail_method)
+{
+  if (!enabled_ || use_raytracing_) {
+    return;
+  }
+
+  if (!has_pass_ && !has_fail_ && !has_forced_fail_) {
+    return;
+  }
+
+  view_.setup(view, cull_winmat, pass_data_.light_direction_ws, force_fail_method);
+
+  if (has_pass_ || has_fail_) {
+    view_.set_mode(PASS);
+    manager.ensure_visibility(view_);
+    if (has_pass_) {
+      manager.generate_commands(pass_ps_, view_);
+    }
+    if (has_fail_) {
+      view_.set_mode(FAIL);
+      manager.ensure_visibility(view_);
+      manager.generate_commands(fail_ps_, view_);
+    }
+  }
+  if (has_forced_fail_) {
+    view_.set_mode(FORCED_FAIL);
+    manager.ensure_visibility(view_);
+    manager.generate_commands(forced_fail_ps_, view_);
+  }
+}
+
+void ShadowPass::update_jitter(const View &view)
+{
+  if (!enabled_ || use_raytracing_) {
+    return;
+  }
+  if (!has_pass_ && !has_fail_ && !has_forced_fail_) {
+    return;
+  }
+  view_.update_jitter(view.winmat());
 }
 
 void ShadowPass::draw(Manager &manager,
@@ -470,34 +631,53 @@ void ShadowPass::draw(Manager &manager,
                       gpu::Texture &depth_stencil_tx,
                       gpu::Texture &normal_tx,
                       int2 resolution,
-                      bool force_fail_method)
+                      bool /*force_fail_method*/)
 {
   if (!enabled_) {
     return;
   }
 
   if (use_raytracing_) {
+    fb_.ensure(GPU_ATTACHMENT_TEXTURE(&depth_stencil_tx));
+    if (!shadow_as_ || !shadow_as_->is_valid()) {
+      fb_.bind();
+      GPU_framebuffer_clear_depth_stencil(fb_, 1.0f, 0x00);
+      return;
+    }
     gbuffer_normal_ref = &normal_tx;
     pass_data_.pixel_size = view.screen_pixel_radius(resolution);
     pass_data_.push_update();
-    fb_.ensure(GPU_ATTACHMENT_TEXTURE(&depth_stencil_tx));
-    fb_.bind();
+    GPU_framebuffer_bind_ex(
+        fb_,
+        {
+            {GPU_LOADACTION_CLEAR, GPU_STOREACTION_STORE, {1.0, 0.0, 0.0, 0.0}},
+        });
     manager.submit(raytrace_ps_, view);
     return;
   }
 
+  if (!has_pass_ && !has_fail_ && !has_forced_fail_) {
+    return;
+  }
+
+#if DEBUG_SHADOW_VOLUME
   fb_.ensure(GPU_ATTACHMENT_TEXTURE(&depth_stencil_tx),
              GPU_ATTACHMENT_TEXTURE(resources.color_tx));
+#else
+  UNUSED_VARS(resources);
+  fb_.ensure(GPU_ATTACHMENT_TEXTURE(&depth_stencil_tx));
+#endif
   fb_.bind();
 
-  view_.setup(view, pass_data_.light_direction_ws, force_fail_method);
-
-  view_.set_mode(PASS);
-  manager.submit(pass_ps_, view_);
-  view_.set_mode(FAIL);
-  manager.submit(fail_ps_, view_);
-  view_.set_mode(FORCED_FAIL);
-  manager.submit(forced_fail_ps_, view_);
+  if (has_pass_) {
+    manager.submit_only(pass_ps_, view_);
+  }
+  if (has_fail_) {
+    manager.submit_only(fail_ps_, view_);
+  }
+  if (has_forced_fail_) {
+    manager.submit_only(forced_fail_ps_, view_);
+  }
 }
 
 bool ShadowPass::is_debug()

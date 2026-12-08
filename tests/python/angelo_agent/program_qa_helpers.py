@@ -29,6 +29,11 @@ class FullStore:
 
     This is not a production bypass: the real backend performs the very same
     full fingerprint again before commit. Production uses queries.object_revision.
+    Its revisions are program closure fingerprints (``xxh3c:`` from a successful
+    native closure read, else a 64-hex digest of the Python path), never the
+    object revisions a turn observation shows, whatever their form: a case that
+    feeds an observation (IdentifierTable.observe) runs with ``queries`` as its
+    store instead.
     """
     @staticmethod
     def resolve_object(window, handle):
@@ -37,6 +42,75 @@ class FullStore:
     @staticmethod
     def object_revision(window, obj):
         return native._fingerprint(obj)
+
+
+def checked_settings_commit(job):
+    """Exercise the real Undo bridge and scoped backend with an already validated fixture job."""
+    from types import SimpleNamespace
+    from angelo_agent import program_undo
+    from angelo_agent.program_commit_scope import approved_deletions
+
+    binding = job.binding
+    if binding is None:
+        return job.result or {"success": False, "status": "failed"}
+    document = ("settings fixture", 1)
+    owner = SimpleNamespace(result=None, job=job, approved_program=job.program, binding=binding,
+                            document=document, approved_deletions=approved_deletions(job.program, binding["originals"]),
+                            invocation_id=job.id, epoch=1, generation=binding["generation"])
+    call = SimpleNamespace(id=job.id, native_preparation=None, committing=False,
+                           mutation_started=False, commit_result=None)
+
+    def enter(*_args):
+        call.native_preparation = owner
+        job.retain_native_preparation(owner)
+        return owner
+
+    def settle(*_args, defer_finish):
+        assert defer_finish
+        call.commit_result = job.commit()
+        call.mutation_started = job.backend.mutation_started
+        return call.commit_result
+
+    def leave(*_args, error):
+        call.native_preparation = None
+        job.release_native_preparation(owner)
+        if error is not None and call.commit_result is None:
+            raise error
+
+    def finish(_call, outcome):
+        from angelo_agent.program_finalization import after_native_undo
+        job.result = after_native_undo(call.commit_result, outcome)
+        return job.result
+
+    def refused(_call, result):
+        job.cancel()
+        job.result = result
+
+    holder = SimpleNamespace(native_jobs={job.id: job}, enter_native_preparation=enter,
+                             native_preparation_callbacks_started=lambda *_: None, commit_native_job=settle,
+                             prepare_native_finish=lambda *_: None, leave_native_preparation=leave,
+                             record_native_residue=lambda *_: None, finish_native_commit=finish, finish_tool=refused)
+    with bpy.context.temp_override(window=job.backend.window):
+        return program_undo.commit(holder, call, None, document, bpy.context.mode, program_undo.native_bridge())
+
+
+def commit_qa_job(job):
+    from angelo_agent.program_preimages import written_settings
+
+    if written_settings(job.program):
+        return {"FINISHED"} if commit_fixture_job(job).get("success") else {"CANCELLED"}
+    return bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+
+
+def commit_fixture_job(job):
+    from angelo_agent.program_preimages import written_settings
+
+    if not written_settings(job.program):
+        return job.commit()
+    if bpy.app.background:
+        from angelo_agent.program_undo import keep_background_document
+        keep_background_document()  # The same initial history as a background worker.
+    return checked_settings_commit(job)
 
 
 def commit_operator(report):

@@ -118,19 +118,36 @@ def headroom(config):
                                          "page before starting (doc/angelo/final_runs.rst)."}
 
 
-def discover_connections(connections_dir):
-    """``{"claude": id, "chatgpt": id}``: the one subscription connection of each kind (metadata only)."""
+SUBSCRIPTION_MODES = {"claude_subscription": "claude", "codex_subscription": "chatgpt"}
+
+
+def _subscriptions(connections_dir):
     from angelo_agent.connections import ConnectionStore
     found = {}
     for identity, record in ConnectionStore(Path(connections_dir)).records.items():
-        account = {"claude_subscription": "claude", "codex_subscription": "chatgpt"}.get(record.get("mode"))
+        account = SUBSCRIPTION_MODES.get(record.get("mode"))
         if account:
             found.setdefault(account, []).append(identity)
+    return found
+
+
+def discover_connections(connections_dir, accounts=("claude", "chatgpt")):
+    """``{account: id}``: the one subscription connection of each kind in ``accounts`` (metadata only). A store may
+    hold only the subscriptions its runs use: a second sign-in kept in a store of its own (a machine's
+    ``<name>-connections``, named by ``angelo-bench-connections``) holds one Claude connection and no ChatGPT one."""
+    found = _subscriptions(connections_dir)
     problems = ["%s: %d subscription connections (need exactly one)" % (account, len(found.get(account, [])))
-                for account in ("claude", "chatgpt") if len(found.get(account, [])) != 1]
+                for account in accounts if len(found.get(account, [])) != 1]
     if problems:
         raise SystemExit("init --discover-connections: " + "; ".join(problems))
-    return {account: ids[0] for account, ids in found.items()}
+    return {account: found[account][0] for account in accounts}
+
+
+def stored_subscriptions(connections_dir):
+    """The subscription accounts ``connections_dir`` holds one connection of each, in a fixed order (metadata only):
+    what to check in a store no -SignIn marker names (a store signed in some other way)."""
+    found = _subscriptions(connections_dir)
+    return [account for account in ("claude", "chatgpt") if len(found.get(account, [])) == 1]
 
 
 # The file each CLI keeps its sign-in in, inside the connection's profile folder. Claude Code keeps it in the
@@ -154,23 +171,69 @@ def api_key_connection(folder, mode):
     return found[0]
 
 
-def check_sign_in(connections_dir, platform=None, accounts=("claude", "chatgpt"), api_key_dirs=None):
-    """The connections the machine's steps use and whether each is ready (existence only; nothing is read).
+def probe_sign_in(account, executable, profile):
+    """``(works, why)``: the subscription's own unbilled sign-in check, run by its CLI against the connection's profile
+    folder: Claude Code's ``auth status`` judged by the rule a chat starts by (``claude_transport.subscription_signed_in``)
+    and Codex's ``login status``. A sign-in whose files exist but that no longer works (an expired login: ab-opus and
+    aids-opus-a, 2026-11-26, whose every trial then failed in under a second) says so here, before any trial."""
+    import subprocess
+    if account == "claude":
+        command, env = [executable, "auth", "status"], dict(os.environ, CLAUDE_CONFIG_DIR=str(profile))
+    else:
+        command, env = [executable, "login", "status"], dict(os.environ, CODEX_HOME=str(profile))
+    try:
+        done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as error:
+        return False, "%s could not be run (%s)" % (Path(executable).name, type(error).__name__)
+    if account == "claude":
+        try:
+            from angelo_agent.claude_transport import subscription_signed_in
+        except ImportError:   # A before arm's add-on (2.1.0) wrote the same rule inline in its sign-in check.
+            def subscription_signed_in(status):
+                return bool(status.get("loggedIn") and status.get("subscriptionType")
+                            and status.get("authMethod") in {"claude.ai", "oauth", "oauth_token"})
+        try:
+            status = json.loads(done.stdout or "{}")
+        except ValueError:
+            status = {}
+        if subscription_signed_in(status):
+            return True, ""
+        return False, "claude auth status: not signed into a subscription (%s)" % (
+            "loggedIn false" if not status.get("loggedIn") else "authMethod %s" % status.get("authMethod"))
+    said = " ".join((done.stdout + " " + done.stderr).split())
+    if done.returncode == 0 and "logged in" in said.lower() and "not logged in" not in said.lower():
+        return True, ""
+    return False, "codex login status: %s" % (said[:120] or "exit %d" % done.returncode)
+
+
+def check_sign_in(connections_dir, platform=None, accounts=("claude", "chatgpt"), api_key_dirs=None, clis=None):
+    """The connections the machine's steps use and whether each is ready.
 
     ``accounts`` are the ones the machine's steps use (a VM that runs only ChatGPT steps needs no Claude sign-in);
-    ``ready`` asks those only. A subscription is ready when its CLI profile is signed in. An API-key account
-    (``final_runs_plan.API_KEY_ACCOUNTS``) is ready when its folder in ``api_key_dirs`` holds its one connection: whether
-    the key saved there loads is the trial's own check, which sends nothing without it (eval_live_agent_session).
+    ``ready`` asks those only. A subscription is ready when its CLI profile is signed in: its sign-in file exists and,
+    with ``clis`` (``{"claude": exe, "chatgpt": exe}``), its CLI's own unbilled check says the sign-in works
+    (``probe_sign_in``; ``expired`` names each that doesn't). An API-key account (``final_runs_plan.API_KEY_ACCOUNTS``)
+    is ready when its folder in ``api_key_dirs`` holds its one connection: whether the key saved there loads is the
+    trial's own check, which sends nothing without it (eval_live_agent_session).
     """
     import final_runs_plan as plan
-    found, signed = {}, {}
-    if any(account in plan.SUBSCRIPTIONS for account in accounts):
-        found = discover_connections(connections_dir)
+    found, signed, expired = {}, {}, {}
+    subscriptions = [account for account in accounts if account in plan.SUBSCRIPTIONS]
+    if subscriptions:   # Only the subscriptions asked for: a store may hold one kind alone (discover_connections).
+        found = discover_connections(connections_dir, subscriptions)
         root = Path(connections_dir)
-        claude = root / "claude-profile" / found["claude"]
-        signed = {"claude": claude.is_dir() and ((platform or sys.platform) == "darwin"
-                                                 or (claude / CLAUDE_CREDENTIALS).is_file()),
-                  "chatgpt": (root / "codex-profile" / found["chatgpt"] / CODEX_CREDENTIALS).is_file()}
+        for account in subscriptions:
+            if account == "claude":
+                profile = root / "claude-profile" / found["claude"]
+                signed[account] = profile.is_dir() and ((platform or sys.platform) == "darwin"
+                                                        or (profile / CLAUDE_CREDENTIALS).is_file())
+            else:
+                profile = root / "codex-profile" / found["chatgpt"]
+                signed[account] = (profile / CODEX_CREDENTIALS).is_file()
+            if signed[account] and (clis or {}).get(account):
+                signed[account], why = probe_sign_in(account, clis[account], profile)
+                if why:
+                    expired[account] = why
     for account in accounts:
         if account in plan.API_KEY_ACCOUNTS:
             try:
@@ -179,7 +242,7 @@ def check_sign_in(connections_dir, platform=None, accounts=("claude", "chatgpt")
                 signed[account] = False
             else:
                 signed[account] = True
-    return {"connections": found, "signed_in": signed, "needed": list(accounts),
+    return {"connections": found, "signed_in": signed, "needed": list(accounts), "expired": expired,
             "ready": all(signed.get(account) for account in accounts)}
 
 

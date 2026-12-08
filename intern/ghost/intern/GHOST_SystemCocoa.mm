@@ -1325,6 +1325,23 @@ bool GHOST_SystemCocoa::processEvents(bool /*waitForEvent*/)
 /* NOTE: called from #NSApplication delegate. */
 GHOST_TSuccess GHOST_SystemCocoa::handleApplicationBecomeActiveEvent()
 {
+  /* The keys physically down as the application gets the keyboard: each one's first event since is
+   * inherited (#GHOST_TEventKeyData::is_inherited): its press went to another application, or the key
+   * may have gone up and down there. Taken once per activation (not again on its delayed call, when
+   * key events may already have consumed it). A system that refuses the key state reports none. */
+  if (!need_delayed_application_become_active_event_processing_) {
+    keys_inherited_.reset();
+    for (CGKeyCode code = 0; code < CGKeyCode(keys_inherited_.size()); code++) {
+      if (CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, code)) {
+        keys_inherited_.set(code);
+      }
+    }
+    /* The same source the activation's repair and the edge detector use (#modifier_mask_), so a
+     * modifier taken as held here produces an edge there. */
+    modifiers_inherited_ = uint32_t([[[NSApplication sharedApplication] currentEvent] modifierFlags]) &
+                           (NSEventModifierFlagShift | NSEventModifierFlagControl |
+                            NSEventModifierFlagOption | NSEventModifierFlagCommand);
+  }
   @autoreleasepool {
     for (GHOST_IWindow *iwindow : window_manager_->getWindows()) {
       GHOST_WindowCocoa *window = (GHOST_WindowCocoa *)iwindow;
@@ -1344,11 +1361,17 @@ GHOST_TSuccess GHOST_SystemCocoa::handleApplicationBecomeActiveEvent()
 
     need_delayed_application_become_active_event_processing_ = false;
 
+    /* The application became active with these modifiers: no physical key moved (a state repair,
+     * #GHOST_TEventKeyData::is_state_repair). */
+    auto push_repair = [this](std::unique_ptr<GHOST_EventKey> event) {
+      event->setStateRepair();
+      pushEvent(std::move(event));
+    };
     const unsigned int modifiers = [[[NSApplication sharedApplication] currentEvent]
         modifierFlags];
 
     if ((modifiers & NSEventModifierFlagShift) != (modifier_mask_ & NSEventModifierFlagShift)) {
-      pushEvent(std::make_unique<GHOST_EventKey>(
+      push_repair(std::make_unique<GHOST_EventKey>(
           getMilliSeconds(),
           (modifiers & NSEventModifierFlagShift) ? GHOST_kEventKeyDown : GHOST_kEventKeyUp,
           window,
@@ -1357,7 +1380,7 @@ GHOST_TSuccess GHOST_SystemCocoa::handleApplicationBecomeActiveEvent()
     }
     if ((modifiers & NSEventModifierFlagControl) != (modifier_mask_ & NSEventModifierFlagControl))
     {
-      pushEvent(std::make_unique<GHOST_EventKey>(
+      push_repair(std::make_unique<GHOST_EventKey>(
           getMilliSeconds(),
           (modifiers & NSEventModifierFlagControl) ? GHOST_kEventKeyDown : GHOST_kEventKeyUp,
           window,
@@ -1365,7 +1388,7 @@ GHOST_TSuccess GHOST_SystemCocoa::handleApplicationBecomeActiveEvent()
           false));
     }
     if ((modifiers & NSEventModifierFlagOption) != (modifier_mask_ & NSEventModifierFlagOption)) {
-      pushEvent(std::make_unique<GHOST_EventKey>(
+      push_repair(std::make_unique<GHOST_EventKey>(
           getMilliSeconds(),
           (modifiers & NSEventModifierFlagOption) ? GHOST_kEventKeyDown : GHOST_kEventKeyUp,
           window,
@@ -1374,7 +1397,7 @@ GHOST_TSuccess GHOST_SystemCocoa::handleApplicationBecomeActiveEvent()
     }
     if ((modifiers & NSEventModifierFlagCommand) != (modifier_mask_ & NSEventModifierFlagCommand))
     {
-      pushEvent(std::make_unique<GHOST_EventKey>(
+      push_repair(std::make_unique<GHOST_EventKey>(
           getMilliSeconds(),
           (modifiers & NSEventModifierFlagCommand) ? GHOST_kEventKeyDown : GHOST_kEventKeyUp,
           window,
@@ -2080,6 +2103,12 @@ GHOST_TSuccess GHOST_SystemCocoa::handleKeyEvent(void *eventPtr)
       /* Returns an empty string for dead keys. */
       GHOST_TKey keyCode;
       char utf8_buf[6] = {'\0'};
+      /* Its first event since the application got the keyboard (#handleApplicationBecomeActiveEvent). */
+      bool is_inherited = false;
+      if (event.keyCode < keys_inherited_.size() && keys_inherited_.test(event.keyCode)) {
+        keys_inherited_.reset(event.keyCode);
+        is_inherited = true;
+      }
 
       @autoreleasepool {
         NSString *charsIgnoringModifiers = event.charactersIgnoringModifiers;
@@ -2120,12 +2149,13 @@ GHOST_TSuccess GHOST_SystemCocoa::handleKeyEvent(void *eventPtr)
       }
 
       if (event.type == NSEventTypeKeyDown) {
-        pushEvent(std::make_unique<GHOST_EventKey>(event.timestamp * 1000,
-                                                   GHOST_kEventKeyDown,
-                                                   window,
-                                                   keyCode,
-                                                   event.isARepeat,
-                                                   utf8_buf));
+        auto key_event = std::make_unique<GHOST_EventKey>(
+            event.timestamp * 1000, GHOST_kEventKeyDown, window, keyCode, event.isARepeat, utf8_buf);
+        key_event->setPhysicalKey(event.keyCode);
+        if (is_inherited) {
+          key_event->setInherited();
+        }
+        pushEvent(std::move(key_event));
 #if 0
         printf("Key down rawCode=0x%x charsIgnoringModifiers=%c keyCode=%u utf8=%s\n",
                event.keyCode,
@@ -2136,8 +2166,13 @@ GHOST_TSuccess GHOST_SystemCocoa::handleKeyEvent(void *eventPtr)
 #endif
       }
       else {
-        pushEvent(std::make_unique<GHOST_EventKey>(
-            event.timestamp * 1000, GHOST_kEventKeyUp, window, keyCode, false, nullptr));
+        auto key_event = std::make_unique<GHOST_EventKey>(
+            event.timestamp * 1000, GHOST_kEventKeyUp, window, keyCode, false, nullptr);
+        key_event->setPhysicalKey(event.keyCode);
+        if (is_inherited) {
+          key_event->setInherited();
+        }
+        pushEvent(std::move(key_event));
 #if 0
         printf("Key up rawCode=0x%x charsIgnoringModifiers=%c keyCode=%u utf8=%s\n",
                event.keyCode,
@@ -2152,9 +2187,17 @@ GHOST_TSuccess GHOST_SystemCocoa::handleKeyEvent(void *eventPtr)
     }
     case NSEventTypeFlagsChanged: {
       const unsigned int modifiers = event.modifierFlags;
+      /* A modifier down when the application got the keyboard: its first edge since is inherited. */
+      auto push_modifier = [&](const uint32_t flag, std::unique_ptr<GHOST_EventKey> key_event) {
+        if (modifiers_inherited_ & flag) {
+          modifiers_inherited_ &= ~flag;
+          key_event->setInherited();
+        }
+        pushEvent(std::move(key_event));
+      };
 
       if ((modifiers & NSEventModifierFlagShift) != (modifier_mask_ & NSEventModifierFlagShift)) {
-        pushEvent(std::make_unique<GHOST_EventKey>(
+        push_modifier(NSEventModifierFlagShift, std::make_unique<GHOST_EventKey>(
             event.timestamp * 1000,
             (modifiers & NSEventModifierFlagShift) ? GHOST_kEventKeyDown : GHOST_kEventKeyUp,
             window,
@@ -2164,7 +2207,7 @@ GHOST_TSuccess GHOST_SystemCocoa::handleKeyEvent(void *eventPtr)
       if ((modifiers & NSEventModifierFlagControl) !=
           (modifier_mask_ & NSEventModifierFlagControl))
       {
-        pushEvent(std::make_unique<GHOST_EventKey>(
+        push_modifier(NSEventModifierFlagControl, std::make_unique<GHOST_EventKey>(
             event.timestamp * 1000,
             (modifiers & NSEventModifierFlagControl) ? GHOST_kEventKeyDown : GHOST_kEventKeyUp,
             window,
@@ -2173,7 +2216,7 @@ GHOST_TSuccess GHOST_SystemCocoa::handleKeyEvent(void *eventPtr)
       }
       if ((modifiers & NSEventModifierFlagOption) != (modifier_mask_ & NSEventModifierFlagOption))
       {
-        pushEvent(std::make_unique<GHOST_EventKey>(
+        push_modifier(NSEventModifierFlagOption, std::make_unique<GHOST_EventKey>(
             event.timestamp * 1000,
             (modifiers & NSEventModifierFlagOption) ? GHOST_kEventKeyDown : GHOST_kEventKeyUp,
             window,
@@ -2183,12 +2226,40 @@ GHOST_TSuccess GHOST_SystemCocoa::handleKeyEvent(void *eventPtr)
       if ((modifiers & NSEventModifierFlagCommand) !=
           (modifier_mask_ & NSEventModifierFlagCommand))
       {
-        pushEvent(std::make_unique<GHOST_EventKey>(
+        push_modifier(NSEventModifierFlagCommand, std::make_unique<GHOST_EventKey>(
             event.timestamp * 1000,
             (modifiers & NSEventModifierFlagCommand) ? GHOST_kEventKeyDown : GHOST_kEventKeyUp,
             window,
             GHOST_kKeyLeftOS,
             false));
+      }
+
+      /* A modifier family whose flag is now up retires its inheritance even when the aggregate flags
+       * did not change (the activation repair may not have reached #modifier_mask_ yet). While the
+       * flag stays down (the other side moved), the held side keeps it. */
+      uint32_t family = 0;
+      switch (event.keyCode) {
+        case kVK_Shift:
+        case kVK_RightShift:
+          family = NSEventModifierFlagShift;
+          break;
+        case kVK_Control:
+        case kVK_RightControl:
+          family = NSEventModifierFlagControl;
+          break;
+        case kVK_Option:
+        case kVK_RightOption:
+          family = NSEventModifierFlagOption;
+          break;
+        case kVK_Command:
+        case kVK_RightCommand:
+          family = NSEventModifierFlagCommand;
+          break;
+        default:
+          break;
+      }
+      if (family && !(modifiers & family)) {
+        modifiers_inherited_ &= ~family;
       }
 
       modifier_mask_ = modifiers;
@@ -2355,4 +2426,30 @@ GHOST_TSuccess GHOST_SystemCocoa::showMessageBox(const char *title,
     }
   }
   return GHOST_kSuccess;
+}
+
+/* Ref-counted macOS App Nap suppression during active Angelo agent turns or external requests.
+ * Held only while active work count > 0 so idle battery life is untouched. */
+extern "C" void *GHOST_Cocoa_angelo_active_work_begin()
+{
+  @autoreleasepool {
+    const NSActivityOptions options = NSActivityUserInitiatedAllowingIdleSystemSleep |
+                                      NSActivityLatencyCritical;
+    id activity = [[NSProcessInfo processInfo]
+        beginActivityWithOptions:options
+                          reason:@"Angelo active agent work"];
+    return [activity retain];
+  }
+}
+
+extern "C" void GHOST_Cocoa_angelo_active_work_end(void *token)
+{
+  if (token == nullptr) {
+    return;
+  }
+  @autoreleasepool {
+    id activity = static_cast<id>(token);
+    [[NSProcessInfo processInfo] endActivity:activity];
+    [activity release];
+  }
 }

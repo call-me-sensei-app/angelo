@@ -209,7 +209,7 @@ class QaHitArithmetic(unittest.TestCase):
             "chat_view.py ": "plain = canvas_rtl.pointer_x(x, region.width / scale)  # The composer's text field is "
                              "never mirrored.",
             "flow_menu.py": "canvas_rtl.pointer_x(event.mouse_x - region.x, region.width) / scale",
-            "card_host.py": "canvas_rtl.pointer_x(event.mouse_x - region.x, region.width), event.mouse_y - region.y",
+            "card_host.py": "canvas_rtl.layout_x(event.mouse_x - region.x, state.axis), event.mouse_y - region.y",
             "intro.py": "canvas_rtl.pointer_x(event.mouse_x - region.x, region.width)",
             "connect_hero.py": "canvas_rtl.pointer_x(event.mouse_x - region.x, region.width)",
             "providers_page_host.py": "canvas_rtl.pointer_x(event.mouse_x - region.x, region.width), "

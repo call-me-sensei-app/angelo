@@ -15,7 +15,11 @@
  */
 
 #include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
 #include <string>
+#include <utility>
 
 namespace blender::angelo_guard {
 
@@ -28,7 +32,19 @@ enum class TreeVerdict {
   TooLarge,   /* More than the limit of entries: not checked, refused. */
   Unreadable, /* A folder inside can't be read: refused. */
   Network,    /* The path itself leads to the network (`network_lookup`): nothing was walked. */
+  Protected,  /* The folder holds a protected one (`protected_folder`: `Folders::move_refusal`'s roots, family
+               * parents, a privately named folder below the chat's workspace). */
 };
+
+/** A folder the walk found inside the moved one: its path below it (UTF-8, parts joined by the system's separator),
+ * its own name, and its identity (device and inode; Windows' volume serial and file index), when it could be read. */
+struct WalkFolder {
+  const std::string &relative;
+  const std::string &name;
+  std::optional<std::pair<uint64_t, uint64_t>> identity;
+};
+/** Whether a folder the walk found is protected where it is: the move would carry it to a path no root names. */
+using ProtectedFolder = std::function<bool(const WalkFolder &folder)>;
 
 /**
  * What a move of `path` (UTF-8; relative to `dir_fd` when that is not -1, POSIX only) would carry. Windows: a
@@ -36,10 +52,11 @@ enum class TreeVerdict {
  * keeps its own data (a cloud placeholder, a deduplicated file) is not. POSIX: a symbolic link, or a folder on
  * another device (a mount inside the tree). The path is asked of the network check first (`network_lookup`, its last
  * component not followed), so nothing is looked up through a link to a share or the automounter on the way; nothing
- * the walk then finds inside is followed. `entries` (optional) gets the number of entries walked.
+ * the walk then finds inside is followed. `entries` (optional) gets the number of entries walked. `protected_folder`
+ * (optional): a folder inside that it accepts is `Protected`.
  */
 TreeVerdict move_tree_verdict(const std::string &path, int dir_fd, size_t limit = MOVE_TREE_LIMIT,
-                              size_t *entries = nullptr);
+                              size_t *entries = nullptr, const ProtectedFolder *protected_folder = nullptr);
 
 /** The refusal's text for a verdict, or null for `Plain`. */
 const char *move_tree_refusal(TreeVerdict verdict);

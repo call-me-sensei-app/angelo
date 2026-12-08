@@ -47,6 +47,7 @@
 #include "ANIM_animdata.hh"
 #include "ANIM_fcurve.hh"
 #include "ANIM_keyframing.hh"
+#include "ANIM_nla.hh"
 #include "ED_anim_api.hh"
 #include "ED_gpencil_legacy.hh"
 #include "ED_grease_pencil.hh"
@@ -880,7 +881,14 @@ static void insert_fcurve_key(bAnimContext *ac,
   /* If we found an unambiguous ID to use for keying the channel, go through the
    * normal keyframing code path.  Otherwise, just directly key the fcurve
    * itself. */
-  if (id) {
+  if (id &&
+      animrig::nla::insert_keyframe_at_stored_index(
+          reports, *id, *fcu, anim_eval_context, eBezTriple_KeyframeType(ts->keyframe_type), flag)
+          .has_value())
+  {
+    /* A stored index that is not a component of the property: keyed (or not) above. */
+  }
+  else if (id) {
     const std::optional<StringRefNull> channel_group = fcu->grp ? std::optional(fcu->grp->name) :
                                                                   std::nullopt;
     PointerRNA id_rna_pointer = RNA_id_pointer_create(id);
@@ -929,12 +937,14 @@ static void insert_nla_curve_key(bAnimListElem &ale,
 
   const KeyframeSettings key_settings = get_keyframe_settings((flag & INSERTKEY_NO_USERPREF) == 0);
   const Vector<float> rna_values = get_property_values(&ptr, prop, /* visual_keyframing= */ false);
-  if (fcu->array_index >= rna_values.size()) {
+  /* A single-value property's curve keys its one value whatever array index it stores. */
+  const int component = RNA_property_array_check(prop) ? fcu->array_index : 0;
+  if (component < 0 || component >= rna_values.size()) {
     return;
   }
 
   const SingleKeyingResult result = insert_vert_fcurve(
-      fcu, {anim_eval_context.eval_time, rna_values[fcu->array_index]}, key_settings, flag);
+      fcu, {anim_eval_context.eval_time, rna_values[component]}, key_settings, flag);
 
   if (result == SingleKeyingResult::SUCCESS) {
     ale.update |= ANIM_UPDATE_DEFAULT;

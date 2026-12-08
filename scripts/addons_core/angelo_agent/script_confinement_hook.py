@@ -10,10 +10,11 @@ nothing the hook relies on. Nothing outside the hook holds the hook itself, its 
 import functools
 import sys
 import threading
+import uuid
 
 from .script_confinement import (DRIVER, EXTENSIONS, FILE_EVENTS, GENERIC, GUARD, GUARD_EVENTS, GUARDED_ATTRIBUTES,
                                  MARK, NATIVE, NETWORK, PRIVATE, PROCESS_EVENTS, PROGRAMS, STARTUP,
-                                 TOOL_OUTPUT,
+                                 TOOL_OUTPUT, UNREADABLE_PATH,
                                  THREAD_EVENTS, WRITE_FLAGS, ScriptConfined)
 
 
@@ -21,12 +22,17 @@ def build(checks, parts):
     """Every function the hook calls is bound here, once."""
     import _thread
     import os
-    resolve, sep = checks.resolve, checks.sep
+    resolve, sep, windows = checks.resolve, checks.sep, checks.on_windows
     private_roots, write_roots, trusted_roots, tool_roots = checks.roots(), checks.roots(), checks.roots(), \
         checks.roots()
-    open_roots, open_names, key = checks.roots(), set(), checks.key
+    open_names, key = set(), checks.key
+    chat_parents = checks.roots()   # Each holds one folder per chat; a run opens only its own chat's (``run_chat``).
     family = checks.families()
+    from .script_confinement_moves import MOVED_PROTECTED as moved_protected, build as build_moves
+    moved_refusal = build_moves(key, sep, (private_roots, write_roots, tool_roots), family,
+                                lambda resolved: own_chat_folder(resolved), open_names, GUARD)
     getframe, _isinstance, _str, _bytes, _int, _type = sys._getframe, isinstance, str, bytes, int, type
+    _fsdecode, _split = os.fsdecode, os.path.split
     _id, _len, _OSError, _TypeError, _ValueError = id, len, OSError, TypeError, ValueError
     _getattr, _any, _AttributeError, _zip, _Exception = getattr, any, AttributeError, zip, Exception
     Refusal, function_type, partial, module_type = ScriptConfined, _type(build), functools.partial, _type(sys)
@@ -36,7 +42,7 @@ def build(checks, parts):
     file_events, process_events, guard_events = dict(FILE_EVENTS), PROCESS_EVENTS, GUARD_EVENTS
     thread_events, guarded_attributes = THREAD_EVENTS, GUARDED_ATTRIBUTES
     private_reason, programs, native, guard, startup = PRIVATE, PROGRAMS, NATIVE, GUARD, STARTUP
-    network, tool_output = NETWORK, TOOL_OUTPUT
+    network, tool_output, unreadable_path = NETWORK, TOOL_OUTPUT, UNREADABLE_PATH
     network_prefixes = ("socket.", "http.client.", "urllib.Request", "ftplib.", "smtplib.", "imaplib.", "poplib.",
                         "nntplib.", "telnetlib.")
     local = threading.local()
@@ -117,6 +123,8 @@ def build(checks, parts):
         raise Refusal(reason, what if _isinstance(what, _str) else "")
 
     def judge_path(value, role, dir_fd, event):
+        if role == "move" and not _isinstance(value, (_str, _bytes)):
+            refuse(unreadable_path, event)   # Past the ``shutil.move`` wrapper, which makes paths text.
         if role == "db":
             if not _isinstance(value, (_str, _bytes)) or value in ("", ":memory:", b"", b":memory:"):
                 return
@@ -150,6 +158,22 @@ def build(checks, parts):
         chain = checks.ancestors(resolved)
         if private_here(resolved, chain):
             refuse(private_reason, resolved)
+        if role == "move":   # Carries what it holds to a path no root names (C: ``Folders::move_refusal``).
+            role = "w"
+            if (private_roots.above(resolved) or write_roots.above(resolved) or tool_roots.above(resolved)
+                    or family.parent_within(resolved)):
+                refuse(moved_protected, resolved)
+            text = value if _isinstance(value, _str) else _fsdecode(value)
+            stripped = text.rstrip(sep + "/")   # The entry itself, never what a trailing separator would follow.
+            drive_root = windows and _len(stripped) == 2 and stripped[1] == ":"   # ``C:\\``: the drive's root.
+            head, tail = _split(stripped if stripped and not drive_root else text)
+            try:   # Its folder resolved, its own name as given: the walk follows nothing at the source.
+                base = resolve(head or ".", dir_fd) if tail else None
+            except (_OSError, _TypeError, _ValueError):
+                base = None
+            reason = moved_refusal(base.rstrip(sep) + sep + tail if base else resolved, resolved)
+            if reason is not None:
+                refuse(reason, resolved)
         if role == "target" and (private_roots.above(resolved) or write_roots.above(resolved)
                                  or tool_roots.above(resolved)):
             refuse(private_reason, resolved)
@@ -287,6 +311,7 @@ def build(checks, parts):
         try:
             if on_stack(2):
                 refuse(guard, "end")   # Only the executor, after the script's code has left the stack.
+            local.chat = ""   # Whatever ran, this thread runs for no chat now.
             if not _getattr(local, "pending", False):
                 return
             local.pending = False   # The script has ended; its sweep runs as Angelo.
@@ -331,10 +356,23 @@ def build(checks, parts):
         for folder in tool_output:
             tool_roots.add(folder)
 
+    def own_chat_folder(resolved):
+        """The key of the own folder of the chat this run is for (``run_chat``) when it holds ``resolved``, else None:
+        no other chat's (as in C: Folders::chat_parents)."""
+        chat = _getattr(local, "chat", "")
+        if not chat:
+            return None
+        path_key = key(resolved)
+        for root in chat_parents.keys:
+            own = (root if root.endswith(sep) else root + sep) + key(chat)
+            if path_key == own or path_key.startswith(own + sep):
+                return own
+        return None
+
     def private_here(resolved, chain):
-        """Private: in a private folder, unless in an open folder inside it (the chat's default workspace); there
-        only a private folder at or below the open one, a family, or a folder below it with a private name."""
-        opened = open_roots.deepest(resolved)
+        """Private: in a private folder, unless in the own folder of the chat this run is for (``run_chat``); there
+        only a private folder at or below it, a family, or a folder below it with a private name."""
+        opened = own_chat_folder(resolved)
         if opened is None:
             return private_roots.holds(resolved, chain) or family.holds(resolved)
         parent = opened[:opened.rstrip(sep).rfind(sep)] or sep
@@ -342,16 +380,26 @@ def build(checks, parts):
         return (family.holds(resolved) or _any(part in open_names for part in below if part)
                 or private_roots.inside_of(resolved, opened, chain, checks.ancestors(parent)))
 
-    def add_open_roots(folders, private_names):
+    def add_chat_workspaces(parents, private_names):
         for name in private_names:
             open_names.add(key(name))
-        for folder in folders:
-            open_roots.add(folder)
+        for folder in parents:
+            chat_parents.add(folder)
 
-    def add_open_roots_guarded(*args, **kwargs):
+    def add_chat_workspaces_guarded(*args, **kwargs):
         if on_stack(2):
-            refuse(guard, "add_open_roots")
-        add_open_roots(*args, **kwargs)
+            refuse(guard, "add_chat_workspaces")
+        add_chat_workspaces(*args, **kwargs)
+
+    def run_chat(chat):
+        """The executor's runner only (``_run_python``), before the script starts: the run is for ``chat``, a chat
+        id or "" (none). Only this thread's run gets it; what the script leaves to run later gets no chat's folder."""
+        if on_stack(2):
+            refuse(guard, "run_chat")
+        try:
+            local.chat = chat if _isinstance(chat, _str) and str(uuid.UUID(chat)) == chat else ""
+        except _ValueError:
+            local.chat = ""
 
     def add_roots_guarded(*args, **kwargs):
         if on_stack(2):
@@ -405,12 +453,35 @@ def build(checks, parts):
                     local.busy = False
             return raw_open(path, flags, mode, dir_fd=dir_fd)
         guarded_open._angelo_confined = True
+        for capability in (os.supports_dir_fd, os.supports_fd, os.supports_follow_symlinks):
+            if raw_open in capability:   # What it accepts, as ``os.open`` said: callers test by identity.
+                capability.add(guarded_open)
         os.open = guarded_open
         system = sys.modules.get("nt" if os.name == "nt" else "posix")
         if system is not None and getattr(system, "open", None) is raw_open:
             system.open = guarded_open
 
-    parts.update(confined=is_confined, defer=defer_function, add_roots=add_roots_guarded, add_open_roots=add_open_roots_guarded, confined_call=confined_call,
+    # ``shutil.move`` raises its event with its arguments as given, then falls back to a copy when its rename is refused:
+    # the paths become text first (``os.fspath``, judged as the script's own code), so the event's check reads them
+    # (C: bpy_angelo_guard_confine_wrap_move.cc).
+    import shutil
+    raw_move = shutil.move
+    if not getattr(raw_move, "_angelo_confined", False):
+        _fspath = os.fspath
+
+        def guarded_move(src, dst, *args, **kwargs):
+            if not is_confined():
+                return raw_move(src, dst, *args, **kwargs)
+            if not _isinstance(src, (_str, _bytes)):
+                src = _fspath(src)
+            if not _isinstance(dst, (_str, _bytes)):
+                dst = _fspath(dst)
+            return raw_move(src, dst, *args, **kwargs)
+        guarded_move._angelo_confined = True
+        shutil.move = guarded_move
+
+    parts.update(confined=is_confined, defer=defer_function, add_roots=add_roots_guarded, confined_call=confined_call,
+                 add_chat_workspaces=add_chat_workspaces_guarded, run_chat=run_chat,
                  agent_code=agent_code, armed=lambda: armed[0], set_sweep=set_sweep,
                  check_path=check_path, installed_file=installed_file)
     sys.addaudithook(hook)

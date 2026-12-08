@@ -239,17 +239,30 @@ def _simulated(statement, kind=None, value=None):
     return (kind is None or words.get("type") == repr(kind)) and (value is None or words.get("value") == repr(value))
 
 
+BUTTONS = ("LEFTMOUSE", "RIGHTMOUSE", "MIDDLEMOUSE")   # a click; a key or the wheel after a move reaches no grant
+
+
+def _button_press(statement):
+    """Whether ``statement`` simulates a mouse button press, or a press of a type it does not spell (a click)."""
+    if not _simulated(statement, value="PRESS"):
+        return False
+    kind = {k.arg: k.value for k in statement.value.keywords}.get("type")
+    return not isinstance(kind, ast.Constant) or kind.value in BUTTONS
+
+
 def _same_pass(function):
-    """Whether ``function`` sends the pointer's move and then a press in one pass: back to back in one block, or one
-    loop over a tuple of events holding both."""
+    """Whether ``function`` sends the pointer's move and then a button press in one pass: back to back in one block,
+    or one loop over a tuple of events holding both. A key or wheel press after a move is not a click (2026-11-28:
+    the card corner suite's Alt+G and wheel steps were read as an unrouted chat click)."""
     for node in ast.walk(function):
         for body in (getattr(node, name, None) for name in ("body", "orelse")):
-            if isinstance(body, list) and any(_simulated(a, "MOUSEMOVE") and _simulated(b, value="PRESS")
+            if isinstance(body, list) and any(_simulated(a, "MOUSEMOVE") and _button_press(b)
                                               for a, b in zip(body, body[1:])):
                 return True
         if isinstance(node, ast.For) and isinstance(node.iter, ast.Tuple):
             items = [ast.unparse(e) for e in node.iter.elts]
-            if any("'MOUSEMOVE'" in e for e in items) and any("'PRESS'" in e for e in items):
+            if any("'MOUSEMOVE'" in e for e in items) and any("'PRESS'" in e and any(b in e for b in BUTTONS)
+                                                              for e in items):
                 return True
     return False
 
@@ -359,6 +372,14 @@ class GrantClicksAreAPersonsTests(unittest.TestCase):
         self.assertEqual(unrouted_chat_clicks(raw), [("click", 1)])
         self.assertEqual(unrouted_chat_clicks(routed), [])
         self.assertEqual(unrouted_chat_clicks(through), [("click", 4)])
+        keys = ("def step():\n    x, y = state['chat_point']\n"
+                "    w.event_simulate(type='MOUSEMOVE', value='NOTHING', x=x, y=y)\n"
+                "    w.event_simulate(type='G', value='PRESS', alt=True, x=x, y=y)\n"
+                "    w.event_simulate(type='MOUSEMOVE', value='NOTHING', x=x, y=y)\n"
+                "    w.event_simulate(type='WHEELDOWNMOUSE', value='PRESS', x=x, y=y)\n")
+        self.assertEqual(unrouted_chat_clicks(keys), [], "a key or the wheel after a move is not a click")
+        unknown = keys.replace("type='G'", "type=kind")
+        self.assertEqual(unrouted_chat_clicks(unknown), [("step", 1)], "a press of unknown type counts as a click")
 
 
 
@@ -384,7 +405,7 @@ class ForwardTests(unittest.TestCase):
         header = types.SimpleNamespace(type="HEADER", x=0, y=570, width=400, height=26)
         area = types.SimpleNamespace(width=400, height=596, regions=[types.SimpleNamespace(type="WINDOW"), header])
         small = types.SimpleNamespace(width=10, height=10, regions=[])
-        self.window = types.SimpleNamespace(as_pointer=lambda: 7, screen=types.SimpleNamespace(areas=[small, area]))
+        self.window = types.SimpleNamespace(as_pointer=lambda: 7, session_uid=7, screen=types.SimpleNamespace(areas=[small, area]))
 
     def button(self, x, w, pointer=7):
         self.rows.append((pointer, "header", "", "", x, 572, w, 22))
@@ -427,7 +448,7 @@ class AimedClickCapsTests(unittest.TestCase):
         arming = types.SimpleNamespace(GRANTS=self.grants, window_state=lambda pointer: (1, False, False))
         package = types.ModuleType("angelo_agent")
         package.approval_arming = arming
-        self.window = types.SimpleNamespace(as_pointer=lambda: 7,
+        self.window = types.SimpleNamespace(as_pointer=lambda: 7, session_uid=7,
                                             event_simulate=lambda **event: self.events.append(event))
         bpy = types.SimpleNamespace(
             app=types.SimpleNamespace(timers=types.SimpleNamespace(
@@ -473,6 +494,72 @@ class AimedClickCapsTests(unittest.TestCase):
             self.assertEqual(self.qa.pending(), 0)
             self.assertIn("LEFTMOUSE", [event["type"] for event in self.events])
             self.qa.time = __import__("time")
+
+
+class ResizeAreaTests(unittest.TestCase):
+    """``screen.area_move`` polls false while the pointer rests in any region, so a suite's resize ran or not by where
+    an earlier simulated move left it (attachment_file_gui's chip layout, b6edc4dae33 Mac 1 recheck). Every suite
+    resizes through ``qa_input.resize_area``, which rests the pointer on the edge until the poll passes."""
+
+    def fake(self, polls):
+        import sys
+        import types
+        from unittest.mock import patch
+        self.events, self.calls, answers = [], [], iter(polls)
+
+        class Override:
+            def __init__(self, **context):
+                self.context = context
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def area_move(*args, **kwargs):
+            self.calls.append((args, kwargs))
+            return {'FINISHED'}
+        area_move.poll = lambda: next(answers)
+        bpy = types.SimpleNamespace(context=types.SimpleNamespace(temp_override=Override),
+                                    ops=types.SimpleNamespace(screen=types.SimpleNamespace(area_move=area_move)))
+        modules = patch.dict(sys.modules, {"bpy": bpy})
+        modules.start()
+        self.addCleanup(modules.stop)
+        window = types.SimpleNamespace(event_simulate=lambda **event: self.events.append(event))
+        area = types.SimpleNamespace(x=900, y=40, width=500, height=800)
+        return _qa_input(), window, area
+
+    def drive(self, steps):
+        waits = []
+        while True:
+            try:
+                waits.append(next(steps))
+            except StopIteration as done:
+                return waits, done.value
+
+    def test_the_pointer_rests_on_the_edge_until_the_poll_passes(self):
+        qa, window, area = self.fake([False, False, True])
+        waits, result = self.drive(qa.resize_area(window, area, 360))
+        self.assertEqual(result, {'FINISHED'})
+        self.assertEqual(len(waits), 2)
+        self.assertEqual({(event["x"], event["y"]) for event in self.events}, {(899, 440)})   # The edge, no region.
+        (args, kwargs), = self.calls
+        self.assertEqual(kwargs, {"x": 900, "y": 440, "delta": 140})
+
+    def test_after_the_cap_the_operator_runs_and_names_its_own_failure(self):
+        qa, window, area = self.fake(iter(lambda: False, None))
+        clock = iter(range(0, 100, 2))
+        qa.time = __import__("types").SimpleNamespace(monotonic=lambda: next(clock))
+        waits, result = self.drive(qa.resize_area(window, area, 360, cap=5.0))
+        self.assertLessEqual(len(waits), 3)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_no_suite_moves_an_area_edge_by_hand(self):
+        found = sorted(p.name for p in sorted(HERE.glob("*.py"))   # Suites and every helper they import.
+                       if not p.name.startswith("test_native_") and p.name != "qa_input.py"
+                       and "screen.area_move(" in p.read_text(encoding="utf-8"))
+        self.assertEqual(found, [], "resize an area through qa_input.resize_area")
 
 
 if __name__ == "__main__":

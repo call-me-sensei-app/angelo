@@ -642,25 +642,40 @@ void SVMCompiler::generate_svm_nodes(const ShaderNodeSet &nodes, CompilerState *
     }
   };
 
-  /* Number of unique unscheduled consumer nodes for each producer node. */
-  unordered_map<const ShaderNode *, int> num_consumers;
-  vector<ShaderNode *> consumers;
+  /* Track whether each producer node has 0, 1, or >1 unique unscheduled consumer nodes in O(1)
+   * per outgoing link using a node-ID membership bitmap, avoiding O(N^2) linear scans and
+   * logarithmic set lookups on high fan-out nodes. */
+  vector<uint8_t> in_nodes(done_flag.size(), 0);
+  for (ShaderNode *node : nodes) {
+    in_nodes[node->id] = 1;
+  }
+  unordered_map<const ShaderNode *, uint8_t> consumer_count;
+  consumer_count.reserve(nodes.size());
   for (ShaderNode *node : nodes) {
     if (done_flag[node->id]) {
       continue;
     }
-    consumers.clear();
+    const ShaderNode *first_consumer = nullptr;
+    uint8_t count = 0;
     for (const ShaderOutput *output : node->outputs) {
       for (const ShaderInput *in : output->links) {
         ShaderNode *consumer = in->parent;
-        if (!done_flag[consumer->id] && nodes.contains(consumer) &&
-            std::find(consumers.begin(), consumers.end(), consumer) == consumers.end())
-        {
-          consumers.push_back(consumer);
+        if (!done_flag[consumer->id] && in_nodes[consumer->id]) {
+          if (first_consumer == nullptr) {
+            first_consumer = consumer;
+            count = 1;
+          }
+          else if (consumer != first_consumer) {
+            count = 2;
+            break;
+          }
         }
       }
+      if (count == 2) {
+        break;
+      }
     }
-    num_consumers[node] = consumers.size();
+    consumer_count[node] = count;
   }
 
   /* Sethi-Ullman number for each node. */
@@ -669,7 +684,7 @@ void SVMCompiler::generate_svm_nodes(const ShaderNodeSet &nodes, CompilerState *
   /* Current Sethi-Ullman number for graph scheduling, only counting the output
    * size when there are multiple consumers. */
   auto current_sethi_ullman_number = [&](ShaderNode *node) -> int {
-    return (num_consumers[node] > 1) ? stack_node_output_size(node) : sethi_ullman_number[node];
+    return (consumer_count[node] > 1) ? stack_node_output_size(node) : sethi_ullman_number[node];
   };
 
   /* Order producers by Sethi-Ullman number. Node ID is the tie breaker. */
@@ -716,19 +731,7 @@ void SVMCompiler::generate_svm_nodes(const ShaderNodeSet &nodes, CompilerState *
       continue;
     }
     compute_sethi_ullman_number(node);
-    bool is_sink = true;
-    for (const ShaderOutput *output : node->outputs) {
-      for (const ShaderInput *in : output->links) {
-        if (!done_flag[in->parent->id] && nodes.contains(in->parent)) {
-          is_sink = false;
-          break;
-        }
-      }
-      if (!is_sink) {
-        break;
-      }
-    }
-    if (is_sink) {
+    if (consumer_count[node] == 0) {
       sinks.push_back(node);
     }
   }

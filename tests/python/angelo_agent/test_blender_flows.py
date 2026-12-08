@@ -22,6 +22,7 @@ import os, sys  # noqa: E401  The suite's own folder, for its first import:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
 
+import copy
 import json
 import os
 import sys
@@ -30,6 +31,7 @@ import time
 import traceback
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import addon_utils
 import bpy
@@ -53,7 +55,7 @@ import qa_boot  # noqa: E402  (Angelo's start-up is over: the shared boot gate)
 bpy.context.preferences.view.show_splash = False
 bpy.context.preferences.filepaths.temporary_directory = str(OUT / "recovery")
 
-from angelo_agent import flow_chat, flow_host, flow_nodes, flow_tools, flow_tree, flow_ui, studio
+from angelo_agent import chat_view, flow_chat, flow_host, flow_nodes, flow_tools, flow_tree, flow_ui, live_windows, studio
 from angelo_agent.flow_approvals import message as approval_message
 from angelo_agent.flow_spec import FlowError, revision
 from angelo_agent.view_png import encode_png
@@ -91,6 +93,39 @@ def fixture_transport(url, body=None, headers=None, limit=None, timeout=None, se
 
 def window():
     return bpy.context.window_manager.windows[0]
+
+
+def chat_areas():
+    """Two chat views beside the flow, made the way a person makes one: the Editor Type menu's agent chat
+    (editor_types.select_console) on the two smallest areas that are neither the 3D View nor the flow's editor. A click
+    on a card is dispatched in its chat area's context (chat_view.dispatch_action runs from that area's modal)."""
+    from angelo_agent import console, editor_types
+    if "chats" not in ctx:
+        spare = sorted((a for a in window().screen.areas if a.type not in {'VIEW_3D', 'NODE_EDITOR'}),
+                       key=lambda a: a.width * a.height)[:2]
+        for area in spare:
+            editor_types.select_console(window(), area, coding=True)
+        ctx["chats"] = [a for a in spare if console.is_chat(a)]
+    return ctx["chats"]
+
+
+def click_card(area, call, action, value):
+    """``action`` on ``call``'s card as chat_view.dispatch_action runs a card click: chat_cards.perform of
+    chat_cards.dispatch, in ``area``'s own context. A click that worked says nothing in the chat (perform says a falsy
+    result as a refusal); recorded in ctx["said"]. Returns the ticks that view holds (chat_view._views); Run copies
+    them onto the call (flow_chat.bind_view)."""
+    from angelo_agent import chat_cards
+    chat = SimpleNamespace(pending={call.id: call}, emit=lambda kind, message: ctx["said"].append(message))
+    region = next(r for r in area.regions if r.type == 'WINDOW')
+    with bpy.context.temp_override(window=window(), area=area, region=region):
+        ctx.setdefault("said", [])
+        chat_cards.perform(chat, action, lambda: chat_cards.dispatch(bpy.context, chat, {}, action, value))
+    return view_choices(area, call)
+
+
+def view_choices(area, call):
+    from angelo_agent import chat_view
+    return flow_chat.choices(call, chat_view._views.setdefault(area.session_uid, {}))   # Views key by session number.
 
 
 def check(name, value):
@@ -255,11 +290,17 @@ def step():
                                                for (x, y, w, h), _, _ in hits))
         check("approval_card_has_toggles_and_run_button", {"flow_toggle", "flow_stop", "approve", "decline", "flow_details"} <= {h[1] for h in hits})
         check("approval_card_draws_pixels", distinct > 8)
-        flow_chat.dispatch(None, SimpleNamespace(pending={call.id: call}), "flow_stop", (call.id, "Sheet"))
-        unstopped = review.selection(call.flow_selection)
+        chats = chat_areas()
+        check("two_chat_views_beside_the_flow", len(chats) == 2)
+        before = copy.deepcopy(call.flow_selection)
+        other = copy.deepcopy(view_choices(chats[1], call))
+        unstopped = review.selection(click_card(chats[0], call, "flow_stop", (call.id, "Sheet")))
         check("toggling_review_stop_puts_all_steps_on_the_card", unstopped["count"] == 4 and not unstopped["later"])
-        flow_chat.dispatch(None, SimpleNamespace(pending={call.id: call}), "flow_toggle", (call.id, "Turnaround"))
-        check("unticking_drops_dependents", review.selection(call.flow_selection)["count"] == 2)
+        check("unticking_drops_dependents",
+              review.selection(click_card(chats[0], call, "flow_toggle", (call.id, "Turnaround")))["count"] == 2)
+        check("one_views_ticks_never_change_another_view", view_choices(chats[1], call) == other)
+        check("card_toggles_leave_the_pending_call_unchanged", call.flow_selection == before)
+        check("a_toggle_that_worked_says_no_refusal", ctx.get("said") == [])
         ctx["run1"] = start_run(arguments)
         live = flow_host.run_for(ctx["run1"][2].run_id)
         check("live_flow_summary_is_running", not live.finished and live.result()["status"] == "RUNNING")

@@ -41,7 +41,10 @@ void BKE_vfontdata_metrics_get_defaults(VFontData_Metrics *metrics)
 
 VFontData *BKE_vfontdata_from_freetypefont(PackedFile *pf)
 {
-  int fontid = BLF_load_mem("FTVFont", static_cast<const uchar *>(pf->data), pf->size);
+  /* Angelo: a font of this call's own (unique), as below: read on depsgraph and job threads while
+   * a file load resets shared fonts (#BLF_reset_fonts skips unique ones); loaded and unloaded per
+   * call either way, so no slower than a shared one. */
+  int fontid = BLF_load_mem_unique("FTVFont", static_cast<const uchar *>(pf->data), pf->size);
   if (fontid == -1) {
     return nullptr;
   }
@@ -107,11 +110,11 @@ VChar *BKE_vfontdata_char_from_freetypefont(VFont *vfont, uint character)
   const bool use_fallback = is_builtin;
 
   if (is_builtin) {
-    font_id = BLF_load_mem(
+    font_id = BLF_load_mem_unique(
         vfont->data->name, static_cast<const uchar *>(builtin_font_data), builtin_font_size);
   }
   else if (vfont->temp_pf) {
-    font_id = BLF_load_mem(
+    font_id = BLF_load_mem_unique(
         vfont->data->name, static_cast<const uchar *>(vfont->temp_pf->data), vfont->temp_pf->size);
   }
 

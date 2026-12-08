@@ -10,6 +10,7 @@
 
 #include "BLI_listbase.hh"
 #include "BLI_string_utf8.hh"
+#include "BLI_vector_set.hh"
 
 #include "BKE_appdir.hh"
 #include "BKE_blender_copybuffer.hh"
@@ -52,6 +53,11 @@ static void node_copybuffer_filepath_get(char filepath[FILE_MAX], size_t filepat
   BLI_path_join(filepath, filepath_maxncpy, BKE_tempdir_base(), "copybuffer_nodes.blend");
 }
 
+static bool node_can_copy(const bNode &node, const bNodeTree &tree, const char **disabled_hint)
+{
+  return !node.typeinfo->poll_instance || node.typeinfo->poll_instance(&node, &tree, disabled_hint);
+}
+
 /** Returns the number of nodes copied. */
 static int node_copy_local(bNodeTree &from_tree,
                            bNodeTree &to_tree,
@@ -68,9 +74,7 @@ static int node_copy_local(bNodeTree &from_tree,
   const char *disabled_hint = nullptr;
 
   for (bNode *node : get_selected_nodes(from_tree)) {
-    if (!node->typeinfo->poll_instance ||
-        node->typeinfo->poll_instance(node, &to_tree, &disabled_hint))
-    {
+    if (node_can_copy(*node, to_tree, &disabled_hint)) {
       int flags = LIB_ID_COPY_DEFAULT;
       if (!do_user_count) {
         flags |= LIB_ID_CREATE_NO_USER_REFCOUNT;
@@ -162,6 +166,87 @@ static int node_copy_local(bNodeTree &from_tree,
 /** \name Copy
  * \{ */
 
+using bke::blendfile::PartialWriteContext;
+
+static ID *node_clipboard_link(const LibraryIDLinkCallbackData &link)
+{
+  if (link.cb_flag &
+      (IDWALK_CB_EMBEDDED | IDWALK_CB_EMBEDDED_NOT_OWNING | IDWALK_CB_INTERNAL | IDWALK_CB_LOOPBACK))
+  {
+    return nullptr;
+  }
+  return *link.id_pointer;
+}
+
+static PartialWriteContext::IDAddOperations node_clipboard_dependency(
+    LibraryIDLinkCallbackData *link, PartialWriteContext::IDAddOptions)
+{
+  /* A Render Layers scene is a name reference. Paste uses the destination's scene if present. */
+  return (*link->id_pointer)->id_type() == ID_SCE ? PartialWriteContext::CLEAR_DEPENDENCIES :
+                                                   PartialWriteContext::ADD_DEPENDENCIES;
+}
+
+static auto node_clipboard_options(const ID &id) -> PartialWriteContext::IDAddOptions
+{
+  return {id.id_type() == ID_SCE && !ID_IS_PACKED(&id) ? PartialWriteContext::CLEAR_DEPENDENCIES :
+                                                       PartialWriteContext::NOP};
+}
+
+static void node_clipboard_visit_sources(bNodeTree &source,
+                                         const bNodeTree &destination,
+                                         const bke::id::BakeExportVisitor &visit)
+{
+  ID *owner = (source.id.flag & ID_FLAG_EMBEDDED_DATA) ? BKE_id_owner_get(&source.id) : nullptr;
+  if (!owner) {
+    owner = &source.id;
+  }
+  VectorSet<const ID *> pending;
+  node_select_paired(source);
+  const VectorSet<bNode *> nodes = get_selected_nodes(source);
+  BKE_library_foreach_subdata_id(
+      nullptr,
+      owner,
+      &source.id,
+      [&](LibraryForeachIDData *data) {
+        bool copies_nodes = false;
+        for (bNode *node : nodes) {
+          const char *disabled_hint = nullptr;
+          if (node_can_copy(*node, destination, &disabled_hint)) {
+            visit.node(*owner, node->identifier);
+            bke::node_node_foreach_id(node, data);
+            copies_nodes = true;
+          }
+        }
+        if (copies_nodes) {
+          source.tree_interface.foreach_id(data);
+        }
+      },
+      [&](LibraryIDLinkCallbackData *link) {
+        if (ID *id = node_clipboard_link(*link)) {
+          pending.add(id);
+        }
+        return IDWALK_RET_NOP;
+      },
+      nullptr,
+      IDWALK_READONLY);
+  for (int64_t i = 0; i < pending.size(); i++) {
+    const ID &id = *pending[i];
+    visit.id(id);
+    const auto options = node_clipboard_options(id);
+    if (options.operations & PartialWriteContext::CLEAR_DEPENDENCIES) {
+      continue;
+    }
+    bke::id::bake_foreach_export_dependency(id, [&](LibraryIDLinkCallbackData *link) {
+      const ID *dependency = *link->id_pointer;
+      if ((node_clipboard_dependency(link, options) & PartialWriteContext::ADD_DEPENDENCIES) ||
+          bke::id::partial_write_keeps_packed_links(*dependency, false))
+      {
+        pending.add(dependency);
+      }
+    });
+  }
+}
+
 static wmOperatorStatus node_clipboard_copy_exec(bContext *C, wmOperator *op)
 {
   using namespace blender::bke::blendfile;
@@ -170,6 +255,9 @@ static wmOperatorStatus node_clipboard_copy_exec(bContext *C, wmOperator *op)
   SpaceNode *snode = CTX_wm_space_node(C);
   bNodeTree *node_tree = snode->edittree;
 
+  if (!node_tree) {
+    return OPERATOR_CANCELLED;
+  }
   PartialWriteContext copy_buffer{*bmain};
   bNodeTree *copy_tree = reinterpret_cast<bNodeTree *>(
       copy_buffer.id_create(ID_NT,
@@ -180,6 +268,18 @@ static wmOperatorStatus node_clipboard_copy_exec(bContext *C, wmOperator *op)
 
   STRNCPY_UTF8(copy_tree->idname, node_tree->typeinfo->idname.c_str());
   bke::node_tree_set_type(*copy_tree);
+  if (!bke::id::bake_before_export([&](const bke::id::BakeExportVisitor &visit) {
+        if (snode->edittree) {
+          node_clipboard_visit_sources(*snode->edittree, *copy_tree, visit);
+        }
+      }))
+  {
+    return OPERATOR_CANCELLED;
+  }
+  node_tree = snode->edittree;
+  if (!node_tree) {
+    return OPERATOR_CANCELLED;
+  }
 
   /* Copy node interface to avoid losing links to Group Input and Group Output nodes.
    * Note: this doesn't create new interface items if they don't exist. */
@@ -194,48 +294,27 @@ static wmOperatorStatus node_clipboard_copy_exec(bContext *C, wmOperator *op)
     return OPERATOR_CANCELLED;
   }
 
-  auto add_tree_ids_dependencies_cb = [&copy_buffer,
-                                       copy_tree](LibraryIDLinkCallbackData *cb_data) -> int {
-    /* Embedded or null IDs usages can be ignored here. */
-    if (cb_data->cb_flag & (IDWALK_CB_EMBEDDED | IDWALK_CB_EMBEDDED_NOT_OWNING)) {
+  bool dependency_failed = false;
+  auto add_tree_ids_dependencies_cb = [&](LibraryIDLinkCallbackData *cb_data) -> int {
+    ID *id_src = node_clipboard_link(*cb_data);
+    if (!id_src || id_src == &copy_tree->id) {
       return IDWALK_RET_NOP;
     }
-    ID *id_src = *cb_data->id_pointer;
-    if (!id_src) {
-      return IDWALK_RET_NOP;
-    }
-
-    ID *id_dst = nullptr;
-
-    if (id_src == &copy_tree->id) {
-      /* #copy_tree is just a container for the copied nodes, so it can be safely ignored. */
-      return IDWALK_RET_NOP;
-    }
-
-    auto partial_write_dependencies_filter_cb = [](LibraryIDLinkCallbackData *cb_deps_data,
-                                                   PartialWriteContext::IDAddOptions /*options*/) {
-      ID *id_deps_src = *cb_deps_data->id_pointer;
-      const ID_Type id_type = id_deps_src->id_type();
-      if (id_type == ID_SCE) {
-        /* Note: Scenes referenced in the Render Layers node are cleared. At this stage, we
-         * don't know if the target blender instance will have a scene with identical name, so
-         * they are saved in the copy buffer as empty scenes. The pasting code deletes the
-         * extra scenes, see #node_clipboard_paste_exec(). */
-        return PartialWriteContext::IDAddOperations::CLEAR_DEPENDENCIES;
-      }
-      /* All ID datablocks exposed through nodes are added here. */
-      return PartialWriteContext::IDAddOperations::ADD_DEPENDENCIES;
-    };
-
-    id_dst = copy_buffer.id_add(
-        id_src, {PartialWriteContext::IDAddOperations::NOP}, partial_write_dependencies_filter_cb);
-
+    const auto options = node_clipboard_options(*id_src);
+    ID *id_dst = options.operations & PartialWriteContext::CLEAR_DEPENDENCIES ?
+                     copy_buffer.id_add(id_src, options) :
+                     copy_buffer.id_add(id_src, options, node_clipboard_dependency);
     *cb_data->id_pointer = id_dst;
-    return IDWALK_RET_NOP;
+    dependency_failed = id_dst == nullptr;
+    return dependency_failed ? IDWALK_RET_STOP_ITER : IDWALK_RET_NOP;
   };
 
   BKE_library_foreach_ID_link(
       nullptr, &copy_tree->id, add_tree_ids_dependencies_cb, nullptr, IDWALK_NOP);
+  if (dependency_failed) {
+    BKE_report(op->reports, RPT_ERROR, "Unable to write to copy buffer on disk.");
+    return OPERATOR_CANCELLED;
+  }
 
   char filepath[FILE_MAX];
   node_copybuffer_filepath_get(filepath, sizeof(filepath));
@@ -304,8 +383,13 @@ static wmOperatorStatus node_clipboard_paste_exec(bContext *C, wmOperator *op)
     if (ID_IS_PACKED(&scene.id)) {
       continue;
     }
+    StringRef src_lib = scene_lib_filepath(scene);
+    if (!src_lib.is_empty() && bmain_dst->filepath[0] != '\0' && src_lib == bmain_dst->filepath) {
+      /* A scene linked from `bmain_dst` matches a local scene in `bmain_dst` during merge. */
+      src_lib = "";
+    }
     /* All scenes that will be added through merging the two bmains are removed. */
-    if (!dst_scenes.contains({scene.id.name, scene_lib_filepath(scene)})) {
+    if (!dst_scenes.contains({scene.id.name, src_lib})) {
       BKE_id_delete(bmain_src, &scene.id);
     }
   }

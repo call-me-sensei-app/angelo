@@ -32,6 +32,14 @@
 #include "intern/bmesh_log.hh"
 #include "intern/bmesh_snapshot.hh"
 #include "../sculpt_paint/mesh/sculpt_main_undo_snapshot_access.hh"
+#include "BKE_scene.hh"
+#include "BKE_workspace.hh"
+#include "BLI_string.hh"
+#include "DNA_scene_types.h"
+#include "DNA_screen_types.h"
+#include "DNA_workspace_types.h"
+#include "../../windowmanager/wm_window.hh"
+#include "angelo_undo_test_memfile.hh"
 #include "undo_intern.hh"
 
 namespace blender {
@@ -95,12 +103,15 @@ class CheckpointInitialUndoTest : public bke::BlenderGTestBase {
       ss.pivot_pos = float3(float(i), 2, 3);
     }
     target->is_memfile_undo_flush_needed = true;
+    before_restore();
     owner = BKE_undosys_checkpoint_restore_begin(source, target);
     ASSERT_NE(owner, nullptr);
     ASSERT_TRUE(BKE_undosys_checkpoint_restore_retire_history(owner));
     G.main = target; CTX_data_main_set(context, target); CTX_wm_manager_set(context, target_wm);
     ASSERT_TRUE(BKE_undosys_checkpoint_restore_rebase(owner, target));
   }
+  /** The restored document's own content, made before the Restore begins (a subclass's windows). */
+  virtual void before_restore() {}
   void TearDown() override
   {
     BKE_undosys_checkpoint_capture_end(owner);
@@ -960,4 +971,90 @@ TEST_F(CheckpointInitialUndoTest, DuplicatePublicationRetainsExactInitialBoundar
   EXPECT_EQ(stack->step_active_memfile, initial);
   EXPECT_TRUE(target->is_memfile_undo_flush_needed);
 }
+/* Review 12 of fd24565f15f: the Restore's own snapshot ("Snapshot Restored") records the scene of the
+ * window the Restore ran in, while another window showing another scene holds the focus (its mark and
+ * the window manager's active window). Recording the focused one's would, once that window closed,
+ * switch the restoring window to its scene on an Undo back to the snapshot. The real
+ * ED_angelo_undo_checkpoint_initial with a live Restore owner; the published memfile is read back. */
+class CheckpointInitialWindowTest : public CheckpointInitialUndoTest {
+ protected:
+  Scene *restored_scene = nullptr, *other_scene = nullptr;
+  wmWindow *restoring = nullptr, *other = nullptr;
+
+  void before_restore() override
+  {
+    restored_scene = BKE_scene_add(target, "Restored scene");
+    other_scene = BKE_scene_add(target, "Other scene");
+    WorkSpace *workspace = BKE_workspace_add(target, "Workspace");
+    bScreen *screen = BKE_id_new<bScreen>(target, "Screen");
+    BKE_workspace_layout_add(target, *workspace, *screen, "Layout");
+    /* The other window first: wm_window_new appends, so the window the Restore is asked in is the
+     * SECOND one, never the first window the file read leaves in the context (review 14 of
+     * 88613ca1a4a: with it first, a publisher returning the first window passed). */
+    other = add_window(workspace, other_scene);
+    restoring = add_window(workspace, restored_scene);
+  }
+
+  wmWindow *add_window(WorkSpace *workspace, Scene *scene)
+  {
+    wmWindow *window = wm_window_new(target, target_wm, nullptr, false);
+    BKE_workspace_active_set(window->workspace_hook, workspace);
+    window->scene = scene;
+    STRNCPY(window->view_layer_name, static_cast<ViewLayer *>(scene->view_layers.first())->name);
+    window->active = 0;
+    return window;
+  }
+};
+
+TEST_F(CheckpointInitialWindowTest, TheRestoreSnapshotRecordsTheRestoringWindowWhileAnotherHasTheFocus)
+{
+  other->active = 1;   /* Another window, on another scene, holds the focus. */
+  restoring->active = 0;
+  target_wm->runtime->winactive = other;
+  CTX_wm_window_set(context, restoring);
+  const char *error = nullptr;
+  ASSERT_TRUE(ED_angelo_undo_checkpoint_initial(context, owner, &error)) << (error ? error : "");
+  ASSERT_NE(stack->step_active, nullptr);
+  EXPECT_EQ(memfile_recorded_scene(*reinterpret_cast<MemFileUndoStep *>(stack->step_active)),
+            restored_scene);
+  CTX_wm_window_set(context, nullptr);
+  target_wm->runtime->winactive = nullptr;
+}
+
+/* Review 13 of b0fb973ea98: the file read leaves the context on the first window before the snapshot is
+ * published. A Restore asked in the other window (a chat docked there) still records that window's scene. */
+TEST_F(CheckpointInitialWindowTest, AfterTheReadTheSnapshotRecordsTheWindowTheRestoreWasAskedIn)
+{
+  /* The Restore was asked in the second window (a docked chat), while the FIRST window holds both the
+   * OS focus and the context the read left (review 16 of 0abd16e36fc: a publisher that admitted only a
+   * focused saved window, or took the focused or first one, records the first window's scene). */
+  other->active = 1;
+  restoring->active = 0;
+  target_wm->runtime->winactive = other;
+  BKE_undosys_checkpoint_restore_window_set(owner, restoring);
+  ASSERT_EQ(target_wm->windows.first(), other);
+  CTX_wm_window_set(context, other);
+  const char *error = nullptr;
+  ASSERT_TRUE(ED_angelo_undo_checkpoint_initial(context, owner, &error)) << (error ? error : "");
+  EXPECT_EQ(memfile_recorded_scene(*reinterpret_cast<MemFileUndoStep *>(stack->step_active)),
+            restored_scene);
+  CTX_wm_window_set(context, nullptr);
+  target_wm->runtime->winactive = nullptr;
+}
+
+/* Held out: a Restore window that is no longer one of the window manager's (closed during the read)
+ * is never dereferenced; the context's window is recorded. */
+TEST_F(CheckpointInitialWindowTest, ARestoreWindowNoLongerOpenFallsBackToTheContextWindow)
+{
+  wmWindow stale{};
+  BKE_undosys_checkpoint_restore_window_set(owner, &stale);
+  other->active = 1;
+  CTX_wm_window_set(context, restoring);
+  const char *error = nullptr;
+  ASSERT_TRUE(ED_angelo_undo_checkpoint_initial(context, owner, &error)) << (error ? error : "");
+  EXPECT_EQ(memfile_recorded_scene(*reinterpret_cast<MemFileUndoStep *>(stack->step_active)),
+            restored_scene);
+  CTX_wm_window_set(context, nullptr);
+}
+
 }  // namespace blender::ed::undo::tests

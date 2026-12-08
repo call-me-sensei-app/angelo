@@ -363,6 +363,17 @@ void WM_angelo_gpu_startup_exit()
   }
 }
 
+void WM_angelo_gpu_startup_display_lost(const bool server_gone)
+{
+  /* A server that went away says nothing about Vulkan, even before the GPU is initialized: a
+   * record left behind would start the person's next launch with OpenGL. A connection this
+   * process's side closed can be the GPU stack's doing (a Vulkan WSI breaking the protocol): the
+   * record stays, as for a crash, so a launch that never presented falls back to OpenGL. */
+  if (server_gone) {
+    wm::angelo::stop_watching();
+  }
+}
+
 void WM_angelo_gpu_startup_backend_chosen()
 {
   using namespace wm::angelo;

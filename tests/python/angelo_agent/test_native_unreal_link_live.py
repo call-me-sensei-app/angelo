@@ -99,7 +99,7 @@ class LiveGlueTests(unittest.TestCase):
         self.addCleanup(lambda: [sys.modules.pop(name, None) for name in ("unreal", "angelo_link.editor",
                                                                           "angelo_link.live")])
         self.client = FakeClient()
-        editor._state.update(client=self.client, linked="", scene=0, saved_scene=0, saving=None)
+        editor._state.update(client=self.client, linked="", scene=0, saved_scene=0, saving={})
         self.addCleanup(editor.live.shutdown)
         return editor
 
@@ -163,10 +163,13 @@ class LiveGlueTests(unittest.TestCase):
         unreal.EditorAssetSubsystem = object
         unreal.InterchangeManager = types.SimpleNamespace(get_interchange_manager_scripted=lambda: manager)
         editor._dirty = lambda _: False
-        editor._save_when_built()
+        for package in list(editor._state["saving"]):
+            editor._save_when_built(package)
 
     def save(self, editor, package, newer_scene=False, covers=None, number=None):
-        editor.reimport = lambda asset: editor._state.update(saving={"package": asset, "tries": 0}) or True
+        # As reimport() does once its re-import ran: the package waits on its own, with the save it answers.
+        editor.reimport = lambda asset: editor._state["saving"].update({asset: {"tries": 0,
+                                                                                 "save": editor._state["save"]}}) or True
         header = {"type": "saved", "asset": package}
         if covers is not None:
             header["scene_version"] = covers
@@ -196,6 +199,40 @@ class LiveGlueTests(unittest.TestCase):
                 self.save(editor, package, number=number)
                 self.assertEqual(self.client.sent[-1], dict({"type": "status", "asset": package,
                                                              "code": "reimported"}, **echoed))
+
+    def test_only_a_request_s_own_answer_ends_its_wait(self):
+        """Review r2 MUST 2 of the end-after-write-back fix: Angelo's "opened" for an earlier request can arrive after
+        this editor asked for another asset; the newer request keeps waiting until its own answer."""
+        editor = self.load(FakeNative())
+        editor._state.update(waiting="/Game/Props/SM_Barrel", waiting_id="9")
+        editor._on_message({"type": "opened", "id": "7", "asset": "/Game/Props/SM_Crate"}, b"")
+        self.assertEqual(editor._state["waiting"], "/Game/Props/SM_Barrel")
+        # The same asset asked again across an end: the older request's late "opened" doesn't end the newer wait.
+        editor._on_message({"type": "opened", "id": "8", "asset": "/Game/Props/SM_Barrel"}, b"")
+        self.assertEqual(editor._state["waiting"], "/Game/Props/SM_Barrel")
+        editor._on_message({"type": "refused", "id": "8", "code": "superseded"}, b"")
+        self.assertEqual(editor._state["waiting"], "/Game/Props/SM_Barrel")
+        editor._on_message({"type": "refused", "id": "9", "code": "declined", "message": "Not now"}, b"")
+        self.assertEqual(editor._state["waiting"], "")
+
+    def test_two_assets_saved_in_one_poll_both_save_and_answer_their_own_save(self):
+        """Angelo can send one asset's "saved", its "ended", the next asset's "opened" and "saved" in one poll (an
+        engine link's end waits for its write-back, 2.3.0): the second re-import never drops the first one's package
+        save, and each acknowledgement echoes its own save."""
+        editor = self.load(FakeNative())
+        first = self.open(editor)
+        editor.reimport = lambda asset: editor._state["saving"].update({asset: {"tries": 0,
+                                                                                 "save": editor._state["save"]}}) or True
+        editor._on_message({"type": "saved", "asset": first, "save": 4}, b"")
+        editor._on_message({"type": "ended", "asset": first, "reason": "replaced"}, b"")
+        second = "/Game/Props/SM_Barrel"
+        editor._on_message({"type": "opened", "asset": second}, b"")
+        editor._on_message({"type": "saved", "asset": second, "save": 5}, b"")
+        self.assertEqual(sorted(editor._state["saving"]), sorted([first, second]))
+        self.finish_save(editor)
+        reports = [item for item in self.client.sent if item.get("code") == "reimported"]
+        self.assertEqual(sorted((item["asset"], item["save"]) for item in reports), sorted([(first, 4), (second, 5)]))
+        self.assertEqual(editor._state["saving"], {})
 
     def test_a_reimport_that_cannot_run_is_reported(self):
         editor = self.load(FakeNative())

@@ -66,7 +66,9 @@ def mesh_array(mesh, domain, collection, prop, code, width):
         values = array(code, [0]) * count
         try:
             if count:
-                attribute.data.foreach_get(source[2], values)
+                from . import native_fingerprint
+                if not native_fingerprint.mesh_attribute_read(mesh, source[0], domain, source[1], values):
+                    attribute.data.foreach_get(source[2], values)
             return (array(code, bytes(values).translate(_INVERT_FLAGS)) if source[4] else values), True
         except (AttributeError, TypeError, RuntimeError):
             pass  # An unexpected accessor keeps the exact element read below.
@@ -89,16 +91,17 @@ class GeometryReader:
         self.counters = counters
         self.max_list = max_list
 
-    def read(self, collection, prop, code, width, work, digest=None, packed=False):
+    def read(self, collection, prop, code, width, work, digest=None, packed=False, reader=None):
         """``packed`` marks a contiguous Attribute.data copy, charged by bytes."""
         count = len(collection) * width
         work.take(packed=count * array(code).itemsize) if packed else work.take(elements=count)
         values = array(code, [0]) * count
         if count:
-            try:
-                collection.foreach_get(prop, values)
-            except (AttributeError, TypeError, RuntimeError):
-                raise BudgetExceeded("Native attribute API is unsupported by this bounded reader") from None
+            if reader is None or not reader(values):
+                try:
+                    collection.foreach_get(prop, values)
+                except (AttributeError, TypeError, RuntimeError):
+                    raise BudgetExceeded("Native attribute API is unsupported by this bounded reader") from None
         if code == "f" and not all_finite(values):
             raise coded(SceneQueryError("Non-finite original geometry cannot provide a trustworthy revision"),
                         "UNSUPPORTED")
@@ -127,15 +130,145 @@ class GeometryReader:
             self.counters["fingerprint_bytes"] += len(values) * values.itemsize
         return values
 
-    def mesh(self, obj, work, details=False, output=None):
+    def mesh(self, obj, work, details=False, output=None, captured=None):
         """Original geometry, or live BMesh in Edit Mode; no evaluated mesh export. A read only: a mesh whose
         topology seal held before it is sealed again after it (script_mesh_check.reading)."""
         if obj.type != "MESH":
             return None
         with script_mesh_check.reading(obj.data):
-            return self._mesh(obj, work, details, output)
+            return self._mesh(obj, work, details, output, captured=captured)
 
-    def _mesh(self, obj, work, details, output):
+    def _mesh_details_from_arrays(self, count, positions, edge_vertices, corner_edges, polygon_sizes, selection, output, work=None):
+        """Vectorized topology, selection listing, and local bounds from packed geometry arrays."""
+        import numpy as np
+        for field, selected in selection.items():
+            selected["indices"] = output.listing(selected["indices"], "mesh.selected_" + field)
+        nv, ne, nf = count[0], count[1], count[2]
+        ce = np.frombuffer(corner_edges, dtype=np.int32) if isinstance(corner_edges, array) else np.asarray(corner_edges, dtype=np.int32)
+        if ne:
+            uses = np.bincount(ce[(ce >= 0) & (ce < ne)], minlength=ne)
+            loose_edges = int(np.count_nonzero(uses == 0))
+            boundary_edges = int(np.count_nonzero(uses == 1))
+            manifold_edges = int(np.count_nonzero(uses == 2))
+            nonmanifold_edges = int(np.count_nonzero(uses > 2))
+        else:
+            loose_edges = boundary_edges = manifold_edges = nonmanifold_edges = 0
+        ps = np.frombuffer(polygon_sizes, dtype=np.int32) if isinstance(polygon_sizes, array) else np.asarray(polygon_sizes, dtype=np.int32)
+        triangles = int(np.count_nonzero(ps == 3))
+        quads = int(np.count_nonzero(ps == 4))
+        ngons = int(np.count_nonzero(ps > 4))
+        triangulated = int(np.maximum(0, ps - 2).sum()) if ps.size else 0
+        if len(edge_vertices):
+            ev_raw = np.frombuffer(edge_vertices, dtype=np.int32) if isinstance(edge_vertices, array) else np.asarray(edge_vertices, dtype=np.int32)
+            ev = ev_raw.reshape(-1, 2)
+        else:
+            ev = np.empty((0, 2), dtype=np.int32)
+        if len(ev) and nv:
+            ev_ok = ev[(ev[:, 0] >= 0) & (ev[:, 0] < nv) & (ev[:, 1] >= 0) & (ev[:, 1] < nv)]
+        else:
+            ev_ok = np.empty((0, 2), dtype=np.int32)
+        if nv == 0:
+            isolated = connected = 0
+        elif len(ev_ok) == 0:
+            isolated = connected = nv
+        else:
+            v_used = np.zeros(nv, dtype=bool)
+            v_used[ev_ok[:, 0]] = True
+            v_used[ev_ok[:, 1]] = True
+            isolated = int(nv - np.count_nonzero(v_used))
+            # Union-by-size with path halving in bounded chunks so high-valence hubs never stall past deadline.
+            parent = array("i", range(nv))
+            size = array("i", [1]) * nv
+            chunk = 4096
+            for start in range(0, len(ev_ok), chunk):
+                if work is not None:
+                    work.take(items=0)
+                for a, b in ev_ok[start:start + chunk].tolist():
+                    while parent[a] != a:
+                        parent[a] = parent[parent[a]]
+                        a = parent[a]
+                    while parent[b] != b:
+                        parent[b] = parent[parent[b]]
+                        b = parent[b]
+                    if a != b:
+                        if size[a] < size[b]:
+                            a, b = b, a
+                        parent[b] = a
+                        size[a] += size[b]
+            connected = int(np.count_nonzero(np.frombuffer(parent, dtype=np.int32) == np.arange(nv, dtype=np.int32)))
+        topology = {"triangles": triangles, "quads": quads, "ngons": ngons,
+                    "triangulated_faces": triangulated, "loose_edges": loose_edges,
+                    "boundary_edges": boundary_edges, "manifold_edges": manifold_edges,
+                    "nonmanifold_edges": nonmanifold_edges, "isolated_vertices": isolated,
+                    "connected_components": connected, "euler_characteristic": nv - ne + nf}
+        if nv:
+            pos_raw = np.frombuffer(positions, dtype=np.float32) if isinstance(positions, array) else np.asarray(positions, dtype=np.float32)
+            pos = pos_raw.reshape(nv, 3)
+            bounds = [pos.min(axis=0).tolist(), pos.max(axis=0).tolist()]
+        else:
+            bounds = None
+        return topology, bounds
+
+    def _mesh_native_details(self, obj, work, output, captured=None):
+        """Object-mode ``details=True`` reusing native XXH3 revision without Python blake2b re-hashing."""
+        from . import native_fingerprint
+        mesh = obj.data
+        captured_attrs = {"position", ".edge_verts", ".corner_vert", ".corner_edge", ".select_vert", ".select_edge",
+                          ".select_poly", ".hide_vert", ".hide_edge", ".hide_poly", "material_index", "sharp_face",
+                          *(l.name for l in mesh.uv_layers)}
+        for attribute in mesh.attributes:
+            if attribute.name not in captured_attrs and not attribute.name.startswith(".pn.") and attribute.data_type not in ATTRIBUTE_READS:
+                return None   # Unread attribute type: fall back to full path to emit exact limitations.
+        counts_now = (len(mesh.vertices), len(mesh.edges), len(mesh.polygons), len(mesh.loops))
+        if (isinstance(captured, dict) and captured.get("source") == "ORIGINAL_MESH"
+                and not captured.get("revision_limitations")
+                and (captured.get("vertices"), captured.get("edges"), captured.get("faces"), captured.get("corners")) == counts_now):
+            fast = dict(captured)
+        else:
+            fast = native_fingerprint.mesh_capture(obj, work, self.counters)
+        if fast is None:
+            return None
+        import numpy as np
+        attributes = []
+        for attribute in mesh.attributes:
+            work.take(items=1)
+            attributes.append({"name": label(attribute.name), "domain": attribute.domain,
+                               "type": attribute.data_type, "count": len(attribute.data)})
+        count = (fast["vertices"], fast["edges"], fast["faces"], fast["corners"])
+        positions = self.read_mesh_array(mesh, "POINT", mesh.vertices, "co", "f", 3, work)
+        edge_vertices = self.read_mesh_array(mesh, "EDGE", mesh.edges, "vertices", "i", 2, work)
+        corner_edges = self.read_mesh_array(mesh, "CORNER", mesh.loops, "edge_index", "i", 1, work)
+        polygon_sizes = self.read(
+            mesh.polygons, "loop_total", "i", 1, work,
+            reader=lambda buf: native_fingerprint.mesh_polygon_sizes_read(mesh, buf))
+        selection = {}
+        for field, domain, collection in (("vertices", "POINT", mesh.vertices), ("edges", "EDGE", mesh.edges),
+                                          ("faces", "FACE", mesh.polygons)):
+            selected = self.read_mesh_array(mesh, domain, collection, "select", "b", 1, work)
+            cnt = count_nonzero(selected)
+            idx = np.flatnonzero(np.frombuffer(selected, dtype=np.int8)).tolist() if cnt else []
+            selection[field] = {"count": cnt, "indices": idx}
+        uv_layers = self.uv_details(obj, work)
+        topology, local_bounds = self._mesh_details_from_arrays(
+            count, positions, edge_vertices, corner_edges, polygon_sizes, selection, output, work=work)
+        fast["selection"] = selection
+        fast["uv_layers"] = uv_layers
+        fast["attributes"] = attributes
+        fast["topology"] = topology
+        fast["local_bounds"] = local_bounds
+        return fast
+
+    def _mesh(self, obj, work, details, output, captured=None):
+        if obj.mode != "EDIT":
+            if not details:
+                from . import native_fingerprint
+                fast = native_fingerprint.mesh_capture(obj, work, self.counters)
+                if fast is not None:
+                    return fast
+            else:
+                fast = self._mesh_native_details(obj, work, output, captured=captured)
+                if fast is not None:
+                    return fast
         mesh = obj.data
         digest = hashlib.blake2b(digest_size=32)
         selection = {}
@@ -204,13 +337,21 @@ class GeometryReader:
             edge_vertices = self.read_mesh_array(mesh, "EDGE", mesh.edges, "vertices", "i", 2, work, digest)
             self.read_mesh_array(mesh, "CORNER", mesh.loops, "vertex_index", "i", 1, work, digest)
             corner_edges = self.read_mesh_array(mesh, "CORNER", mesh.loops, "edge_index", "i", 1, work, digest)
-            polygon_sizes = self.read(mesh.polygons, "loop_total", "i", 1, work, digest)
+            from . import native_fingerprint
+            polygon_sizes = self.read(
+                mesh.polygons, "loop_total", "i", 1, work, digest,
+                reader=lambda buf: native_fingerprint.mesh_polygon_sizes_read(mesh, buf))
             for field, domain, collection in (("vertices", "POINT", mesh.vertices), ("edges", "EDGE", mesh.edges),
                                               ("faces", "FACE", mesh.polygons)):
                 selected = self.read_mesh_array(mesh, domain, collection, "select", "b", 1, work, digest)
                 self.read_mesh_array(mesh, domain, collection, "hide", "b", 1, work, digest)
-                selection[field] = {"count": count_nonzero(selected),
-                                    "indices": [i for i, v in enumerate(selected) if v] if details else []}
+                cnt = count_nonzero(selected)
+                if details and cnt:
+                    import numpy as np
+                    indices = np.flatnonzero(np.frombuffer(selected, dtype=np.int8)).tolist()
+                else:
+                    indices = []
+                selection[field] = {"count": cnt, "indices": indices}
             self.read_mesh_array(mesh, "FACE", mesh.polygons, "material_index", "i", 1, work, digest)
             self.read_mesh_array(mesh, "FACE", mesh.polygons, "use_smooth", "b", 1, work, digest)
             native = getattr(mesh, "angelo_vertex_group_weights", None)
@@ -229,10 +370,17 @@ class GeometryReader:
             for layer in mesh.uv_layers:
                 digest.update(layer.name.encode("utf-8"))
                 if hasattr(layer, "uv"):
-                    self.read(layer.uv, "vector", "f", 2, work, digest)
-                    pins = self.read(layer.pin, "value", "b", 1, work, digest)
+                    self.read(layer.uv, "vector", "f", 2, work, digest,
+                              reader=lambda buf, n=layer.name: native_fingerprint.mesh_attribute_read(
+                                  mesh, n, "CORNER", "FLOAT2", buf))
+                    pins = self.read(layer.pin, "value", "b", 1, work, digest,
+                                     reader=lambda buf, n=layer.name: native_fingerprint.mesh_uv_pin_read(
+                                         mesh, n, buf))
                     attribute = mesh.attributes.get(".uv_select_vert")
-                    selected = self.read(attribute.data, "value", "b", 1, work, digest) if attribute else []
+                    selected = self.read(
+                        attribute.data, "value", "b", 1, work, digest,
+                        reader=lambda buf: native_fingerprint.mesh_attribute_read(
+                            mesh, ".uv_select_vert", "CORNER", "BOOLEAN", buf)) if attribute else []
                 else:
                     self.read(layer.data, "uv", "f", 2, work, digest)
                     pins = self.read(layer.data, "pin_uv", "b", 1, work, digest)
@@ -254,7 +402,9 @@ class GeometryReader:
                 digest.update(dump([name, attribute.domain, attribute.data_type]).encode("utf-8"))
                 spec = ATTRIBUTE_READS.get(attribute.data_type)
                 if spec:
-                    self.read(attribute.data, *spec, work, digest, packed=True)
+                    self.read(attribute.data, *spec, work, digest, packed=True,
+                              reader=lambda buf, a=attribute: native_fingerprint.mesh_attribute_read(
+                                  mesh, a.name, a.domain, a.data_type, buf))
                 else:
                     limitations.append("unread_mesh_attribute_type:" + attribute.data_type)
             if mesh.shape_keys:  # Every Key setting, key setting and point (shape_key_state, as for lattices and curves).
@@ -273,41 +423,45 @@ class GeometryReader:
                   "geometry_revision": digest.hexdigest(), "selection": selection,
                   "uv_layers": uv_layers, "shape_key_count": len(mesh.shape_keys.key_blocks) if mesh.shape_keys else 0,
                   "revision_limitations": limitations}
+        if obj.mode != "EDIT" and not limitations:
+            from . import native_fingerprint
+            native_rev = native_fingerprint.mesh_revision_for_details(obj, work)
+            if native_rev is not None:
+                result["geometry_revision"] = native_rev
         if obj.mode != "EDIT":
             result["attributes"] = attributes
         if details:
-            for field, selected in selection.items():
-                selected["indices"] = output.listing(selected["indices"], "mesh.selected_" + field)
-            # Exactly counted base topology; no evaluation of modifier geometry.
-            uses = [0] * count[1]
-            for index in corner_edges:
-                if 0 <= index < count[1]:
-                    uses[index] += 1
-            parents = list(range(count[0]))
-            vertex_uses = [0] * count[0]
+            result["topology"], result["local_bounds"] = self._mesh_details_from_arrays(
+                count, positions, edge_vertices, corner_edges, polygon_sizes, selection, output, work=work)
+        return result
 
-            def find(i):
-                while parents[i] != i:
-                    parents[i] = parents[parents[i]]
-                    i = parents[i]
-                return i
-
-            for i in range(0, len(edge_vertices), 2):
-                a, b = edge_vertices[i:i+2]
-                if 0 <= a < count[0] and 0 <= b < count[0]:
-                    vertex_uses[a] += 1; vertex_uses[b] += 1
-                    parents[find(a)] = find(b)
-            result["topology"] = {"triangles": sum(n == 3 for n in polygon_sizes), "quads": sum(n == 4 for n in polygon_sizes),
-                                  "ngons": sum(n > 4 for n in polygon_sizes), "triangulated_faces": sum(max(0, n-2) for n in polygon_sizes),
-                                  "loose_edges": sum(n == 0 for n in uses), "boundary_edges": sum(n == 1 for n in uses),
-                                  "manifold_edges": sum(n == 2 for n in uses), "nonmanifold_edges": sum(n > 2 for n in uses),
-                                  "isolated_vertices": sum(n == 0 for n in vertex_uses),
-                                  "connected_components": len({find(i) for i in range(count[0])}),
-                                  "euler_characteristic": count[0]-count[1]+count[2]}
-            if count[0]:
-                result["local_bounds"] = [[min(positions[j::3]) for j in range(3)], [max(positions[j::3]) for j in range(3)]]
+    def uv_details(self, obj, work):
+        """Exact UV layer summary (with pin/selection counts) for detail queries on native-hashed meshes."""
+        if obj.type != "MESH" or obj.mode == "EDIT":
+            return self.uv_metadata(obj, work)
+        mesh = obj.data
+        result = []
+        active_layer = getattr(mesh.uv_layers, "active", None)
+        active_name = active_layer.name if active_layer is not None else None
+        from . import native_fingerprint
+        for layer in mesh.uv_layers:
+            if hasattr(layer, "uv"):
+                pins = self.read(layer.pin, "value", "b", 1, work,
+                                 reader=lambda buf, n=layer.name: native_fingerprint.mesh_uv_pin_read(
+                                     mesh, n, buf))
+                attribute = mesh.attributes.get(".uv_select_vert")
+                selected = self.read(
+                    attribute.data, "value", "b", 1, work,
+                    reader=lambda buf: native_fingerprint.mesh_attribute_read(
+                        mesh, ".uv_select_vert", "CORNER", "BOOLEAN", buf)) if attribute else []
             else:
-                result["local_bounds"] = None
+                pins = self.read(layer.data, "pin_uv", "b", 1, work)
+                selected = self.read(layer.data, "select", "b", 1, work)
+            result.append({"name": label(layer.name), "loop_count": len(layer.data),
+                           "active": (bool(getattr(layer, "active", False)) if active_name is None
+                                      else layer.name == active_name),
+                           "active_render": bool(getattr(layer, "active_render", False)),
+                           "selected": count_nonzero(selected), "pinned": count_nonzero(pins)})
         return result
 
     def uv_metadata(self, obj, work):

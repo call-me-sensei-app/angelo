@@ -5,6 +5,8 @@
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
 import ast
+import gc
+import os
 from pathlib import Path
 import threading
 import time
@@ -22,7 +24,9 @@ LOWER_BOUNDS = {"assertGreater", "assertGreaterEqual"}   # ``assertGreater(limit
 KEEPS = {"append", "extend", "insert", "add"}   # A container that keeps a timed value is timed.
 # These fall as time passes, so a slow machine can only help them: a deadline's remaining time.
 NOT_A_SPEED_BOUND = {("test_native_codex_opening_guards.py", "until"),
-                     ("test_native_view_wait_delivery.py", "remaining")}
+                     ("test_native_view_wait_delivery.py", "remaining"),
+                     # The system's boot timestamp checked to lie in the past: a fact read, not how long work took.
+                     ("test_native_fab_stale_singleton.py", "booted")}
 
 
 def reads_clock(node):
@@ -213,8 +217,93 @@ class CostTests(unittest.TestCase):
             self.cost([0.5, 0.0], 0.01, [NOMINAL, NOMINAL])
         self.assertIn("per round: [(0.5, 0.002)]", str(caught.exception))
 
+    def test_a_round_never_collects_the_heap_the_process_held_before_it(self):
+        """Both halves of a round run with every older object frozen, so a full collection during the work reads what
+        the work made: the rest of a long test process's heap is not the work's cost (W-24 VM CI, Windows win-1)."""
+        before = [object()]   # Tracked, and older than the round.
+        seen = []
+
+        def reference():
+            seen.append(("reference", gc.get_freeze_count() > 0, gc.is_tracked(before)))
+            return NOMINAL
+
+        def work():
+            seen.append(("work", gc.get_freeze_count() > 0, gc.is_tracked(before)))
+            return "value"
+        self.assertEqual(gc.get_freeze_count(), 0, "a test before this one left objects frozen")
+        with mock.patch.object(machine_clock, "reference_seconds", reference):
+            self.assertEqual(machine_clock.assert_cost(self, work, 10.0), "value")
+        self.assertEqual(seen, [("reference", True, True), ("work", True, True)])
+        self.assertEqual(gc.get_freeze_count(), 0, "the round left the process's heap frozen")
+
+    def test_a_round_keeps_what_a_test_froze_itself(self):
+        gc.freeze()
+        self.addCleanup(gc.unfreeze)
+        frozen = gc.get_freeze_count()
+        with mock.patch.object(machine_clock, "reference_seconds", return_value=NOMINAL):
+            machine_clock.assert_cost(self, lambda: None, 10.0)
+        self.assertGreaterEqual(gc.get_freeze_count(), frozen)
+
+    def test_the_heap_is_thawed_when_the_work_fails(self):
+        def work():
+            raise RuntimeError("work failed")
+        with mock.patch.object(machine_clock, "reference_seconds", return_value=NOMINAL), \
+                self.assertRaises(RuntimeError):
+            machine_clock.assert_cost(self, work, 10.0)
+        self.assertEqual(gc.get_freeze_count(), 0)
+
     def test_the_reference_pass_is_a_real_measurement_of_this_machine(self):
         self.assertGreater(machine_clock.reference_seconds(), NOMINAL / 100)
+
+
+class CpuRateTests(unittest.TestCase):
+    """One tick of the process-time clock is never a failure; more than a tick past the bound still is."""
+
+    def test_one_tick_of_a_coarse_clock_passes(self):
+        machine_clock.assert_cpu_rate(self, 0.015625, 1.0, 0.002, tick=0.015625)   # Windows' step, one wake.
+
+    def test_more_than_a_tick_past_the_bound_fails(self):
+        with mock.patch.object(machine_clock, "reference_seconds", return_value=NOMINAL), \
+                self.assertRaises(AssertionError):
+            machine_clock.assert_cpu_rate(self, 0.05, 1.0, 0.002, tick=0.015625)
+
+    def test_the_tick_is_never_below_the_reported_resolution(self):
+        self.assertGreaterEqual(machine_clock.cpu_tick(), time.get_clock_info("process_time").resolution)
+
+    def test_the_tick_is_the_real_step_not_the_reported_unit(self):
+        """Windows reports process time's 100 ns unit but moves it in 15.625 ms steps (CI's Windows legs run this)."""
+        with mock.patch.dict(machine_clock._TICKS, clear=True), \
+                mock.patch.object(machine_clock, "observed_step", return_value=0.015625):
+            self.assertEqual(machine_clock.cpu_tick(), 0.015625)   # A coarse step wins over a fine reported unit.
+        if os.name == "nt":
+            self.assertGreaterEqual(machine_clock.cpu_tick(), 0.001)
+
+    def test_the_observed_step_is_a_real_change_of_process_time(self):
+        self.assertGreater(machine_clock.observed_step(), 0.0)
+
+    def test_no_process_time_reading_reaches_assert_within_directly(self):
+        """A bound on process time goes through assert_cpu_rate, so one tick is never a failure: no name assigned from
+        time.process_time() may appear in a machine_clock.assert_within call (a CPU-burning helper is not a bound)."""
+        self.assertEqual(cpu_bounds_outside_the_helper(
+            "def t(self):\n    cpu = time.process_time()\n    cpu = time.process_time() - cpu\n"
+            "    machine_clock.assert_within(self, cpu / 1.0, 0.002)\n"), [4])
+        self.assertEqual(cpu_bounds_outside_the_helper(
+            "def busy(s):\n    started = time.process_time()\n    while time.process_time() - started < s:\n"
+            "        pass\n"), [])
+        found = {path.name: lines for path in sorted(HERE.glob("test_native_*.py"))
+                 if (lines := cpu_bounds_outside_the_helper(path.read_text(encoding="utf-8")))}
+        self.assertEqual(found, {})
+
+
+def cpu_bounds_outside_the_helper(source):
+    """Lines of machine_clock.assert_within calls that use a name assigned from time.process_time()."""
+    tree = ast.parse(source)
+    cpu = {target.id for node in ast.walk(tree) if isinstance(node, ast.Assign)
+           for target in node.targets if isinstance(target, ast.Name)
+           and any(isinstance(n, ast.Attribute) and n.attr == "process_time" for n in ast.walk(node.value))}
+    return [node.lineno for node in ast.walk(tree) if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute) and node.func.attr == "assert_within"
+            and any(isinstance(n, ast.Name) and n.id in cpu for arg in node.args for n in ast.walk(arg))]
 
 
 class NoFixedBoundTests(unittest.TestCase):

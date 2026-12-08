@@ -50,9 +50,8 @@ def _class(name):
     return _objc().objc_getClass(name.encode())
 
 
-def windows():
-    """The application's windows, as ``(window, title, visible)``, in AppKit's order."""
-    array = _call(_call(_class("NSApplication"), "sharedApplication"), "windows")
+def _list_windows(selector):
+    array = _call(_call(_class("NSApplication"), "sharedApplication"), selector)
     found = []
     for index in range(_call(array, "count", ctypes.c_ulong)):
         window = _call(array, "objectAtIndex:", ctypes.c_void_p, ctypes.c_ulong(index))
@@ -60,6 +59,16 @@ def windows():
         title = _call(text, "UTF8String", ctypes.c_char_p) if text else None
         found.append((window, title.decode("utf-8") if title else "", bool(_call(window, "isVisible", ctypes.c_bool))))
     return found
+
+
+def windows():
+    """The application's windows, as ``(window, title, visible)``, in AppKit's list."""
+    return _list_windows("windows")
+
+
+def ordered_windows():
+    """The application's windows front to back, as ``(window, title, visible)``, from ``[NSApp orderedWindows]``."""
+    return _list_windows("orderedWindows")
 
 
 def _text(string):

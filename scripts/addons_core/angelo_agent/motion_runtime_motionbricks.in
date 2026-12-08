@@ -1,0 +1,3 @@
+# MotionBricks in-between on the CPU (motion_worker/motionbricks_worker.py): ONNX Runtime's CPU build, NumPy.
+onnxruntime==1.32.0
+numpy>=1.23,<3

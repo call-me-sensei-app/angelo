@@ -48,32 +48,21 @@ from . import script_errors
 from .claude_evidence import VISUAL_IMAGE_TOOLS
 from .claude_outcomes import correctable_failure, native_result_problem
 from .plan_schema import CLAUDE_CORE_ACTIONS, staged_rejection_prompt
+from .program_run import extract_created_aliases, resolve_plan_aliases, run_post_views
 from .rig_spec import RIG_IMAGE_TOOLS
 from .tool_specs import READ_ONLY_TOOLS
-from .ui_text import notice
+from .ui_text import n_, notice
 
 VERIFY = "angelo_scene_verify"
-# A plan the host rejects before running anything returns to the model (a rejected plan with the exact
-# schemas of the deferred items it used) at most this often in a row; the next one fails the request as before.
-# A plan that ran whole (nothing refused, failed or rejected in it) and changed the scene (``changed_scene``)
-# starts the count again: a long request that keeps making progress is not stuck, while a plan that
-# repeats a refused step behind an edit still spends the budget. Recorded (Opus 5.5, a 90-object scene,
-# 2026-10-21): a look pass whose rounds committed a face turn, eight cups and an eye and material
-# script ended Failed at its third correction, before its lighting, grade and renders, though the two
-# before it had been corrected. Codex plans end their request when one runs whole, so only Claude's
-# loop restarts the count.
+# A plan the host rejects before running anything returns to the model at most this often in a row;
+# a plan that ran whole and changed the scene (``changed_scene``) restarts both counts within
+# ``CLAUDE_REQUEST_CORRECTIONS``. Codex plans end their request when one runs whole.
 CLAUDE_PLAN_REJECTIONS = 2
-# An edit that ran and failed without changing anything (a staged program whose check failed, rolled back) returns
-# for a correction at most this often in a row, counted apart from rejected plans and restarted by progress like
-# them: with one shared budget, two rejected plans left a failed stage no correction and the turn ended with
-# nothing built (plan-verify-facts A/B, playground message 3, 2 of 3 trials).
+# Failed edits that changed nothing are counted apart from rejected plans and restarted by progress.
 FAILED_EDIT_CORRECTIONS = 2
-# Model rounds one request may take, corrections included: the bound on a request that alternates
-# progress and corrections.
+# Model rounds one request may take, corrections included.
 PLAN_ROUNDS = 16
-# Progress restarts the counts only while the corrections of both kinds so far plus a fresh rejection budget fit
-# within this: a request that alternates an edit with the same mistake still ends (at most this plus
-# FAILED_EDIT_CORRECTIONS corrections of these two kinds in all).
+# Progress restarts the counts only while total corrections so far plus a fresh rejection budget fit within this.
 CLAUDE_REQUEST_CORRECTIONS = 3 * CLAUDE_PLAN_REJECTIONS
 # Programs whose staged previews are attached automatically, not requested views.
 PROGRAM_RESULT_TOOLS = frozenset({"angelo_scene_program", "angelo_apply_recipe"})
@@ -177,6 +166,7 @@ def run_operations(operations, call, current, evidence, references, *, completio
 def _run(operations, call, current, evidence, references, completion, before, run, screened):
     refused = screened.results if screened is not None else {}
     dispatched = screened.dispatched() if screened is not None else operations
+    plan_aliases = {}
     for index, operation in enumerate(operations):
         tool = operation["tool"]
         if run.failed_lookups and not read_only(tool):
@@ -191,6 +181,15 @@ def _run(operations, call, current, evidence, references, completion, before, ru
             break
         if not current():
             return None
+        operation, alias_error = resolve_plan_aliases(operation, plan_aliases)
+        if alias_error is not None:
+            run.results.append({"error": alias_error, "error_code": "VALIDATION", "scene_changed": False})
+            run.completions.append(None)
+            if is_lookup(tool):
+                run.failed_lookups.append(index)
+                continue
+            run.failure = (alias_error, "failed")
+            break
         if before is not None:
             before(operation, operations[:index], run.results)
         if invalidates_scene_images(operation):
@@ -200,11 +199,17 @@ def _run(operations, call, current, evidence, references, completion, before, ru
         result = call(operation)
         if not current():
             return None
+        if tool == "angelo_scene_program" and isinstance(result, dict):
+            plan_aliases.update(extract_created_aliases(result))
+            if operation["arguments"].get("post_views"):
+                result = run_post_views(operation, result, call, current, evidence=evidence, in_place=True)
+                if result is None:
+                    return None
         if tool in VISUAL_IMAGE_TOOLS and not result.get("error"):
             evidence.admit(operation, result)
         if screened is not None and index in screened.companions:
             result = _normalized(result, screened.companions[index], screened.notes[index],
-                                 call, current, evidence, dispatched)
+                                 call, current, evidence, dispatched, plan_aliases)
             if result is None:
                 return None
         if (tool.startswith(("angelo_studio_", "angelo_team_", "angelo_library_")) or tool in PREVIEW_IMAGE_TOOLS) and not result.get("error"):
@@ -231,7 +236,7 @@ def _run(operations, call, current, evidence, references, completion, before, ru
     return run
 
 
-def _normalized(result, companions, note, call, current, evidence, dispatched):
+def _normalized(result, companions, note, call, current, evidence, dispatched, plan_aliases=None):
     """A normalised lookup's result: its first call's and its further calls', with the note; None if no longer current.
 
     The calls are independent reads, so a further one is made after a part
@@ -246,6 +251,10 @@ def _normalized(result, companions, note, call, current, evidence, dispatched):
             break
         if not current():
             return None
+        extra, alias_error = resolve_plan_aliases(extra, plan_aliases or {})
+        if alias_error is not None:
+            parts.append({"error": alias_error, "error_code": "VALIDATION", "scene_changed": False})
+            continue
         if extra["tool"] in VISUAL_IMAGE_TOOLS:
             evidence.pin_cameras(dispatched)
         part = call(extra)
@@ -452,13 +461,35 @@ def refusal_lines(operations, run):
     return lines + ["Ask again with corrected arguments only for what you still need."] if lines else []
 
 
-def ended_row(operations, run, problem):
+# The row that ends a request the host stopped (activity_text.notice_view draws it as a notice). The model wrote its
+# last words before the failure, so they can read as done: in both recorded Opus 5.5 trials of a garden bed
+# (2026-11-26 build-accuracy, develop set) nothing was built, the reply described the plan, and the ending was the
+# refusal's own text. The row says the request stopped, and whether anything in it changed the scene.
+STOPPED = n_("The request stopped before it was finished: {problem}")
+
+
+def ended_row(operations, run, problem, controller=None, results=None):
     """The system row of a failure that ends the turn, or None when the person has read it already.
 
-    The request context shows a script's error, what became of its changes
-    and that the corrections are used (``script_errors.ScriptBudget``).
+    The request context shows a script's error, what became of its changes and that the corrections are used
+    (``script_errors.ScriptBudget``). The request's host (``controller``, or the context's ``host``) says whether any
+    edit of this request changed the scene (``_turn_mutated``) and its snapshot (``request_checkpoint``), so the row
+    says what stays and can undo it; the step's own facts name what failed (``stopped_request``). The person's own
+    Decline is said to them (``stopped_request.decision_row``; ``results``: the step results when ``run`` holds none,
+    as a cube batch's), never as something Angelo couldn't do.
     """
     if raised_script(operations, run.results) is not None:
         marked = run.results[-1].get("script_corrections_used")
         return None if marked else dict(notice(script_errors.USED_UP), role="system")
-    return {"role": "system", "text": problem}
+    from .stopped_request import decision_row, facts, request_host
+    row = decision_row(operations, run.results or results or [], problem, controller)
+    if row is not None:
+        return row
+    host = request_host(controller)
+    changed = bool(getattr(host, "_turn_mutated", False))
+    row = dict(notice(STOPPED, problem=problem), role="system",
+               stopped_request=dict(facts(operations, run.results), changed=changed))
+    checkpoint = getattr(host, "request_checkpoint", None) if changed else None
+    if isinstance(checkpoint, str):
+        row["undo_checkpoint"] = checkpoint
+    return row

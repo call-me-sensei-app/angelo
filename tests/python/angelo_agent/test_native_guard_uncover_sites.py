@@ -32,15 +32,19 @@ def code(path):
 
 def function(path, signature):
     """The body of the function whose definition starts with ``signature``, braces balanced."""
-    text = code(path)
-    start = text.index(signature)
-    open_at = text.index("{", start)
+    return block_after(code(path), signature)
+
+
+def block_after(text, header):
+    """The brace-balanced ``{ ... }`` block starting after ``header`` in ``text``."""
+    start = text.index(header)
+    open_at = text.index("{", start + len(header))
     depth = 0
     for index in range(open_at, len(text)):
         depth += {"{": 1, "}": -1}.get(text[index], 0)
         if depth == 0:
             return text[open_at:index + 1]
-    raise AssertionError("unbalanced: " + signature)
+    raise AssertionError("unbalanced: " + header)
 
 
 class BlockDrawTests(unittest.TestCase):
@@ -80,17 +84,103 @@ class UncoverTests(unittest.TestCase):
                               "interface_region_tooltip.cc"}, callers)
 
     def test_a_moved_or_resized_popup_uncovers_its_old_rect(self):
+        # cf5361bd5f1c (disclosing dialog measurement retry) kept the unchanged-refresh no-op guard
+        # (`!BLI_rcti_compare`), comparing `covered_after` against `shown_before` (what was actually
+        # shown before a trial build, or `covered_before` on a direct refresh) so a never-drawn trial
+        # publishes no cover and an unchanged refresh — direct or retried — restarts nothing.
         refresh = function(UI / "regions/interface_region_popup.cc", "Block *popup_block_refresh(")
         self.assertIn("const rcti covered_before = UI_angelo_temporary_cover(region);", refresh)
-        self.assertIn("const rcti covered_after = UI_angelo_temporary_cover(region);", refresh)
-        self.assertIn("!BLI_rcti_compare(&covered_before, &covered_after)", refresh,
-                      "an unchanged refresh restarts nothing (the review of 791f48a..c43bfc0)")
-        self.assertIn("ui_angelo_note_uncovered(window, covered_before, region);", refresh)
+        self.assertIn(
+            "const bool angelo_trial = angelo_stale && !handle->angelo_retrying && handle->can_refresh;",
+            refresh,
+        )
+        publish = block_after(refresh, "if (!angelo_trial)")
+        self.assertIn(
+            "const bool was_shown = handle->angelo_retrying ? handle->angelo_retry_refresh : handle->refresh;",
+            publish,
+        )
+        self.assertIn(
+            "const rcti shown_before = handle->angelo_retrying ? handle->angelo_cover_before : covered_before;",
+            publish,
+        )
+        self.assertIn("const rcti covered_after = UI_angelo_temporary_cover(region);", publish)
+        uncover_guard = block_after(
+            publish, "if (was_shown && !BLI_rcti_compare(&shown_before, &covered_after))"
+        )
+        self.assertIn("ui_angelo_note_uncovered(window, shown_before, region);", uncover_guard)
+        self.assertEqual(
+            refresh.count("ui_angelo_note_uncovered("),
+            1,
+            "an unchanged refresh restarts nothing (the review of 791f48a..c43bfc0)",
+        )
+        self.assertIn("ui_angelo_note_covering(window, region, true);", publish)
+        self.assertEqual(
+            refresh.count("ui_angelo_note_covering("),
+            1,
+            "a measurement trial publishes no cover of its own",
+        )
+        retry = block_after(refresh, "if (angelo_trial)")
+        self.assertIn("angelo_handle->angelo_retrying = true;", retry)
+        self.assertIn("angelo_handle->angelo_retry_refresh = handle->refresh;", retry)
+        self.assertIn("angelo_handle->angelo_cover_before = covered_before;", retry)
+        self.assertIn("block = popup_block_refresh(C, angelo_handle, butregion, but);", retry)
+        self.assertIn("block->handle->angelo_retrying = false;", retry)
         handlers = code(UI / "interface_handlers.cc")
         drag = handlers[handlers.index("popup_translate(region, mdiff);") - 200:
                         handlers.index("popup_translate(region, mdiff);") + 200]
         self.assertIn("const rcti covered_before = UI_angelo_temporary_cover(region);", drag)
         self.assertIn("ui_angelo_note_uncovered(win, covered_before, region);", drag)
+
+    def test_an_unchanged_popup_refresh_restarts_nothing(self):
+        """An unchanged refresh (direct or after a measurement trial) neither uncovers buttons nor restarts covers."""
+        refresh = function(UI / "regions/interface_region_popup.cc", "Block *popup_block_refresh(")
+        # Every popup handle starts outside retry, and the retry path clears the flag immediately after recursing.
+        handle_struct = block_after(code(UI / "interface_intern.hh"), "struct PopupBlockHandle")
+        self.assertIn("bool angelo_retrying = false;", handle_struct)
+        self.assertIn("bool angelo_retry_refresh = false;", handle_struct)
+        self.assertIn("rcti angelo_cover_before = {0, 0, 0, 0};", handle_struct)
+        retry = block_after(refresh, "if (angelo_trial)")
+        recurse = retry.index("block = popup_block_refresh(C, angelo_handle, butregion, but);")
+        self.assertLess(
+            refresh.index("const rcti covered_before = UI_angelo_temporary_cover(region);"),
+            refresh.index("region->winrct.xmin ="),
+            "covered_before records what the popup covered before this refresh moves or resizes it",
+        )
+        self.assertLess(retry.index("angelo_handle->angelo_retrying = true;"), recurse)
+        self.assertLess(retry.index("angelo_handle->angelo_retry_refresh = handle->refresh;"), recurse)
+        self.assertLess(retry.index("angelo_handle->angelo_cover_before = covered_before;"), recurse)
+        self.assertLess(recurse, retry.index("block->handle->angelo_retrying = false;"))
+        # Button arming: ui_angelo_note_uncovered is only reachable inside if (!angelo_trial) and
+        # if (was_shown && !BLI_rcti_compare(&shown_before, &covered_after)).
+        publish = block_after(refresh, "if (!angelo_trial)")
+        uncover_guard = block_after(
+            publish, "if (was_shown && !BLI_rcti_compare(&shown_before, &covered_after))"
+        )
+        self.assertEqual(refresh.count("ui_angelo_note_uncovered("), 1)
+        self.assertEqual(uncover_guard.count("ui_angelo_note_uncovered(window, shown_before, region);"), 1)
+        # Consent-region covers: ui_angelo_note_covering delegates to BPY_angelo_guard_set_cover ->
+        # Authority::set_cover, which returns early before restart_covered when the rect is unchanged.
+        note_covering = function(UI / "interface.cc", "void ui_angelo_note_covering(")
+        self.assertIn("BPY_angelo_guard_set_cover(", note_covering)
+        set_cover = re.sub(
+            r"\s+",
+            " ",
+            function(
+                ROOT / "source/blender/python/intern/bpy_angelo_guard_authority_covers.cc",
+                "void Authority::set_cover(",
+            ),
+        )
+        same_rect = block_after(
+            set_cover,
+            "if (old.x == x && old.y == y && old.width == width && old.height == height && "
+            "old.restart_only == restart_only)",
+        )
+        self.assertIn("return;", same_rect)
+        self.assertLess(
+            set_cover.index(same_rect),
+            set_cover.index("restart_covered(window, old, now);"),
+            "an unchanged cover returns before restarting covered consent regions",
+        )
 
     def test_uncovering_walks_every_button_of_the_window_but_the_going_region(self):
         walk = function(UI / "interface.cc", "void ui_angelo_note_uncovered_in(")
@@ -161,7 +251,9 @@ class RoutingTests(unittest.TestCase):
         self.assertIn("wm_event_pointer_region(win, WM_window_get_active_screen(win), xy)", route)
 
     def test_a_confined_thread_feeds_nothing(self):
-        intern = ROOT / "source/blender/python/intern/bpy_angelo_guard_authority.cc"
+        # The window manager's half of the authority (bpy_angelo_guard_authority_wm.cc since Wave 4) defines it.
+        sources = sorted((ROOT / "source/blender/python/intern").glob("bpy_angelo_guard_authority*.cc"))
+        intern = next(path for path in sources if "void BPY_angelo_guard_note_input(" in path.read_text(encoding="utf-8"))
         feed = function(intern, "void BPY_angelo_guard_note_input(")
         self.assertLess(feed.index("BPY_angelo_guard_thread_confined()"), feed.index("authority()"))
 

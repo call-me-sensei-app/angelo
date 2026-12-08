@@ -90,9 +90,9 @@ class BakeOptions:
 
 def action_get_channelbag_for_slot(action, slot):
     """
-    Returns the first channelbag found for the slot.
-    In case there are multiple layers or strips they are iterated until a
-    channelbag for that slot is found. In case no matching channelbag is found, returns None.
+    Returns the first channelbag found for the slot. With several animation layers, only the active
+    layer is searched (the layer keys go into and the animation editors show), as keying does.
+    In case no matching channelbag is found, returns None.
 
     :param action: Action to search.
     :type action: :class:`bpy.types.Action` | None
@@ -108,12 +108,29 @@ def action_get_channelbag_for_slot(action, slot):
         # the slot for None.
         return None
 
-    for layer in action.layers:
+    # Angelo: an Action may hold several animation layers; then only the active one is the Action's
+    # channels here (one rule with the add-on's helpers: anim_channels.channelbag).
+    layers = action.layers
+    if len(layers) > 1:
+        active = getattr(layers, "active", None)
+        layers = [active] if active is not None else []
+    for layer in layers:
         for strip in layer.strips:
             channelbag = strip.channelbag(slot)
             if channelbag:
                 return channelbag
     return None
+
+
+def action_is_layered(action):
+    """
+    Whether *action* has several animation layers (Angelo), which a bake into it would count twice.
+
+    :param action: The Action, or None.
+    :type action: :class:`bpy.types.Action` | None
+    :rtype: bool
+    """
+    return action is not None and len(action.layers) > 1
 
 
 def action_get_first_suitable_slot(action, target_id_type):
@@ -144,19 +161,22 @@ def action_get_first_suitable_slot(action, target_id_type):
 def action_ensure_channelbag_for_slot(action, slot):
     """
     Ensure a layer and a keyframe strip exists, then ensure that strip has a channelbag for the slot.
+    With several animation layers, the active layer's strip is used.
 
     :param action: Action to populate.
     :type action: :class:`bpy.types.Action`
     :param slot: Slot to ensure a channelbag for.
     :type slot: :class:`bpy.types.ActionSlot`
-    :return: The channelbag for *slot* in the first keyframe strip.
+    :return: The channelbag for *slot* in the active layer's keyframe strip.
     :rtype: :class:`bpy.types.ActionChannelbag`
     """
 
-    try:
-        layer = action.layers[0]
-    except IndexError:
-        layer = action.layers.new("Layer")
+    layer = getattr(action.layers, "active", None)
+    if layer is None:
+        try:
+            layer = action.layers[0]
+        except IndexError:
+            layer = action.layers.new("Layer")
 
     try:
         strip = layer.strips[0]
@@ -298,6 +318,24 @@ def bake_action_iter(
     :return: an action or None
     :rtype: :class:`bpy.types.Action` | None
     """
+    # Angelo: baking writes absolute values into one layer; on an Action with several layers they
+    # would add to the other layers' (an Offset layer at 30% would count them twice).
+    if action_is_layered(action):
+        raise RuntimeError(
+            "{:s} has several animation layers: merge them first (Merge All), or bake into a new "
+            "Action".format(action.name))
+    # Angelo: keys baked into a linked or overridden Action would be lost when the file is reopened.
+    if action is not None and (not action.is_editable or action.override_library is not None):
+        raise RuntimeError(
+            "{:s} is linked or overridden: make it local first, or bake into a new Action".format(action.name))
+    # Angelo: keys need a keyframe array; a curve baked to samples (Keys to Samples) has none.
+    if action is not None and any(len(fcurve.sampled_points) and not len(fcurve.keyframe_points)
+                                  for layer in action.layers for strip in layer.strips
+                                  for bag in strip.channelbags for fcurve in bag.fcurves):
+        raise RuntimeError(
+            "{:s} has a curve baked to samples: convert it to keyframes first, or bake into a new "
+            "Action".format(action.name))
+
     # -------------------------------------------------------------------------
     # Helper Functions and vars
 

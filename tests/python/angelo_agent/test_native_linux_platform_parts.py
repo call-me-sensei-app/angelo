@@ -3,9 +3,9 @@
 """The macOS/Windows-only features' Linux answers (doc/angelo/engine_link.rst, "Engine detection"; doc/angelo/
 library.rst, Fab).
 
-Covered: Fab's sign-in browser is a registered platform feature (macOS and Windows), so on Linux Fab says it is not
-available on this platform before any click and nothing of the browser is imported or started, while macOS and
-Windows keep the connector's own state; engine detection reads Linux's process table (``/proc/<pid>/comm``, this
+Covered: Fab's sign-in browser is a registered platform feature (macOS, Windows and, from 2.2.0, Linux: doc/angelo/
+fab.rst, "Linux"), so Linux keeps the connector's own state, while a system it is not built for says so before any
+click and nothing of the browser is imported or started; engine detection reads Linux's process table (``/proc/<pid>/comm``, this
 user's processes only, a vanished process skipped) and finds Godot, Unity and Unreal where Linux installs put them.
 No Blender.
 """
@@ -27,24 +27,36 @@ from host_test_policy import environment_skip  # noqa: E402
 
 
 class FabTests(unittest.TestCase):
-    def test_fab_is_registered_for_macos_and_windows_only(self):
-        self.assertTrue(platform_features.supported("fab_browser", "darwin"))
-        self.assertTrue(platform_features.supported("fab_browser", "win32"))
-        self.assertFalse(platform_features.supported("fab_browser", "linux"))
+    def test_a_chrome_failing_its_signature_says_so(self):
+        from angelo_agent.fab_browser_process import BrowserUnavailable
+        self.assertEqual(fab_host._reason(BrowserUnavailable("CHROME_UNVERIFIED")), "CHROME_UNVERIFIED")
+        self.assertIn("signature", fab_ui.REASONS["CHROME_UNVERIFIED"])
 
-    def test_linux_says_why_before_any_click_and_starts_nothing(self):
+    def test_an_unsafe_display_says_so(self):
+        from angelo_agent.fab_browser_process import BrowserUnavailable
+        self.assertEqual(fab_host._reason(BrowserUnavailable("DISPLAY_UNSAFE")), "DISPLAY_UNSAFE")
+        self.assertEqual(fab_host._reason(BrowserUnavailable("X11_DISPLAY_REQUIRED")), "PLATFORM_UNAVAILABLE")
+        self.assertIn("display", fab_ui.REASONS["DISPLAY_UNSAFE"])
+
+    def test_fab_is_registered_for_macos_windows_and_linux(self):
+        for platform in ("darwin", "win32", "linux"):
+            self.assertTrue(platform_features.supported("fab_browser", platform), platform)
+        self.assertFalse(platform_features.supported("fab_browser", "freebsd14"))
+
+    def test_an_unbuilt_system_says_why_before_any_click_and_starts_nothing(self):
         tripwire = types.ModuleType("angelo_agent.fab_browser_connection")
-        tripwire.__getattr__ = lambda name: self.fail("Fab's browser owner was reached on Linux: " + name)
-        with mock.patch.object(fab_host, "_host", None), mock.patch.object(sys, "platform", "linux"), \
+        tripwire.__getattr__ = lambda name: self.fail("Fab's browser owner was reached on an unbuilt system: " + name)
+        with mock.patch.object(fab_host, "_host", None), mock.patch.object(sys, "platform", "freebsd14"), \
                 mock.patch.dict(sys.modules, {"angelo_agent.fab_browser_connection": tripwire}):
             self.assertFalse(fab_host.register())
             view = fab_host.snapshot()
         self.assertEqual((view["status"], view["can_connect"], view["reason_code"]),
                          ("unavailable", False, "PLATFORM_UNAVAILABLE"))
         self.assertEqual(fab_ui.REASONS[view["reason_code"]], "Fab is not available on this platform.")
-        with mock.patch.object(fab_host, "_host", None), mock.patch.object(sys, "platform", "darwin"):
-            self.assertEqual(fab_host.snapshot()["reason_code"], "LIVE_CONNECTOR_UNAVAILABLE",
-                             "where Fab is built, the connector's own state")
+        for platform in ("darwin", "linux"):
+            with mock.patch.object(fab_host, "_host", None), mock.patch.object(sys, "platform", platform):
+                self.assertEqual(fab_host.snapshot()["reason_code"], "LIVE_CONNECTOR_UNAVAILABLE",
+                                 "where Fab is built, the connector's own state: " + platform)
 
 
 class EngineTests(unittest.TestCase):

@@ -237,10 +237,11 @@ static void import_startjob(void *customdata, wmJobWorkerStatus *worker_status)
   USDStageReader *archive = new USDStageReader(stage, data->params, get_cache_file);
   data->archive = archive;
 
-  /* Ensure Python types for invoking hooks are registered. */
-  register_hook_converters();
-
-  archive->find_material_import_hook_sources();
+  if (!data->params.angelo_static_layer) {
+    /* Ensure Python types for invoking hooks are registered. */
+    register_hook_converters();
+    archive->find_material_import_hook_sources();
+  }
 
   worker_status->progress = 0.1f;
   worker_status->do_update = true;
@@ -448,9 +449,10 @@ static void import_endjob(void *customdata)
       data->archive->fake_users_for_unused_materials();
     }
 
-    data->archive->call_material_import_hooks(data->bmain);
-
-    call_import_hooks(data->archive, data->params.worker_status->reports);
+    if (!data->params.angelo_static_layer) {
+      data->archive->call_material_import_hooks(data->bmain);
+      call_import_hooks(data->archive, data->params.worker_status->reports);
+    }
 
     if (data->is_background_job) {
       /* Blender already returned from the import operator, so we need to store our own extra undo

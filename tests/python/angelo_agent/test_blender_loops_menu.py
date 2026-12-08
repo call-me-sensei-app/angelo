@@ -150,6 +150,7 @@ def rebuild(build):
     for vert in selected:
         vert.select_set(True)
     bm.select_flush_mode()
+    bm.normal_update()   # update_edit_mesh tessellates with the stored normals: the new faces have none yet.
     bmesh.update_edit_mesh(mesh)
 
 

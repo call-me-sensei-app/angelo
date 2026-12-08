@@ -30,7 +30,7 @@ INTERVAL = 0.05   # Seconds between samples under the cover (a walk over the win
 STABLE = 3        # Samples in a row with the same shelf state: the view's layout has settled (a few frames).
 GRACE = 1.0       # Seconds to wait for the cover to come up after a registration or a file load.
 _state = {"started": None, "seen": False, "failed": False, "registered": False}
-_stable = {}      # Area pointer -> (shelf state at its last covered sample, samples in a row with that state).
+_stable = {}      # Area session number -> (shelf state at its last covered sample, samples in a row with that state).
 
 
 def sample(window, area, mode, last=False):
@@ -39,11 +39,11 @@ def sample(window, area, mode, last=False):
     state when it creates it, which would undo an earlier apply). Also offers Media Studio's tab first, as its draws do
     (a try that waited or raised under the cover is tried again as the cover lifts)."""
     from . import director_layout, media_shelf
-    pointer = area.as_pointer()
+    pointer = area.session_uid
     if mode not in media_shelf.MODES or director_layout.is_director(window):
         _stable.pop(pointer, None)   # Another mode's shelf, or Director's hidden one: not the remembered shelf.
         return
-    shown = media_shelf.state(area)
+    shown = media_shelf.state(area, window)
     previous, count = _stable.get(pointer, (None, 0))
     count = count + 1 if shown == previous else 1
     _stable[pointer] = (shown, count)

@@ -86,7 +86,7 @@ def restore_notice(review, restored_files):
     return restore_outcome(review, restored_files)['text']
 
 
-def mark_scene_history(target, record, file_count):
+def mark_scene_history(target, record, file_count, *, scene_only=False):
     """Badge each chat row a restore reverted (``reverted``), or left uncertain (``restore_incomplete``).
 
     Under the chat's lock, which every save holds (rows change only under it, ``session_writer``); the
@@ -105,6 +105,9 @@ def mark_scene_history(target, record, file_count):
                 except (OSError, ValueError, KeyError):
                     reverted = False
             result = message.get('result', {})
+            if scene_only and result.get('file_changes'):
+                # A row's badge covers the whole step, including any workspace writes.
+                continue
             if result.get('changes'):
                 message['reverted'] = reverted
             if result.get('file_changes') and file_count is None:
@@ -114,3 +117,7 @@ def mark_scene_history(target, record, file_count):
                 message['restore_incomplete'] = True
             elif result.get('file_changes') and file_count is not None:
                 message['reverted'] = reverted
+        from . import chat_changes
+        chat_changes.invalidate(target)
+        if hasattr(target, "version") and isinstance(target.version, int):
+            target.version += 1

@@ -52,8 +52,22 @@ def _has_zone_identifier(path):
 def prepare():
     from angelo_agent import update_download, update_feed
     key_id, key = os.environ["ANGELO_E2E_KEY_ID"], base64.b64decode(os.environ["ANGELO_E2E_KEY"])
+    shipped = update_feed.load_keys   # The app's own reader, before the run's key replaces the feed's.
     update_feed.load_keys = lambda path=update_feed.KEYS_FILE: {key_id: key}   # This run's key only.
     base, original = os.environ["ANGELO_E2E_DOWNLOADS"], update_download.fetch
+    if os.environ.get("ANGELO_E2E_RELEASE_KEY"):
+        # Linux (update_e2e_linux.py): the newer release's file manifest and .minisig are signed with the run's
+        # rehearsal release key, trusted beside the keys the app ships (so a release-signed older app still verifies
+        # its own folder) and for the release key list only; the feed keeps the run's feed key. The .minisig comes
+        # from the loopback server like the tarball.
+        from angelo_agent import release_manifest, update_stage_linux
+        rehearsal = {os.environ["ANGELO_E2E_RELEASE_KEY_ID"]: base64.b64decode(os.environ["ANGELO_E2E_RELEASE_KEY"])}
+        feed_keys = update_feed.load_keys
+        update_feed.load_keys = lambda path=update_feed.KEYS_FILE: (
+            dict(shipped(path), **rehearsal) if Path(path) == Path(release_manifest.KEYS_FILE) else feed_keys(path))
+        signature = update_stage_linux.fetch_signature
+        update_stage_linux.fetch_signature = lambda url, stream=None: signature(
+            url.replace("https://downloads.angelo.studio", base, 1), stream)
 
     def fetch(expected, target, **options):
         url = expected.url.replace("https://downloads.angelo.studio", base, 1)

@@ -18,6 +18,7 @@ Standard library only.
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 # Statuses that need the user's attention in the AI Providers preferences.
 ATTENTION = frozenset({"conflict", "failed"})
@@ -66,10 +67,12 @@ def move_all(moves, current):
     moved = []
     current.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
-        for source, target in moves:
-            target.parent.mkdir(exist_ok=True, mode=0o700)
-            move_entry(source, target)
-            moved.append(str(target))
+        from .session_lease import moving   # No chat file of this process open there (Windows: an open one refuses).
+        with moving(*sorted({Path(source).parent for source, _target in moves} | {Path(current)}, key=str)):
+            for source, target in moves:
+                target.parent.mkdir(exist_ok=True, mode=0o700)
+                move_entry(source, target)
+                moved.append(str(target))
     except OSError as error:
         error.moved = tuple(moved)
         raise

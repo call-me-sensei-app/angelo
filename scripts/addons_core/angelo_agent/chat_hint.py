@@ -28,7 +28,7 @@ automation run (``app_notices.automation_off``) unless ``ANGELO_ENABLE_CHAT_HINT
 
 import sys
 
-from . import card_kit as kit, live_windows, ui_kit
+from . import card_kit as kit, card_room, live_windows, ui_kit
 from .ui_text import iface_, n_
 
 FILE = "chat-hints.json"
@@ -91,13 +91,13 @@ def key_caps(item, mac):
         return ()
     caps = []
     if item.get("ctrl"):
-        caps.append(iface_(CTRL))
+        caps.append(iface_(CTRL, "Angelo"))
     if item.get("alt"):
-        caps.append(iface_(OPTION if mac else ALT))
+        caps.append(iface_(OPTION if mac else ALT, "Angelo"))
     if item.get("shift"):
-        caps.append(iface_(SHIFT))
+        caps.append(iface_(SHIFT, "Angelo"))
     if item.get("oskey"):
-        caps.append(iface_(COMMAND if mac else WINDOWS))
+        caps.append(iface_(COMMAND if mac else WINDOWS, "Angelo"))
     key = item.get("type", "")
     caps.append(key if len(key) == 1 else item.get("name") or key)   # A letter or digit as itself; else its name.
     return tuple(caps)
@@ -139,27 +139,57 @@ class ChatHint(kit.BaseCard):
     def version(self):
         return self.hint, self.state(), self.shortcut(), self.anchor()
 
-    def target_area(self, window):
+    def target_area(self, window, view=None):
         """The area right under the Chat button (the chat, the Outliner or the 3D view), so the card stands next to
-        it with its arrow; None (the host's largest 3D view) when no area there is wide enough for the card."""
+        it with its arrow, the topmost one that holds the card whole: an area too short for it (a 190 px Outliner)
+        would scroll its buttons out of view, so the next one down takes it. None (the host's largest 3D view) when
+        no area there is wide enough or tall enough for the card. ``view`` measures it (default: the card host's)."""
         rect = self.anchor()
         if rect is None:
             return None
         import bpy
         cx = (rect[0] + rect[1]) / 2
-        minimum = MIN_AREA * bpy.context.preferences.system.ui_scale
-        best = None
+        scale = bpy.context.preferences.system.ui_scale
+        minimum = MIN_AREA * scale
+        under = []
         for area in live_windows.areas(window):
             region = next((r for r in area.regions if r.type == 'WINDOW'), None)
             if region is None or not region.x <= cx < region.x + region.width or region.width < minimum:
                 continue
-            if best is None or region.y + region.height > best[0]:
-                best = (region.y + region.height, area)
-        return best[1] if best else None
+            under.append((region.y + region.height, area, region))
+        view = _measuring_view() if view is None else view
+        for _top, area, region in sorted(under, key=lambda item: -item[0]):
+            if self._holds(view, area, region, scale):
+                return area
+        return None
 
-    def layout(self, view, region_w, region_h, scale, ui):
-        left, right = overlap_insets()
-        point = anchor_in_region(self.anchor())
+    def _holds(self, view, area, region, scale):
+        """Whether the card stands whole and unscrolled in ``area``/``region`` with its real insets and anchor."""
+        if view is None:   # Nothing to measure with (no fonts yet): the topmost area, as before.
+            return True
+        ui = kit.UiState()
+        if getattr(area, "regions", None) is not None and hasattr(area, "as_pointer") and hasattr(area, "type"):
+            from . import card_host_input
+            card_host_input.measure(ui, area, region)
+        plan = self.layout(view, region.width, region.height, scale, ui, region=region)
+        if plan.full_height or plan.scroll:
+            return False
+        x, y, w, h = plan.card
+        room_left, room_right = ui.room if ui.room else (0.0, float(region.width))
+        if x < max(0.0, room_left) - 0.5 or x + w > min(float(region.width), room_right) + 0.5:
+            return False
+        floor = plan.inset + card_room.GAP * scale if plan.inset else 0.0
+        top_limit = region.height - float(getattr(ui, "top_inset", 0.0) or 0.0)
+        arrow_top = max((op[1][2][1] + op[1][2][3] for op in plan.ops
+                         if op[0] == "screen" and op[1][1] == "chat_hint_arrow"), default=y + h)
+        if y < floor - 0.5 or y + h > top_limit + 0.5 or arrow_top > region.height + 0.5:
+            return False
+        return not any(cx < x + w - 0.5 and cx + cw > x + 0.5 and cy < y + h - 0.5 and cy + ch > y + 0.5
+                       for cx, cy, cw, ch in (ui.covers or ()))
+
+    def layout(self, view, region_w, region_h, scale, ui, region=None):
+        left, right = card_room.insets(ui, region_w, scale)   # The toolbar and sidebar over the view (card_host).
+        point = anchor_in_region(self.anchor(), region)
         return kit.fit(lambda size: self._place(self._build(view, size, region_w - left - right, ui), region_w,
                                                 region_h, left, right, point), region_w, region_h, scale)
 
@@ -176,9 +206,10 @@ class ChatHint(kit.BaseCard):
             top = max(builder.height() + 10 * s, region_h - arrow_h - 6 * s)
             x = min(max(point - builder.width / 2, lo), max(lo, hi))
             plan = builder.place(x, top, False, (region_w, region_h))
+            x, top = plan.card[0], plan.card[1] + plan.card[3]   # Where it stands (card_room may have moved it).
             cx = min(max(point, x + 22 * s), x + builder.width - 22 * s)   # The tip stays on the card's edge.
-            plan.ops.append(("kit", "chat_hint_arrow", (cx - ARROW_W * s / 2, top, ARROW_W * s, arrow_h), {},
-                             ui_kit.Ui(), s))
+            plan.ops.append(("screen", ("kit", "chat_hint_arrow", (cx - ARROW_W * s / 2, top, ARROW_W * s, arrow_h),
+                                        {}, ui_kit.Ui(), s)))   # At the button in every language (card_room).
             return plan
         gizmo = 96 * s if region_w - left - right > builder.width + 136 * s else 20 * s
         top = max(builder.height() + 10 * s, region_h - 64 * s)
@@ -188,6 +219,7 @@ class ChatHint(kit.BaseCard):
     def _build(self, view, scale, region_w, ui):
         width = min(WIDTH * scale, region_w - 40 * scale)
         b = kit.Builder(view, scale, width, ui, padding=22)
+        width = b.width   # A side strip over the view may narrow it (card_room).
         icon = 40 * scale
         b.icon("chat", b.pad, b.y, 40)
         text_x = b.pad + icon + 14 * scale
@@ -216,7 +248,7 @@ class ChatHint(kit.BaseCard):
             window = host.window()
             if window is not None:
                 import bpy
-                pointer = window.as_pointer()
+                pointer = window.session_uid
 
                 def toggle(target):
                     # After this event: the card may stand over the chat, and hiding closes that very area, which
@@ -226,10 +258,13 @@ class ChatHint(kit.BaseCard):
                             bpy.ops.angelo.toggle_chat()
                     return None
                 # settle: a chat in a window between screens would read as hidden and a second one would open.
-                bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer, toggle,
+                bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), toggle,
                                                               settle=True), first_interval=0.01)
         elif action == "dismiss":
             host.close("dismissed")
+
+    def opened(self, host):
+        self.seen = True   # On screen once: a person read it, even if a layout change takes its area later.
 
     def closed(self, how):
         global _card
@@ -240,35 +275,26 @@ class ChatHint(kit.BaseCard):
         remember(dismissed(self.hint))
 
 
-def anchor_in_region(rect):
-    """The Chat button's centre ``x`` in the drawing region's pixels, or None (no button drawn, no Blender)."""
+def _measuring_view():
+    """The card host's measuring view, or one like it; None where none can be made (no interface fonts)."""
+    try:
+        from . import card_host, card_view
+        return card_host._view if card_host._view is not None else card_view.View()
+    except Exception:   # noqa: BLE001  Measuring is an improvement; without it the old choice stands.
+        return None
+
+
+def anchor_in_region(rect, region=None):
+    """The Chat button's centre ``x`` in ``region``'s pixels (default: the drawing region), or None."""
     if rect is None:
         return None
     try:
-        import bpy
-        return (rect[0] + rect[1]) / 2 - bpy.context.region.x
+        if region is None:
+            import bpy
+            region = bpy.context.region
+        return (rect[0] + rect[1]) / 2 - region.x
     except Exception:  # noqa: BLE001 - no context (host tests): no anchor.
         return None
-
-
-def overlap_insets():
-    """``(left, right)`` pixels of the 3D view's toolbar and sidebar drawn over its view (region overlap), from the
-    drawing context; ``(0, 0)`` without Blender or overlap."""
-    try:
-        import bpy
-        area, region = bpy.context.area, bpy.context.region
-        left = right = 0
-        for other in area.regions:
-            if other.type not in {'TOOLS', 'UI'} or other.width <= 1:
-                continue
-            if other.x < region.x + region.width and other.x + other.width > region.x:   # Over the view.
-                if other.type == 'TOOLS':
-                    left = max(left, other.x + other.width - region.x)
-                else:
-                    right = max(right, region.x + region.width - other.x)
-        return left, right
-    except Exception:  # noqa: BLE001 - no context (host tests, a draw outside a 3D view): no insets.
-        return 0, 0
 
 
 # -- the drawn top bar button and key caps -------------------------------------------------------------------
@@ -389,8 +415,10 @@ def observe():
             # Director shows the chat itself; a hidden chat brought back needs no hint. Seen if it was on screen.
             if visible:
                 card_host.close("mode" if not manual else "done")
-            else:
+            else:   # Waiting again: shown before (its area went when the chat came back), it was still read.
                 card_host.withdraw("chat_hint")
+                if getattr(_card, "seen", False):
+                    remember(dismissed(_card.hint))
                 _card = None
         elif state == "hidden" and previous in {"docked", "popped"} and _card.hint == "manual":
             _card.hint = "hidden"                # Hidden while the first hint shows: it says how to bring it back.
@@ -398,11 +426,11 @@ def observe():
     else:
         hint = offer(load(), manual, state, previous)
         if hint is not None:
-            pointer = window.as_pointer()
+            pointer = window.session_uid
 
             def current():
                 wm = bpy.context.window_manager
-                target = live_windows.find(wm, pointer)
+                target = live_windows.find(wm, live_windows.session(pointer))
                 return chat_toggle.chat_state(target, live_windows.every_window(wm))[0] if target else "hidden"
             _card = ChatHint(hint, current, shortcut, lambda: chat_toggle.anchors.get(pointer))
             card_host.request(_card)

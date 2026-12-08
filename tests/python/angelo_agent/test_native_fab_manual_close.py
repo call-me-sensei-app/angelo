@@ -13,9 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts/addons_cor
 from angelo_agent import fab_browser_manual_close as close, fab_browser_ownership as ownership
 from angelo_agent.fab_browser_process import BrowserUnavailable
 import host_test_policy  # noqa: E402
-if sys.platform != 'darwin':   # The macOS profile store (fcntl, Chrome's macOS bundle); Windows has its own.
-    raise unittest.SkipTest(host_test_policy.environment_skip(
-        'the macOS Fab profile store; Windows runs test_native_fab_windows_*, Linux has no Fab browser'))
+import fab_posix_facts  # noqa: E402  The POSIX owners: macOS and Linux (fab_posix_facts).
+fab_posix_facts.require_posix()
+setUpModule, tearDownModule = fab_posix_facts.module_fixture()
 import test_native_fab_browser_profile as profile_fixtures
 
 
@@ -29,25 +29,29 @@ class ManualCloseTests(unittest.TestCase):
             browser._manual_login = True
             browser._closed = True
             browser._pid = 41
-            browser._leader_identity = (41, 'original-start', profile_fixtures.PROGRAM)
+            browser._leader_identity = (41, '1795692750000000', profile_fixtures.PROGRAM)
             browser._manual_retention_revoked = False
             browser._manual_cancel_signal_used = False
             browser._manual_helper_drained = False
             browser._manual_graceful_drained = False
             browser._manual_singletons = None
-            owner = ownership.ProcessOwner(41, 'a' * 32, profile_fixtures.PROGRAM, str(lease.path))
-            owner.known[41] = browser._leader_identity
+            owner = ownership.ProcessOwner(41, profile_fixtures.PROGRAM, str(lease.path))
             browser._owner = owner
-            row = dict(pid=41, parent=40, group=41, start='original-start',
+            row = dict(pid=41, parent=os.getpid(), group=41, start='1795692750000000',
                        program=profile_fixtures.PROGRAM, zombie=False)
-            child = dict(pid=42, parent=41, group=41, start='helper-start',
+            self.assertTrue(owner.pin_spawned(row))
+            child = dict(pid=42, parent=41, group=41, start='1795692751000000',
                          program='/Applications/Fixture.app/Contents/Helpers/Renderer', zombie=False)
             state = {41: row, 42: child}
             raw = profile_fixtures.PROGRAM + ' --user-data-dir=' + str(lease.path) + ' --new-window https://www.fab.com/'
             marker = lease.path / '.angelo-private-owner'
             original_marker = marker.read_bytes()
             try:
-                with patch.object(ownership, 'snapshot', side_effect=lambda deadline: dict(state)), patch.object(ownership, '_run', return_value=raw):
+                with patch.object(ownership, 'snapshot', side_effect=lambda deadline: dict(state)), \
+                        patch.object(ownership, 'process', side_effect=lambda pid, deadline: state.get(pid)), \
+                        patch.object(ownership, 'arguments_text',
+                                     side_effect=lambda pids, deadline: {pid: raw for pid in pids if pid in state}), \
+                        patch.object(ownership, '_run', return_value=raw):
                     yield browser, lease, owner, state, raw
             finally:
                 if lease.path.exists():
@@ -69,7 +73,7 @@ class ManualCloseTests(unittest.TestCase):
             terminate.assert_called_once_with(41)
             kill.assert_not_called()
             self.assertTrue(browser._manual_helper_drained)
-            self.assertEqual(owner.known[42], (42, 'helper-start', '/Applications/Fixture.app/Contents/Helpers/Renderer'))
+            self.assertEqual(owner.known[42], (42, '1795692751000000', '/Applications/Fixture.app/Contents/Helpers/Renderer'))
 
     def test_already_exited_leader_after_request_does_not_invent_a_signal_or_skip_drain(self):
         with self.fixture() as (browser, lease, owner, state, raw):
@@ -106,7 +110,7 @@ class ManualCloseTests(unittest.TestCase):
 
     def test_reused_live_leader_refuses_before_native_request_or_signal(self):
         with self.fixture() as (browser, lease, owner, state, raw):
-            state[41] = dict(state[41], start='different-start')
+            state[41] = dict(state[41], start='1795692760000000')
             with patch.object(close, '_application_api') as native, patch.object(close.os, 'kill') as kill:
                 with self.assertRaises(ownership.OwnershipUnavailable):
                     close.drain_manual(browser, retain=False)

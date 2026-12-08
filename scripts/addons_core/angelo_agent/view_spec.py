@@ -37,6 +37,8 @@ import re
 import uuid
 
 from .scene_spec import HANDLE, HANDLE_PATTERN
+from .view_framing import (ADAPTIVE_RESOLUTION_ENV, DETAIL_RESOLUTION, LAYOUT_RESOLUTION, LAYOUT_SHADINGS,  # noqa: F401
+                           LOOK_RESOLUTION, adaptive_resolution, adaptive_resolution_enabled, default_resolution)
 
 TOOL_NAME = "angelo_view"
 AXES = ("FRONT", "BACK", "LEFT", "RIGHT", "TOP", "BOTTOM", "ISO")
@@ -127,7 +129,7 @@ VIEW_TOOLS = [{
         "as fast: a quick approximation when the scene renders with Cycles); the first MATERIAL or LIT "
         "capture may pause Blender while shaders compile. RENDERED (views [\"SCENE_CAMERA\"] only) is the "
         "scene rendered as F12 renders it: its own engine, camera, lights, world, volumes, compositing and "
-        "render-level modifiers, in the scene's view transform, at this resolution and at most %d samples "
+        "render-level modifiers, in the scene's view transform, at resolution (384/512) and at most %d samples "
         "(Cycles denoised). It returns when the render ends, which the person can cancel: seconds on a light "
         "scene, about %d s on a heavy one (stopped there once it has samples; a partial image says so), %d s "
         "of looks per request, never repeated after an edit. Use it to judge lighting, atmosphere and the "
@@ -173,7 +175,7 @@ VIEW_TOOLS = [{
                       "items": {"anyOf": [{"type": "string", "enum": list(FRAMINGS)},
                                           {"type": "string", "format": "uuid"}, CAMERA_ITEM]}},
             "shading": {"type": "string", "enum": list(SHADINGS), "default": "SOLID"},
-            "resolution": {"type": "integer", "enum": list(RESOLUTIONS), "default": 512},
+            "resolution": {"type": "integer", "enum": list(RESOLUTIONS)},
             "image": {"type": "string", "pattern": IMAGE},
             "group": {"type": "string"},
             "file": {"type": "string", "maxLength": MAX_FILE},
@@ -341,7 +343,7 @@ def _check_frames(frames, checked):
     return list(frames)
 
 
-def validate_view(name, args):
+def validate_view(name, args, *, adaptive=None):
     """Validate standalone and return normalized arguments with defaults filled."""
     if name not in VIEW_NAMES or type(args) is not dict:
         raise ValueError("Unknown view tool or non-object arguments")
@@ -368,7 +370,7 @@ def validate_view(name, args):
     if type(shading) is not str or shading not in SHADINGS:
         raise ValueError("Choose SOLID, WIREFRAME, MATCAP, CURVATURE, MATERIAL, ATTRIBUTE, UV_CHECKER, WEIGHT, DEPTH, "
                          "LIT or RENDERED shading")
-    resolution = args.get("resolution", 512)
+    resolution = default_resolution(args, views, shading, adaptive)
     if type(resolution) is not int or resolution not in RESOLUTIONS:
         raise ValueError("Choose a view resolution of 256, 384, 512, 768 or 1024 pixels")
     checked = {"targets": list(targets), "views": views, "shading": shading, "resolution": resolution}

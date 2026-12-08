@@ -14,6 +14,13 @@ import unittest
 from types import SimpleNamespace as NS
 from unittest import mock
 
+from host_test_policy import required_skip
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
 HERE = Path(__file__).resolve().parent
 ADDON = HERE.parents[2] / "scripts/addons_core/angelo_agent"
 sys.path[:0] = [str(HERE), str(ADDON.parent)]
@@ -46,8 +53,8 @@ class HostCache:
         self.patches = contextlib.ExitStack()
         self.now, self.cpu = 10.1, 0.0
         self.line = NS(body="original", current_character=8)
-        self.area = NS(as_pointer=lambda: 7, spaces=NS(active=NS(history=[self.line], font_size=14)))
-        self.region = NS(width=16, height=16, as_pointer=lambda: 8)
+        self.area = NS(as_pointer=lambda: 7, session_uid=7, spaces=NS(active=NS(history=[self.line], font_size=14)))
+        self.region = NS(width=16, height=16, as_pointer=lambda: 8, session_uid=8)
         self.controller = NS(state={"id": "fixture"}, version=1, status="Thinking", attachments=[], pending={})
         self.wait = NS(hero_size=lambda now: 112)
         self.host = NS(enabled=True, last_error=None)
@@ -59,24 +66,39 @@ class HostCache:
         self.frames.time = NS(monotonic=lambda: self.now, perf_counter=self.perf_counter)
         self.frames.stats = {key: 0 for key in contract.FIELDS}
         self.frames._kept, self.frames._requested = {}, set()
-        self.frames.request = lambda area: self.frames._requested.add(area.as_pointer())
+        self.frames.request = lambda area: self.frames._requested.add(area.session_uid)
         self.frames.REFRESH, self.frames.frame_cost = 2.0, 0.0
+        # The pacing sample the product's own _record_draw/begin_tick keep (compiled below with the rest).
+        self.frames._tick_cost = self.frames._previous_cost = 0.0
+        self.frames._tick_has_full_draw = False
         self.frames.bypass, self.frames.trace, self.frames.last_error = False, None, None
         self.frames.sys = sys
         self.frames.marble_draw = NS(placing=[], replay=lambda *args: None)
-        self.frames._blit = lambda *args: None
-        self.frames._created_in_region = lambda gpu, size: NS(bind=contextlib.nullcontext)
+        self.events = []   # The kept picture's unbind, the region's scissor written again, the blit: in that order.
+        self.frames._blit = lambda *args: self.events.append("blit")
+
+        @contextlib.contextmanager
+        def bound():
+            yield
+            self.events.append("unbind")
+        self.frames._created_in_region = lambda gpu, size: NS(bind=bound)
         modules = {
             "ui": NS(_controller=self.controller), "chat_view": self.chat, "marble_host": self.host,
             "chat_scrollbar": NS(LINGER=.4), "job_ui": NS(_shown={}),
             "live_progress": NS(lead=lambda controller, now: int(now)), "ui_text": NS(is_rtl=lambda: False),
+            "scissor_rect": NS(host=contextlib.nullcontext),   # Its own tests: test_native_scissor_rect.
+            # key()'s tooltip and composer parts: the tooltip the state holds, a composer that never scrolls; this
+            # contract is about reuse and refresh, and either changing is only one more part of key().
+            "canvas_controls": NS(tip_message=lambda state, now: state.get("tip_message")),
+            "composer_scroll": NS(frame_key=lambda state, now: None),
         }
         self.patches.enter_context(mock.patch.dict(sys.modules, {
             **{"angelo_agent." + name: module for name, module in modules.items()}, "gpu": NS()}))
         for name, module in modules.items():
             self.patches.enter_context(mock.patch.object(angelo_agent, name, module, create=True))
+        compiled = {"key", "_wait", "reuse", "_reuse", "keep", "invalidate", "run", "_record_draw", "begin_tick"}
         nodes = [node for node in ast.parse((ADDON / "marble_frames.py").read_text()).body
-                 if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in {"key", "_wait", "reuse", "_reuse", "keep"}]
+                 if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in compiled]
         for index, node in enumerate(nodes):
             if node.name == "_reuse" and mutation in {"ignore_size", "ignore_expiry"}:
                 nodes[index] = CacheMutation(mutation).visit(node)
@@ -108,8 +130,9 @@ class HostCache:
         self.frames._requested.discard(7)
         if requested:
             self.frames._requested.add(7)
+        region_host = NS(reapply=lambda: self.events.append("reapply"))
         if not self.frames.reuse(self.area, self.region):
-            with self.frames.keep(self.area, self.region):
+            with self.frames.keep(self.area, self.region, region_host):
                 self.chat.draw_count += 1
         if extra_draw:
             self.chat.draw_count += 1
@@ -119,6 +142,62 @@ class HostCache:
 
 
 class RealCacheMutations(unittest.TestCase):
+    def test_a_picture_the_chat_drew_without_is_never_reused(self):
+        """Plain, then drawn in place (Blender clipped the region: chat_view.draw calls marble_frames.invalidate),
+        then plain again with the same key: the kept picture went with the earlier hits, so the frame draws in full
+        (2.2.0 empty-clip review r5)."""
+        with HostCache() as cache, cache.observer() as observer:
+            cache.draw(observer)
+            cache.draw(observer)
+            reused = cache.chat.draw_count
+            cache.frames.invalidate(cache.area)
+            cache.draw(observer)
+            self.assertEqual(cache.chat.draw_count, reused + 1, "a full draw after the picture was invalidated")
+
+    def test_the_chat_callback_reuses_draws_in_place_and_rebuilds(self):
+        """The real ``chat_view.draw``, compiled from its source, through plain -> plain -> restricted -> plain
+        frames with an unchanged key: the second frame reuses the kept picture, the restricted one draws in place
+        (Blender clipped or masked the region), and the next plain one draws in full again instead of reusing a
+        picture whose hits are gone (2.2.0 empty-clip review r5)."""
+        source = (ADDON / "chat_view.py").read_text(encoding="utf-8")
+        node = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "draw")
+        with HostCache() as cache:
+            drawn, plain = [], [True]
+            region_host = NS(plain=lambda: plain[0], reapply=lambda: cache.events.append("reapply"))
+            scope = {"__package__": "angelo_agent", "_enabled": True,
+                     "bpy": NS(context=NS(area=cache.area, region=cache.region)),
+                     "tk": NS(themed=contextlib.nullcontext),
+                     "chat_cover_input": NS(withdrawing=lambda area, region: contextlib.nullcontext()),
+                     "scissor_rect": NS(host=lambda: contextlib.nullcontext(region_host)),
+                     "_draw_chat": lambda: drawn.append(plain[0])}
+            exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), "chat_view.py", "exec"),
+                 scope)
+            stand_ins = {"angelo_agent.console": NS(is_chat=lambda area: True), "angelo_agent.marble_frames": cache.frames}
+            with mock.patch.dict(sys.modules, stand_ins), \
+                    mock.patch.object(angelo_agent, "console", stand_ins["angelo_agent.console"], create=True), \
+                    mock.patch.object(angelo_agent, "marble_frames", cache.frames, create=True):
+                frames = []
+                for frame in (True, True, False, True):
+                    plain[0] = frame
+                    cache.frames._requested.add(cache.area.session_uid)   # The marble timer asked for it.
+                    before = len(cache.events)
+                    scope["draw"]()
+                    frames.append(cache.events[before:])
+            self.assertEqual(drawn, [True, False, True], "full, (reused), in place, full again: never reused after")
+            # The kept picture's own work per frame: drawn and composited, reused (composited only), none in place,
+            # then drawn and composited again.
+            self.assertEqual(frames[0], ["unbind", "reapply", "blit"])
+            self.assertEqual(frames[1], ["blit"])
+            self.assertEqual(frames[2], [])
+            self.assertEqual(frames[3], ["unbind", "reapply", "blit"])
+
+    def test_the_regions_scissor_is_written_again_between_unbind_and_blit(self):
+        """A rebind resets the region's scissor on Vulkan: the kept picture is composited under the region's own
+        scissor and masks, written again after the private frame-buffer is unbound (2.2.0 empty-clip review r3)."""
+        with HostCache() as cache, cache.observer() as observer:
+            cache.draw(observer)
+            self.assertEqual(cache.events[:3], ["unbind", "reapply", "blit"])
+
     def test_actual_cold_and_stable_cache_paths_are_observed_and_restored(self):
         with HostCache() as cache:
             before = {name: getattr(cache.frames, name) for name in ("reuse", "key", "_wait", "time")}
@@ -320,6 +399,7 @@ class AccountingAndPixels(unittest.TestCase):
                       capture_sequence=2, sequence=2, pixels=first["pixels"].copy())
         return first, direct
 
+    @unittest.skipIf(np is None, required_skip("NumPy is not installed"))
     def test_pixel_threshold_and_corruption_detection_are_unchanged(self):
         first, direct = self.pixels()
         self.assertEqual(contract.pixel_difference(first, direct)["changed_share"], 0)
@@ -329,6 +409,7 @@ class AccountingAndPixels(unittest.TestCase):
         with self.assertRaises(AssertionError):
             contract.pixel_difference(first, direct)
 
+    @unittest.skipIf(np is None, required_skip("NumPy is not installed"))
     def test_bad_capture_pair_static_key_or_dimensions_cannot_pass(self):
         for field, value in (("capture_sequence", 999), ("content_key", ("changed", 10)),
                              ("size", (15, 16)), ("bypass", False)):
@@ -337,6 +418,7 @@ class AccountingAndPixels(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(AssertionError):
                 contract.pixel_difference(first, direct)
 
+    @unittest.skipIf(np is None, required_skip("NumPy is not installed"))
     def test_missing_static_key_or_sequence_is_not_vacuous_pixel_parity(self):
         for field in ("content_key", "sequence"):
             first, direct = self.pixels()
@@ -346,6 +428,7 @@ class AccountingAndPixels(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(AssertionError):
                 contract.pixel_difference(first, direct)
 
+    @unittest.skipIf(np is None, required_skip("NumPy is not installed"))
     def test_blank_or_fully_masked_buffers_cannot_pass(self):
         for color in ((0, 0, 0), (255, 255, 255), (255, 0, 0)):
             first, direct = self.pixels()
@@ -357,6 +440,7 @@ class AccountingAndPixels(unittest.TestCase):
         with self.assertRaises(AssertionError):
             contract.pixel_difference(first, direct)
 
+    @unittest.skipIf(np is None, required_skip("NumPy is not installed"))
     def test_only_the_existing_four_pixel_mark_padding_is_masked(self):
         first, direct = self.pixels()
         first["holes"] = [(5, 5, 1, 1)]
@@ -424,6 +508,7 @@ class ProtocolHarness:
         return probe.execute(self.driver, **args)
 
 
+@unittest.skipIf(np is None, required_skip("NumPy is not installed"))
 class FixedProtocolMutations(unittest.TestCase):
     def test_eighteen_draw_protocol_is_complete_and_accounts_cleanup(self):
         with HostCache() as cache:
@@ -652,6 +737,7 @@ class NativeAdapterCallbacks(unittest.TestCase):
             original_wait=object(), time=NS(monotonic=lambda: 10.0))
         return namespace, framebuffer, buffer
 
+    @unittest.skipIf(np is None, required_skip("NumPy is not installed"))
     def test_capture_is_after_product_and_copies_exact_region_bytes(self):
         namespace, framebuffer, buffer = self.context()
         self.callback('post', namespace)()
@@ -666,6 +752,7 @@ class NativeAdapterCallbacks(unittest.TestCase):
         self.assertEqual(record['pixels'][0, 0, 0], 0, 'The next framebuffer read must not mutate prior evidence')
         namespace['observer'].original_key.assert_not_called()
 
+    @unittest.skipIf(np is None, required_skip("NumPy is not installed"))
     def test_capture_rejects_wrong_handler_order_viewport_and_duplicate_callback(self):
         for failure in ('handler', 'order', 'viewport', 'origin', 'duplicate'):
             with self.subTest(failure=failure):
@@ -686,6 +773,7 @@ class NativeAdapterCallbacks(unittest.TestCase):
                 self.assertNotIn('pixels', record)
                 framebuffer.read_color.assert_not_called()
 
+    @unittest.skipIf(np is None, required_skip("NumPy is not installed"))
     def test_capture_is_filtered_and_closed_callback_is_inert(self):
         for state in ('closed', 'other_target', 'non_capture'):
             with self.subTest(state=state):
@@ -701,6 +789,7 @@ class NativeAdapterCallbacks(unittest.TestCase):
                 framebuffer.read_color.assert_not_called()
                 self.assertEqual(namespace['observer'].record['post_calls'], int(state == 'non_capture'))
 
+    @unittest.skipIf(np is None, required_skip("NumPy is not installed"))
     def test_direct_key_is_observed_after_bypass_draw_without_extra_draw(self):
         namespace, framebuffer, buffer = self.context()
         record = namespace['observer'].record

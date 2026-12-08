@@ -31,6 +31,26 @@ def app_controller(ui):
         return None
 
 
+def show_chat():
+    """On reveal the chat shows the session's External conversation, its turn, its waiting card (shown again) and
+    Stop, as the app left it, never the person's own last chat (mcp_headless_window.rst). Through the button the
+    person uses for an app's conversation (``angelo.external_app_open``); the window comes up either way."""
+    try:
+        import bpy
+        from . import external_host, headless_window_app, ui
+        host, label, window = external_host._host, headless_window_app.client(), ui.main_window()
+        controller = None
+        if host is not None and label:   # The conversation the app's next call would use on this file: a restored
+            controller, _moved, _error = host._current(label)   # one waiting for an earlier file moves first.
+        controller = controller or app_controller(ui)
+        if controller is None or window is None:
+            return False
+        with bpy.context.temp_override(window=window):
+            return "FINISHED" in bpy.ops.angelo.external_app_open(session_id=controller.state["id"])
+    except Exception as error:   # noqa: BLE001 - the window comes up on the chat it has.
+        print("Angelo: could not show the app's conversation:", error)
+        return False
+
 def relayed(controller, call):
     """What the card shows, for the app's human: the tool, why it asks, the exact edit or script, the choices."""
     from .approval_wait import reason_text
@@ -52,6 +72,27 @@ def card_id(call):
     import hashlib
     text = "%s\n%s" % (getattr(call, "id", ""), getattr(call, "invocation_digest", "") or "")
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def decline(controllers, card, app, state_directory, session):
+    """The app's decline of ``card``: the card's time may have run out first (then it expired, and nothing says it
+    was declined), or it may be waiting no longer. What happened is recorded for the launcher, which confirms the
+    decline by it (``headless_window_handover.record_decline``; Codex 75588369fc2 MUST 4)."""
+    from . import headless_window_handover
+    from .approval_wait import awaiting
+    for controller in controllers:
+        call = awaiting(controller)
+        if call is not None and card_id(call) == card:
+            if controller.expire_tool(call):   # Past its time: it ends as expired, as any late answer does.
+                outcome = "expired"
+            else:
+                controller.decline_tool(call.id)
+                outcome = "declined"
+                record(controller, call, app)
+            headless_window_handover.record_decline(state_directory, session, card, outcome)
+            return True
+    headless_window_handover.record_decline(state_directory, session, card, "gone")
+    return False
 
 
 def record(controller, call, app):

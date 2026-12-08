@@ -29,6 +29,7 @@ namespace blender::eevee {
 
 void VolumeProbeModule::init()
 {
+  view_dirty_ = true;
   display_grids_enabled_ = inst_.draw_overlays;
 
   /* This might become an option in the future. */
@@ -124,6 +125,7 @@ void VolumeProbeModule::init()
 
 void VolumeProbeModule::sync()
 {
+  view_dirty_ = true;
   if (inst_.is_baking()) {
     bake.sync();
   }
@@ -152,6 +154,10 @@ void VolumeProbeModule::bricks_free(Vector<IrradianceBrickPacked> &bricks)
 
 void VolumeProbeModule::set_view(View & /*view*/)
 {
+  if (!view_dirty_ && !do_update_world_) {
+    return;
+  }
+
   Vector<VolumeProbe *> grid_loaded;
 
   bool any_update = false;
@@ -490,6 +496,9 @@ void VolumeProbeModule::set_view(View & /*view*/)
   }
 
   do_update_world_ = false;
+  view_dirty_ = false;
+  /* Sphere probe selection samples volume irradiance; refresh it after any volume update. */
+  inst_.sphere_probes.invalidate_view();
 }
 
 void VolumeProbeModule::viewport_draw(View &view, gpu::FrameBuffer *view_fb)

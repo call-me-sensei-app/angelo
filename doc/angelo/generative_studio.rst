@@ -13,10 +13,13 @@ the installed stock Blender can preview the same GPU canvas via the host addon.
 Each mode has one home for Media Studio (``studio_workspaces``, the binding entry-point spec is
 ``studio_entry_points.rst``): in Manual its own workspace tab, *Media Studio*, after Director and before
 *Generation Flows*, one editor filling the area with no stock header, sidebar or toolbar; in Director its
-own window. A file gets the tab once; one the person deleted is never added back to that file, and
+own window, which Manual uses too in a file whose tab was deleted. A file gets the tab once; one the
+person deleted is never added back to that file, and
 + Add Workspace ▸ Angelo brings it back (a C++ hook in ``workspace_edit.cc`` draws
 ``ANGELO_MT_workspace_add``). In Manual the top-bar Studio switches to the tab, pressed while it shows, and
-a click then goes back ("Back to {workspace}"); every entry routes through ``open_media_studio``.
+a click then goes back to the workspace Studio recorded ("Back to {workspace}"), when it has one; with no tab
+it opens and closes the window as in Director.
+Every entry routes through ``open_media_studio``.
 The tabs are built by switching the window through them (Blender's workspace operators act on the active
 workspace), one event-loop pass per step, never queueing a switch to the workspace already shown: Blender's
 ``workspace.duplicate`` stores its copy's layout for the next switch, and a stale one took it for the wrong
@@ -64,12 +67,47 @@ or Director's workspace are made, and restored on load. The tabs' editors, and a
 (``chrome_guard``): hidden when made and on load, then kept by ``bpy.msgbus`` subscriptions on the editor's own
 flags, so N or T never brings them back; nothing polls.
 
+**The workspace tab row (2.2.0).** A horizontal row of ID tabs, Manual's workspace tabs among them, never cuts a
+word (``template_ID_tabs``, interface_template_id.cc: the one code path for every header that draws ID tabs). It
+measures what is left of its header (the region's width less what the header already placed, laid out as the layout
+lays it out: an aligned row's buttons touch, the root puts its template spacing between items), shows in order the
+tabs that fit whole, always the active one in its place, and puts the rest behind a "+N" button at the row's end
+(Blender never mirrors the top bar, so in Arabic too) that opens a search of just them, dot-prefixed ones included.
+The shown tabs keep their ID drag, double-click rename and context menu (whose Reorder items move tabs); Ctrl+PageUp
+and Ctrl+PageDown still walk every workspace. Angelo's top bar reserves exactly what the row needs at least beside
+the menus (``top_bar_fit.left_width``: the menus ``TOPBAR_MT_editor_menus.menus()`` draws, Project too while a
+project is open, then the active tab, "+N" and the add button), so Studio and Flows keep their labels whenever that
+fits, and nothing of the row is cut while they do (``test_blender_workspace_tabs`` sweeps the scales with a project
+open). Where even all icons would not fit, Blender's menus fold into its collapsed menu (``top_bar_fit.MENUS_FOLDED``),
+then the mode menu shows its icon alone (``MODE_ICON``), then the scene selector narrows to its search, its name
+shortened (``SELECTOR_NARROW``), then it is a scene button whose menu lists the scenes (``SCENE_MENU``), and last the
+active tab is shortened to the room left, its name in its tooltip, or goes behind "+N" too (``TAB_SHORT``;
+``template_ID_tabs`` does this by itself). An icon-only button's row is 1.5 units, not a label's padding, and the model
+counts the quarter unit Blender's layout puts between the right side's items and its separator (review N2). The right
+side never covers the menus (2.2.0 review T-S2: at 1024 x 700 and Resolution Scale 2 it cut "Render", at 4 it hid
+every menu; T-S4: at 3-4 the last fold still cut the active tab, "+N" and "+"); ``test_native_top_bar_fit`` holds
+every window, scale 1 to 4, language and mode, and lists the windows narrower than the bar's least, and the GUI
+holds the model to the right side as drawn. One window is narrower than the bar's least in Manual (about 16 UI
+units): 1024 px at Resolution Scale 4 (12.8 units). There the row is cut at the region's edge like any header: every
+right-side control stays whole, Blender's menus are in its collapsed menu, the header pans with the wheel to reach the
+cut tabs, "+N" and "+", and Ctrl+Page Up / Page Down still walk every workspace (``test_blender_workspace_tabs``
+w1024 pans to the row's end). Both regions decide the level from the window (``top_bar_fit.level``): the left region
+is laid out before the right one, and a redraw the right side asked of it while drawing was ignored, so the menus
+folded one layout late after a resize (review T-S3; ``test_blender_workspace_tabs`` grows only the right side and
+reads the left region's buttons on that same draw). A mode switch redraws the top bar as its layout lands, so Chat's
+pressed state follows at once. "+N" is reserved as the row reserves it, "+" and the number of all tabs. Where the row's start had to be estimated (a first draw, or a
+language, scale or project change before it), one more draw is asked for once the draw is over (an ``NC_WINDOW``
+notifier: a redraw tagged while a region draws is ignored), at most once per change and twice a second, so the
+estimate never stays. Upstream Blender (main, 2026-11) has no overflow for tab rows; 2.2.0 reserved all fifteen of Manual's tabs
+(Studio and Flows unlabelled everywhere) and Blender clipped the last one at the region's edge ("Compo"). Upstream
+9397931a898 (experimental data-block template menu) changes the same file: expect a merge conflict there.
+
 Since 1.0.5 Media Studio is reachable without the editor picker, which Director
-never shows (``studio_toggle.py``): first from the chat bar's **+** menu, Angelo's
-main navigation (``agent_chat.rst``, "The + menu"), then **Studio** beside **Chat**
+never shows (``studio_toggle.py``): first from chat bar :menuselection:`+ --> Create --> Media Studio`, Angelo's
+main navigation (``agent_chat.rst``), then **Studio** beside **Chat**
 in the top bar of both modes (with **Flows** after it, ``generation_flows.rst``; each as
 wide as its label in the current language, ``top_bar_fit``; icon-only, with Chat's
-shortcut dropped, when the menus, workspace tabs and these buttons would not fit the
+shortcut dropped, when the menus and what the workspace tab row needs at least would not fit the
 window, as at UI scale 2: Chat's shortcut and Manual's View Layer selector give way first, and Studio
 and Flows are never removed), the Window menu (Media Studio and the Generation Flows submenu, beside
 Angelo Chat), every Asset Browser's header (Media Studio and Generation Flows pills, ``asset_browser_entry``;
@@ -77,8 +115,11 @@ they stay in every state of the list and sit in the free span just left of Blend
 Settings when it shows, so a pill never covers the search field or a button: Blender's menus are measured in the
 interface language, and the pills are labelled when the labelled pills fit that span, icon only when the icons fit,
 none when Blender's own items already fill it), an Asset Browser's empty and no-results states (below), and
-**Media Studio** at the top of the Angelo menu in both modes. Each opens
-Media Studio in its own window: the largest editor is copied into a new window
+**Media Studio** at the top of the Angelo menu in both modes. In Manual each
+switches to the *Media Studio* workspace tab (``studio_workspaces.show``); in
+Director, and in a Manual file whose Media Studio tab was deleted, each opens
+Media Studio in its own window (``studio_entry_points.rst`` lists every entry
+per mode). For that window, the largest editor is copied into a new window
 (Blender's Duplicate Area into New Window, as the chat's Pop Out does) and the copy
 becomes the Media Studio editor, so Director's split and a Manual layout are
 never rearranged. The editor is changed with its window in the context
@@ -103,11 +144,25 @@ of the 3D view and the Image editor, never a list of shelf classes, so every bru
 shelf, Object mode's shelf and any later shelf has them. Media Studio always opens on
 the shelf's tab: Image for texture paint, the Image editor and Object mode's Images
 catalog tab, 3D otherwise. Generation Flows calls ``angelo.show_flows``: Manual mode's
-Generation Flows tab, or Director's Flows popup. The pills are drawn over the view and not in the shelf's header,
+Generation Flows tab, or the Flows popup (Director, or a Manual file whose tab was deleted). The pills are
+drawn over the view and not in the shelf's header,
 because Blender draws only the first header type of a region
 (``ED_region_header_layout``), which is the shelf's own C++ one. Their input is a
 passive canvas input (``input_policy.CANVAS_INPUTS``): presses on a pill only, so a
-brush stroke is never delayed.
+brush stroke is never delayed. Both the pills and ``shelf_empty`` read Blender's own
+evaluated region visibility (``Region.angelo_is_visible``, backed by
+``ED_region_is_visible``) so regions hidden via ``RGN_FLAG_TOO_SMALL`` or
+``RGN_ALIGN_HIDE_WITH_PREV`` never paint or take clicks. When ``shelf_empty`` draws on a
+Display Settings size change under Region Overlap, ``asset_shelf_add.sync_header`` tags
+the viewport to move the pills with the header. Known limits: (1) if raising Display
+Settings -> Size in a short split makes the shelf overflow into ``RGN_FLAG_TOO_SMALL``
+under Region Overlap, the viewport is not natively re-tagged so stale pills can lag one
+viewport redraw visually until the next viewport redraw or until the pointer moves over
+or clicks their old coordinates (which immediately passes clicks through, drops
+``places``, and redraws the viewport to clear them); (2) once a shelf enters
+``RGN_FLAG_TOO_SMALL``, shrinking ``preview_size`` back down requires resizing the area
+(or toggling View > Asset Shelf once the area is tall enough) for Blender to re-layout
+and restore the shelf (stock Blender behavior).
 
 Object mode has its own Asset Shelf (``media_shelf.py``): stock Blender's 3D-view
 shelves hold brushes only, so a generated model or material could appear in none of
@@ -119,10 +174,12 @@ object is assigned. It starts collapsed to its tab strip, so the viewport is not
 crowded (``DEFAULT_COLLAPSED``). The round chevron first among its pills expands it
 to one row of small previews and collapses it again, and picking a tab of a
 collapsed shelf expands it, as does "Show my assets". Hidden, collapsed or expanded
-is remembered per user (``asset-shelf.json``, ``object_shelf_state``; an older
-true/false choice reads as expanded/hidden) and applied to every Object-mode 3D
-view. A change counts only after a view has been in Object mode for ``SETTLE``
-seconds, and never in Director, which hides every shelf.
+is derived strictly from the requested show/collapse state
+(``show_region_asset_shelf`` and ``AssetShelf.angelo_collapsed``, never evaluated
+``RGN_FLAG_TOO_SMALL`` visibility), remembered per user (``asset-shelf.json``,
+``object_shelf_state``; an older true/false choice reads as expanded/hidden), and
+applied to every Object-mode 3D view. A change counts only after a view has been in
+Object mode for ``SETTLE`` seconds, and never in Director, which hides every shelf.
 
 Collapsing is native. ``RGN_FLAG_COLLAPSED`` marks a hidden region whose regions
 that hide with it (``RGN_ALIGN_HIDE_WITH_PREV``, the shelf's tab strip) stay
@@ -150,8 +207,22 @@ loading and its last build listed no asset (Angelo's read-only
 ``AssetShelf.angelo_shown_count`` and ``angelo_list_ready``, recorded where the shelf
 builds its items), one centred line shows Media Studio's glyph, "Your generated images
 and models appear here" and a teal **Generate in Media Studio**, which opens Media
-Studio on the shelf's tab. The message is dropped before the button when the shelf is
-narrow. Only Angelo Media Studio's own view says this (``shows_studio``): Angelo's
+Studio on the shelf's tab. Blender leaves out its own "No assets" hint there (the shelf type's
+``angelo_own_empty_state``), so nothing is painted over it and the shelf keeps its theme's look.
+The message is dropped before the button when the shelf is
+narrow, then the glyph, then the button's label is shortened. Whatever was dropped or
+shortened shows whole in the button's tooltip: the window's own tooltip
+(``window_tips.window_tip``, ``Window.tooltip_request``), a window-level region like any
+Blender button's, so the shelf, its tabs and pills and the toolbar and sidebar drawn over
+the view never cover it, however narrow the view. It opens after Blender's tooltip delay
+beside the button, never over it, and closes when the pointer leaves the button or a key
+or button is pressed.
+The button answers hover, tooltip and click even when the shelf header has no room for
+the pills or is hidden while the shelf rows remain visible (starting the passive input
+modal from ``shelf_empty._draw`` and validating hover and hits against the live rows
+region). Only views as they currently stand count: a closed view's recorded pills and
+button never take the pointer (``asset_shelf_add.current``).
+Only Angelo Media Studio's own view says this (``shows_studio``): Angelo's
 Object-mode shelf on the Angelo Media Studio tab or a catalog under it, from every
 library or that library, or that library's All tab. Any other empty shelf (a brush
 shelf, a person's own catalog, Current File, another library) shows no Angelo state
@@ -164,10 +235,14 @@ Every surface opens Media Studio on a tab through one opener,
 tab; None keeps the current one. It routes by mode: in Manual it switches to the
 *Media Studio* workspace tab (``studio_workspaces.show``) and selects the tab once
 the switch lands; in Director, or when that tab is gone, it opens Media Studio's own
-window. ``angelo.show_flows`` routes Generation Flows the same way. The
+window. ``angelo.show_flows`` routes Generation Flows by mode too, but its fallback is the Flows popup, not
+a window. The
 ``angelo.open_media_studio`` operator (F3: *Media Studio*) takes ``kind`` AUTO, 3D or
-IMAGE. Contextual entries (the shelf's and the Asset Browser's pills) pass 3D or IMAGE
-and always select it. General entries (menus) pass AUTO. Until Studio first shows in a
+IMAGE. Contextual entries (the shelf's and the Asset Browser's pills, and its Generate in Media Studio button) pass
+3D or IMAGE and always select it. General entries (menus) pass AUTO. Chat bar :menuselection:`+ --> Create --> Media
+Studio` is the
+top-bar toggle's OPEN: a new Studio window starts on Image, and one already open keeps its tab. Until Studio
+first shows in a
 session, AUTO takes the tab from the context the person came from; after that it keeps
 the current tab. ``studio_kind(context)`` picks the tab from where the person is
 working. A surface's look gives Image: texture paint, the Image editor, a shader or
@@ -189,20 +264,30 @@ along its responsibilities: ``studio.py`` (state, the frame, clicks, registratio
 ``studio_draw.py`` (controls and panels), ``studio_input.py`` (the canvas input),
 ``studio_ops.py`` and ``studio_asset_ops.py`` (operators). Every name stays reachable
 as ``studio.<name>``. The right end of the top row is one hook, ``studio.top_row_end``.
-It draws "Turn into a flow" (``studio_to_flow.draw_pill``, action ``to_flow``) when
-that module exists, else the "Local media library" label. Top-row actions
+It draws "Turn into a flow" (``studio_to_flow.draw_pill``, action ``to_flow``) on the Image and 3D tabs
+(``studio_to_flow.converts``) when it fits, and the "Local media library" label when that module is missing. Top-row actions
 (``TOP_ROW_ACTIONS``) are never clipped to the Create column. The primary button is
 ``TEAL``, ``TEAL_HOVER`` under the pointer and ``TEAL_PRESSED`` while held.
 
 The Studio uses Blender GPU/BLF and native operators, not an embedded browser,
 MCP or screenshots-as-controls. Chat orchestrates the same direct API workers;
-the coding model does not generate the images or meshes itself. It has Image, 3D
-and Workflows tabs (see "Workflows"). Create, Folders, and the asset grid occupy non-overlapping columns.
+the coding model does not generate the images or meshes itself. It has Image, 3D,
+Video and Workflows tabs (see "Workflows"). Create, Folders, and the asset grid occupy non-overlapping columns.
 It draws with Angelo's shared tokens (``ui_tokens``/``card_kit``): teal primary
 actions with ink text, the shared secondary fill, ``ui_kit`` field colours.
 **Hide Create** returns the left column to the library; **Create** opens it again.
 On narrow editors Create and Library alternate rather than covering another
 Blender editor. Create settings scroll independently and Generate stays visible.
+The notice (a refusal's reason, wrapped to at most three rows, its text ending before its close) is a strip along
+the editor's bottom. Where the columns keep ``studio_notice.MIN_BODY`` above it, its measured height is left free
+below them (``studio_layout``'s ``bottom``), so Generate stays whole and pressable while it shows; in an editor too
+short for that it lies over the columns' bottom with the same rows (at most three; a longer sentence ends its third with an ellipsis), and what it covers is back once its
+close clears it (a stated limit). Either way its rectangle is a cover (``canvas_focus.occlude``): no hit, hover,
+wheel turn, right-press or C consent region beneath it (C's regions are the whole window pixels inside each
+rect, ``grant_guard.canvas_regions``), a press waiting on a tile is dropped when it is carried or released onto it, and only
+its close takes a press there (2.2.0 final audit: drawn over the columns, it took input only on its close strip and
+a press on it ran Generate). ``test_native_overlay_covers.py`` and ``test_blender_overlay_covers_gui.py`` (real
+presses, in English, Arabic and a short window) cover it.
 
 Models are a compact single-click dropdown. Each model retains its exact named
 API connection. Documented but unconnected models are discoverable setup choices,
@@ -217,7 +302,7 @@ HTTPS URLs. References are private local snapshots. URL references are fetched
 only when Generate is confirmed, with no provider authentication headers. The 3D
 flow takes a text prompt or reference images: one for Tripo and Meshy
 (``studio_generation.validate_generation``), one to four views of one object for
-TRELLIS 2 (``fal_3d.MAX_IMAGES``). Video is the Video tab's ("Video (fal)" below);
+TRELLIS 2, and a prompt or one image for Hunyuan 3D v3.6 (``fal_3d.MODELS``). Video is the Video tab's ("Video (fal)" below);
 painting, materials, animation and audio generation are not supported.
 
 Director Mode and chat operation
@@ -328,6 +413,17 @@ setup card has closed and Director has settled: a banner, what Director and Manu
 editor" before), that Director keeps Blender's menus,
 how to switch (the Director / Manual menu and the shortcut), a quick tour of features
 (*What you can do*), demo tiles (``first_run.DEMOS``) and Start creating, plus Try Manual mode.
+The screen is drawn at the person's interface scale, never smaller (the scale is what they read by; the cards'
+rule): as it is when it fits the 3D view less a margin of 32 units at that scale (``welcome_screen.MARGIN``), else
+folded, the slideshow without its picture, when that fits; else as it is, scrolling: the wheel and a two-finger
+pan move the card (a vertical pan over the slideshow too; a sideways one changes slides), a thumb on its edge shows
+where it is (it is not dragged), and the keyboard's focus scrolls its control into view (``welcome_screen.reveal``).
+A view too short even folded scrolls the welcome as it is, picture and all, so a shorter view can show the picture a
+taller one folded away: scrolling loses nothing. A slideshow whose headline word would break beside its controls
+stacks them under the headline (Chinese and Japanese break anywhere, so never for them). 2.2.0: it shrank to fit,
+German at the default window to 0.844 with its margin shrunk too (still 0.3 units over), and in a 1024 x 700 window
+it ran past the view at any scale (``test_native_welcome_screen_fit``: every language at Resolution Scales 1 to 3 in four
+windows; ``test_blender_welcome_slides`` scrolls it with real wheel, pan and Tab input).
 
 The tour (``welcome_slides``, 1.0.5) is a slideshow in the order a new person needs it, its copy fixed by
 ``studio_entry_points.rst`` ("First run"): *Describe it, Angelo builds it* (the chat), *Start in Media Studio*,
@@ -340,9 +436,12 @@ opens the feature through the opener every other entry uses: *Try an example* sh
 button does and, once an account is connected, puts the first example in the composer, unsent and focused
 (``angelo.chat_example``); *Open Media Studio* (``angelo.open_media_studio``, AUTO) and *Open Generation Flows*
 (``angelo.show_flows``; in Director the popup anchored under the top bar's Flows button,
-``flow_menu.open_from_top_bar``) go to the mode's home, a tab in Manual and a window or popup in Director; *Show my assets*
+``flow_menu.open_from_top_bar``) go to the mode's home, a tab in Manual and a window or popup in
+Director (or with that tab deleted; the Flows popup then at the pointer); *Show my assets*
 shows the 3D view's Asset Shelf on its Angelo Media Studio library (``media_shelf.show_studio_tab``), the one pill
-that changes a layout, which its slide names; Director shows no shelf, so there it first switches to Manual. That slide exists only where the shelf can do it (``SHELF_OPENER``), so the tour never promises a
+that changes a layout, which its slide names; Director shows no shelf, so there the pill reads *Show in Manual* and
+first switches to Manual. That slide exists only where the shelf can do it (``SHELF_OPENER``), so the tour
+never promises a
 feature the build lacks. No pill sends a message or needs an account. The slideshow opens on its first slide and
 advances every ``DWELL`` seconds (``auto_next``): it holds while the pointer is over it or a control in it has
 keyboard focus, stops for good once the person navigates, comes to rest on the last slide rather than looping, and
@@ -473,18 +572,20 @@ Workflows
 
 The **Workflows** tab (``studio_workflows``, ``studio_workflow_ops``) runs a bundled
 Generation Flow template marked ``studio`` (``generation_flows.rst``, "Templates and
-character parts") as plain input → output. It is Media Studio's third tab (Image, 3D,
-Workflows), and the chat bar's **+** ▸ **Workflows** opens Studio on it
+character parts") as plain input → output. It is Media Studio's fourth tab (Image, 3D,
+Video, Workflows), and chat bar :menuselection:`+ --> Workflows` opens Studio on it
 (``open_media_studio("workflow")``, the WORKFLOW kind of ``angelo.open_media_studio``:
-Studio's window in Director, its workspace tab in Manual; ``studio_entry_points.rst``).
+Studio's window in Director, its workspace tab in Manual, the window when that workspace
+is missing; ``studio_entry_points.rst``).
 The tab's run is never replaced from there: the template is chosen on the card.
 Its columns are the template card, this file's **Runs**
 (flow trees tagged ``angelo_template``) and a board. The card holds only the
 template's input (a character image, imported into the library, or a description),
 the height, the account each paid step resolves to, and the next action. Every
 run is an ordinary flow tree, so ``angelo.flow_run``'s itemized dialog approves
-it, and **Open in Generation Flow** shows it in a Node Editor beside the Studio, or
-in the flow window (``flow_open.show``) when there is none.
+it, and **Open in Generation Flow** (**Edit in Generation Flow** before a run) shows it in a Generation Flow editor
+beside the Studio, or else where flows open (``flow_open.show``): Manual's Generation Flows tab, or the flow window
+in Director and in a Manual file whose tab was deleted.
 
 Media Studio is drawn with Angelo's shared tokens (``card_kit`` / ``ui_tokens``):
 charcoal surfaces, teal for primary actions and the selected tab with ink text, the
@@ -550,6 +651,13 @@ a runtime in ``parts_ground.MEASURED``: the shipped path is measured per runtime
 with ``tests/python/angelo_agent/measure_parts_ground.py`` against the
 pre-registered rule (research folder ``compose-eval``). Once stored, the card
 says how many parts were fitted.
+
+A part's shape keys (a model with morph targets) come through placement: Blender
+shows a keyed mesh from its keys, so every step that moves a part moves its
+vertices and each key alike (``character_compose._move``): baking the model's
+own transform (a mirroring node also reverses the faces, so the part faces
+out), the layout's scale and move, and a fitted garment's push outside the body.
+Parts are joined into one that has keys, so another part's keys are kept.
 
 AI Enhance
 ----------
@@ -660,7 +768,7 @@ Generation and library
 
 Image endpoints: OpenAI Images generations/edits (Flare/Sunburst), Gemini
 Interactions (Nano Banana 2.1/2/Pro), and Seedream 5.0 Pro. 3D: Tripo v3 P2 and H3.1,
-Meshy 7/7.1. Tripo H3.1 uses the documented v3 wire ID ``v3.1-20260211``;
+Meshy 7/7.1, and on the fal connection TRELLIS 2 and Hunyuan 3D v3.6 (`fal's 3D models`_). Tripo H3.1 uses the documented v3 wire ID ``v3.1-20260211``;
 ``tripo-v3.1`` was a legacy/v2 alias, not the new endpoint's model identifier.
 Controls are capability-scoped: OpenAI quality/background/custom size, Gemini
 aspect/resolution, and 3D triangle target/polycount/textures. Unsupported controls
@@ -702,7 +810,12 @@ AI Enhance uses the same endpoint with text input, ``store: false`` and
 (``ImageResponseFormat``, ``GenerationConfig``, ``Interaction.steps``).
 
 Generate shows the named account, API billing, image uploads, and output intent
-before submitting. Textured Meshy text-to-3D explicitly discloses two billable
+before submitting. A 3D model's estimated price is on the Generate button, on the
+line under it and in the confirmation (``studio_3d_price``: ``flow_prices``' row for the
+model with the Textures & PBR setting and the number of images, "Price unknown" when
+the model has no row, never $0), is kept on the library record, and is in the agent's
+approval card and catalog (``studio_agent_3d``: ``usd_estimates`` per prompt or one
+image, textured or not). Textured Meshy text-to-3D explicitly discloses two billable
 stages (preview + refine). All inference and polling happen on workers; bpy and
 library/UI updates stay on the main thread. Four concurrent jobs maximum. POSTs
 are never automatically retried. Stop cancels local monitoring, not a guarantee
@@ -743,6 +856,10 @@ unauthenticated.
 Library data defaults to the app-wide ``media-studio`` directory beside Angelo's
 durable ``connections`` directory. It is independent of transient chat/scene
 state. ``ANGELO_LIBRARY_DIR`` is an absolute override for test/isolated libraries;
+such a library, or one beside an account store ``ANGELO_CONNECTIONS_DIR`` names, lies outside Angelo's private
+folders, so agent scripts can read and write it there, unlike the default (inside the per-user data folder, which
+scripts can't open); Angelo's own writers reach it either way (``fixed_folders``). Suites run with such a library, so
+the default's privacy is proven by the confinement suites, not by Studio's;
 ``ANGELO_STATE_DIR`` does not move or erase library/account data. Each asset and
 folder has its own atomic metadata record, not a stale all-library overwrite.
 Refresh reloads changes from another instance. API keys live in memory and,
@@ -750,13 +867,52 @@ when Remember is on, in the OS key store (``ai_providers.rst``); team access
 tokens live in memory and the OS key store (``ai_providers.rst``, *Refresh
 cadence*); the library contains no keys or tokens.
 
+fal's 3D models
+---------------
+
+``fal_3d.MODELS`` holds the 3D models of the fal connection, each read from its fal
+page (``https://fal.ai/models/<endpoint>/llms.txt``) and queue OpenAPI document (the
+reduced schemas are in ``tests/python/angelo_agent/fixtures/fal_video_schemas.json``,
+and every body Angelo can send must satisfy them). Both answer a ``model_glb``,
+saved as ``model.glb`` through the video jobs' queue path (one submit, Stop, resume).
+
+* **TRELLIS 2** (``fal-ai/trellis-2``, ``/multi``): from one image or up to four
+  unlabelled views; always textured; polygon count 5,000 to 2,000,000
+  (``decimation_target``); $0.30 for one image, unknown for several views.
+* **Hunyuan 3D v3.6** (Tencent, released 2026-11-27; ``hunyuan-3d/v3.6/text-to-3d``
+  and ``/image-to-3d``): from a prompt (at most 1,024 characters) with no reference,
+  or from one front-view image. Textures & PBR on sends ``generate_type`` Normal with
+  ``enable_pbr``; off sends Geometry, an untextured model. The polygon count, 1,000 to
+  2,000,000, is ``face_count``, a target: Angelo leaves fal's ``face_strict_mode`` off, so the model may return more
+  where the shape needs it (live check below). Studio says so under the field, and the agent catalog marks the count
+  ``may_exceed``. fal's list prices (2026-12-01): $2.00 textured or $0.80
+  untextured from a prompt, $1.40 or $0.60 from an image. Texture size (4K), format and
+  the text endpoint's styles keep fal's defaults. The image endpoint's extra
+  ``view_images`` must each name their camera view (back, left, top...), which Studio's
+  references don't say, so more than one image is refused rather than guessed: a
+  labelled multi-view input is a later addition. With an image the prompt is not sent
+  (the endpoint takes none) and the confirmation says so.
+
+Live check (2026-12-01, Angelo's own job code, one billed run each, textured, 20,000 faces asked): text to 3D took
+438 s and returned a 14.0 MB GLB of 93,857 triangles; one image to 3D took 376 s and returned 2.7 MB of exactly 20,000
+triangles; both with one material carrying base colour, metallic-roughness and normal maps. A generation therefore
+takes several minutes; the card shows its progress, Studio quotes no duration, and a job outlives Angelo closing (its
+request is saved and resumed).
+
+fal lists Hunyuan 3D v3.6 for commercial use; it is billed to the person's fal key
+(or the team's through the gateway) like the other fal models, and Angelo resells
+nothing. The open-weights Hunyuan3D 2.x models are not offered: their licence
+excludes the European Union, the United Kingdom and South Korea, outputs included.
+
 Video (fal)
 -----------
 
-Media Studio's **Video** tab (between 3D and Workflows; the chat bar's **+** ▸ Video opens it, as does
+Media Studio's **Video** tab (between 3D and Workflows; chat bar :menuselection:`+ --> Create --> Video --> Video`
+opens it, as does
 ``angelo.open_media_studio`` with kind ``VIDEO``) makes clips through fal, one provider for many video models
-(``fal_models``). A connection is a person's own fal key (AI Providers ▸ Media generation ▸ fal, "Get a fal key in
-your browser" opens fal's key page) or the signed-in team's gateway route (``fal_team``, ``/v1/fal``). Angelo never
+(``fal_models``). A connection is a person's own fal key (AI Providers ▸ Media generation ▸ Add, then fal in
+Provider; "Get a fal key in your browser" opens fal's key page) or the signed-in team's gateway
+route (``fal_team``, ``/v1/fal``). Angelo never
 resells model usage: fal bills the key's owner.
 
 **Models** (``fal_models.MODELS``; every row read from ``https://fal.ai/models/<endpoint>/llms.txt`` on
@@ -814,7 +970,51 @@ running into the library. Angelo closing (or the add-on unloading) pauses monito
 paused or saved request is resumed by ``video_resume.tick`` once its connection can be bound, first after 10 s and
 then less often (doubling, at most 10 minutes); status and result reads only, never a submit. While the fal
 connection is missing the card says "Reconnect fal in AI Providers…" and keeps the request; Stop on such a video
-stops following it here (fal isn't told). A saved request that can't be read back fails with the reason. A video
+stops following it here (fal isn't told). That local stop (**Stop local monitoring**, a paused video or fal 3D
+model) is kept for its request in ``outputs/<id>/stopped.json``, apart from the asset record, so a reload, a
+folder move or a second Angelo's older copy of the record never resumes it, and every instance reads it again right
+before resuming. It only stops following: a result another instance still finishes (ready or failed) is shown, and
+a newer request of the same asset is not stopped. Each of the details' buttons carries its own action and the
+request it showed: one clicked after the request changed (a resume attached a worker, or the worker paused) does
+nothing and says so, so **Stop local monitoring** never cancels at fal (``test_native_fal_hunyuan_stop``).
+
+One follower per request, across every Angelo open on the same library: each Studio worker holds its asset's
+claim (``studio_claims``: an operating-system lock on ``outputs/<id>/.following.lock``, released when the worker ends
+or its process does, so a crash leaves none). A second Angelo's resume finds the claim taken and leaves the request
+alone: two Angelos never follow one request at the same time (after a pause, the next one picks it up). Under the
+claim a resume also reads what happened since: a request whose saved state ended (ready, failed, stopped), or whose
+result file is already on disk (Angelo ended, or Windows refused the state file, between installing the file and
+saving "ready"), is shown as it ended and not followed again, so a later read of it never turns a result into a
+failure or downloads it twice; one the person stopped, or whose stop file can't be read, is not followed. Every
+reload (Refresh, a restart) shows an installed result as ready, connected or not (``studio_claims.installed``):
+the worker keeps each result's request, name, size and SHA-256 (``fal_video.PUBLISHED_FILE``) before installing
+it, and only the file matching them for the record's own request counts, never one an export, a render or a copy
+put there. Both files are read through descriptors checked to be the files looked at (on POSIX their own names are
+never followed as a link or waited on as a FIFO), the hash reads at most one byte past the kept size (so a grown
+file never matches), and a kept size above the provider's limit is refused unread, and each file's verdict is kept for the session while it is unchanged
+(keyed on the opened files' own stamps once they have left the file system clock's step; a file that can't be
+opened now is asked again at the next reload). Stated limit (coordinator ruling): on a volume that keeps no change time (FAT32, exFAT), a program that
+rewrites a recovered result in place while keeping its size and modification time is not seen until one of
+them changes (re-hashing at every Refresh would stall it). Also stated limits (coordinator rulings, next-release
+items): a recovered ready that a later record save keeps is then trusted like any settled ready asset; on
+Windows, a link swapped in between the look at a file and its open; exact staged bytes a sync tool restores to
+the result's name after Angelo ended between writing the receipt and installing the file; and a verdict kept
+while another program holds a byte-range lock on the genuine result or its receipt (a lock on the result also
+makes Export fail until it goes, as for any locked file). A record
+whose saves were all held back (no request of its own) takes the request its receipt names, bytes matching. Studio's Export refuses any
+folder inside the Media Studio library. Each fal or
+BytePlus asset holds one provider request (every generation adds an asset). Stated limits with two Angelos open on
+one library (nothing is lost or charged; next-release items): Refresh shows results finished in another open Angelo
+(until then its card there can still say Failed or ask to reconnect fal); and a Stop clicked in one Angelo within
+moments of the other taking up the same request is not seen by it, which then follows it to the end and keeps its
+result. A person deliberately crafting files inside their own Media Studio library folder (a receipt copied between
+assets, a file swapped while it is checked) is out of scope; Angelo's agent scripts can't write there (the default
+library lies in Angelo's private data folder, which script confinement refuses), except in a library that
+``ANGELO_LIBRARY_DIR`` or ``ANGELO_CONNECTIONS_DIR`` (tests, isolated libraries) places outside Angelo's folders. There
+a script's ordinary write is still never taken for a result, but a script that crafts the files can make an asset
+show any file, as it can through any job's saved state on such a library (a stated limit). Stated limit (on the base for every job, never the
+result): an instance writing its older copy of an asset record can undo metadata another instance changed meanwhile,
+such as a folder move; a next-release item. A saved request that can't be read back fails with the reason. A video
 left "Sending to fal" (Angelo closed while the one billable request was in flight) can't be followed: it fails with a
 pointer to the fal dashboard; one left "Uploading" had sent nothing billable and is marked stopped.
 
@@ -841,6 +1041,17 @@ resume) whose result is saved as ``model.glb`` and checked like Tripo's and Mesh
 path. Price: $0.30 a generation at fal's default resolution (1024); several views are "price unknown" (fal states no
 per-request price for them). ``test_native_fal_3d.py``.
 
+**What every paid generation discloses** (``media_disclosure``). Studio's Generate dialog (image, 3D and video), the
+agent's Generate card, each Flow run step (its row, the native Run dialog and Details), AI Render and Photo Drop's Make
+a 3D model read one set of sentences, built from the provider the job resolves to: its price (``flow_prices``' row;
+"Price unknown" when there is none, and a positive estimate under a cent keeps its digits, "≈ $0.0047", never "≈ $0.00"),
+who bills it ("Billed to this fal account by fal" or the team's key through Angelo) and who receives its images, by how
+each provider's request sends them: fal keeps them on its storage behind unlisted links, Tripo on its file storage, and
+OpenAI, Google, BytePlus and Meshy take them inside the one request. A Flow video step's inputs are named as frames.
+Every generation provider has a route (``test_native_media_disclosure``). 2.2.0 audit (Codex r2 MUST 5): a 2K Gemini
+image showed no price, a fal Hunyuan 3D said "this API account" and "Upload 1 image reference", and a Flow rounded a
+$0.0047 step to $0.00.
+
 **Seedance on BytePlus.** BytePlus ModelArk sells Seedance itself, at about half fal's price, on the same key the
 BytePlus connection already holds for Seedream images (AI Providers ▸ BytePlus ModelArk, ``seedream_api``; the team
 route is ``seedream_team``). Its models (``byteplus_models``: Seedance 2.0 Fast, the default, 2.0 Mini, 2.0 and 2.5,
@@ -861,7 +1072,12 @@ closing only pauses; a 401, 403 or 404 ends the job. The create carries the imag
 sent (60 MB of BytePlus's 64; 30 MiB on a team connection, whose gateway takes 32 MiB). The result's
 ``content.video_url`` (kept 24 hours) is downloaded without the key and checked as an MP4; a refused link is final
 and names the task for the BytePlus console. A saved task resumes only on a BytePlus connection, and the resume
-notices name BytePlus. Reference videos need a public URL BytePlus can fetch, so they are not offered
+notices name BytePlus. The Generate video confirmation and the Video tab's privacy line say this for the provider the
+job goes to (``media_disclosure``, below): BytePlus bills, takes the images inside the request, and a video it has
+started can't be stopped and may still be billed, while Angelo tries to download it when it's ready (a finished task's
+link can be missing or expired); fal's say what is uploaded (images and a reference video apart) and that Stop asks fal
+to cancel. Reference videos need a public URL
+BytePlus can fetch, so they are not offered
 on BytePlus (fal takes them). A model must be activated in the BytePlus console (a USD 30 balance or a resource
 pack); a key without it is refused by BytePlus at the create. ``test_native_byteplus_video.py``.
 
@@ -1344,7 +1560,8 @@ when anything is listed, or on a build without the counts.
 
 The block is centred in the list, at most 360 px wide (× UI scale); every line, button labels
 included, wraps and is never cut. Buttons light up under the pointer. Generate opens Media Studio
-through the shared opener with the browser's kind (``angelo.open_media_studio``, AUTO). The header
+through the shared opener (``angelo.open_media_studio`` with IMAGE or 3D from ``studio_kind``, which reads the
+active asset). The header
 pills stay in both states. ``test_blender_asset_browser_states`` checks the counts, both states and a
 list with assets that draws neither, in pixels, in English and German at UI scale 1 and 2.
 

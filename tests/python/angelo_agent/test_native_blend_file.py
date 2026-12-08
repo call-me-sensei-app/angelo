@@ -7,6 +7,7 @@ Blender's own library reader and real .blend files.
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+import file_times  # A stamp put back exactly, or an error (file_times.py).
 
 import contextlib
 import json
@@ -26,7 +27,7 @@ from angelo_agent import native_programs  # noqa: E402,F401  (patched by name be
 from angelo_agent.files import FileWorkspace  # noqa: E402
 from angelo_agent.read_spec import validate_read  # noqa: E402
 from host_test_policy import environment_skip  # noqa: E402
-from read_tools_fakes import Collection, Struct, prop, rna  # noqa: E402
+from read_tools_fakes import Collection, IDBlock, prop, rna  # noqa: E402
 
 ID = rna("ID", [prop("name", "STRING")])
 TYPES = {name: rna(identifier, base=ID) for name, identifier in (
@@ -40,10 +41,10 @@ def native(*parts):
     return os.path.join("C:\\" if os.name == "nt" else "/", *parts)
 
 
-def block(kind, name, users=1, **fields):
+def block(kind, name, users=1, *, custom_properties=None, **fields):
     values = dict(name=name, users=users, use_fake_user=False, library=None, is_missing=False)
     values.update(fields)
-    return Struct(TYPES[kind], **values)
+    return IDBlock(TYPES[kind], custom_properties=custom_properties, **values)
 
 
 def node(name, idname="ShaderNodeMath", kind="MATH", **fields):
@@ -151,6 +152,8 @@ class OpenFileTests(unittest.TestCase):
         generated = block("images", "generated", packed_file=object(), packed_files=[1], filepath="")
         tree = block("node_groups", "Scatter", nodes=[node("Math"), node("Old", "NodeUndefined", "CUSTOM"),
                                                        node("Group", "GeometryNodeGroup", "GROUP", node_tree=None)])
+        template = block("node_groups", "Session template", users=0, nodes=[],
+                         custom_properties={blend_file.INTERNAL: True})
         material = block("materials", "Rock", node_tree=SimpleNamespace(nodes=[
             node("Inner", "ShaderNodeGroup", "GROUP", node_tree=tree)]))
         bpy = open_file(
@@ -160,7 +163,7 @@ class OpenFileTests(unittest.TestCase):
                     block("meshes", "Kept", users=1, use_fake_user=True)],
             materials=[material, block("materials", "Old Rock", users=0, node_tree=None)],
             images=[rock, packed, generated], sounds=[sound], scenes=[block("scenes", "Scene", users=0)],
-            node_groups=[tree], libraries=[library, lost],
+            node_groups=[tree, template], libraries=[library, lost],
             paths={rock: {"//textures/rock.png"}, packed: {"//textures/decal.png"},
                    sound: {"/Users/alice/Music/wind.wav", "<builtin>"}})
         return bpy
@@ -174,6 +177,7 @@ class OpenFileTests(unittest.TestCase):
         self.assertEqual(types["meshes"], {"type": "meshes", "count": 3, "unused": 1, "kept_by_fake_user": 1})
         self.assertEqual(types["objects"], {"type": "objects", "count": 3, "linked": 2})
         self.assertEqual(types["scenes"], {"type": "scenes", "count": 1}, "A scene without users is not unused")
+        self.assertEqual(types["node_groups"], {"type": "node_groups", "count": 2})
         self.assertEqual(result["unused"], {"total": 2, "items": [{"type": "meshes", "name": "Shard 1.001"},
                                                                   {"type": "materials", "name": "Old Rock"}]})
         self.assertIn("kept_by_fake_user", result["unused_rule"])
@@ -437,12 +441,14 @@ class WorkspaceFileTests(unittest.TestCase):
 
     def test_in_place_write_with_restored_mtime_is_rejected_by_ctime(self):
         target = self.root / "stages" / "s8.blend"
-        before = target.stat()
+        before, changed = target.stat(), []
         def change(_descriptor, _token):
             target.write_bytes(b"BLENDER-v502" + b"\2" * 64)
-            os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+            file_times.set_path_times(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+            changed.append(True)
         self.metadata.before_scan = change
         self.assertEqual(self.read("stages/s8.blend")["code"], "CHANGED")
+        self.assertEqual(changed, [True], "CHANGED must come from the rewrite, not an earlier settle failure")
 
     def test_budgets_cancellation_and_missing_helper_are_distinct_answers(self):
         for status in ("LIMIT_EXCEEDED", "TIME_LIMIT", "CANCELLED"):

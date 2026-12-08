@@ -127,6 +127,11 @@ class BlenderDisplayDriver : public DisplayDriver {
   /* Content of the display is to be filled with zeroes. */
   std::atomic<bool> need_zero_ = true;
 
+  /* Angelo: a result was uploaded at least once (render thread); #draw copies its absence to
+   * RenderEngine::angelo_first_result_pending on the main thread. Only the first one counts, so a reset while
+   * navigating never reads as preparing. */
+  std::atomic<bool> has_result_ = false;
+
   unique_ptr<BlenderDisplayShader> display_shader_;
 
   /* Opaque storage for an internal state and data for tiles. */

@@ -119,7 +119,9 @@ void SceneState::init(const DRWContext *context,
 
   camera_object = camera_ob;
   if (camera_object == nullptr && v3d && rv3d) {
-    camera_object = (rv3d->persp == RV3D_CAMOB) ? v3d->camera : nullptr;
+    /* The view's camera as this graph evaluated it (Angelo autofocus's result lives there). */
+    camera_object = (rv3d->persp == RV3D_CAMOB) ? DEG_get_evaluated(context->depsgraph, v3d->camera) :
+                                                   nullptr;
   }
   camera = camera_object && camera_object->type == OB_CAMERA ?
                &DRW_object_get_data_for_drawing<Camera>(*camera_object) :

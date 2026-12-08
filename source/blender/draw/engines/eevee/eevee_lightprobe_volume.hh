@@ -242,6 +242,8 @@ class VolumeProbeModule {
 
   /** True if world irradiance need to be updated. */
   bool do_update_world_ = true;
+  /** True if probe UBO/SSBO or atlas contents need to be synced on the next `set_view()`. */
+  bool view_dirty_ = true;
 
  public:
   VolumeProbeModule(Instance &inst) : bake(inst), inst_(inst) {};
@@ -254,6 +256,7 @@ class VolumeProbeModule {
   void update_world_irradiance()
   {
     do_update_world_ = true;
+    view_dirty_ = true;
   }
 
   void set_view(View &view);

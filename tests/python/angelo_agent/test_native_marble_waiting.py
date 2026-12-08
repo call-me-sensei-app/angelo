@@ -397,7 +397,9 @@ class HygieneTests(unittest.TestCase):
         self.assertEqual(host.count("tag_redraw()"), 1, "One redraw site: the chat's region")
         self.assertEqual(marble_wait.FPS, 24)
         self.assertIn("interval = marble_wait.frame_interval(marble_frames.frame_cost)", host)
-        self.assertIn("marble_host.note_event(event.type, event.value)", view)
+        self.assertIn("routing.note_event(event, self.window_pointer)", view)   # chat_input_routing.note_event: the marble's, then the keys'.
+        routing = (ADDON / "chat_input_routing.py").read_text(encoding="utf-8")
+        self.assertIn("marble_host.note_event(event.type, event.value)", routing)
         self.assertIn('state["input_serial"] = state.get("input_serial", 0) + 1', view)
         for reason in ('"unfocused"', '"navigating"', '"modal"', '"playback"', '"hidden"'):
             self.assertIn(reason, host)
@@ -408,14 +410,69 @@ class HygieneTests(unittest.TestCase):
         view = (ADDON / "chat_view.py").read_text(encoding="utf-8")
         frames = (ADDON / "marble_frames.py").read_text(encoding="utf-8")
         draw = view[view.index("def draw():"):view.index("def _draw_chat():")]
-        self.assertLess(draw.index("marble_frames.reuse(area, region)"), draw.index("_draw_chat()"))
-        self.assertIn("with marble_frames.keep(area, region):", draw)
+        self.assertIn("marble_frames.run(area, region, region_host, _draw_chat)", draw)   # Inside the region's host.
+        self.assertLess(draw.index("scissor_rect.host() as region_host"), draw.index("marble_frames.run("))
+        run = frames[frames.index("def run("):frames.index("def invalidate(")]
+        # Blender clips or masks the region: drawn in place, the kept picture invalidated, no reuse (scissor_rect).
+        reuse_start = run.index("elif reuse(area, region):")
+        in_place = run[run.index("if not region_host.plain():"):reuse_start]
+        self.assertLess(in_place.index("invalidate(area)"), in_place.index("draw_chat()"))
+        self.assertIn("_requested.discard(area.session_uid)", in_place)
+        # Otherwise a frame the timer asked for reuses the picture; only a miss draws in full, kept.
+        cached = run[reuse_start:]
+        self.assertLess(cached.index("return"), cached.index("draw_chat()"))
+        self.assertIn("with keep(area, region, region_host):", cached)   # The region's scissor kept.
         reuse = frames[frames.index("def reuse("):frames.index("class keep")]
         self.assertIn("if not asked or entry is None:", reuse, "Only a frame the marble timer asked for")
         self.assertIn("now - entry[\"at\"] > REFRESH", reuse)
         self.assertIn('state.get("popover")', frames)
         self.assertIn("call.approval", frames)
         self.assertNotIn("_draw_chat", reuse, "A marble frame never lays the chat out again")
+
+
+class HeroPlacementTests(unittest.TestCase):
+    """The hero stands after the running turn's request in the transcript. chat_blocks gives each row a copy of its
+    message (its transcript layout added, 2.2.0) and keeps the original's id in the block's identity, so the hero is
+    found by identity: matched on the copy alone, it was never drawn (test_blender_chat_waiting, b6edc4dae33 Mac 1
+    recheck: no hero in "3-revealed-hero")."""
+
+    def with_hero(self, blocks, request):
+        import importlib
+        wait = SimpleNamespace(request=request, hero_size=lambda now: 64.0)
+        host = SimpleNamespace(current=lambda controller: wait)
+        saved = sys.modules.pop("angelo_agent.marble_draw", None)
+        with patch.dict(sys.modules, {"angelo_agent.marble_host": host}):
+            import angelo_agent
+            had = angelo_agent.__dict__.pop("marble_host", None)
+            try:
+                draw = importlib.import_module("angelo_agent.marble_draw")
+                return draw.ROLE, draw.with_hero(blocks, SimpleNamespace(state={"id": "chat"}))
+            finally:
+                sys.modules.pop("angelo_agent.marble_draw", None)
+                angelo_agent.__dict__.pop("marble_draw", None)
+                if had is not None:
+                    angelo_agent.marble_host = had
+                if saved is not None:
+                    sys.modules["angelo_agent.marble_draw"] = saved
+
+    @staticmethod
+    def user_block(message, original=None):
+        shown = dict(message, _transcript_text=message["text"])   # As chat_blocks._text_block makes it.
+        return ("user", shown, (), 40, ("chat", id(original if original is not None else message)), 200)
+
+    def test_the_hero_follows_its_request_whose_block_holds_a_copy(self):
+        first, request = {"role": "user", "text": "Make a cube"}, {"role": "user", "text": "Build a castle"}
+        blocks = [self.user_block(first), ("assistant", {"text": "Done"}, (), 20, ("chat", 1), 0),
+                  self.user_block(request)]
+        role, placed = self.with_hero(blocks, request)
+        self.assertEqual([block[0] for block in placed], ["user", "assistant", "user", role])
+        self.assertIs(placed[3][1]["wait"].request, request)
+
+    def test_no_block_of_that_request_no_hero(self):
+        request = {"role": "user", "text": "Build a castle"}
+        blocks = [self.user_block({"role": "user", "text": "Build a castle"})]   # Equal text, another message.
+        _role, placed = self.with_hero(blocks, request)
+        self.assertEqual(placed, blocks)
 
 
 if __name__ == "__main__":

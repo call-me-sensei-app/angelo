@@ -22,6 +22,7 @@
 #include <new>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -30,14 +31,19 @@
 #include "bpy_angelo_guard_authority.hh"
 #include "bpy_angelo_guard_authority_core.hh"
 #include "bpy_angelo_guard_confine.hh"
+#include "bpy_angelo_guard_confine_chats_code.hh"
 #include "bpy_angelo_guard_confine_intern.hh"
 #include "bpy_angelo_guard_confine_journal.hh"
 #include "bpy_angelo_guard_confine_made.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
+#include "bpy_angelo_guard_confine_pipeline.hh"
 #include "bpy_angelo_guard_confine_remote.hh"
+#include "bpy_app_handlers.hh"
 #include "bpy_angelo_guard_confine_tree.hh"
 #include "bpy_angelo_guard_sha256.hh"
 #include "bpy_angelo_guard_strict.hh"
+
+#include "WM_api.hh"
 
 namespace blender::angelo_guard {
 
@@ -55,6 +61,9 @@ const char *const TOOL_OUTPUT =
 /* Angelo's own code (not a script) asked a Blender writer to write where C says it may not (writable.cc). The words
  * of owned_paths.require_writable's refusal, which the interface translates. */
 const char *const WRITE = "Angelo writes only where it made something, where you chose, or in its own folders";
+const char *const WRITE_STEERED =
+    "Angelo writes only where it made something, where you chose, or in its own folders. An agent chose this "
+    "output path: to write here yourself, choose the output path again";
 const char *const OPERATOR =
     "An agent script can't run this operator: it opens another program, installs code or saves preferences.";
 const char *const GRANT = "Not while an agent script is running: only your own click in Angelo can do this.";
@@ -133,7 +142,6 @@ const char *const DRIVER_CODE =
     "An agent script can't write a driver expression that runs Python. A simple expression (math on the driver's "
     "variables) works.";
 const char *const STYLE_MODULE = "An agent script can't set a style module: its Python runs when the scene renders.";
-
 const char *const MARK = "<angelo-reviewed-script>";
 const char *const DRIVER = "<bpy driver>";
 
@@ -390,9 +398,23 @@ bool agent_code(PyCodeObject *code)
 
 bool taint(PyObject *code)
 {
-  const bool whole = walk_code_tree(code, [](PyCodeObject *item) { return code_count(item); });
+  const int chat = code_run_chat();
+  const bool whole = walk_code_tree(code, [chat](PyCodeObject *item) {
+    if (code_chat_of(item) == 0) {
+      code_chat_set(item, chat); /* Code a chat's code compiled or ran is that chat's. */
+    }
+    return code_count(item);
+  });
   verdicts_forget();
   return whole;
+}
+
+void code_chats_record(PyObject *code, const int chat)
+{
+  walk_code_tree(code, [chat](PyCodeObject *item) {
+    code_chat_set(item, chat);
+    return true;
+  });
 }
 
 bool agent_name(PyObject *name)
@@ -569,6 +591,13 @@ static PyObject *guard_confine_counts(PyObject * /*self*/, PyObject * /*args*/)
                        BLI_fileops_confine_always.load(std::memory_order_relaxed) ? Py_True : Py_False);
 }
 
+/** Inside the modal callback of an operator an agent script started (`WM_angelo_in_agent_modal`): such a modal
+ * runs unconfined, yet what it does is the agent's, so a tool that commits on a key asks this before it commits. */
+static PyObject *guard_in_agent_modal(PyObject * /*self*/, PyObject * /*args*/)
+{
+  return PyBool_FromLong(WM_angelo_in_agent_modal());
+}
+
 static PyObject *guard_defer(PyObject * /*self*/, PyObject *function)
 {
   if (!PyCallable_Check(function)) {
@@ -576,6 +605,11 @@ static PyObject *guard_defer(PyObject * /*self*/, PyObject *function)
     return nullptr;
   }
   return defer(function);
+}
+
+static PyObject *guard_handler_persistent(PyObject * /*self*/, PyObject *value)
+{
+  return PyBool_FromLong(BPY_app_handlers_item_persistent(value));
 }
 
 static PyObject *guard_is_deferred(PyObject * /*self*/, PyObject *value)
@@ -618,7 +652,7 @@ static PyObject *guard_install_wrappers(PyObject * /*self*/, PyObject * /*args*/
   }
   replace_references_begin(); /* One walk over the loaded modules for every entry point wrapped below. */
   const bool done = install_wrappers() == 0 && install_wrappers_io() == 0 && install_wrappers_lookup() == 0 &&
-                   (install_makers(), true) &&
+                   install_wrappers_move() == 0 && (install_makers(), true) &&
                    install_wrappers_opaque() == 0;
   replace_references_end();
   if (!done) {
@@ -675,9 +709,16 @@ static PyMethodDef methods[] = {
      "thread is confined."},
     {"confine_counts", guard_confine_counts, METH_NOARGS,
      "confine_counts() -> {'states', 'codes', 'always'}: the parts of confine_open() apart."},
+    {"in_agent_modal", guard_in_agent_modal, METH_NOARGS,
+     "Whether this thread is inside the modal of an operator an agent script started."},
     {"defer", guard_defer, METH_O, "defer(callable): it runs confined wherever it runs later."},
     {"is_deferred", guard_is_deferred, METH_O, "Whether a callable is a confined trampoline."},
+    {"handler_persistent", guard_handler_persistent, METH_O,
+     "Whether a file load keeps this handler entry (Blender's rule, through a trampoline; calls nothing)."},
     {"is_agent_code", guard_is_agent_code, METH_O, "Whether a code object is agent code."},
+    {"pipeline_gates", guard_pipeline_gates, METH_NOARGS, "Every pipeline gate installed: (module, owner, name)."},
+    {"pipeline_audited", guard_pipeline_audited, METH_VARARGS,
+     "The colour libraries' audited callables, once at install (bpy_angelo_guard_confine_pipeline_unclassified.cc)."},
     {"add_roots", guard_add_roots, METH_VARARGS,
      "add_roots(private, startup, families, trusted, tool_output=()): add folders (add-only; refused while "
      "confined)."},
@@ -695,9 +736,14 @@ static PyMethodDef methods[] = {
      "install_site_modules() -> tuple: every module an install site imported to replace something in, sorted."},
     {"denied_operators", guard_denied_operators, METH_NOARGS,
      "denied_operators() -> tuple: the operators a confined thread may never run, sorted."},
-    {"add_open_roots", guard_add_open_roots, METH_VARARGS,
-     "add_open_roots(folders, private_names): folders inside a private one that scripts use freely (add-only; "
-     "refused while confined)."},
+    {"add_chat_workspaces", guard_add_chat_workspaces, METH_VARARGS,
+     "add_chat_workspaces(parents, private_names): folders holding one folder per chat; a region running for a chat "
+     "uses only its own (add-only; refused while confined)."},
+    {"chat_workspace", guard_chat_workspace, METH_O,
+     "chat_workspace(chat_id) -> str or None: the folder a region running for that chat uses as its own."},
+    {"run_chat", guard_run_chat, METH_NOARGS, "run_chat() -> str: the chat this thread's region runs for, or ''."},
+    {"retire_chat", guard_retire_chat, METH_O,
+     "retire_chat(chat_id) -> bool: a deleted chat; what it left runs for no chat (refused while confined)."},
     {"set_sweep", guard_set_sweep, METH_VARARGS, "set_sweep(begin, end): refused while confined."},
     {"add_denied_operators", guard_add_denied_operators, METH_O,
      "add_denied_operators(ids): operators a confined thread may never run (add-only)."},
@@ -712,6 +758,12 @@ static PyMethodDef methods[] = {
     {"angelo_package", guard_angelo_package, METH_O,
      "angelo_package(name): Angelo's package, whose frames read what a script's can't (once; refused while "
      "confined)."},
+    {"ctypes_sealed", guard_ctypes_sealed, METH_NOARGS,
+     "ctypes_sealed() -> int: how many `_ctypes` modules are closed to confined threads."},
+    {"thread_cpu_ns", guard_thread_cpu_ns, METH_NOARGS,
+     "thread_cpu_ns() -> int or None: the calling thread's CPU time in nanoseconds (Angelo's work clock)."},
+    {"render_internals_refused", guard_render_internals_refused, METH_NOARGS,
+     "render_internals_refused() -> int: how many calls of the render engines' internals were refused."},
     {"forget_changes", guard_forget_changes, METH_O,
      "forget_changes(folder) -> int: forget what agent scripts changed in a folder (only the person's own grant "
      "scope)."},
@@ -733,7 +785,8 @@ static bool gate_refused(const char *path, bool write)
   return BPY_angelo_guard_path_refused(path, write);
 }
 
-/** Blender's own moves (BLI_rename, BLI_path_move) on a confined thread: no folder holding a link (tree.hh). A move
+/** Blender's own moves (BLI_rename, BLI_path_move) on a confined thread: no folder holding a link (tree.hh) or a
+ * protected folder (`Folders::move_refusal`). A move
  * can change where a folder's name leads (Blender's C makes no link: a copied link is copied as content), so it
  * starts a new generation of the resolved folders (wrap_lookup.cc), as a folder made or anything removed does through
  * BLI_FileGate::folders_changed; a plain content write never does (head 14, SHOULD-2). */
@@ -742,7 +795,7 @@ static bool move_refused_by_gate(const char *from)
   if (from != nullptr && confined_now()) {
     lookup_cache_forget();
   }
-  return from != nullptr && confined_now() && move_tree_verdict(from, -1) != TreeVerdict::Plain;
+  return from != nullptr && confined_now() && folders().move_refusal(from, -1) != nullptr;
 }
 
 void BPY_angelo_guard_confine_install()
@@ -819,10 +872,16 @@ static int agent_code_watch(PyCodeEvent event, PyCodeObject *code)
   if (event == PY_CODE_EVENT_CREATE) {
     if (named_agent(code) || born_confined(code)) {
       code_count(code);
+      code_chat_set(code, code_run_chat()); /* Made by a chat's own code: that chat's; else no chat's. */
     }
   }
-  else if (counted_codes != nullptr && !counted_codes->empty()) {
-    code_uncount(code);
+  else {
+    /* Every freed code drops its chat, counted or not: a stale record must never pass to a new code object at the
+     * same address (the review of 84b94a1a65c, NIT-2). */
+    code_chat_forget(code);
+    if (counted_codes != nullptr && !counted_codes->empty()) {
+      code_uncount(code);
+    }
   }
   return 0;
 }
@@ -890,10 +949,12 @@ void BPY_angelo_guard_confine_add(PyObject *module)
   }
   PyModule_AddObjectRef(module, "WorkItem", (PyObject *)&work_item_type);
   const std::pair<const char *, const char *> reasons[] = {
-      {"PRIVATE", PRIVATE}, {"PROGRAMS", PROGRAMS}, {"NATIVE", NATIVE}, {"GUARD", GUARD},
-      {"STARTUP", STARTUP}, {"TOOL_OUTPUT", TOOL_OUTPUT}, {"AUTORUN", AUTORUN}, {"OPERATOR", OPERATOR},
-      {"GRANT", GRANT}, {"NETWORK", NETWORK}, {"PROCESS", PROCESS}, {"PREFERENCES", PREFERENCES},
-      {"DRIVER_CODE", DRIVER_CODE}, {"STYLE_MODULE", STYLE_MODULE}, {"MARK", MARK}, {"DRIVER", DRIVER}};
+      {"PRIVATE", PRIVATE}, {"PROGRAMS", PROGRAMS}, {"NATIVE", NATIVE}, {"GUARD", GUARD}, {"STARTUP", STARTUP},
+      {"TOOL_OUTPUT", TOOL_OUTPUT}, {"AUTORUN", AUTORUN}, {"OPERATOR", OPERATOR}, {"GRANT", GRANT},
+      {"NETWORK", NETWORK}, {"PROCESS", PROCESS}, {"PREFERENCES", PREFERENCES}, {"DRIVER_CODE", DRIVER_CODE},
+      {"STYLE_MODULE", STYLE_MODULE}, {"COLOR_LIBRARY", COLOR_LIBRARY}, {"COLOR_UNCHECKED", COLOR_UNCHECKED},
+      {"UNREADABLE_PATH", UNREADABLE_PATH}, {"LIBRARY_CRASH", LIBRARY_CRASH},
+      {"LIBRARY_SUBCLASS", LIBRARY_SUBCLASS}, {"MARK", MARK}, {"DRIVER", DRIVER}};
   for (const auto &[name, text] : reasons) {
     PyModule_AddStringConstant(module, name, text);
   }
@@ -917,6 +978,8 @@ bool BPY_angelo_guard_hold()
   if (!confined_now()) {
     return false;
   }
+  const int chat = run_chat();
+  chat_holds_push(chat != 0 && !frames_belong(chat)); /* Read now, with the GIL: not inside the call. */
   held++;
   return true;
 }
@@ -924,6 +987,7 @@ bool BPY_angelo_guard_hold()
 void BPY_angelo_guard_release()
 {
   held--;
+  chat_holds_pop();
 }
 
 void BPY_angelo_guard_arm()
@@ -939,19 +1003,27 @@ bool BPY_angelo_guard_thread_confined()
   return confined_now();
 }
 
+/* What a confined thread hands a job's thread (`WM_jobs_start`): 0 when not confined, else 1 + 2 x the chat its
+ * region runs for (`run_chat`), so the job's writes reach that chat's own folder and no other. */
 int BPY_angelo_guard_thread_depth()
 {
-  return confined_now() ? 1 : 0;
+  return confined_now() ? 1 + 2 * code_run_chat() : 0;
 }
 
 void BPY_angelo_guard_thread_enter(int added)
 {
-  depth += added;
+  if (added > 0) {
+    depth += 1;
+    run_chat_enter(added >> 1);
+  }
 }
 
 void BPY_angelo_guard_thread_leave(int added)
 {
-  depth -= added;
+  if (added > 0) {
+    run_chat_leave();
+    depth -= 1;
+  }
 }
 
 PyObject *BPY_angelo_guard_defer_if_confined(PyObject *function)
@@ -963,23 +1035,11 @@ PyObject *BPY_angelo_guard_defer_if_confined(PyObject *function)
   return function;
 }
 
-namespace angelo_guard {
-
-bool names_a_url(const char *path)
+PyObject *BPY_angelo_guard_deferred_function(PyObject *value)
 {
-  if (path == nullptr || !isalpha(static_cast<unsigned char>(path[0]))) {
-    return false;
-  }
-  size_t length = 1;
-  while (isalnum(static_cast<unsigned char>(path[length])) || path[length] == '+' || path[length] == '-' ||
-         path[length] == '.' || path[length] == ',')
-  {
-    length++;
-  }
-  return path[length] == ':' && length >= 2;
+  return value != nullptr ? deferred_function(value) : nullptr;
 }
 
-}  // namespace angelo_guard
 
 bool BPY_angelo_guard_path_refused(const char *path, bool write)
 {
@@ -1055,8 +1115,10 @@ const char *BPY_angelo_guard_operator_refusal_id(const char *idname, const char 
   if (popups.count(idname)) {
     return POINTER;
   }
-  /* Every other change to Preferences or the keymap: the person's configuration, saved at quit. */
-  for (const char *prefix : {"PREFERENCES_OT_", "WM_OT_keyconfig_", "WM_OT_keymap_", "WM_OT_keyitem_"}) {
+  /* Every other change to Preferences, projects or the keymap: the person's configuration, saved at quit. */
+  for (const char *prefix :
+       {"PREFERENCES_OT_", "PROJECT_OT_", "WM_OT_keyconfig_", "WM_OT_keymap_", "WM_OT_keyitem_"})
+  {
     if (strncmp(idname, prefix, strlen(prefix)) == 0) {
       return PREFERENCES;
     }

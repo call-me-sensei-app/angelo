@@ -27,7 +27,8 @@ import angelo_guard_twin as twin  # noqa: E402  (C's focus record: the window ma
 from angelo_agent import approval_arming  # noqa: E402
 from angelo_agent.approval_wait import SHIELD_SECONDS  # noqa: E402
 
-WINDOW = 7
+WINDOW = 7          # C's key for the window: its address, as the window manager's notes carry it.
+WINDOW_UID = 7007   # The add-on's key for the same window: its session number.
 # The hits each chat card registers (chat_card_draw._draw_approval, chat_cards.draw_always_allow), in its order.
 BOUNDED = [((32, 10, 90, 28), "approve", "edit-1"), ((130, 10, 90, 28), "decline", "edit-1"),
            ((228, 10, 110, 28), "review", "edit-1")]
@@ -59,6 +60,11 @@ class ArmingCase(unittest.TestCase):
         self.addCleanup(approval_arming.forget)
         twin.reset()
         self.addCleanup(twin.reset)
+        # window_state finds the add-on's window by its number and asks C about its address (approval_arming).
+        live = approval_arming._live_window
+        approval_arming._live_window = lambda uid: SimpleNamespace(as_pointer=lambda: WINDOW) if uid == WINDOW_UID \
+            else live(uid)
+        self.addCleanup(setattr, approval_arming, "_live_window", live)
 
     # The window manager's notes to C, as Blender sends them (wm_window.cc, wm_event_system.cc): before any handler.
     def focus_lost(self):
@@ -90,10 +96,10 @@ class ChatSurface:
         approval_arming.view(self.state).drawn(approval_arming.granting(self.state["hits"]))
 
     def move(self, point, real=True):
-        approval_arming.view(self.state, WINDOW).moved(point, real=real)
+        approval_arming.view(self.state, WINDOW_UID).moved(point, real=real)
 
     def lands(self, hit):
-        approval_arming.view(self.state, WINDOW)
+        approval_arming.view(self.state, WINDOW_UID)
         return approval_arming.press_lands(self.state, hit)
 
     def grants(self):
@@ -366,14 +372,14 @@ class ChatSurface:
                 self.state = {}
                 self.draw()
                 key = (hit[1], hit[2])
-                self.assertFalse(approval_arming.view(self.state, WINDOW).key_armed(key))
+                self.assertFalse(approval_arming.view(self.state, WINDOW_UID).key_armed(key))
                 self.later(SHIELD_SECONDS)
-                self.assertTrue(approval_arming.view(self.state, WINDOW).key_armed(key))
+                self.assertTrue(approval_arming.view(self.state, WINDOW_UID).key_armed(key))
                 self.focus_lost()
                 self.later(10)
                 self.activated()
                 self.pressed(kind="RET")
-                self.assertFalse(approval_arming.view(self.state, WINDOW).key_armed(key), "the first key back")
+                self.assertFalse(approval_arming.view(self.state, WINDOW_UID).key_armed(key), "the first key back")
 
 
 class BoundedEditCardTests(ChatSurface, ArmingCase):
@@ -427,7 +433,7 @@ class ChatWiringTests(unittest.TestCase):
                                                               "wm_window.cc").read_text(encoding="utf-8"))
 
     def test_moves_presses_and_leaving_go_through_the_arming(self):
-        self.assertIn("approval_arming.view(state, window.as_pointer()).moved((x, y))", self.modal)
+        self.assertIn("approval_arming.view(state, window.session_uid).moved((x, y))", self.modal)
         self.assertNotIn("refresh_move(event))", self.modal.split("moved((x, y)")[1].split("\n")[0],
                          "a simulated move has no motion either (input_policy.refresh_move): the view tracks its own")
         self.assertIn("approval_arming.refused(window, region, rect, {'RUNNING_MODAL'})", self.modal)
@@ -435,9 +441,35 @@ class ChatWiringTests(unittest.TestCase):
         self.assertIn("approval_arming.press_lands(state, (rect, action, value))", self.modal)
 
     def test_what_was_drawn_arms_after_the_approvals_were_collected(self):
-        draw = self.source[self.source.index("chat_guard.shown_approvals(controller"):]
-        self.assertIn("approval_arming.view(state).drawn(approval_arming.granting(state[\"hits\"]))",
-                      draw[:400])
+        draw = _function(self.tree, "_draw_chat")
+        shown_call = "chat_guard.shown_approvals(controller, clipped_hits(transcript, shown))"
+        arm_call = "approval_arming.view(state).drawn(approval_arming.granting(state['hits']))"
+        block = None
+        for node in ast.walk(draw):
+            for field in ("body", "orelse", "finalbody"):
+                stmts = getattr(node, field, None)
+                if not isinstance(stmts, list):
+                    continue
+                shown_idx = next((i for i, s in enumerate(stmts) if isinstance(s, ast.Assign)
+                                  and any(ast.unparse(t) == "state['hits']" for t in s.targets)
+                                  and ast.unparse(s.value) == shown_call), None)
+                if shown_idx is not None:
+                    block = (stmts, shown_idx)
+                    break
+            if block is not None:
+                break
+        self.assertIsNotNone(block, "expected state['hits'] = chat_guard.shown_approvals(...) in _draw_chat")
+        stmts, shown_idx = block
+        arm_idx = next((i for i, s in enumerate(stmts) if isinstance(s, ast.Expr)
+                        and ast.unparse(s.value) == arm_call), None)
+        self.assertIsNotNone(arm_idx, "expected approval_arming.view(state).drawn(...) in the same block")
+        self.assertLess(shown_idx, arm_idx, "arming must run after shown_approvals collected state['hits']")
+        for between in stmts[shown_idx + 1:arm_idx]:   # Nested writes too (an assignment inside an if; ag1-0322 NIT).
+            for node in ast.walk(between):
+                targets = (node.targets if isinstance(node, ast.Assign)
+                           else [node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else [])
+                self.assertFalse(any(ast.unparse(t) == "state['hits']" for t in targets),
+                                 "state['hits'] must not be overwritten between shown_approvals and arming")
 
     def test_every_control_that_grants_is_armed(self):
         """Any dispatch branch that approves a call or allows scripts is a grant (``GRANTS``)."""
@@ -470,6 +502,8 @@ class KeyboardGateTests(ArmingCase):
         case = KeyboardOwnership("test_unchanged_production_toolcall_activates_once_on_release")
         case.setUp()
         self.addCleanup(case.tearDown)
+        if not hasattr(case.namespace["area"], "session_uid"):
+            case.namespace["area"].session_uid = 0x51
         approval_arming.forget()
         case.state.pop("arming", None)
         approval_arming.view(case.state).drawn(approval_arming.granting(case.state["hits"]))
@@ -502,7 +536,7 @@ class ReviewCardTests(ArmingCase):
 
     def send(self, *events):
         """Each event as Blender delivers it: the window manager's note to C first, then the card host's handler."""
-        window = self.case.window.as_pointer()
+        window = self.case.window.as_pointer()   # C's key, as the window manager's notes carry it.
         results = []
         for one in events:
             if one.type == "WINDOW_ACTIVATE":   # Not an event Blender delivers: the OS's activation, noted in C.
@@ -563,7 +597,7 @@ class ReviewCardTests(ArmingCase):
         """SHOULD-2 (NIT-2: through the real card host handler, in Blender's order): the window manager notes the
         activation, its synthetic move and the press to C once; the card host's handler and the chat's then both
         read that one record, so the second handler of the press no longer loses the window-forward click."""
-        window = self.case.window.as_pointer()
+        window = self.case.window.as_pointer()   # C's key, as the window manager's notes carry it.
         chat, hit = {}, ((32, 10, 90, 28), "approve", "edit-1")
         approval_arming.view(chat, window).drawn(approval_arming.granting([hit]))
         self.later(SHIELD_SECONDS)
@@ -587,6 +621,49 @@ class ReviewCardTests(ArmingCase):
         self.later(SHIELD_SECONDS)
         self.send(self.event('RET', 'PRESS', 900, 700))
         self.assertEqual(self.card.acts, ["first"])
+
+
+class SplitGrantArmingTests(ArmingCase):
+    """When ``canvas_focus.occlude`` splits a partially covered grant control into multiple fragments, every fragment
+    must aim and arm the grant — never only the last fragment in the list — and the covered gap drops aim."""
+
+    def test_split_grant_arms_on_first_and_second_fragments_and_drops_aim_in_gap(self):
+        arm = approval_arming.Arming(WINDOW_UID)
+        key = ("approve", "split-1")
+        frag_a, frag_b = (10, 10, 40, 30), (120, 10, 40, 30)
+        arm.drawn([(key, frag_a), (key, frag_b)])
+        self.later(SHIELD_SECONDS)
+        # Move into FIRST fragment (previously overwritten by dict comprehension keeping only frag_b!).
+        arm.moved((0, 0))
+        arm.moved(middle(frag_a))
+        self.assertTrue(arm.armed(key), "first fragment must arm the split grant")
+        # Move into the covered gap between fragments: aim drops.
+        arm.moved((80, 25))
+        self.assertFalse(arm.armed(key), "covered gap between fragments must drop aim")
+        # Move into SECOND fragment: also aims and arms.
+        arm.moved(middle(frag_b))
+        self.assertTrue(arm.armed(key), "second fragment must arm the split grant")
+
+    def test_uncovering_a_split_fragment_under_a_resting_pointer_restarts_the_shield(self):
+        """SHOULD-1: test both fragment orders (including original fragment last, which passed on single-rect base)."""
+        key = ("approve", "split-2")
+        frag_a, frag_b = (10, 10, 40, 30), (120, 10, 40, 30)
+        for order_name, rects in (("original_last", [(key, frag_b), (key, frag_a)]),
+                                  ("revealed_last", [(key, frag_a), (key, frag_b)])):
+            with self.subTest(order=order_name):
+                arm = approval_arming.Arming(WINDOW_UID)
+                arm.moved(middle(frag_b))   # Pointer rests over where frag_b is currently covered.
+                arm.drawn([(key, frag_a)])
+                self.later(SHIELD_SECONDS + 2)
+                self.assertTrue(arm.key_armed(key), "before uncover, original shield already elapsed")
+                # Cover moves away, revealing frag_b under resting pointer: shield restarts for both click & keyboard.
+                arm.drawn(rects)
+                self.assertFalse(arm.armed(key), "newly uncovered fragment under resting pointer must not arm")
+                self.assertFalse(arm.key_armed(key), "restarted shield must block keyboard arming immediately")
+                self.later(SHIELD_SECONDS - 0.05)
+                self.assertFalse(arm.key_armed(key), "keyboard arming stays blocked through restarted shield interval")
+                self.later(0.1)
+                self.assertTrue(arm.key_armed(key), "keyboard arming resumes once the restarted shield elapses")
 
 
 if __name__ == "__main__":

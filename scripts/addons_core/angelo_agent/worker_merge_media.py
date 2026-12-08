@@ -32,6 +32,7 @@ import re
 import shutil
 
 from . import owned_paths
+from .rna_fields import property_declarations
 
 PACK_LIMIT = (1 << 31) - 1   # The largest file Blender packs (``BKE_packedfile_new``).
 PIXELS = PACK_LIMIT // 16   # The most pixels written again: their float RGBA copy no larger than a packed file.
@@ -94,7 +95,7 @@ def _image(bpy, item):
     width, height = item.size
     if width <= 0 or height <= 0:   # Not an image Blender can read (BREAKIT-C7A-4).
         return False
-    sizes = item.bl_rna.properties
+    sizes = property_declarations(item.bl_rna)
     if width > sizes["generated_width"].hard_max or height > sizes["generated_height"].hard_max:
         return False   # A buffer Blender cannot make: refused before anything of the image changes.
     if width * height > PIXELS:
@@ -130,8 +131,11 @@ def _scene_linear(bpy):
     """The colour space Blender gives a new float image: scene linear, which a float buffer is held in."""
     if not _LINEAR:
         probe = bpy.data.images.new("angelo-linear-probe", 1, 1, float_buffer=True)
-        _LINEAR.append(probe.colorspace_settings.name)
-        bpy.data.images.remove(probe)
+        try:
+            linear = probe.colorspace_settings.name
+        finally:
+            bpy.data.images.remove(probe)
+        _LINEAR.append(linear)
     return _LINEAR[0]
 
 

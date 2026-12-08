@@ -26,6 +26,7 @@ sys.path.insert(0, str(HERE.parents[2] / "scripts/addons_core"))
 sys.path.insert(0, str(HERE))
 from snapshot_fixtures import blend_v1, scene_blocks  # noqa: E402
 import platform_env  # noqa: E402
+from startup_heap import startup_heap  # noqa: E402
 from angelo_agent.checkpoint_filesystem import anchored_files_supported  # noqa: E402
 from angelo_agent import folder_moves, state_migration, state_paths, storage  # noqa: E402
 from angelo_agent.checkpoints import CheckpointStore  # noqa: E402
@@ -41,6 +42,7 @@ PNG = b"\x89PNG\r\n\x1a\n" + bytes(64)
 @unittest.skipUnless(anchored_files_supported(), environment_skip("descriptor-relative storage required"))
 class StateFolderMigrationTests(unittest.TestCase):
     def setUp(self):
+        startup_heap(self)   # A rename's lease sweep collects only what this test made (startup_heap).
         self.temp = tempfile.TemporaryDirectory(prefix="angelo-state-migration-")
         self.addCleanup(self.temp.cleanup)
         self.config = Path(self.temp.name).resolve() / "config"
@@ -62,8 +64,10 @@ class StateFolderMigrationTests(unittest.TestCase):
         path.write_bytes(data)
         record = store.complete(record["id"])
         ingest_snapshot(store, record["id"])
-        FileWorkspace(workspace).execute("angelo_write_file", {"path": "notes.md", "content": "written by the agent"},
-                                         store, record["id"])
+        # Seed a pre-2.2.0 shared-workspace journal entry directly (2.3.0 journal() rejects legacy <state>/workspace).
+        from test_native_chat_workspace import _seed_legacy_journal
+        _seed_legacy_journal(store, record["id"], workspace, "notes.md")
+        (workspace / "notes.md").write_text("written by the agent")
         reference = ReferenceStore(self.legacy, self.session)
         source = Path(self.temp.name) / "reference.png"
         source.write_bytes(PNG)

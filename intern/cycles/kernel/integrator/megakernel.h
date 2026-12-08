@@ -32,7 +32,7 @@ ccl_device void integrator_megakernel(KernelGlobals kg,
     if (shadow_queued_kernel) {
       switch (shadow_queued_kernel) {
         case DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW:
-          integrator_intersect_shadow(kg, &state->shadow);
+          integrator_intersect_shadow(kg, &state->shadow, render_buffer);
           continue;
         case DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW:
           integrator_shade_shadow(kg, &state->shadow, render_buffer);
@@ -55,7 +55,7 @@ ccl_device void integrator_megakernel(KernelGlobals kg,
     if (ao_queued_kernel) {
       switch (ao_queued_kernel) {
         case DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW:
-          integrator_intersect_shadow(kg, &state->ao);
+          integrator_intersect_shadow(kg, &state->ao, render_buffer);
           break;
         case DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW:
           integrator_shade_shadow(kg, &state->ao, render_buffer);

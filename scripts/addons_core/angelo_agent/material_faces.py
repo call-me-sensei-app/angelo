@@ -15,7 +15,7 @@ _INDEX_KEEPING = frozenset({
     "HOOK", "LAPLACIANDEFORM", "LAPLACIANSMOOTH", "LATTICE", "MESH_DEFORM", "MIRROR", "MULTIRES", "NORMAL_EDIT",
     "SHRINKWRAP", "SIMPLE_DEFORM", "SMOOTH", "SOFT_BODY", "SUBSURF", "SURFACE_DEFORM", "TRIANGULATE", "UV_PROJECT",
     "UV_WARP", "VERTEX_WEIGHT_EDIT", "VERTEX_WEIGHT_MIX", "VERTEX_WEIGHT_PROXIMITY", "WARP", "WAVE",
-    "WEIGHTED_NORMAL",
+    "WEIGHTED_NORMAL", "FLESH",
     # Remove or merge faces, or move points, and keep each kept face's index; Data Transfer moves no material index.
     "BUILD", "DATA_TRANSFER", "DYNAMIC_PAINT", "MASK", "MESH_CACHE", "SURFACE", "WELD",
     # Writes attributes only (Angelo's Tension).

@@ -21,6 +21,7 @@ from pathlib import Path
 import bpy
 from angelo_agent import authentication, product_env
 from angelo_agent.chat_settings import normalize_models
+import cli_stubs
 import qa_auth
 import qa_boot
 import qa_hit
@@ -32,10 +33,8 @@ OUT = Path(os.environ.get('ANGELO_QA_DIR') or Path(tempfile.gettempdir(), 'angel
 OUT.mkdir(parents=True, exist_ok=True)
 OFFLINE_BIN = OUT / 'offline-bin'
 OFFLINE_BIN.mkdir(exist_ok=False)
-for name in ('codex', 'claude'):
-    executable = OFFLINE_BIN / name
-    executable.write_text('#!/bin/sh\nexit 1\n')
-    executable.chmod(0o700)
+# Inert codex and claude, and every other registered provider CLI absent (cli_stubs): never the machine's own install.
+cli_stubs.inert(OFFLINE_BIN, ('codex', 'claude'))
 os.environ['PATH'] = str(OFFLINE_BIN) + os.pathsep + os.environ.get('PATH', '')
 REPORT = OUT / 'signin-reconnect.json'
 STARTED = time.monotonic()
@@ -184,15 +183,83 @@ def chat():
 
 
 def hits():
+    return view().get('hits', [])
+
+
+def view():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {}).get('hits', [])
+    return chat_view._views.get(chat()[0].session_uid, {})
+
+
+def key(kind):
+    """A key pressed and released over the chat (its own key handling: focus, Return, Tab)."""
+    _area, region = chat()
+    x, y = region.x + region.width // 2, region.y + region.height // 2
+    window().event_simulate(type='MOUSEMOVE', value='NOTHING', x=x, y=y)
+    for value in ('PRESS', 'RELEASE'):
+        window().event_simulate(type=kind, value=value, x=x, y=y)
 
 
 def has(action, value=None):
     return any(a == action and (value is None or v == value) for _, a, v in hits())
 
 
+SETTLE_CAP = 3.0   # Seconds a click waits for its control's place to settle at most; then it goes and says so.
+
+
 def click(action, value=None):
+    """A person's click on the drawn control once its place can take a press: the chat drops a press on a connection
+    control that appeared or moved there in the last ``connect_settle.SETTLE`` seconds (Cancel takes Sign in again's
+    place), so the click waits until the chat's own tracker lands it there, reading the control's rect anew each look.
+    Counted as a press on its way, so ``qa_input.after_clicks`` holds the suite's tick until it is sent. Capped: after
+    ``SETTLE_CAP`` it goes anyway and the log says so, so a layout that never settles fails in the suite's own check."""
+    import bpy
+    import qa_input
+    from angelo_agent import chat_view
+    started = time.monotonic()
+
+    def current():
+        """The control's rect in the chat's current layout, or None (absent, or hits of another size: the chat
+        ignores those until it redraws)."""
+        area, region = chat()
+        view = chat_view._views.get(area.session_uid, {})
+        if view.get("hit_region") != (region.width, region.height):
+            return None
+        return next((r for r, a, v in view.get("hits", ()) if a == action and (value is None or v == value)), None)
+
+    def lands():
+        rect = current()
+        tracker = view().get("connect_settle")
+        return rect is not None and (tracker is None or tracker.lands(rect[0] + rect[2] / 2, rect[1] + rect[3] / 2,
+                                                                       action=action))
+
+    def attempt(first=False):
+        # Its pending count is released exactly once, whatever happens (a raise included); a raise in this timer is a
+        # traceback the native runner fails the suite on, never a silent stall of the suite's tick.
+        try:
+            waited = time.monotonic() - started
+            if not (lands() or waited > SETTLE_CAP):
+                return .05
+        except Exception:
+            if not first:
+                qa_input._sent_one()
+            raise
+        if not first:
+            qa_input._sent_one()
+        if current() is None:   # Past the cap too, a press goes only where the current layout draws its control.
+            raise AssertionError("signin_reconnect: %s %r is not drawn in the chat's current layout after %.1f s"
+                                 % (action, value, waited))
+        if waited > SETTLE_CAP:
+            print("signin_reconnect: clicked %s %r unsettled after %.1f s" % (action, value, SETTLE_CAP), flush=True)
+        _click_now(action, value)
+        return None
+
+    if attempt(first=True) is not None:
+        qa_input._on_the_way[0] += 1   # A press on its way (qa_input.after_clicks holds the tick until it is sent).
+        bpy.app.timers.register(attempt, first_interval=.05, persistent=True)
+
+
+def _click_now(action, value=None):
     area, region = chat()
     rect = next(r for r, a, v in hits() if a == action and (value is None or v == value))
     from qa_input import chat_point   # The chat's points as window pixels (its scale, right to left mirrored).
@@ -200,7 +267,13 @@ def click(action, value=None):
     assert rect[2] > 0 and rect[3] > 0
     import qa_input
     if action in qa_input.GRANT_ACTIONS:   # It reaches a grant: only a person's click (move, then press).
-        return qa_input.press(window(), x, y)
+        def point():   # Read again at the press (qa_input.press sends it later): where the named control is then.
+            _area, now_region = chat()
+            now = next((r for r, a, v in hits() if a == action and (value is None or v == value)), None)
+            if now is None:
+                raise AssertionError('signin_reconnect: %s %r went away before its press' % (action, value))
+            return chat_point(now_region, now)
+        return qa_input.press(window(), point)
     for kind, event_value in (('MOUSEMOVE', 'NOTHING'), ('LEFTMOUSE', 'PRESS'), ('LEFTMOUSE', 'RELEASE')):
         window().event_simulate(type=kind, value=event_value, x=x, y=y)
 
@@ -216,6 +289,76 @@ def capture(name):
 def check(name, condition):
     state['checks'][name] = bool(condition)
     assert condition, name
+
+
+FAST_TRIES = 3     # Fresh Cancels the fast press may take before the suite fails (a late tick, a loaded machine).
+FAST_MARGIN = 0.1  # Seconds of the settle window a fast press needs left when it is sent (else it is not sent).
+# How long the suite waits for the chat to decide on a sent fast press before it fails as never handled. Not a limit on
+# the handling delay itself: a press the chat handled late, however late (a stalled loop dispatches queued input before
+# the next timer, so the suite may only see it afterwards), is a late delivery, judged by the window left when the chat
+# decided, and retried like any other (its delay_ms is in the report).
+FAST_HANDLED = 3.0
+_probe = {}         # The fast press being watched: {'sent': monotonic, 'handled': None or what the chat decided}.
+
+
+def watch_settle_decisions():
+    """Record, for the fast press only, the decision the chat itself makes when it handles the press: the product's
+    own ``Tracker.lands`` answer for Cancel, the time it was asked and how much of the settle window was left then.
+    Transparent: the same arguments and the same clock reading reach the product's method, and its answer is returned
+    unchanged. The suite judges the fast press by this, never by when it queued the event (a stalled event loop can
+    hand the press over after the window ended, when Cancel rightly takes it)."""
+    from angelo_agent import connect_settle
+    tracker_class = connect_settle.Tracker
+    if getattr(tracker_class.lands, '_signin_reconnect_watch', False):
+        return
+    product_lands = tracker_class.lands
+
+    def lands(self, x, y, now=None, action=None):
+        now = time.monotonic() if now is None else now
+        answer = product_lands(self, x, y, now=now, action=action)
+        if action == 'welcome_reconnect_cancel' and _probe and _probe.get('handled') is None:
+            left = max([until - now for rect, until in self.unsettled
+                        if rect[0] <= x <= rect[0] + rect[2] and rect[1] <= y <= rect[1] + rect[3]] or [0.0])
+            _probe['handled'] = dict(landed=bool(answer), inside=left > 0, left_ms=round(left * 1000),
+                                     delay_ms=round((now - _probe['sent']) * 1000))
+        return answer
+
+    lands._signin_reconnect_watch = True
+    tracker_class.lands = lands
+
+
+def fast_try_again(after_cancel=False):
+    """Another fresh Cancel for the fast press, or the failure with every measured delay after FAST_TRIES."""
+    state['fast']['tries'] += 1
+    if state['fast']['tries'] < FAST_TRIES:
+        state['phase'] = 'fast_rearm' if after_cancel else 'fast_reset'
+        return .05 if after_cancel else connect_settle_window() + .2
+    state['checks']['fast_press_is_inside_the_settle_window'] = False
+    raise AssertionError('fast_press_is_inside_the_settle_window: no fast press reached the chat inside the %d ms '
+                         'window in %d tries (Cancel first seen %s ms after it appeared; presses: %s)'
+                         % (state['settle_window_ms'], FAST_TRIES, state['fast']['seen_ms'], state['fast']['presses']))
+
+
+def mark_launches():
+    """Before an input that starts a sign-in (or a completion's status check): the launches so far. The suite
+    waits for one more (``launched``) rather than an absolute count, since the fast-press loop starts and cancels
+    sign-ins of its own, and a launch starts on the auth worker's thread after the flow already shows signing in."""
+    state['launches'] = len(pending)
+
+
+def launched(login=True):
+    """Whether the sign-in (``login``; else the status check) started since ``mark_launches`` launched its process."""
+    return any(process.login == login for process in pending[state.get('launches', 0):])
+
+
+def launch(login=True):
+    """That process: the latest of its kind since ``mark_launches`` (the one the suite finishes)."""
+    return [process for process in pending[state.get('launches', 0):] if process.login == login][-1]
+
+
+def connect_settle_window():
+    from angelo_agent import connect_settle
+    return connect_settle.SETTLE
 
 
 def wait(condition, seconds=10):
@@ -234,7 +377,7 @@ def save():
 def failure_context():
     from angelo_agent import chat_notices, chat_view, notice_kinds, ui
     area, region = chat()
-    canvas = chat_view._views.get(area.as_pointer(), {})
+    canvas = chat_view._views.get(area.session_uid, {})
     messages = controller.state['messages'] if controller is not None else []
     latest = messages[-1] if messages else None
     actions = chat_notices._card(latest, 0, True, ui, controller, set())['actions'] if latest and controller else ()
@@ -375,22 +518,136 @@ def tick():
             check('notice_has_exact_profile_sign_in_again', has('welcome_reconnect', record['id']))
             check('notice_has_your_team', has('welcome_team'))
             capture('signin-1-expired-notice.png')
-            click('welcome_reconnect', record['id'])
+            state['phase'] = 'kbd_focus'   # The keyboard path: Tab to Sign in again, Return starts the sign-in.
+            return .1
+        if phase == 'kbd_focus':
+            focus = view().get('focus')
+            if focus == ('welcome_reconnect', record['id']):
+                import qa_input
+                state.setdefault('focused_at', time.monotonic())
+                if not qa_input.focus_armed(state['focused_at']):   # The person reads it before pressing Return.
+                    return .1
+                mark_launches()
+                key('RET')
+                state['phase'] = 'kbd_double'
+                return .05
+            state.pop('focused_at', None)
+            state['tabs'] = state.get('tabs', 0) + 1
+            assert state['tabs'] < 40, 'Tab never reached Sign in again: %r' % (focus,)
+            key('TAB')
+            return .15
+        if phase == 'kbd_double':   # A second Return at once, where Cancel now is drawn: it must not cancel.
+            if not wait(lambda: (quick_connect.reconnect_flow(controller) or {}).get('phase') == 'signing_in'
+                        and has('welcome_reconnect_cancel', quick_connect.reconnect_flow(controller)['token'])):
+                return .05
+            state['kbd_token'] = quick_connect.reconnect_flow(controller)['token']
+            key('RET')
+            state['phase'] = 'kbd_double_check'
+            return .1
+        if phase == 'kbd_double_check':
+            flow = quick_connect.reconnect_flow(controller)
+            check('second_return_on_the_vanished_sign_in_again_does_not_cancel',
+                  flow is not None and flow['phase'] == 'signing_in' and flow['token'] == state['kbd_token']
+                  and record['id'] in ui._authentication.running)
             state['phase'] = 'progress'
-            return .3
+            return .02
         if phase == 'progress':
             flow = quick_connect.reconnect_flow(controller)
-            if not wait(lambda: flow is not None and flow['phase'] == 'signing_in' and len(pending) >= 1
+            if not wait(lambda: flow is not None and flow['phase'] == 'signing_in' and launched()
                         and has('welcome_reconnect_cancel', flow['token'])):
                 return .2
-            check('registered_signin_starts_private_profile_login', pending[-1].login)
+            check('registered_signin_starts_private_profile_login', launch().login)
             check('login_attempt_is_exact_owner', flow['reconnect_attempt'] == ui._authentication.attempt(record['id']))
             check('progress_body_visible', 'Finish signing in to ChatGPT' in chat_welcome.sign_in_body(ui, controller, ''))
             check('cancel_uses_exact_flow_token', has('welcome_reconnect_cancel', flow['token']))
+            state['settle_window_ms'] = round(connect_settle_window() * 1000)
+            # Cancel is drawn where Sign in again was a moment ago (connect_settle): a press there inside the settle
+            # window does nothing (a double click on Sign in again never cancels the sign-in it started); a person's
+            # ordinary click after it cancels. Both through the plain click, no settle helper. The keyboard's Cancel
+            # settled long ago, so the fast press gets a fresh one: this sign-in is cancelled after the window, Sign in
+            # again is clicked, and the first tick that sees Cancel presses it. The press is judged by what the chat
+            # decided when it handled it (watch_settle_decisions), never by when it was sent: a press the chat handled
+            # after the window ended (a stalled event loop) rightly cancels, so it proves nothing and the suite tries
+            # again, at most FAST_TRIES times, then fails with every measured delay.
+            watch_settle_decisions()
+            state['fast'] = {'tries': 0, 'seen_ms': [], 'presses': []}
+            state['phase'] = 'fast_reset'
+            return connect_settle_window() + .2
+        if phase == 'fast_reset':   # A plain click after the window: cancels (as 'plain_cancel' proves below).
+            if not wait(launched):   # Its process launched first, so no launch of a cancelled sign-in comes later.
+                return .05
+            flow = quick_connect.reconnect_flow(controller)
+            _click_now('welcome_reconnect_cancel', flow['token'])
+            state['phase'] = 'fast_rearm'
+            return .1
+        if phase == 'fast_rearm':   # The sign-in ended and its worker finished: no launch of it can come later.
+            if not wait(lambda: quick_connect.reconnect_flow(controller) is None
+                        and record['id'] not in ui._authentication.running and has('welcome_reconnect', record['id'])):
+                return .05
+            mark_launches()
+            click('welcome_reconnect', record['id'])
+            state['phase'] = 'fast_wait'
+            return .02
+        if phase == 'fast_wait':
+            flow = quick_connect.reconnect_flow(controller)
+            if not wait(lambda: flow is not None and flow['phase'] == 'signing_in'
+                        and has('welcome_reconnect_cancel', flow['token'])):
+                return .02
+            rect = next(r for r, a, v in hits() if a == 'welcome_reconnect_cancel' and v == flow['token'])
+            tracker = view().get('connect_settle')
+            cx, cy, now = rect[0] + rect[2] / 2, rect[1] + rect[3] / 2, time.monotonic()
+            left = max([until - now for (x, y, w, h), until in (tracker.unsettled if tracker else ())
+                        if x <= cx <= x + w and y <= cy <= y + h] or [0.0])
+            state['fast']['seen_ms'].append(round((connect_settle_window() - left) * 1000))
+            if left > FAST_MARGIN:   # Worth sending: the chat may still handle it inside the window.
+                state['first_token'] = flow['token']
+                state['first_attempt'] = flow['reconnect_attempt']
+                _probe.clear()
+                _probe.update(sent=time.monotonic(), handled=None)
+                _click_now('welcome_reconnect_cancel', flow['token'])   # A fast press, the instant Cancel appeared.
+                state['phase'] = 'fast_handled'
+                return .02
+            state['fast']['presses'].append(dict(sent=False, left_ms=round(left * 1000)))
+            return fast_try_again()
+        if phase == 'fast_handled':   # What the chat decided when it handled the press (watch_settle_decisions).
+            handled = _probe.get('handled')
+            if handled is None:
+                if time.monotonic() - _probe['sent'] <= FAST_HANDLED:
+                    return .02
+                state['checks']['fast_press_is_inside_the_settle_window'] = False
+                raise AssertionError('fast_press_is_inside_the_settle_window: the chat never asked whether the fast '
+                                     'press on Cancel lands in %d ms (earlier presses: %s)'
+                                     % (round(FAST_HANDLED * 1000), state['fast']['presses']))
+            _probe.clear()
+            state['fast']['presses'].append(dict(sent=True, **handled))
+            if handled['landed'] == handled['inside']:   # The product's answer disagrees with its own window.
+                state['checks']['fast_press_inside_the_window_is_ignored'] = False
+                raise AssertionError('fast_press_inside_the_window_is_ignored: the chat answered %s with %d ms of the '
+                                     'settle window left (presses: %s)'
+                                     % ('lands' if handled['landed'] else 'does not land', handled['left_ms'],
+                                        state['fast']['presses']))
+            if handled['landed']:   # Handled after the window ended: Cancel rightly takes it, so this try proves nothing.
+                state['phase'] = 'fast_late'
+                return .05
+            check('fast_press_is_inside_the_settle_window', True)
+            state['phase'] = 'fast_ignored'
+            return .25
+        if phase == 'fast_late':   # The late press cancelled this sign-in, as any click after the window does.
+            if not wait(lambda: quick_connect.reconnect_flow(controller) is None
+                        and record['id'] not in ui._authentication.running):
+                return .05
+            return fast_try_again(after_cancel=True)
+        if phase == 'fast_ignored':
             capture('signin-2-visible-progress.png')
-            state['first_token'] = flow['token']
-            state['first_attempt'] = flow['reconnect_attempt']
-            click('welcome_reconnect_cancel', flow['token'])
+            flow = quick_connect.reconnect_flow(controller)
+            check('fast_press_inside_the_window_is_ignored', flow is not None and flow['phase'] == 'signing_in'
+                  and flow['token'] == state['first_token'] and record['id'] in ui._authentication.running)
+            state['phase'] = 'plain_cancel'
+            return connect_settle_window() + .2   # A plain wait past the window; then an ordinary click.
+        if phase == 'plain_cancel':
+            if not wait(launched):   # Its process launched first, so no launch of a cancelled sign-in comes later.
+                return .05
+            _click_now('welcome_reconnect_cancel', state['first_token'])   # No settle helper: Cancel takes it now.
             state['phase'] = 'cancelled'
             return .3
         if phase == 'cancelled':
@@ -400,15 +657,16 @@ def tick():
             check('cancel_preserves_saved_connection', record['id'] in ui.connections().records)
             if not wait(lambda: has('welcome_reconnect', record['id'])):
                 return .2
+            mark_launches()
             click('welcome_reconnect', record['id'])
             state['phase'] = 'force_failure'
             return .3
         if phase == 'force_failure':
             flow = quick_connect.reconnect_flow(controller)
-            if not wait(lambda: flow is not None and flow['phase'] == 'signing_in' and len(pending) >= 2):
+            if not wait(lambda: flow is not None and flow['phase'] == 'signing_in' and launched()):
                 return .2
             check('retry_owns_new_attempt', flow['reconnect_attempt'] != state['first_attempt'])
-            pending[-1].finish(1)
+            launch().finish(1)
             state['phase'] = 'failure_visible'
             return .3
         if phase == 'failure_visible':
@@ -419,23 +677,26 @@ def tick():
             check('failure_does_not_create_or_switch_connection', controller.selection_connection_id == record['id'])
             check('failed_request_not_resent', len(controller.state['messages']) == 2 and not controller.busy)
             capture('signin-3-actionable-failure.png')
+            mark_launches()
             click('welcome_reconnect', record['id'])
             state['phase'] = 'successful_login'
             return .3
         if phase == 'successful_login':
             flow = quick_connect.reconnect_flow(controller)
-            if not wait(lambda: flow is not None and flow['phase'] == 'signing_in' and len(pending) >= 3):
+            if not wait(lambda: flow is not None and flow['phase'] == 'signing_in' and launched()):
                 return .2
             state['successful_attempt'] = flow['reconnect_attempt']
-            pending[-1].finish(0)
+            login = launch()
+            mark_launches()   # The completion's status check comes next.
+            login.finish(0)
             state['phase'] = 'status_recheck'
             return .2
         if phase == 'status_recheck':
-            if not wait(lambda: len(pending) >= 4 and not pending[-1].login):
+            if not wait(lambda: launched(login=False)):
                 return .1
             check('completion_recheck_retains_attempt', ui._authentication.attempt(record['id']) == state['successful_attempt'])
             ui.catalogs().seed(record['id'], OFFLINE_MODELS)
-            pending[-1].finish(0)
+            launch(login=False).finish(0)
             state['phase'] = 'completed'
             return .3
         if phase == 'completed':

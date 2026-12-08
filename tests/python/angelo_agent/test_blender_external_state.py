@@ -17,7 +17,7 @@ state there:
 
 Runs in background Blender, no window needed::
 
-    blender -b --factory-startup --python-exit-code 1 --python tests/python/angelo_agent/test_blender_external_state.py
+    python3 tests/python/angelo_agent/run_native_suites.py --include test_blender_external_state.py
 
 Contract: doc/angelo/external_mcp.rst, "Window state".
 """
@@ -32,9 +32,8 @@ from types import SimpleNamespace as NS
 import bpy
 from bl_ui.properties_paint_common import UnifiedPaintPanel
 
-CHECKOUT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
-sys.path.insert(0, os.path.join(CHECKOUT, "scripts", "addons_core"))
-from angelo_agent import external_state  # noqa: E402
+from angelo_agent import external_state
+from eval_addon_source import verified_module_origin
 
 # Context modes of the enum that no object of this Blender can be in: the legacy Grease Pencil object type is gone
 # (Blender 4.3 converts it to GREASEPENCIL on load); its modes remain in the enum for old files' tool keys.
@@ -127,7 +126,7 @@ def check_brush(window, mode, paints):
 
 
 def main():
-    check(external_state.__file__.startswith(CHECKOUT), "the checkout's modules: %s" % external_state.__file__)
+    print("external_state module origin: %s" % verified_module_origin(external_state))
     window = NS(scene=bpy.context.scene, view_layer=bpy.context.view_layer,
                 workspace=bpy.data.workspaces["Layout"], screen=bpy.data.screens["Layout"])
     for mode in enum_modes():

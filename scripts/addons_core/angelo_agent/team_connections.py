@@ -27,8 +27,9 @@ from .api_connections import CheckResult
 from .display_text import Text
 from .provider_registry import CODING, SPECS, TEAM
 from .team_endpoints import PROVIDER_NAMES
-from .team_errors import NO_SEAT, missing_key_message
-from .ui_text import n_
+from .team_errors import NO_SEAT, OTHER_ACCOUNT, missing_key_message
+from .team_view import AGENT_ORG_FALLBACK, OTHER_ACCOUNT_ENDS
+from .ui_text import iface_, n_
 
 SIGN_IN = n_("Sign in to your Angelo team")
 NO_SEAT_IN = n_("You don't have a seat in {org}. Contact your admin for access.")
@@ -41,9 +42,56 @@ HEALTH = n_("Team key available · model access is checked when you generate")
 _NAMESPACE = uuid.UUID("0c3e2b5e-8d0a-4d4f-a7f1-7a8e5c2b9d64")  # Angelo team connections.
 TEAM_MODES_IN_ORDER = tuple(mode for mode, spec in SPECS.items() if spec["method"] == TEAM)
 
+# The sign-in controls' labels (controls in Title Case, like Blender's): the operator's own wherever a line has room,
+# the short one on AI Providers' button beside the section's title, and another account wherever the same one can't
+# come back (team_view.OTHER_ACCOUNT_ENDS: audit TS-3).
+SIGN_IN_TEAM = n_("Sign In to Angelo Team")
+SIGN_IN_SHORT = n_("Sign In")
+SIGN_IN_OTHER = n_("Sign In with Another Account")
+
+
+# Each helper returns one of these constants by name, so a source reader (string extraction, a label-case check)
+# sees every label it draws: a choice passed in as a parameter would leave every caller's label unread.
+def other_account(view):
+    """Whether ``view`` (an ``AccountView`` or None) ended where the same account can't come back."""
+    return view is not None and view.ended in OTHER_ACCOUNT_ENDS
+
+
+def current_view():
+    """The team account's ``AccountView``, or None outside Blender or before the account exists."""
+    try:
+        from .team_account_ui import account
+    except ImportError:
+        return None
+    found = account()
+    return found.view() if found is not None else None
+
+
+def sign_in_label(view):
+    """The sign-in control's label for ``view``: the operator's own, or SIGN_IN_OTHER."""
+    return SIGN_IN_OTHER if other_account(view) else SIGN_IN_TEAM
+
+
+def sign_in_short(view):
+    """The short sign-in button's label (AI Providers, beside the section's title): SIGN_IN_SHORT, or SIGN_IN_OTHER."""
+    return SIGN_IN_OTHER if other_account(view) else SIGN_IN_SHORT
+
+
+def sign_in_text(view):
+    """``sign_in_label`` translated, for a control drawn with ``translate=False`` (its text is chosen at draw time)."""
+    return iface_(SIGN_IN_OTHER if other_account(view) else SIGN_IN_TEAM)
+
 
 def connection_id(console_url, org_id, user_id, mode):
     return str(uuid.uuid5(_NAMESPACE, "|".join((console_url, org_id, user_id, mode))))
+
+
+def bound_scope(view, console_url, record):
+    """The scope a binding of ``record`` bills (console, organization, person), read from the same ``view`` as its
+    readiness. A record made for another account (shown before the pump refreshed the records) binds nothing."""
+    if record["id"] != connection_id(console_url, view.org_id, view.user_id, record["mode"]):
+        raise ValueError(Text(OTHER_ACCOUNT))
+    return "|".join((console_url, view.org_id, view.user_id))
 
 
 def records(view, console_url):
@@ -56,7 +104,10 @@ def records(view, console_url):
         if spec["team_provider"] not in view.providers:
             continue
         identity = connection_id(console_url, view.org_id, view.user_id, mode)
-        output[identity] = {"id": identity, "name": ("%s · %s" % (spec["name"], view.org_name))[:64],
+        # A connection's stored name, read by choice lists beside personal ones: an unnamed organization keeps 2.2.0's
+        # "Angelo team" so "Claude · Angelo team" never reads as a personal "Claude" (review of 5c2faa9c03e).
+        org = view.org_name or AGENT_ORG_FALLBACK
+        output[identity] = {"id": identity, "name": " · ".join(filter(None, (spec["name"], org)))[:64],
                             "provider": spec["provider"], "method": TEAM, "mode": mode, "model": "",
                             "reuse_native": False, "group": spec["group"], "native_profile": None}
     return output

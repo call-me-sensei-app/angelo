@@ -108,5 +108,44 @@ class SuiteFixtureTests(unittest.TestCase):
         self.assertEqual(lfs_reads(text, patterns), [])
 
 
+def stale_normal_recalcs(source):
+    """Lines of ``source`` that call ``bmesh.ops.recalc_face_normals`` with no ``normal_update()`` earlier in the same
+    function: the operator reads each face's cached normal (asserted valid in assert builds) and orients by it, so
+    faces just built or moved need theirs current first (bevel-edit-220 on base b6edc4dae33: the collision suites)."""
+    found = []
+    for function in ast.walk(ast.parse(source)):
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+            continue
+        updates = []
+        body = function.body if not isinstance(function, ast.Module) else [
+            node for node in function.body if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        for node in (inner for statement in body for inner in ast.walk(statement)):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            if node.func.attr == "normal_update":
+                updates.append(node.lineno)
+            elif node.func.attr == "recalc_face_normals" and not any(line < node.lineno for line in updates):
+                found.append(node.lineno)
+    return sorted(set(found))
+
+
+class FaceNormalRecalcTests(unittest.TestCase):
+    def test_every_fixture_updates_normals_before_recalculating_them(self):
+        found = {path.name: lines for path in sorted(HERE.glob("*.py")) if not path.name.startswith("test_native_")
+                 and (lines := stale_normal_recalcs(path.read_text(encoding="utf-8")))}
+        self.assertEqual(found, {}, "call bm.normal_update() before bmesh.ops.recalc_face_normals")
+
+    def test_the_scan_sees_a_missing_update_and_accepts_an_earlier_one(self):
+        bad = "def f(bm):\n    bmesh.ops.translate(bm, verts=v, vec=d)\n    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)\n"
+        late = ("def f(bm):\n    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)\n    bm.normal_update()\n")
+        good = ("def f(bm):\n    bm.normal_update()\n    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)\n")
+        nested = ("def outer():\n    bm.normal_update()\n    def build(bm):\n"
+                  "        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)\n    return build\n")
+        self.assertEqual(stale_normal_recalcs(bad), [3])
+        self.assertEqual(stale_normal_recalcs(late), [2])
+        self.assertEqual(stale_normal_recalcs(good), [])
+        self.assertTrue(stale_normal_recalcs(nested))   # An update in another function does not count.
+
+
 if __name__ == "__main__":
     unittest.main()

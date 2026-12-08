@@ -22,6 +22,7 @@
 
 #include "RNA_access.hh"
 
+#include "bpy_angelo_fingerprint.hh"
 #include "bpy_capi_utils.hh"
 #include "bpy_rna.hh"
 
@@ -144,6 +145,7 @@ static void bpy_msgbus_notify(bContext *C,
 {
   PyGILState_STATE gilstate;
   bpy_context_set(C, &gilstate);
+  const ScopedAngeloProgramReadPause program_reads;
   const bool is_write_ok = pyrna_write_check();
   if (!is_write_ok) {
     pyrna_write_set(true);
@@ -286,7 +288,10 @@ static PyObject *bpy_msgbus_subscribe_rna(PyObject * /*self*/, PyObject *args, P
     return nullptr;
   }
 
-  if (!PyFunction_Check(callback_notify)) {
+  /* A confined agent script's callback may already be held in its confined form: its kind is the callable's it
+   * runs, and it is stored as given (still confined). */
+  PyObject *notify_runs = BPY_angelo_guard_deferred_function(callback_notify);
+  if (!PyFunction_Check(notify_runs ? notify_runs : callback_notify)) {
     PyErr_Format(PyExc_TypeError,
                  "notify expects a function, found %.200s",
                  Py_TYPE(callback_notify)->tp_name);

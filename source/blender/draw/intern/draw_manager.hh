@@ -282,6 +282,7 @@ class Manager {
    * using `compute_visibility` and `generate_commands`.
    */
   void submit_only(PassMain &pass, View &view);
+  void submit_only(PassSortable &pass, View &view);
   /**
    * Submit a pass for drawing. All resource reference will be dereferenced and commands will be
    * sent to GPU. Visibility and command generation are run JIT if needed.

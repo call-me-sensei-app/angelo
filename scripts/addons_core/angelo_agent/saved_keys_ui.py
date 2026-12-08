@@ -25,11 +25,11 @@ UI shows it with ``display_text.shown``).
 import os
 import sys
 
-from . import key_store
+from . import credential_binding, key_store
 from . import grant_guard as _grant_guard  # noqa: E402  (the entry behind a grant: grant_guard.entry)
 from .display_text import Text
 from .key_store import MEMORY_ONLY, SERVICE, UNUSABLE
-from .provider_registry import HTTP_MODES, spec_for
+from .provider_registry import HTTP_MODES, spec_for, uses_key
 from .saved_keys import FAILURES, SavedKeys, profile_id
 from .ui_text import n_
 
@@ -38,6 +38,9 @@ TEXT = key_store.store_text()
 _text = TEXT  # The open store's names; ``start`` may choose another platform in tests.
 _vault = None
 _reason = MEMORY_ONLY
+_upgraded = set()   # Connections whose bare pre-2.3 key is being kept again as {route, key} (checked once saved).
+DONE = ("verified", "configured")   # Check results that need no repeat for the same key.
+SAVED = ("saved", "saved_needs_approval")   # A save that persisted (``saved_keys``); "timeout" and failures did not.
 _notices = []
 NOTICE_LIMIT = 5
 
@@ -69,9 +72,9 @@ def _short_reason(outcome):
 
 
 def uses_saved_key(record):
-    """Whether ``record`` keeps its own saved key: an API-key connection, except OpenAI's (the Codex CLI keeps that
-    one) and one that uses another connection's key (``shared_keys``), which has none of its own."""
-    return record["method"] == "API_KEY" and record["mode"] != "codex_api" and not record.get("key_from")
+    """Whether ``record`` keeps its own saved key: a key-authenticated connection, except OpenAI's (the Codex CLI keeps
+    that one) and one that uses another connection's key (``shared_keys``), which has none of its own."""
+    return uses_key(record["mode"]) and record["mode"] != "codex_api" and not record.get("key_from")
 
 
 def start(ui, *, background, environ=None, platform=None, backend=None):
@@ -102,6 +105,7 @@ def close():
         _vault.close()
     _vault, _reason = None, MEMORY_ONLY
     _notices.clear()
+    _upgraded.clear()
 
 
 def _switch_to_memory_only(reason):
@@ -123,10 +127,15 @@ def label_for(record):
     return "%s · %s" % (SERVICE, spec_for(record["mode"])["name"])
 
 
+def stored_value(record, secret):
+    """Serialize ``secret`` with its bound destination route for the OS key store."""
+    return credential_binding.pack_stored(credential_binding.provider_route(record["mode"]), secret)
+
+
 def remember(record, secret):
-    """Save (create or replace) this connection's key. No-op when the store is off."""
+    """Save (create or replace) this connection's key with its bound route. No-op when the store is off."""
     if _vault is not None and uses_saved_key(record):
-        _vault.save(record["id"], secret, label_for(record))
+        _vault.save(record["id"], stored_value(record, secret), label_for(record))
 
 
 def forget(identity):
@@ -169,7 +178,7 @@ def can_load(record, has_key):
     if _vault is None or not uses_saved_key(record) or _vault.busy(record["id"]):
         return False
     state = _vault.state.get(record["id"])
-    if state is None or _vault.stored.get(record["id"]) is not None:
+    if state is None or state == ("load", "rejected") or _vault.stored.get(record["id"]) is not None:
         return False
     # With a key in memory, only to approve this build for the key it just saved.
     return not has_key or state == ("save", "saved_needs_approval")
@@ -240,10 +249,12 @@ def pump(ui):
     if _vault is None:
         return False
     changes = _vault.pump()
-    from . import endpoint_ui
+    from . import endpoint_ui, personal_endpoint_ui
     for identity, kind, outcome, secret in changes:
         if endpoint_ui.key_loaded(ui, identity, kind, outcome, secret):
             continue   # An organization endpoint's key slot (endpoint_ui), not a stored connection's.
+        if personal_endpoint_ui.key_loaded(ui, identity, kind, outcome, secret):
+            continue   # A personal model server's key slot (personal_endpoint_ui).
         record = ui.connections().records.get(identity)
         if record is None:
             if kind == "forget" and (outcome in FAILURES or outcome.startswith("erased")):
@@ -252,10 +263,39 @@ def pump(ui):
             continue
         if kind == "load" and outcome == "loaded":
             _apply_loaded_key(ui, record, secret)
+        elif kind in ("save", "forget") and identity in _upgraded:
+            _upgraded.discard(identity)
+            if kind == "forget":
+                _check_migrated(ui, record, source=False)
+            elif outcome in SAVED:   # Persisted: checked as any restored key is, with its links, this launch.
+                _check_migrated(ui, record)
+            # A failed or timed-out rewrite keeps the key for this session only, unchecked until Check connection;
+            # the next launch migrates it again.
     if _vault.unavailable:
         _switch_to_memory_only(_vault.unavailable)
         return True
     return bool(changes)
+
+
+def _check_migrated(ui, record, source=True):
+    """Ordinary checks for the key already in memory and the connections linked to it now (``shared_keys``): no
+    credential is applied again and no runtime is retired. ``source`` False: only the links (Remember was turned off
+    while the rewrite was pending; that edit checks the source itself). A connection already checked or checking
+    with this key keeps that result: results are dropped whenever its key changes (``replace_connection_key``)."""
+    from . import shared_keys
+    records, checker = ui.connections().records, ui._api_connections
+    identities = ([record["id"]] if source else []) + shared_keys.dependents(records, record["id"])
+    for identity in identities:
+        linked, key = records.get(identity), ui._memory_keys.get(identity)
+        if linked is None or not key or linked["mode"] not in HTTP_MODES:
+            continue
+        running, results = getattr(checker, "running", ()), getattr(checker, "results", {})
+        if identity in running or getattr(results.get(identity), "state", None) in DONE:
+            continue   # Verified (or configured) with this key while the rewrite was pending: still needed only here.
+        try:
+            ui._api_connections.start(linked, key)
+        except (RuntimeError, ValueError):
+            pass   # A check already running for this connection reports on its own.
 
 
 def _apply_loaded_key(ui, record, secret):
@@ -263,10 +303,28 @@ def _apply_loaded_key(ui, record, secret):
     if ui._memory_keys.get(identity):
         return  # A key typed meanwhile wins; never replace it with an older saved one.
     try:
-        ui.replace_connection_key(record, secret)
-    except (ValueError, RuntimeError):
+        from .api_connections import CheckResult
+        # The persisted input route + issuer check; a bare pre-2.3 key binds only with its own issuer's prefix to
+        # its mode's one official destination (credential_binding.restore_saved). Anything else is rejected here
+        # and NEVER auto-probed.
+        secret, upgraded = credential_binding.restore_saved(secret, record)
+        if upgraded:
+            ui.replace_connection_key(record, secret, check=False)
+        else:
+            ui.replace_connection_key(record, secret)
+    except (ValueError, RuntimeError) as error:
         _vault.state[identity] = ("load", "rejected")
         _vault.stored[identity] = None
+        checker = getattr(ui, "_api_connections", None)
+        if record["mode"] in HTTP_MODES and checker is not None and isinstance(getattr(checker, "results", None), dict):
+            checker.invalidate(identity)
+            checker.results[identity] = CheckResult("failed", str(error).replace(secret, "[REDACTED]")[:250])
+        return
+    if upgraded:   # Kept again as {route, key}; the upgrade itself sends nothing. Checked once that is saved.
+        _upgraded.add(identity)
+        remember(record, secret)
+        if record["mode"] in HTTP_MODES and spec_for(record["mode"]).get("probe") is None:
+            ui._api_connections.start(record, secret)   # No request: its configured state (Seedream), at once.
         return
     if record["mode"] in HTTP_MODES:
         try:

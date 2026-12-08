@@ -8,9 +8,12 @@
 #include <array>
 #include <cerrno>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <optional>
 
 #include <zlib.h>
 #define ZSTD_STATIC_LINKING_ONLY
@@ -25,6 +28,7 @@
 
 #include "BLI_filereader.hh"
 
+#include "BLO_core_bhead.hh"
 #include "BLO_metadata_scan.hh"
 
 namespace blender::blo {
@@ -138,13 +142,13 @@ class MetadataCodecMemory {
  * This is deliberately not a generic FileReader change: normal file opening keeps its existing
  * seekable-frame cache. Metadata scanning always streams into bounded caller buffers.
  *
- * Plain files are read through #input_, one positioned read per 64 KiB window, rather than one
- * per block header: a rigged scene writes one small block per weighted vertex, and a system call
- * per block made the scan several times slower than Blender's own library listing. A skip past
- * the window only moves the offset, so large payloads are still never read.
+ * Plain files are read through a 256 KiB heap window (#plain_input_), one positioned read per
+ * window, with a direct-cursor #read_bhead fast path that avoids per-block callback/adapter
+ * overhead. A skip past the window only moves the offset, so large payloads are still never read.
  */
 class MetadataScanReader {
   static constexpr size_t chunk_bytes = 64 * 1024;
+  static constexpr size_t plain_chunk_bytes = 256 * 1024;
   enum class Codec { Plain, Gzip, Zstandard };
 
   struct ReaderAdapter {
@@ -159,12 +163,13 @@ class MetadataScanReader {
   uint64_t input_offset_ = 0;
   Codec codec_ = Codec::Plain;
   std::array<std::byte, chunk_bytes> input_;
+  std::unique_ptr<std::byte[]> plain_input_;
   z_stream gzip_{};
   bool gzip_initialized_ = false;
   bool stream_finished_ = false;
   ZSTD_DCtx *zstd_ = nullptr;
   ZSTD_inBuffer zstd_input_{};
-  /** Plain files only: #input_ holds the file bytes [plain_start_, plain_start_ + plain_bytes_).
+  /** Plain files only: #plain_input_ holds file bytes [plain_start_, plain_start_ + plain_bytes_).
    */
   uint64_t plain_start_ = 0;
   size_t plain_bytes_ = 0;
@@ -217,15 +222,16 @@ class MetadataScanReader {
    */
   int64_t plain_read(void *data, size_t bytes)
   {
+    std::byte *buf = plain_input_.get();
     size_t done = 0;
     while (done < bytes) {
       const uint64_t offset = input_offset_;
       if (offset < plain_start_ || offset >= plain_start_ + plain_bytes_) {
         const uint64_t allowed = budget_.limits.input_bytes - budget_.result.input_bytes;
         const size_t window = size_t(
-            std::min<uint64_t>(input_.size(), std::max<uint64_t>(allowed, 1)));
+            std::min<uint64_t>(plain_chunk_bytes, std::max<uint64_t>(allowed, 1)));
         plain_bytes_ = 0;
-        const int64_t got = raw_read(input_.data(), window);
+        const int64_t got = raw_read(buf, window);
         if (got < 0) {
           return -1;
         }
@@ -238,8 +244,7 @@ class MetadataScanReader {
       }
       const uint64_t available = plain_start_ + plain_bytes_ - offset;
       const size_t amount = size_t(std::min<uint64_t>(bytes - done, available));
-      std::memcpy(
-          static_cast<std::byte *>(data) + done, input_.data() + (offset - plain_start_), amount);
+      std::memcpy(static_cast<std::byte *>(data) + done, buf + (offset - plain_start_), amount);
       done += amount;
       input_offset_ = offset + amount;
     }
@@ -377,6 +382,7 @@ class MetadataScanReader {
     input_offset_ = 0;
     if (std::memcmp(magic.data(), "BLENDER", 7) == 0) {
       codec_ = Codec::Plain;
+      plain_input_ = std::make_unique<std::byte[]>(plain_chunk_bytes);
       return true;
     }
     if (magic[0] == 0x1f && magic[1] == 0x8b) {
@@ -410,8 +416,94 @@ class MetadataScanReader {
     return &adapter_.file;
   }
 
+  bool is_plain() const
+  {
+    return codec_ == Codec::Plain;
+  }
+
+  /**
+   * Decode the next #BHead. On plain files when the full header lies inside the current 256 KiB
+   * buffer window, decodes directly from the buffer cursor without invoking the FileReader adapter
+   * or polling cancellation per block (cancellation is polled on every buffer refill and
+   * periodically by the caller).
+   */
+  std::optional<BHead> read_bhead(const BHeadType type)
+  {
+    if (codec_ == Codec::Plain) {
+      size_t header_size = sizeof(LargeBHead8);
+      if (type == BHeadType::BHead4) {
+        header_size = sizeof(BHead4);
+      }
+      else if (type == BHeadType::SmallBHead8) {
+        header_size = sizeof(SmallBHead8);
+      }
+      const uint64_t plain_end = plain_start_ + plain_bytes_;
+      if (input_offset_ >= plain_start_ && input_offset_ <= plain_end &&
+          plain_end - input_offset_ >= header_size)
+      {
+        if (header_size > budget_.limits.decoded_bytes - budget_.result.decoded_bytes) {
+          budget_.fail(BLOMetadataScanStatus::LIMIT_EXCEEDED, "Decoded work limit exceeded");
+          return std::nullopt;
+        }
+        const std::byte *ptr = plain_input_.get() + (input_offset_ - plain_start_);
+        input_offset_ += header_size;
+        adapter_.file.offset += int64_t(header_size);
+        budget_.result.decoded_bytes += uint64_t(header_size);
+        switch (type) {
+          case BHeadType::LargeBHead8: {
+            LargeBHead8 raw;
+            std::memcpy(&raw, ptr, sizeof(raw));
+            BHead out{};
+            out.code = raw.code;
+            out.SDNAnr = raw.SDNAnr;
+            out.old = reinterpret_cast<const void *>(uintptr_t(raw.old));
+            out.len = raw.len;
+            out.nr = raw.nr;
+            return out;
+          }
+          case BHeadType::SmallBHead8: {
+            SmallBHead8 raw;
+            std::memcpy(&raw, ptr, sizeof(raw));
+            BHead out{};
+            out.code = raw.code;
+            out.SDNAnr = raw.SDNAnr;
+            out.old = reinterpret_cast<const void *>(uintptr_t(raw.old));
+            out.len = int64_t(raw.len);
+            out.nr = int64_t(raw.nr);
+            return out;
+          }
+          case BHeadType::BHead4: {
+            BHead4 raw;
+            std::memcpy(&raw, ptr, sizeof(raw));
+            BHead out{};
+            out.code = raw.code;
+            out.SDNAnr = raw.SDNAnr;
+            out.old = reinterpret_cast<const void *>(uintptr_t(raw.old));
+            out.len = int64_t(raw.len);
+            out.nr = int64_t(raw.nr);
+            return out;
+          }
+        }
+      }
+    }
+    return BLO_readfile_read_bhead(&adapter_.file, type);
+  }
+
   bool read_exact(void *data, size_t bytes)
   {
+    const uint64_t plain_end = plain_start_ + plain_bytes_;
+    if (codec_ == Codec::Plain && input_offset_ >= plain_start_ && input_offset_ <= plain_end &&
+        plain_end - input_offset_ >= bytes)
+    {
+      if (bytes > budget_.limits.decoded_bytes - budget_.result.decoded_bytes) {
+        return budget_.fail(BLOMetadataScanStatus::LIMIT_EXCEEDED, "Decoded work limit exceeded");
+      }
+      std::memcpy(data, plain_input_.get() + (input_offset_ - plain_start_), bytes);
+      input_offset_ += bytes;
+      adapter_.file.offset += int64_t(bytes);
+      budget_.result.decoded_bytes += uint64_t(bytes);
+      return true;
+    }
     return read(data, bytes) == int64_t(bytes) ||
            budget_.fail(BLOMetadataScanStatus::INVALID, "File is incomplete");
   }

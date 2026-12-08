@@ -110,6 +110,34 @@ class ChatControlsTests(unittest.TestCase):
         self.assertEqual(model_name({"name": "GPT-5.6-Terra"}), "GPT-5.6 Terra")
         self.assertEqual(model_name({"name": "A custom model"}), "A custom model")
 
+    def test_a_real_model_named_like_a_default_is_told_apart_by_its_server(self):
+        """Review N2 (endpoints f2a284e6b3d): a person's server serving a model called "Default" read like the chip's
+        nothing-chosen "Default" and the runtime's default entry."""
+        served = {"id": "Default", "name": "Default", "profile": "claude-opus-5-5", "untested": False,
+                  "runtime_default_alias": False, "connection_name": "Studio box"}
+        self.assertEqual(model_name(served), "Default · Studio box")
+        self.assertEqual(model_name(dict(served, name="provider DEFAULT")), "provider DEFAULT · Studio box")
+        self.assertEqual(model_name(dict(served, name="Default model")), "Default model", "Only a default's own name")
+        self.assertEqual(model_name(dict(served, connection_name="")), "Default", "No server to name it by")
+
+    def test_the_runtimes_default_entry_is_named_by_angelo_everywhere(self):
+        # CM-1 (uiux-audit-220): the composer chip showed Claude Code's English "Default (recommended)" in German and
+        # Japanese while the list said "Provider default". The runtime's own default entry is Angelo's label, translated,
+        # in the list, the chip and the header alike; a catalog's default that is a real model keeps its name.
+        from angelo_agent import chat_popovers
+        alias = {"id": "default", "name": "Default (recommended)", "default": True, "runtime_default_alias": True,
+                 "provider": "claude_subscription", "efforts": []}
+        self.assertEqual(model_name(alias), "Provider default")
+        self.assertEqual(model_name(dict(alias, runtime_default_alias=False)), "Provider default")  # Anthropic's "default".
+        real = {"id": "gpt-6.2-sol", "name": "GPT-6.2-Sol", "default": True, "provider": "codex_subscription"}
+        self.assertEqual(model_name(real), "GPT-6.2 Sol")
+        # Each on its own connection: the list hides a default entry only beside real models of the same account.
+        listed = [dict(alias, connection_id="claude"), dict(real, efforts=[], connection_id="codex")]
+        rows = [row for row in model_rows(listed, None) if row["kind"] == "model"]
+        self.assertEqual([row["name"] for row in rows], ["Provider default", "GPT-6.2 Sol"])
+        with patch.object(chat_popovers, "iface_", side_effect=lambda text, **fields: "<%s>" % text):
+            self.assertEqual(model_name(alias), "<Provider default>")   # Through the catalog, never the provider's text.
+
     def test_catalog_capability_loss_turns_fast_off_only_for_future_turns(self):
         with tempfile.TemporaryDirectory() as directory:
             controller = Controller(directory)
@@ -160,6 +188,41 @@ class ChatControlsTests(unittest.TestCase):
         self.assertEqual(layout["approval_x"], 66)
         self.assertAlmostEqual(layout["bubble_max_width"], 349.3)
         self.assertEqual(composer_layout(531, 3, 1)["rect"][3], 192)
+
+    def test_plus_and_send_keep_their_size_and_never_overlap_in_a_narrow_chat(self):
+        """2.2.0 uiux CW-6: at 1024 x 700 and Resolution Scale 4 the chat is about 84 px wide."""
+        for width in range(64, 600):
+            layout = composer_layout(width)
+            x, _, w, _ = layout["rect"]
+            self.assertGreaterEqual(layout["send_x"] - 14 - (layout["plus_x"] + 14), 4, width)
+            self.assertGreaterEqual(layout["plus_x"] - 14, x, width)
+            self.assertLessEqual(layout["send_x"] + 14, x + w, width)
+            if width >= 104:   # Where they fit, nothing moves.
+                self.assertEqual((layout["plus_x"], layout["send_x"], x), (36, width - 36, 15))
+
+    def test_the_kept_buttons_never_overlap_and_none_is_lost_in_any_state(self):
+        """2.2.0 review C-M1 / C-S1: below a 140 px chat End voice was drawn on top of +, and a turn's send arrow for
+        a typed message vanished with no row in the + menu. Every state at every width: no two buttons intersect, and
+        each the wide toolbar draws is drawn or folded (End voice is never folded: it takes Send's place)."""
+        from angelo_agent.chat_layout import BUTTON, kept_controls
+        states = {"idle": {}, "mic": {"mic": True}, "voice starting": {"voice_active": True},
+                  "voice on": {"voice_active": True, "mic": True}, "busy with a draft": {"steer": True}, "busy": {}}
+        for width in range(64, 600):
+            geometry = composer_layout(width)
+            for name, flags in states.items():
+                places, folded = kept_controls(geometry, **flags)
+                wanted = ({"voice"} if flags.get("voice_active") or flags.get("mic") else
+                          {"steer"} if flags.get("steer") else set())
+                with self.subTest(width=width, state=name):
+                    xs = sorted(places.values())
+                    self.assertTrue(all(b - a >= BUTTON for a, b in zip(xs, xs[1:])), places)
+                    self.assertIn("attach", places)
+                    if flags.get("voice_active"):
+                        self.assertIn("voice", places, "End voice is always drawn")
+                    for control in wanted - set(places):
+                        self.assertIn({"voice": "voice", "steer": "send"}[control], folded)
+                    if width >= 140:
+                        self.assertEqual(set(places), {"attach", "send"} | wanted, "nothing folds where all fit")
 
     def test_attached_text_is_data_and_cannot_execute_itself(self):
         with tempfile.TemporaryDirectory() as directory:

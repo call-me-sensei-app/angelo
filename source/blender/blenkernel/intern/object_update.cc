@@ -39,6 +39,8 @@
 #include "BKE_subdiv_modifier.hh"
 #include "BKE_volume.hh"
 
+#include <atomic>
+
 #include "MEM_guardedalloc.h"
 
 #include "DEG_depsgraph.hh"
@@ -427,12 +429,21 @@ void BKE_object_eval_transform_all(Depsgraph *depsgraph, Scene *scene, Object *o
   BKE_object_eval_transform_final(depsgraph, object);
 }
 
+/* Angelo: counts mesh selection updates (#BKE_mesh_select_update_count). */
+static std::atomic<uint64_t> mesh_select_updates = 0;
+
+uint64_t BKE_mesh_select_update_count()
+{
+  return mesh_select_updates.load(std::memory_order_relaxed);
+}
+
 void BKE_object_data_select_update(Depsgraph *depsgraph, ID *object_data)
 {
   DEG_debug_print_eval(depsgraph, __func__, object_data->name, object_data);
   switch (GS(object_data->name)) {
     case ID_ME:
       BKE_mesh_batch_cache_dirty_tag(id_cast<Mesh *>(object_data), BKE_MESH_BATCH_DIRTY_SELECT);
+      mesh_select_updates.fetch_add(1, std::memory_order_relaxed);
       break;
     case ID_CU_LEGACY:
       BKE_curve_batch_cache_dirty_tag(id_cast<Curve *>(object_data), BKE_CURVE_BATCH_DIRTY_SELECT);

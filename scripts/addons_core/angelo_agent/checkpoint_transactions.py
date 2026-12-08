@@ -10,6 +10,12 @@ from .checkpoint_filesystem import _file_info, _open_file, _private_directory
 
 _LOCK = threading.RLock()
 _TRANSACTIONS = threading.local()
+_POLICY_LOCK = threading.RLock()
+_POLICY_LOCKS = threading.local()
+
+
+class ProfileBusy(RuntimeError):
+    """Another app holds the profile transaction past its wait limit."""
 
 
 def lock_descriptor(descriptor, timeout, busy_message):
@@ -35,7 +41,7 @@ def lock_descriptor(descriptor, timeout, busy_message):
             acquire()
             return release
         except (BlockingIOError, PermissionError):
-            if time.monotonic() >= deadline:
+            if timeout <= 0 or time.monotonic() >= deadline:
                 raise RuntimeError(busy_message)
             time.sleep(0.01)
 
@@ -62,9 +68,47 @@ def _transaction(root):
             descriptor = _open_file(folder, "checkpoint.lock", os.O_RDWR | os.O_CREAT)
             try:
                 _file_info(folder, "checkpoint.lock")
-                release = lock_descriptor(descriptor, 2, "Another app is updating snapshots; retry after it finishes")
+                try:
+                    release = lock_descriptor(descriptor, 2, "Another app is updating snapshots; retry after it finishes")
+                except RuntimeError as error:
+                    raise ProfileBusy(str(error)) from None
                 held[str(root)] = descriptor
                 _TRANSACTIONS.held = held
+                try:
+                    yield
+                finally:
+                    del held[str(root)]
+                    release()
+            finally:
+                os.close(descriptor)
+
+
+@contextmanager
+def policy_lock(root, timeout=5.0):
+    """Coordinate snapshot policy saves with retention tombstone commits across processes.
+
+    Uses a dedicated lock independent of ``checkpoint.lock`` so users can still
+    save a looser policy while another instance holds ``checkpoint.lock`` for a
+    long Restore. Lock order is strictly ``_transaction`` -> ``policy_lock``.
+    """
+    with _POLICY_LOCK:
+        held = getattr(_POLICY_LOCKS, "held", {})
+        if str(root) in held:
+            yield
+            return
+        with _private_directory(root, create=True, lookup_only=True) as folder:
+            descriptor = _open_file(folder, "checkpoint-policy.lock", os.O_RDWR | os.O_CREAT)
+            try:
+                _file_info(folder, "checkpoint-policy.lock")
+                try:
+                    release = lock_descriptor(
+                        descriptor, timeout,
+                        "Another app is updating snapshot settings; retry after it finishes",
+                    )
+                except RuntimeError as error:
+                    raise ProfileBusy(str(error)) from None
+                held[str(root)] = descriptor
+                _POLICY_LOCKS.held = held
                 try:
                     yield
                 finally:

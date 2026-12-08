@@ -63,6 +63,14 @@ with mock.patch.dict(sys.modules, {"bpy": BPY}):
 stand_ins.settle(_IMPORTED, BPY)
 
 
+
+def _glb(marker):
+    """A minimal binary glTF whose generator names ``marker``: readable by the reference check and sidecar staging."""
+    import struct
+    document = json.dumps({"asset": {"version": "2.0", "generator": marker}}).encode()
+    document += b" " * (-len(document) % 4)
+    return b"glTF" + struct.pack("<II", 2, 20 + len(document)) + struct.pack("<I", len(document)) + b"JSON" + document
+
 class FakeServer:
     def __init__(self):
         self.sent, self.items = [], []
@@ -102,13 +110,19 @@ class FakeWriteBack:
     def __init__(self):
         self.requests, self.done, self.running, self.baked, self.saved = [], [], False, [], []
 
-    def request(self, key, blend, target, exporter, options, baked=(), stamp=None, saved=None, engine=None):
+    def request(self, key, blend, target, exporter, options, baked=(), stamp=None, saved=None, engine=None, link=None):
         self.requests.append((key, blend, target, exporter, options))
         self.saved.append(saved)
         self.baked.append(list(baked))
 
-    def busy(self):
+    def busy(self, target=None):
         return self.running
+
+    def pending(self):   # The newest request while running, and every end not yet taken.
+        return ([self.requests[-1][0]] if self.running and self.requests else []) + [key for key, _error in self.done]
+
+    def ended(self):   # Ends not yet taken.
+        return [key for key, _error in self.done]
 
     def finished(self):
         items, self.done = self.done, []
@@ -282,8 +296,9 @@ class LinkStateTests(unittest.TestCase):
         saved = self.writeback.saved[-1]   # The save's stat: the write-back settles it before its child reads.
         self.assertEqual([saved.st_dev, saved.st_ino, saved.st_size, saved.st_mtime_ns],
                          [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns])
-        self.writeback.running = True   # A newer save's write-back runs.
-        self.writeback.done.append((self.writeback.requests[-1][0], engine_link_writeback.SUPERSEDED))
+        self.writeback.running = True   # A newer save of this link: its write-back runs.
+        engine_link._save_post(asset.editable)
+        self.writeback.done.append((self.writeback.requests[-2][0], engine_link_writeback.SUPERSEDED))
         engine_link._written()
         self.assertFalse(any(header.get("code") == "write_failed" for _client, header in self.server.sent))
         self.writeback.running = False  # Nothing follows (another program wrote the file): said.
@@ -364,23 +379,26 @@ class LinkStateTests(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"bpy": BPY}):
             from angelo_agent import engine_link_import
         asset = godot_link_assets.resolve({"project": str(self.project), "asset": "res://crate.glb"})
-        Path(asset.path).write_bytes(b"glb as the import reads it")
+        read_bytes = _glb("glb as the import reads it")
+        Path(asset.path).write_bytes(read_bytes)
         read = assets.digest(asset.path)
 
-        def import_file(path, kind):
-            self.assertEqual(Path(path).read_bytes(), b"glb as the import reads it")
-            Path(path).write_bytes(b"glb the engine saved during the import")
+        def import_file(path, kind, base=None, identity=None):
+            self.assertEqual(Path(path).read_bytes(), read_bytes)   # The held copy.
+            Path(asset.path).write_bytes(_glb("glb the engine saved during the import"))
             return {"FINISHED"}
 
         def save_as_mainfile(filepath, **_options):
             Path(filepath).write_bytes(b"BLENDER working")
             return {"FINISHED"}
         stand_in = SimpleNamespace(ops=SimpleNamespace(wm=SimpleNamespace(
-            read_homefile=lambda **_options: {"FINISHED"}, save_as_mainfile=save_as_mainfile)))
+            read_homefile=lambda **_options: {"FINISHED"}, save_as_mainfile=save_as_mainfile)),
+            data=SimpleNamespace(images=[]), path=SimpleNamespace(abspath=lambda path: path))
         with mock.patch.object(engine_link_import, "bpy", stand_in), \
                 mock.patch.object(engine_link_import, "import_file", import_file), \
                 mock.patch("angelo_agent.gltf_checks.check_file", lambda *_args, **_kwargs: None):
-            self.assertEqual(engine_link_import.working_file(asset, lambda _on: None), {"FINISHED"})
+            self.assertEqual(engine_link_import.working_file(
+                asset, lambda _on: None, asset.path, os.stat(asset.path)), {"FINISHED"})
         self.assertEqual(assets.read_stamp(asset), read)
         self.assertFalse(assets.working_is_current(asset))
 

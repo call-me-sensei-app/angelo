@@ -87,6 +87,31 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(checked["transform"], read_only.thawed(spec.DEFAULT_TRANSFORM))
         self.assertEqual(checked["rules"], {})
         self.assertEqual(checked["assets"], [{"object": H, "weight": 1.0}])
+        self.assertEqual(checked["wind"], spec.DEFAULT_WIND)   # Sways fully unless the layer says otherwise.
+
+    def test_a_refusal_keeps_its_template_and_fields(self):
+        error = spec.refusal("{asset} cannot be copied as it is scattered: {why}", code="UNSUPPORTED", asset="Rock",
+                             why="it instances its children on its verts")
+        self.assertEqual(str(error), "Rock cannot be copied as it is scattered: it instances its children on its verts")
+        self.assertEqual(error.code, "UNSUPPORTED")
+        self.assertEqual(error.display, ("{asset} cannot be copied as it is scattered: {why}",
+                                         {"asset": "Rock", "why": "it instances its children on its verts"}))
+        self.assertIsNone(spec.ScatterError("plain", code="VALIDATION").display)
+
+    def test_wind_is_a_share_from_0_to_1(self):
+        self.assertEqual(spec.check_layer(layer(wind=0))["wind"], 0.0)
+        self.assertEqual(spec.check_layer(layer(wind=0.35))["wind"], 0.35)
+        for bad in (-0.1, 1.5, True, "a lot", float("nan")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(spec.ScatterError, "wind"):
+                spec.check_layer(layer(wind=bad))
+
+    def test_presets_keep_stones_still_and_let_grass_sway(self):
+        # Every preset says how each layer sways: some still (stones, shells, logs), some swaying (grasses).
+        winds = [item["wind"] for path in sorted(spec.PRESET_DIR.glob("*.angelo-biome.json"))
+                 for item in spec.load_biome(path.read_text(encoding="utf-8"))["layers"]]
+        self.assertIn(0.0, winds)
+        self.assertIn(1.0, winds)
+        self.assertTrue(all(0.0 <= value <= 1.0 for value in winds))
 
     def test_refusals_name_the_field_and_the_fix(self):
         cases = [
@@ -103,6 +128,65 @@ class LayerTests(unittest.TestCase):
         for value, words in cases:
             with self.subTest(words=words), self.assertRaisesRegex(spec.ScatterError, words):
                 spec.check_layer(value)
+
+    def test_origin_radius_reaches_the_farthest_corner_about_the_origin(self):
+        centred = [(x, y, z) for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (0.0, 2.0)]
+        self.assertAlmostEqual(spec.origin_radius(centred, 1.0), math.hypot(0.5, 0.5))   # As the old half diagonal.
+        self.assertAlmostEqual(spec.origin_radius(centred, 2.0, 0.5), math.hypot(0.5, 0.5))
+        self.assertAlmostEqual(spec.origin_radius(centred, 1.0, planar=False), math.sqrt(0.5 + 4.0))
+        off = [(x + 3.0, y, 0.0) for x in (-0.5, 0.5) for y in (-0.5, 0.5)]   # A mesh beside its origin.
+        self.assertAlmostEqual(spec.origin_radius(off, 1.0), math.hypot(3.5, 0.5))
+        self.assertEqual(spec.origin_radius(off, 1.0, 0.0), 0.0)
+
+    def test_a_tilted_instance_reaches_by_its_height(self):
+        # Two 4 m posts on a 0.1 m base: upright they reach 0.07 m; tilted 30 degrees on both axes the top leans by
+        # arccos(cos^2 30), so the reach grows by 4 sin of that, and every rotation within it stays inside.
+        post = [(x, y, z) for x in (-0.05, 0.05) for y in (-0.05, 0.05) for z in (0.0, 4.0)]
+        self.assertAlmostEqual(spec.origin_radius(post, 1.0), math.hypot(0.05, 0.05))
+        lean = spec.lean({"transform": {"tilt": 30.0, "align": 0.0}})
+        self.assertAlmostEqual(lean, math.acos(math.cos(math.radians(30.0)) ** 2))
+        reach = spec.origin_radius(post, 1.0, leaning=lean)
+        self.assertAlmostEqual(reach, math.hypot(0.05, 0.05) + 4.0 * math.sin(lean))
+        tilt = math.radians(30.0)
+        for a in (-tilt, 0.0, tilt):
+            for b in (-tilt, 0.0, tilt):
+                ca, sa, cb, sb = math.cos(a), math.sin(a), math.cos(b), math.sin(b)
+                for x, y, z in post:   # Rotate about X by a, then Y by b; the ground reach of each corner.
+                    y1, z1 = y * ca - z * sa, y * sa + z * ca
+                    x2 = x * cb + z1 * sb
+                    self.assertLessEqual(math.hypot(x2, y1), reach + 1e-9)
+        self.assertEqual(spec.lean({"transform": {"tilt": 0.0, "align": 0.0}}), 0.0)
+
+    def test_alignment_leans_by_the_steepest_slope_it_stands_on(self):
+        # Aligned fully to ground whose steepest reachable face is 30 degrees, an instance leans 30; half aligned,
+        # half as far; the cap of 90 applies after alignment and tilt are added, so half aligned to a 150 degree
+        # overhang leans 75 (not half of a slope first capped at 90).
+        self.assertAlmostEqual(spec.lean({"transform": {"align": 1.0}}, 30.0), math.radians(30.0))
+        self.assertAlmostEqual(spec.lean({"transform": {"align": 0.5}}, 30.0), math.radians(15.0))
+        self.assertAlmostEqual(spec.lean({"transform": {"align": 0.5}}, 150.0), math.radians(75.0))
+        self.assertAlmostEqual(spec.lean({"transform": {"align": 1.0, "tilt": 45.0}}, 60.0), math.pi / 2)
+        self.assertAlmostEqual(spec.lean({"transform": {"align": 1.0}}), math.pi / 2)   # Unknown ground: any slope.
+        # Two 4 m posts on faces leaning 30 degrees toward each other: their radius covers the lean.
+        post = [(x, y, z) for x in (-0.05, 0.05) for y in (-0.05, 0.05) for z in (0.0, 4.0)]
+        reach = spec.origin_radius(post, 1.0, leaning=spec.lean({"transform": {"align": 1.0}}, 30.0))
+        self.assertGreaterEqual(reach, 4.0 * math.sin(math.radians(30.0)))
+
+    def test_two_layers_never_share_a_random_stream(self):
+        # Layer 0 with seed 0 and layer 1 with the seed that lines its offsets up with layer 0's (for the same choice:
+        # L * MIX[0] = -16 * MIX[1] modulo 2^31) would draw the same numbers; refused, naming both.
+        aligned = (-16 * spec.MIX[1] * pow(spec.MIX[0], -1, spec.SEED_RANGE)) % spec.SEED_RANGE
+        with self.assertRaisesRegex(spec.ScatterError, "same random numbers"):
+            spec.check_layers([layer(name="A", seed=0), layer(name="B", seed=aligned)])
+        offsets = spec.stream_offsets(spec.check_layers([layer(name="A", seed=0), layer(name="B", seed=0)]))
+        self.assertEqual(len(set(offsets.values())), len(offsets))
+        for seed in (0, 1, 2 ** 31 - 1):   # One-to-one in the layer's seed for each choice.
+            self.assertNotEqual(spec.offset(seed, 3), spec.offset(seed + 1 if seed < 2 ** 31 - 1 else 0, 3))
+
+    def test_every_weight_can_be_drawn(self):
+        with self.assertRaisesRegex(spec.ScatterError, "millionth"):
+            spec.check_layer(layer(assets=[{"object": H, "weight": 1.0}, {"object": H, "weight": 1e-20},
+                                           {"object": H, "weight": 1.0}]))
+        spec.check_layer(layer(assets=[{"object": H, "weight": 1.0}, {"object": H, "weight": 1e-5}]))
 
     def test_collision_radius_from_footprint_scale_and_spacing(self):
         # A 4 x 2 footprint: half its diagonal in the ground plane, times the largest scale and the spacing.

@@ -14,8 +14,8 @@ validated on held-out rigs from several rigging systems.
 
 The person and the agent get the same report:
 
-* **The person**: chat bar **+** > **Inspect** > **Check a rig for a game engine**, or F3 > **Check Rig for Game
-  Engine** (``angelo.skeleton_check``, ``skeleton_check_ui``). It checks the active armature, the armature of an
+* **The person**: chat bar :menuselection:`+ --> Inspect --> Check a rig for a game engine`, or F3 > **Check Rig for
+  Game Engine** (``angelo.skeleton_check``, ``skeleton_check_ui``). It checks the active armature, the armature of an
   active skinned mesh, or the scene's only armature, and opens a corner card (``skeleton_report_card``): the engine
   and file format switch on the card, problems come first with their fixes (what each check looked for under
   Details), notes fold away, passed checks are chips, and Copy Report copies it as shown. Check Again runs it after a
@@ -106,7 +106,11 @@ end bone and is left out.
    41 degrees of vertical that covers at least a quarter of its joint's height above the floor (relative to its own
    drop, so a chibi's short legs count). Floor bones group by the topmost thigh they hang from; when they hang from
    none (IK foot controls under the root), the legs are the lowest down-pointing chains, with a note. Hips is the
-   lowest bone both legs hang from at hip height, else the bone nearest the legs' tops. Down each leg: the upper leg
+   lowest bone both legs hang from at hip height, else the bone nearest the legs' tops; of bones within 2% of the
+   height of that distance, the one carrying the rig above it: whose bones fork above it (a chest into a neck and
+   arms), then reach highest, then the most bones (a generated Rigify rig's pelvis bones start exactly where its spine
+   does: one of them as Hips left the upper body unmapped; a tail or skirt chain beside the spine can outnumber a
+   finger-less upper body, and a tail held straight up reaches past the head, but neither forks). Down each leg: the upper leg
    is the first bone pointing down, the foot the first bone in the leg's lowest quarter, the toes the bone after it,
    the knee the joint nearest half way; a leg ends at its farthest-reaching bone (toes, not a heel).
 2. **Facing.** Forward is from the ankle toward the joint below it that reaches farthest (the toes); left is up x

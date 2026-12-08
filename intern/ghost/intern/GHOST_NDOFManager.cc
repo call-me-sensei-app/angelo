@@ -492,8 +492,18 @@ void GHOST_NDOFManager::sendKeyEvent(GHOST_TKey key,
 {
   GHOST_TEventType type = press ? GHOST_kEventKeyDown : GHOST_kEventKeyUp;
   auto event = std::make_unique<GHOST_EventKey>(time, type, window, key, false);
+  event->setFromNDOF();
 
   system_.pushEvent(std::move(event));
+}
+
+void GHOST_NDOFManager::forgetWindow(const GHOST_IWindow *window)
+{
+  for (auto &pressed : key_press_window_) {
+    if (pressed.second.window == window) {
+      pressed.second.window = nullptr; /* Its release then goes nowhere (#updateButton). */
+    }
+  }
 }
 
 void GHOST_NDOFManager::updateButton(GHOST_NDOF_ButtonT button, bool press, uint64_t time)
@@ -519,10 +529,34 @@ void GHOST_NDOFManager::updateButton(GHOST_NDOF_ButtonT button, bool press, uint
 #endif /* !USE_3DCONNEXION_NONSTANDARD_KEYS */
 
   GHOST_IWindow *window = system_.getWindowManager()->getActiveWindow();
+  const GHOST_TKey key = ghost_map_keyboard_from_ndof_button(button);
+  if (key != GHOST_kKeyUnknown) {
+    /* A key's release ends the gesture its press started: it goes to the window that got the
+     * press, wherever the pointer is now (X11 moves the active window with the pointer and clears
+     * it on LeaveNotify while the window keeps the keyboard), unless the keyboard moved since the
+     * press (a window was activated or deactivated: a gesture never spans that, even when the
+     * keyboard comes back before the release) or that window closed: then the release goes nowhere
+     * and a control the press armed never acts. The hold ends here either way, and the device's
+     * next press of the key is unflagged, so a new gesture. A release with no press seen goes
+     * where it would have before. */
+    if (press) {
+      key_press_window_[key] = {window, system_.keyboardFocusChanges()};
+    }
+    else {
+      const auto pressed = key_press_window_.find(key);
+      if (pressed != key_press_window_.end()) {
+        const PressedKey at_press = pressed->second;
+        key_press_window_.erase(pressed);
+        const bool exists = at_press.window != nullptr &&
+                            system_.getWindowManager()->getWindowFound(at_press.window);
+        const bool kept = at_press.focus_changes == system_.keyboardFocusChanges();
+        window = (exists && kept) ? at_press.window : nullptr;
+      }
+    }
+  }
 
   /* Delivery will fail, so don't bother sending. */
   if (window != nullptr) {
-    const GHOST_TKey key = ghost_map_keyboard_from_ndof_button(button);
     if (key != GHOST_kKeyUnknown) {
       sendKeyEvent(key, press, time, window);
     }

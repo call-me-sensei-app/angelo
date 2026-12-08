@@ -12,16 +12,7 @@
   also copied to gs://<angelo-bucket>/logs/ so progress is visible from outside; the final results go
   to gs://<angelo-bucket>/result/ and the last object written there is DONE.
 
-  Metadata it reads: angelo-bucket (required), angelo-libs-sha (the pinned lib-windows_x64 commit), angelo-gpu (1 to
-  install the NVIDIA GRID driver), angelo-stages, and angelo-hold-minutes (above zero: run remote commands from the
-  bucket before powering off, windows_command_queue.ps1 through angelo-queue-loader). The 'release' stage (the full-
-  feature build, windows_release_validate.ps1) also installs the GPU toolkits found in gs://<angelo-bucket>/toolkits/
-  (windows_toolkits.ps1: each installer's signature is checked first; angelo-cuda-components and angelo-hip-args
-  override their installers' arguments), brings the libraries to angelo-libs-sha, fetches the agent runtime from
-  gs://<angelo-bucket>/agent-runtime/ (put there by `gcp_windows_validate.sh agent-runtime`; checked against its
-  SHA256SUMS) into C:\angelo\agent-runtime as ANGELO_AGENT_RUNTIME_DIR, and passes angelo-release-allow-missing (parts
-  joined by +) to the build. It never reads or stores credentials: the VM's service account can only reach that one
-  bucket. Not run on a real VM before its first use: read the logs rather than trusting a green status.
+  Release uses the pinned libraries, GPU toolkits and agent runtime. Legacy held commands use the queue loader.
 #>
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -58,7 +49,7 @@ $root = "C:\angelo"
 $state = Join-Path $root "state"
 $logs = Join-Path $root "logs"
 
-function Get-Meta([string]$Name, [string]$Default = "") {
+function Get-Meta([string]$Name, [string]$Default = "", [switch]$RequiredRead) {
     # A key that is not set reads as the default at once; any other failure (the metadata server busy after a
     # restart) is tried again before the default stands.
     for ($try = 1; $try -le 3; $try++) {
@@ -68,10 +59,18 @@ function Get-Meta([string]$Name, [string]$Default = "") {
         } catch {
             $response = $_.Exception.Response
             if ($response -and [int]$response.StatusCode -eq 404) { return $Default }
+            if ($RequiredRead -and $try -eq 3) { throw }
             Start-Sleep -Seconds 2
         }
     }
     $Default
+}
+
+# Select before any downloaded or cached executable is used.
+$ordinarySelection = Get-Meta 'angelo-ordinary-proof' '-' -RequiredRead
+if ($ordinarySelection -cne '-' -or
+    (Get-Meta 'angelo-ordinary-terminal-schema' '-' -RequiredRead) -cne '-') {
+    throw 'Ordinary proof needs protected first-use and cached runtime custody and independent SYSTEM/controller authority'
 }
 
 # --- 0. Room on C: before anything writes (a full disk fails the transcript, the log upload and the source refresh).
@@ -322,15 +321,6 @@ try {
     Add-MissingVsParts
     Refresh-Path
 
-    # --- 3. Source (sent from the Mac: nothing was pushed) and libraries ----------------------------------------
-    # A send is the folder gs://<bucket>/input/send-<nonce>/ that metadata angelo-src-nonce names, complete once its
-    # send.json is up: the archives, the commit's objects and the tools that receive them (windows_source_send.ps1,
-    # source_send.py, source_tree.py). They unpack with exact UTF-8 names (Windows tar.exe garbled non-ASCII ones),
-    # install the commit, repair and clean the tree, and prove it is the commit by release_checks.py source-clean's rule;
-    # only then is gs://<bucket>/input/confirmed-commit, the launcher's one delta base, set to it. A send cut off on
-    # either side leaves that marker as it was; a tree that is not provably its commit clears it (the next send is all
-    # of HEAD). Every boot proves the confirmed commit again and publishes it, and every stage below refuses a tree
-    # that is not the commit sent (Assert-SentTree).
     $src = Join-Path $root "src"
     $tools = Join-Path $root "source-tools"   # the receiving tools of the last send applied
     $nonceFile = Join-Path $state "src.nonce"
@@ -368,19 +358,22 @@ try {
         git -C $libs lfs pull
         if ($LASTEXITCODE -ne 0) { throw "git lfs pull of the Windows libraries failed" }
     }
-    # Before anything reads the tree (toolkit installer script, release inputs, stages). Every check that names the
-    # commit under test asks Get-SentCommit, which proves the tree first; no environment variable carries it.
     Assert-SentTree $src
-    # The stages below that need the sent tree are in it (windows_bootstrap_stages.ps1); a stage that needs a restart
-    # says so and the restart happens here, in the startup script itself.
     . (Join-Path $src "scripts\angelo\windows_bootstrap_stages.ps1")
+    $ordinary = $null
+    if ($ordinarySelection -cne '-') {
+        . (Join-Path $src 'scripts\angelo\windows_ordinary_proof.ps1')
+        . (Join-Path $src 'scripts\angelo\windows_ordinary_desktop.ps1')
+        . (Join-Path $src 'scripts\angelo\windows_ordinary_settlement.ps1')
+        $ordinary = Get-OrdinaryContext $root $bucket $src $gcloud
+        if (-not $ordinary) { throw 'Ordinary boot selection disappeared' }
+    }
     function Invoke-StageStep([string]$Stage) {
         $reboot = @{ Now = $false }
         & $Stage $reboot
         if ($reboot.Now) { Sync-Logs; Restart-Computer -Force; exit 0 }
     }
 
-    # --- 3b. The full-feature build's GPU toolkits and pinned libraries (the 'release' stage only) -----------
     # Installers come from gs://<bucket>/toolkits/, put there by `gcp_windows_validate.sh toolkits` after someone
     # downloaded them and accepted their licenses: the CUDA Toolkit (cuda_<version>_..._windows.exe), the OptiX SDK
     # (a .zip holding include\optix.h, or NVIDIA's installer) and the AMD HIP SDK. A toolkit not supplied is not
@@ -392,7 +385,6 @@ try {
         . (Join-Path $src "scripts\angelo\windows_release_inputs.ps1")
     }
 
-    # --- 4. Build, package, install, check -----------------------------------------------------------
     if (-not (Stage-Done "validate")) {
         Write-Host "== stage: validate"
         Assert-SentTree $src
@@ -440,40 +432,48 @@ try {
             if ($allowMissing) { $releaseArgs += @("-AllowMissing", $allowMissing) }
             Invoke-CheckScript "windows_release_validate.ps1" $releaseArgs "release.log" "release stage"
         }
-        if ($stages -contains "release") { Upload-Results }   # release-results.json now: wait-off stops on a FAIL
+        if ($stages -contains "release" -and (-not $ordinary -or $code -ne 0)) { Upload-Results }
         if ($stages -contains "thumbs") { Invoke-CheckScript "windows_thumbnailer_build.ps1" @("-SourceDir", $src, "-ResultsDir", $results) "thumbs.log" "thumbnailer build" }
         Set-Content (Join-Path $state "validate.exit") $code
         Report-Leftovers $src "validate"
+        if ($ordinary) { Save-OrdinaryValidation $ordinary $code }
         Stage-Mark "validate"
     }
-
-    # --- 4a. Remote commands before the desktop stage: the queue tool as the sender's windows_queue_loader.ps1 picks it
     $holdMinutes = [int](Get-Meta "angelo-hold-minutes" "0")
-    $loader = Get-Meta "angelo-queue-loader" ". (Join-Path `$src 'scripts\angelo\windows_command_queue.ps1')"
-    if ($holdMinutes -gt 0) { . ([ScriptBlock]::Create($loader)) }
-    if ($holdMinutes -gt 0 -and -not (Stage-Done "hold")) {
+    if ($ordinary -and $holdMinutes -le 0) { throw 'Ordinary proof requires an owned hold' }
+    if ($holdMinutes -gt 0 -and -not $ordinary) {
+        $loader = Get-Meta "angelo-queue-loader" ""
+        if ($wantNonce -or $sentCommit -or $haveNonce) {
+            if (-not $loader -or -not $sentCommit -or (Get-Meta "angelo-queue-sha256" "") -cnotmatch '^[0-9a-f]{64}$') { throw "Pinned boot needs queue loader, source commit and digest metadata" }
+        } elseif (-not $loader) { $loader = ". (Join-Path `$src 'scripts\angelo\windows_command_queue.ps1')" }
+        . ([ScriptBlock]::Create($loader))
+    }
+    if ($script:SigningQueueExpectedNonce -and $script:SigningQueueNonce -cne $script:SigningQueueExpectedNonce) { throw 'Signing hold did not load its rendered queue' }
+    if ($ordinary -and $ordinary.Context.mode -cne 't4-desktop') {
+        Start-OrdinaryReady $ordinary $state
+        $ordinary.Execution = Invoke-OrdinaryCommand $ordinary $holdMinutes
+    } elseif (-not $ordinary -and $holdMinutes -gt 0 -and -not (Stage-Done "hold")) {
         Upload-Results
         Write-Host "== stage: hold (remote commands from gs://$bucket/cmd/, released by cmd-release or $holdMinutes idle minutes)"
         Wait-QueuedCommands $gcloud $bucket "cmd" $logs (Join-Path $root "cmd") $holdMinutes
         Stage-Mark "hold"
     }
 
-    # --- 4b. Checks that need a signed-in desktop (windows_bootstrap_stages.ps1) ------------------------------
     Invoke-StageStep Invoke-DesktopStage
 
-    # --- 4c. Final measurement runs (windows_bootstrap_stages.ps1, scripts\angelo\windows_final_runs.ps1) ------------
     Invoke-StageStep Invoke-BenchStage
 
-    # --- 5. Hand the results back --------------------------------------------------------------------
     Write-Host "== stage: results"
-    Upload-Results
+    if ($ordinary) { Send-OrdinaryResults $ordinary } else { Upload-Results }
     if ($wantGpu) {
         try { (& "C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe") | Set-Content (Join-Path $logs "nvidia-smi.txt") } catch { }
     }
     Sync-Logs
-    $exitCode = if (Test-Path (Join-Path $state "validate.exit")) { Get-Content (Join-Path $state "validate.exit") } else { "unknown" }
-    Set-Content (Join-Path $root "DONE") "validate exit code: $exitCode"
-    & $gcloud storage cp --quiet (Join-Path $root "DONE") "gs://$bucket/result/DONE"
+    if ($ordinary) { Complete-OrdinaryBoot $ordinary $state $holdMinutes } else {
+        $exitCode = if (Test-Path (Join-Path $state "validate.exit")) { Get-Content (Join-Path $state "validate.exit") } else { "unknown" }
+        Set-Content (Join-Path $root "DONE") "validate exit code: $exitCode"
+        & $gcloud storage cp --quiet (Join-Path $root "DONE") "gs://$bucket/result/DONE"
+    }
 } catch {
     Write-Host "BOOTSTRAP FAILED: $_"
     Write-Host $_.ScriptStackTrace
@@ -494,6 +494,7 @@ try {
     Sync-Logs
 }
 # A finished (or failed) unattended run powers the machine off: a stopped VM costs only its disk.
-if ((Get-Meta "angelo-stop-when-done" "0") -eq "1" -and ((Test-Path (Join-Path $root "DONE")) -or (Test-Path (Join-Path $root "FAILED")) -or $failedRun)) {
+if ($ordinary -and -not $failedRun) { Request-OrdinaryShutdown $ordinary }
+elseif ((Get-Meta "angelo-stop-when-done" "0") -eq "1" -and ((Test-Path (Join-Path $root "DONE")) -or (Test-Path (Join-Path $root "FAILED")) -or $failedRun)) {
     Stop-Computer -Force
 }

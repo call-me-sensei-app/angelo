@@ -97,6 +97,16 @@ def find(text, newlines=False):
     return None
 
 
+BLANK = "\u2800"   # BRAILLE PATTERN BLANK: a printable symbol with no ink (Codex r13 #3); Hangul fillers are ignorable.
+
+
+def visible(text):
+    """Whether ``text`` draws at least one glyph a person sees: not only fillers, joiners or blanks. A licence, title
+    or publisher that must be read before an add needs one (Fab metadata, the Library's licence: Codex r14 #2)."""
+    return isinstance(text, str) and any(unicodedata.category(c)[0] in "LNPS" and not hidden(c) and c not in BLANK
+                                         for c in text)
+
+
 def name(char):
     """``U+XXXX`` for a refusal that names the character without showing it."""
     return "U+%04X" % ord(char)

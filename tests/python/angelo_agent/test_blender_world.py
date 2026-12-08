@@ -38,7 +38,7 @@ from angelo_agent import native_programs as native, scene_queries as queries, sc
 from angelo_agent import commit_orphans, scene_settings  # noqa: E402
 from angelo_agent.action_world_spec import world_graph  # noqa: E402
 from angelo_agent.tool_specs import validate_call  # noqa: E402
-from program_qa_helpers import no_stages, commit_operator  # noqa: E402
+from program_qa_helpers import no_stages, commit_operator, commit_qa_job  # noqa: E402
 
 report = {"checks": {}, "paid_requests": 0, "binary_path": bpy.app.binary_path, "version": bpy.app.version_string}
 window = bpy.context.window_manager.windows[0]
@@ -58,7 +58,7 @@ def settle(job):
 
 
 def commit(job):
-    result = bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+    result = commit_qa_job(job)
     return "FINISHED" in result and job.result.get("status") == "committed"
 
 
@@ -232,16 +232,27 @@ def settings_paths_of_a_shared_world():
     queries.invalidate()
     check("shared_world_path_undone", window.scene.world == bpy.data.scenes["QA Other Scene"].world
           and [round(v, 6) for v in window.scene.world.color] == [round(v, 6) for v in colour] and no_stages())
-    # world_configure and a world.* path in one program: the copy carries both, the original keeps its values.
+    # world_configure and a world.* path in one program are refused cleanly; separate programs keep the shared original.
     entry = settings()
-    program = validate_call("angelo_scene_program", {
+    combined = validate_call("angelo_scene_program", {
         "mode": "APPLY", "read_set": [], "write_set": [{"handle": entry["handle"], "revision": entry["revision"]}],
         "operations": [{"kind": "world_configure", "target": entry["handle"], "parameters": {"strength": 2.0}},
                        {"kind": "property_set", "target": entry["handle"], "parameters": {"values": {"world.color": [0.0, 1.0, 0.0]}}}]})
-    job, _ = run(program)
+    job, staged = run(combined)
+    check("configure_and_path_in_one_program_refused", staged.get("status") == "failed"
+          and staged.get("error_code") == "UNSUPPORTED"
+          and "another kernel writes settings" in staged.get("error", "")
+          and window.scene.world == bpy.data.scenes["QA Other Scene"].world and no_stages())
+    job, _ = run(validate_call("angelo_scene_program", {
+        "mode": "APPLY", "read_set": [], "write_set": [{"handle": entry["handle"], "revision": entry["revision"]}],
+        "operations": [{"kind": "world_configure", "target": entry["handle"], "parameters": {"strength": 2.0}}]}))
+    check("configure_isolates_shared_world", commit(job) and window.scene.world != bpy.data.scenes["QA Other Scene"].world)
+    queries.invalidate()
+    job, _ = run(by_path(settings(), color=[0.0, 1.0, 0.0]))
     check("configure_and_path_keep_the_shared_original", commit(job)
           and list(window.scene.world.color) == [0.0, 1.0, 0.0]
           and [round(v, 6) for v in bpy.data.scenes["QA Other Scene"].world.color] == [round(v, 6) for v in colour])
+    bpy.ops.ed.undo()
     bpy.ops.ed.undo()
     queries.invalidate()
     # Unshared when staged, shared at commit: writing in place would change the other scene.
@@ -250,7 +261,7 @@ def settings_paths_of_a_shared_world():
     job, staged = run(by_path(settings(), color=[0.0, 0.0, 1.0]))
     check("unshared_world_path_stages", staged.get("ready_to_commit"))
     bpy.data.scenes["QA Other Scene"].world = window.scene.world
-    bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+    commit_qa_job(job)
     report["world_gained_user"] = {key: job.result.get(key) for key in ("status", "error", "scene_changed")}
     check("a_world_that_gained_a_user_is_refused", job.result.get("status") == "failed"
           and "gained other users" in job.result.get("error", "") and not job.result.get("scene_changed")

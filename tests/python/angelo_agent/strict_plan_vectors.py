@@ -15,12 +15,16 @@ loudly here instead of producing an invalid vector.
 gate failed at 98/120) or that the strict variant changes most (JSON text).
 """
 
+import copy
 import json
 import uuid
 
 from angelo_agent.strict_schema import _union
 
 HANDLE_SHORT, REVISION_PREFIX = "o1", "bbbbbbbb"
+# The Codex plan output schema's byte cap, one number for every test that pins it (test_native_codex_plan,
+# test_native_nullable_schema); its history is in test_native_codex_plan.test_size_stays_within_its_budget.
+OUTPUT_SCHEMA_CAP = 40078
 PATTERN_EXAMPLES = {
     "^recovery:[a-f0-9]{32}$": "recovery:" + "a" * 32,
     "^[A-Za-z][A-Za-z0-9_]{0,31}$": "cube",
@@ -28,7 +32,14 @@ PATTERN_EXAMPLES = {
     "^[A-Z][A-Z_]{1,31}$": "WAVE",
     "^o[1-9][0-9]{0,8}$": HANDLE_SHORT,
     "^[a-f0-9]{8,64}$": REVISION_PREFIX,
+    # A post view's image source (view_spec, Wave 4 Track 5 post_views).
+    "^(RENDER_RESULT|LAST_JOB|j[1-9][0-9]{0,8}|IMAGE|UV|EDITOR|WEB)(:.+)?$": "RENDER_RESULT",
 }
+
+
+# Open object positions (``{"type": "object"}``, JSON text in the strict variant) whose items the host checks against
+# another tool's schema: a post view is an angelo_view call's arguments (program_run.validate_post_views).
+OPEN_EXAMPLES = {".post_views[]": {"views": ["ISO"]}}
 
 
 class _Example:
@@ -50,8 +61,9 @@ class _Example:
             kind = next(item for item in kind if item != "null")
         if kind == "object" or "properties" in node:
             properties = node.get("properties") or {}
-            if not properties:
-                return {"note": "open"} if self.full else {}
+            if not properties:   # An open object: the host's own example where its position has one.
+                example = next((value for suffix, value in OPEN_EXAMPLES.items() if path.endswith(suffix)), None)
+                return copy.deepcopy(example) if example is not None else {"note": "open"} if self.full else {}
             names = list(properties) if self.full else list(node.get("required", ()))
             return {name: self.value(properties[name], path + "." + name) for name in names}
         if kind == "array":

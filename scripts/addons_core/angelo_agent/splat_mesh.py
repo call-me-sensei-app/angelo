@@ -378,8 +378,8 @@ def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
-        "splat_mesh", TITLE, WHY, order=24, section=chat_destinations.CREATE,
-        operator=ANGELO_OT_splat_to_mesh.bl_idname, owner="splat_mesh"))
+        "splat_mesh", TITLE, WHY, glyph="splat_mesh", order=24, section=chat_destinations.CREATE,
+        operator=ANGELO_OT_splat_to_mesh.bl_idname, owner="splat_mesh", opens="done"))
 
 
 def unregister():

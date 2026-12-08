@@ -51,13 +51,13 @@ def validate_app_feature(name, args):
     if name != TOOL or not isinstance(args, dict) or set(args) - {"feature", "action", "engine", "reference_id"}:
         raise ValueError("Unknown app feature tool or argument")
     feature, action = args.get("feature"), args.get("action")
-    if feature not in ACTIONS:
+    if not isinstance(feature, str) or feature not in ACTIONS:
         raise ValueError("feature must be one of " + ", ".join(sorted(ACTIONS)))
-    if action not in ACTIONS[feature]:
+    if not isinstance(action, str) or action not in ACTIONS[feature]:
         raise ValueError("%s takes action %s" % (feature, ", ".join(ACTIONS[feature])))
     request = {"feature": feature, "action": action}
     if action == "ADD_TO_PROJECT":
-        if args.get("engine") not in ENGINES:
+        if not isinstance(args.get("engine"), str) or args.get("engine") not in ENGINES:
             raise ValueError("ADD_TO_PROJECT needs engine " + ", ".join(ENGINES))
         request["engine"] = args["engine"]
     elif "engine" in args:

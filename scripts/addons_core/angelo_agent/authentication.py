@@ -58,6 +58,39 @@ def metadata_status(mode, code, output):
     return "Connected to Claude" if code == 0 and data.get("loggedIn") and data.get("authMethod") in {"claude.ai", "oauth", "oauth_token"} else "Not connected"
 
 
+GEMINI = "gemini_subscription"
+# The modes whose connections each have a runtime profile of their own, checked at start-up (ui.start_native_checks).
+OWN_PROFILE_MODES = frozenset({"codex_subscription", "codex_api", "claude_subscription", GEMINI})
+
+
+def gemini_exchange(settings, state_dir, login, cancelled=None):
+    """A Gemini subscription's status check or personal sign-in (``antigravity_signin``) as ``(status, logged_in)``;
+    a refusal becomes its translatable sentence (``display_text.Text``), never Python's words."""
+    from . import antigravity_signin
+    from .display_text import Text
+    settings = dict(settings, auth_directory=settings.get("auth_directory") or state_dir)
+    try:
+        return (antigravity_signin.sign_in if login else antigravity_signin.status)(settings, settings["auth_directory"],
+                                                                                    cancelled)
+    except Exception as error:   # noqa: BLE001 - every outcome is a status the page shows.
+        recipe = getattr(error, "i18n", None)
+        if isinstance(recipe, list) and len(recipe) == 2 and isinstance(recipe[0], str):
+            fields = recipe[1] if isinstance(recipe[1], dict) else {}
+            try:
+                return Text(recipe[0], **fields), False
+            except (KeyError, IndexError, ValueError):
+                pass
+        from . import gemini_subscription
+        from .antigravity_rpc import AcpError
+        from .antigravity_session import Refused
+        if isinstance(error, Refused):   # Never the agent's own words (they may name an account).
+            return Text(error.reason, **error.fields), False
+        if isinstance(error, AcpError):
+            return Text(gemini_subscription.PROTOCOL), False
+        print("Angelo: Gemini sign-in ended (%s)" % type(error).__name__)   # The type only: no paths, no account.
+        return Text(gemini_subscription.SIGN_IN_FAILED), False   # AcpEnded, OSError and the rest.
+
+
 class AuthChange(NamedTuple):
     identity: str
     logged_in: bool
@@ -100,7 +133,19 @@ class NativeAuthentication:
 
     def start(self, mode, settings, state_dir, login=False, identity=None, api_key="", continuation=None):
         owned_paths.require_writable(Path(state_dir)).mkdir(parents=True, exist_ok=True, mode=0o700)
-        command, env = native_auth_command(mode, settings, state_dir, login, bool(api_key))
+        gemini = mode == GEMINI   # No sign-in command: the ACP exchange of antigravity_signin, on this thread too.
+        if gemini and api_key:
+            raise ValueError("API keys are configured separately from subscription sign-in")
+        if api_key:
+            from . import credential_binding
+            api_key = credential_binding.clean_key(api_key, mode=mode)
+        if (login or api_key) and not gemini:   # A sign-in uses the personal connection (Gemini's checks its own):
+            from .connection_access import personal_refusal_now   # refused, its status says why; nothing raises
+            if (refusal := personal_refusal_now()) is not None:   # through a modal (2.2.0 final audit). A status
+                with self.lock:                                    # check reads only and runs as before.
+                    self.status[identity or mode] = refusal
+                return None
+        command, env = (None, None) if gemini else native_auth_command(mode, settings, state_dir, login, bool(api_key))
         identity = identity or mode
         with self.lock:
             if identity in self.running or self.closed:
@@ -120,7 +165,13 @@ class NativeAuthentication:
             try:
                 with self.lock:
                     cancelled = self.closed or self._cancelled.get(identity) == attempt
-                if not cancelled:
+                if not cancelled and gemini:
+                    def stopped():   # Cancel, close or a newer attempt: its mark is never published.
+                        with self.lock:
+                            return (self.closed or self._cancelled.get(identity) == attempt
+                                    or self._attempts.get(identity) != attempt)
+                    status, logged_in = gemini_exchange(settings, state_dir, login, stopped)
+                elif not cancelled:
                     # Provider-owned browser flow; cancellation never closes a browser window.
                     process = launch(command, env=env, cwd=str(state_dir), stdin=subprocess.PIPE if api_key else subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -170,11 +221,15 @@ class NativeAuthentication:
             with self.lock:
                 if self._attempts.get(identity) != attempt:
                     continue  # A late result never changes a newer login's readiness or running state.
-                if self.closed or self._cancelled.get(identity) == attempt:
+                cancelled = self.closed or self._cancelled.get(identity) == attempt
+                if cancelled:
                     status, logged_in = "Native sign-in/status check cancelled", False
                 if drained:
                     self.running.discard(identity)
                 self.status[identity] = status
+                if self.modes.get(identity) == GEMINI and (cancelled or logged_in):   # Applied under Cancel's fence:
+                    from . import antigravity_signin                                   # a sign-in it published is
+                    antigravity_signin.settle(identity, keep=logged_in)               # kept, or withdrawn if cancelled.
             changes.append(AuthChange(identity, logged_in, attempt))
 
     def cancel(self, identity, *, attempt=None):
@@ -187,7 +242,11 @@ class NativeAuthentication:
             process = self.processes.get(identity)
             if process and process.poll() is None:
                 process.terminate()
-            return current is not None or process is not None
+            gemini = self.modes.get(identity) == GEMINI
+        if gemini:   # Its ACP processes are antigravity_signin's own: they end too.
+            from . import antigravity_signin
+            antigravity_signin.end_attempts(identity)
+        return current is not None or process is not None
 
     def close(self):
         with self.lock:
@@ -195,6 +254,8 @@ class NativeAuthentication:
             for process in self.processes.values():
                 if process.poll() is None:
                     process.terminate()
+        from . import antigravity_signin
+        antigravity_signin.end_all()
 
 
 from . import grant_guard as _grant_guard  # noqa: E402  (the entry behind a grant: grant_guard.entry)

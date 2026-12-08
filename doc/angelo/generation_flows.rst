@@ -21,15 +21,19 @@ Opening flows
 -------------
 
 Director never shows an editor-type menu, so a flow is reached directly (1.0.5, ``flow_open``): **Flows** beside
-Studio and Chat in Director's top bar, **Generation Flows** in the Angelo menu (both modes), and the group of the
-same name in the chat bar's + menu, Angelo's main navigation. Each offers **New Flow**, the templates and the
+Studio and Chat in Director's top bar, **Generation Flows** in the Angelo menu (both modes), and chat bar
+:menuselection:`+ --> Create --> Generation Flows`, Angelo's main navigation. Each offers New Flow (in the chat bar,
+:menuselection:`+ --> Create --> Generation Flows --> New Flow`), the templates and the
 person's own flows (by name, up to twelve). A flow opens in its own window, a Node Editor showing it, copied from
 the largest editor as Media Studio's window is, so no layout is rearranged; a flow window ``flow_open`` opened is
 reused for the next flow. Once the window has its real size and every node has been drawn (a node's size is known
 only then), the whole graph is framed with a margin (``frame_when_drawn``, Blender's View All), for any flow.
-In Manual the flow opens on the *Generation Flows* workspace tab instead (``studio_workspaces``), which shows
+In Manual the flow opens on the *Generation Flows* workspace tab instead (``studio_workspaces``; a flow opened through
+``flow_open.show``, such as one picked in the chat bar's + menu, opens in its window when the file's tab was deleted),
+which shows
 the Generation Flows rows (New Flow, the templates, your flows) while no flow is open; the top-bar Flows switches
-to it and back. That window and tab show the flow in Angelo's look (``flow_window``): Blender's node editor header (View / Select / Add /
+to it and back (with that tab deleted it opens the Flows popup, as in Director). That window and tab show the
+flow in Angelo's look (``flow_window``): Blender's node editor header (View / Select / Add /
 Node, the node-group picker), sidebar and toolbar are hidden, and a bar in the welcome's card language names the flow
 with what the hidden sidebar said under it (its step count, "Running" with **Stop** while a run is live, or the
 flow's error in amber), links back to **Media Studio** with the shared pill, and offers **Add step** and **Run all**;
@@ -41,9 +45,11 @@ person's own layout keeps Blender's editor around it.
 **Add step** opens Angelo's dropdown (``flow_menu``) of the step types (``flow_window.step_rows``: Inputs, Generate,
 More steps, each with a tile and a why line), never Blender's node Add menu; a row adds that step at the pointer for
 the person to place, as Shift+A does. Each mode has one home for flows (``studio_entry_points.rst``, section 3):
-Manual's **Flows** switches to the Generation Flows tab; Director's **Flows**, the Generation Flows pill and the
-welcome's slide (``flow_menu.open_from_top_bar``) open the **Flows popup** under themselves, never Blender's dropdown
-or the + menu, and change no layout. It lists the registry's rows, New Flow then *Start from a template* then *Your
+in Manual, **Flows**, the Generation Flows pill and the welcome's slide switch to the Generation Flows tab; in
+Director they open the **Flows popup**, **Flows** and the pill under themselves and the welcome's slide under the top
+bar's Flows button (``flow_menu.open_from_top_bar``); in a Manual file whose tab was deleted they open the popup too
+(the welcome's slide at the pointer). The popup is never Blender's dropdown or the + menu and changes no layout. It lists the registry's rows, New Flow then *Start from a template*
+then *Your
 flows*, with the + menu's row (``chat_add_menu.draw_row``; a tile only on New Flow), in the popup look (``CARD``,
 ``RADIUS_PANEL``, ``ROW_HEIGHT``, at least 320 px, why lines wrapped and never cut), inside the editor below the
 button, scrolling when short, mirrored right to left. While open it holds the window's input as a menu does
@@ -56,7 +62,8 @@ person's own choices caused. Node text fields never cut their text (``flow_text_
 the node's width, else every line wrapped with Edit opening a wide field.
 
 Media Studio's one route here is **Turn into a flow** (``studio_to_flow``; ``studio_entry_points.rst``, sections 0
-and 5), the shared pill at the right end of Studio's top row, which Studio draws (``draw_pill``) and sends to
+and 5) on its Image and 3D tabs, the shared pill at the right end of Studio's top row, which Studio draws
+(``draw_pill``) and sends to
 ``turn_into_flow``. It builds an ordinary flow from Studio's setup as it is and opens it through ``flow_open.show``:
 Studio's tab picks a Generate Image step, or Generate 3D followed by Place in scene (the Image to 3D template when
 there is a reference); the step carries Studio's account and model (the same catalog entry), prompt and the
@@ -68,8 +75,9 @@ and ``test_blender_flow_menu`` (the first step's model and prompt read from the 
 
 The templates are one table, ``flow_templates.TEMPLATES`` (1.0.6 folded 1.0.5's starter flows into it: one list,
 never two). Every entry point lists it and creates through ``angelo.flow_create`` with a ``template`` id: the Flows
-popup and start page (``flow_open.menu_rows``), the Window and Angelo menus' submenu, the + menu's group and the Node
-Editor's **Add ▸ Templates** (which puts the new flow in that editor; anywhere else it opens at the mode's home,
+popup and start page (``flow_open.menu_rows``), the Window and Angelo menus' submenu, chat bar
+:menuselection:`+ --> Create --> Generation Flows` (its templates on that page), and Templates
+in the Node Editor's **Add** menu (which puts the new flow in that editor; anywhere else it opens at the mode's home,
 ``flow_open.show``). The result is an ordinary ``angelo.flow/1`` flow, the person's to edit, run and save: **Image to
 3D** (an Image node, a 3D model, Place in scene), **Image to reference to 3D** (a Reference image step with two
 variants to review first), **AI render** (a Scene Capture of the scene camera restyled by an image model with a Style
@@ -231,10 +239,25 @@ replaces the per-generation Studio card for flows only; a single Studio
 generation keeps its own card. Read-only chats can't run flows.
 
 * **Agent runs** (``angelo_flow_run``): the precondition plans the run (capturing
-  scene inputs) and becomes a ``FlowReview``, which compares by plan digest. The
-  chat draws an interactive card from it; clicks change the pending call's
-  ``flow_selection``. The controller re-checks the precondition after approval
-  as for any tool, so an edit while the card is open refuses the run.
+  scene inputs) and becomes a ``FlowReview``, which compares by plan digest and
+  step binding scopes. The chat draws an interactive card from it. Each chat
+  area keeps its own ticks under its session number (``flow_chat.choices``).
+  A draw that offers Run (``disclosure_gate``) records that view's choices,
+  the review's live token, plan digest and geometry (``flow_chat.painted``).
+  A click or key press on Run copies the drawn choices into the call's
+  ``flow_selection`` once (``flow_chat.bind_view``). A replacement review
+  needs a fresh draw even when the plan digest matches. A tick, scroll,
+  resize, scale or language change since the draw also refuses the press,
+  with the reason under Run. The five card buttons the chat runs through
+  ``chat_cards.perform`` (tick, review stop, Choose, Attach, Stop) return
+  whether they did their job (``flow_chat.dispatch``; Stop: a Stop was asked
+  of an unfinished run), so a refusal is said only for one that did not
+  (``test_native_flow_card_clicks``); Details, Run and Decline have their own
+  routes. The controller
+  re-checks the precondition after approval as for any tool, so an edit while
+  the card is open refuses the run. A chat hosted in a worker process can't
+  show this card yet: its run is never approved and nothing is generated (it
+  fails closed); run the flow from the main window's chat or the Node Editor.
 * **Manual runs** (Node Editor "Run this step", "From here", sidebar "Run flow"):
   a dialog lists the same lines with checkboxes and review-stop toggles;
   confirming it is the consent, like Studio's Generate button. The plan is
@@ -246,10 +269,31 @@ anything that differs from the approval, except that ``["run", node]``
 references must equal that step's chosen output from this run. Variants of a
 step start together through ``StudioJobs`` (four concurrent jobs, shared with
 Studio). A failed step skips the steps that need it; independent branches
-continue; partial variant success counts as done. Nothing is retried. Stop ends
-local monitoring only; submitted provider work may still finish and be billed.
+continue; partial variant success counts as done. Nothing is retried. The
+person's Stop starts no new steps and asks fal to cancel its submitted videos
+and 3D models, following them to their end; other providers' started work
+isn't cancelled and may still finish, be billed and be saved. A run stopped by
+the agent's turn ending or a file load asks no provider to cancel.
 The live chat card reports Running while any approved step is queued or active.
 Done, Partly done and Failed describe terminal outcomes, not an unfinished run.
+
+**Billing binding.** A run bills only the key or team account the person approved.
+Each approved step holds its connection's billing identity when it was approved
+(``connection_access.scope_digest``: the API key, or the team's console,
+organization and person; never a token): the agent's card takes it when the card
+is made (``FlowReview`` compares it on the re-check), the Run dialog when it
+opens, AI Render's card when it shows its account. Before a step starts, the run
+compares it with the connection's identity now (``StudioFlowHost.check_binding``)
+and again with the binding the job is about to be sent with, and every team
+token is handed out only for that owner (``access_token``'s ``owner``). A
+replaced key, another team account, or a connection gone or never bound refuses
+the step: nothing more of the run starts (independent branches included), jobs
+already sent go on and may be billed, and the run's result says why
+(``stopped_because``, translated where a person reads it: the chat card, the
+Flow sidebar and status bar, Media Studio's Workflows tab, AI Render's card). An
+unchanged key whose check is merely running again is no refusal. A job refused on
+its way (its team owner changed under it) records ``refused`` and stops the run
+the same way, its siblings left to finish.
 
 The agent tool's result is deferred like a Studio generation (``FlowPending``)
 and arrives at the end of the run or at a review stop, with
@@ -327,14 +371,15 @@ point in "Opening flows". A template marked ``studio`` (the two Character in par
 templates) also runs in Media Studio's **Workflows** tab as plain input → output
 (``generative_studio.rst``, "Workflows"): the same instantiated flow, planner,
 approval card and runner, so a step finished in one surface is reused in the other.
-The chat bar's **+** ▸ **Workflows** opens Media Studio on that tab
+Chat bar :menuselection:`+ --> Workflows` opens Media Studio on that tab
 (``angelo.open_media_studio`` WORKFLOW: its window in Director, its workspace tab in
-Manual; ``studio_entry_points.rst``). A generator node names a *role* (the kind of model
-it needs and the models to prefer), never an account: ``instantiate`` resolves
-each role to one of the person's ready catalog entries, preferring the listed
-models, and applies that provider's options. An unresolved role leaves the step
-asking for an account, as any step does. Titles and summaries are marked with
-``n_`` and translated where drawn; prompts are model input and stay English.
+Manual, the window when that workspace is missing; ``studio_entry_points.rst``). A
+generator node names a *role* (the kind of model it needs and the models to prefer),
+never an account: ``instantiate`` resolves each role to one of the person's ready
+catalog entries, preferring the listed models, and applies that provider's options.
+An unresolved role leaves the step asking for an account, as any step does. Titles
+and summaries are marked with ``n_`` and translated where drawn; prompts are model
+input and stay English.
 
 **Character in parts** (and its from-a-description variant) is Character image
 → *Parts sheet* (an image edit of the character, with a review stop) → *Split*

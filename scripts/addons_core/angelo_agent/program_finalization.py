@@ -35,6 +35,12 @@ def after_native_undo(result, outcome, checkpoint=None):
         elif result.get("success") is True and result.get("status") == "committed":
             result["undoable"] = True
         return result
+    if result.get("error_code") == "RECOVERY_REQUIRED":
+        # A restore whose verification failed keeps its own words: Undo ran, but its state is unproven.
+        result.update(success=False, final=True, status="failed", undoable=False, partial_changes_possible=True,
+                      request_checkpoint=checkpoint)
+        result.pop("scene_changed", None)
+        return result
     if result.get("error"):
         result["commit_error"] = str(result["error"])[:2000]
     result.update(success=False, final=True, status="failed", error_code="INTERNAL_ERROR", undoable=False,

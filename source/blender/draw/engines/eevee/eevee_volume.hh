@@ -117,6 +117,13 @@ class VolumeModule {
   bool history_camera_is_perspective_ = false;
   /* Must be set to false on every event that makes the history invalid to sample. */
   bool valid_history_ = false;
+  /* Stage 2B: Static F12 strided froxel reuse (uniform-weight unbiased volume sampling). */
+  bool use_static_stride_ = false;
+  bool static_cache_ready_ = false;
+  bool static_cache_valid_ = false;
+  bool is_main_view_active_ = false;
+  int static_sample_counter_ = 0;
+  int static_stride_ = 3;
 
   gpu::Batch *cube_batch_ = GPU_batch_unit_cube();
 
@@ -137,6 +144,16 @@ class VolumeModule {
   bool needs_shadow_tagging() const
   {
     return enabled_ && use_lights_;
+  }
+
+  bool is_static_cached() const
+  {
+    return enabled_ && static_cache_ready_;
+  }
+
+  int static_stride_get() const
+  {
+    return (use_static_stride_ && enabled_) ? static_stride_ : 1;
   }
 
   /* Return the future value of enabled() that will only be available after end_sync(). */
@@ -168,7 +185,7 @@ class VolumeModule {
 
   void end_sync();
 
-  void set_view(View &main_view, int2 render_extent);
+  void set_view(View &main_view, int2 render_extent, bool is_main_shading_view = false);
 
   /* Render material properties. Needs to be called after `set_view`. */
   void draw_prepass(View &main_view);

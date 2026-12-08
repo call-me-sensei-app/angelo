@@ -26,7 +26,7 @@ the next send carries no ``live_page``); one again on 127.0.0.1 after Share agai
 Then Copy setup on the card's MCP app row, pressed as a person does (a script's call and the page's action run by a
 script are refused first): the clipboard's snippet names a client the launcher serves (initialize and tools/list
 through it), holds no key, and access is on; Disconnect revokes it (the same launcher answers "not connected" with
-no tools); the card shows the row (screenshot). ``--language ar`` runs it all with the interface in Arabic (right to
+no tools); the card shows the row (screenshot). ``--language ar_EG`` runs it all with the interface in Arabic (right to
 left), the labels checked in that language.
 No real provider, model, network or account is used. Contract: doc/angelo/external_mcp.rst.
 """
@@ -61,7 +61,7 @@ def run_host():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", required=True)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--language", default="en_US", help="the interface language (ar: right to left)")
+    parser.add_argument("--language", default="en_US", help="the interface language (ar_EG: right to left)")
     args = parser.parse_args()
     root = native_suite_paths.fresh_fixture_root(args.out)
     binary = Path(args.binary).resolve(strict=True)
@@ -71,9 +71,11 @@ def run_host():
     command = [str(binary), "--factory-startup", "--disable-autoexec", *gui_launch.window_flags(),
                "--window-geometry", "80", "80", "1280", "800", "--python", str(Path(__file__).resolve()),
                "--", "--native-phase", "gui", "--fixture-root", str(root), "--language", args.language]
+    looks = [look for look in os.environ.get("ANGELO_QA_EXTERNAL_LOOKS", "").split(",") if look.strip()]
     try:
         with log.open("w") as output:
             result = subprocess.run(command, env=env, stdout=output, stderr=subprocess.STDOUT, timeout=360)
+        looked = [run_look(binary, root, env, look.strip()) for look in looks]   # UI audit 2.2.0, MW-2.
     finally:
         runtime = Path(env["ANGELO_CLI_RUNTIME_DIR"])
         if not runtime.is_relative_to(root):
@@ -84,12 +86,43 @@ def run_host():
     except (OSError, ValueError):
         report = {"success": False, "error": "The native phase wrote no report"}
     report["exit_code"] = result.returncode
+    if looks:
+        report["looks"] = looked
+        report["screenshots"] = report.get("screenshots", []) + [shot for look in looked
+                                                                  for shot in look["screenshots"]]
     report["fatal_log_markers"] = [marker for marker in LOG_MARKERS if marker in text]
-    report["success"] = bool(report.get("success")) and result.returncode == 0 and not report["fatal_log_markers"]
+    report["success"] = (bool(report.get("success")) and result.returncode == 0 and not report["fatal_log_markers"]
+                         and all(look["success"] for look in report.get("looks", [])))
     (root / "external-mcp.json").write_text(json.dumps(report, indent=2))
     print(json.dumps({key: report.get(key) for key in ("success", "error", "exit_code", "fatal_log_markers",
                                                        "failed_checks", "screenshots", "timings")}, indent=2))
     return 0 if report["success"] else 1
+
+
+def run_look(binary, root, env, look):
+    """One look (``<language>@<width>x<height>``): a GUI process capturing the card's states (external_mcp_looks)."""
+    import gui_launch
+    language, _, size = look.partition("@")
+    width, _, height = (size or "1280x800").partition("x")
+    out = root / ("look-" + look.replace("@", "-"))
+    out.mkdir()
+    state = out / "state"
+    command = [str(binary), "--factory-startup", "--disable-autoexec", *gui_launch.window_flags(),
+               "--window-geometry", "80", "80", width, height, "--python", str(Path(__file__).resolve()),
+               "--", "--native-phase", "looks", "--fixture-root", str(out), "--language", language, "--look", look]
+    try:
+        with (out / "angelo.log").open("w") as output:
+            code = subprocess.run(command, env=dict(env, ANGELO_STATE_DIR=str(state)), stdout=output,
+                                  stderr=subprocess.STDOUT, timeout=240).returncode
+    except subprocess.TimeoutExpired:   # One look that hangs (a language Blender lacks) fails alone, said so.
+        code = None
+    try:
+        found = json.loads((out / "external-mcp.json").read_text())
+    except (OSError, ValueError):
+        found = {"success": False, "error": "The looks phase wrote no report" + (" (timed out)" if code is None else "")}
+    found.update(look=look, exit_code=code, success=bool(found.get("success")) and code == 0)
+    found.setdefault("screenshots", [])
+    return found
 
 
 if "--native-phase" not in sys.argv:
@@ -105,6 +138,7 @@ _parser = argparse.ArgumentParser()
 _parser.add_argument("--native-phase", required=True)
 _parser.add_argument("--fixture-root", required=True)
 _parser.add_argument("--language", default="en_US")
+_parser.add_argument("--look", default="")
 ARGS = _parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
 OUT = Path(ARGS.fixture_root)
 STATE = Path(os.environ["ANGELO_STATE_DIR"])
@@ -140,6 +174,7 @@ class Client:
     def __init__(self, command):
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=open(OUT / "launcher.stderr", "wb"), text=True, bufsize=1,
+                                        encoding="utf-8",   # MCP's stdio, whatever the locale (Windows: ANSI page).
                                         env={key: value for key, value in os.environ.items()
                                              if not key.startswith("PYTHON")})
         self.next = 1
@@ -206,20 +241,9 @@ class StandIn:
 
 
 def listeners():
-    """This process's listening sockets as lsof names them (``127.0.0.1:52345``, ``*:8080``, ``[::1]:80``)."""
-    text = subprocess.run(["lsof", "-nP", "-a", "-p", str(os.getpid()), "-i", "-FfnT"], capture_output=True,
-                          text=True, timeout=30).stdout
-    found, name, listening = [], None, False
-    for line in text.splitlines() + ["f"]:
-        if line.startswith("f"):
-            if listening and name:
-                found.append(name)
-            name, listening = None, False
-        elif line.startswith("n"):
-            name = line[1:]
-        elif line == "TST=LISTEN":
-            listening = True
-    return sorted(found)
+    """This process's listening sockets (``127.0.0.1:52345``, ``*:8080``, ``[::1]:80``): lsof, or netstat on Windows."""
+    import local_endpoint
+    return local_endpoint.listening()
 
 
 def until_closed():
@@ -312,8 +336,7 @@ def sequence(command):
         cursor = structured(out["stop"]).get("cursor")
         out["after_stop"] = client.call("angelo_read", {"wait_seconds": 20})
         out["listen_end"] = listeners()
-        out["inet"] = subprocess.run(["lsof", "-nP", "-a", "-p", str(os.getpid()), "-i"], capture_output=True,
-                                     text=True, timeout=30).stdout.strip()   # Every inet socket, for the report.
+        out["inet"] = __import__("local_endpoint").inet_text()   # Every inet socket, for the report.
     finally:
         client.process.stdin.close()
         client.process.wait(15)
@@ -375,7 +398,9 @@ def heartbeat():
     try:
         phase = state["phase"]
         if time.monotonic() - state["started"] > 300:
-            raise TimeoutError("Fixture timed out in phase " + phase)
+            from angelo_agent import external_host as listener   # So a timeout names the listener's own status.
+            raise TimeoutError("Fixture timed out in phase %s (local access: %s; allow_local_cli %s)" % (
+                phase, listener.status_text(), getattr(ui.preferences(), "allow_local_cli", None)))
         prefs = ui.preferences()
         if phase == "boot":
             check("access_off_by_default", prefs.allow_local_cli is False)
@@ -389,13 +414,13 @@ def heartbeat():
                 return 0.1
             import tomllib
             config = Path(os.environ["HOME"]) / ".codex" / "config.toml"
-            entry = tomllib.loads(config.read_text())["mcp_servers"]["angelo"] if config.is_file() else {}
+            entry = tomllib.loads(config.read_text(encoding="utf-8"))["mcp_servers"]["angelo"] if config.is_file() else {}
             launcher = Path(entry.get("args", ["", ""])[1])
             check("connect_codex_writes_its_settings", external_ui.results["codex"][0] and bool(entry))
             check("the_entry_runs_the_bundled_launcher_isolated",
                   entry.get("command") == sys.executable and launcher.is_file() and entry["args"][0] == "-I"
                   and "codex" in entry["args"] and str(STATE) in entry["args"] and entry.get("tool_timeout_sec", 0) >= 900)
-            check("the_settings_hold_no_key", "key" not in config.read_text().lower())
+            check("the_settings_hold_no_key", "key" not in config.read_text(encoding="utf-8").lower())
             state["command"] = [entry["command"], *entry["args"]]
             state["phase"] = "listening"
         elif phase == "listening" and (STATE / "cli/endpoint.json").exists():
@@ -518,8 +543,9 @@ def heartbeat():
             check("page_draws_the_external_apps_card", iface_("External AI apps (MCP)") in texts and "Codex" in texts
                   and "Claude Code" in texts)
             check("page_buttons_say_what_they_do", iface_("Disconnect") in buttons   # Codex is connected.
-                  and any(label in {iface_("Connect {app}", app="Claude Code"), iface_("Copy setup")} for label in buttons))
-            check("page_offers_any_mcp_app", iface_("MCP app") in texts and "Cursor" in texts and "VS Code" in texts
+                  and any(label in {iface_("Connect {app}", app="Claude Code"), iface_("Copy Setup")} for label in buttons))
+            check("page_offers_any_mcp_app", iface_("Other MCP app") in texts and "Cursor" in texts
+                  and "VS Code" in texts
                   and iface_("Any other app that speaks MCP.") in texts)
             report["page_buttons"] = buttons
             import view_scroll   # view2d.scroll_* ignore a distance: one wheel step a call (view_scroll.py).
@@ -651,4 +677,9 @@ def finish():
 # Held until Angelo's start-up (the first tab build its enable schedules) is over: qa_boot.gated.
 import qa_input  # noqa: E402  (a click on its way holds the tick: qa_input.after_clicks)
 import qa_hit  # noqa: E402  (surface points to window pixels)
-bpy.app.timers.register(qa_boot.gated(qa_input.after_clicks(heartbeat)), first_interval=0.5, persistent=True)
+if ARGS.native_phase == "looks":   # The card's states in one language and window size (external_mcp_looks).
+    import external_mcp_looks  # noqa: E402
+    _looks = external_mcp_looks.Looks(OUT, STATE, ARGS.look, report, finish, check)
+    bpy.app.timers.register(qa_boot.gated(qa_input.after_clicks(_looks.tick)), first_interval=0.5, persistent=True)
+else:
+    bpy.app.timers.register(qa_boot.gated(qa_input.after_clicks(heartbeat)), first_interval=0.5, persistent=True)

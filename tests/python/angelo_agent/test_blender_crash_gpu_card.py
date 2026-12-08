@@ -64,7 +64,7 @@ def click(action):
     """A real pointer click on the card's own control (``card_host``'s hit geometry)."""
     from angelo_agent import card_host
     active = card_host._active
-    area = next(a for a in window().screen.areas if a.as_pointer() == active.area)
+    area = next(a for a in window().screen.areas if a.session_uid == active.area)
     region = next(r for r in area.regions if r.type == 'WINDOW')
     rect = next(r for r, a, v in reversed(active.plan.hits) if a == action)
     x, y = qa_hit.ipoint(qa_hit.PIXELS, region, rect)

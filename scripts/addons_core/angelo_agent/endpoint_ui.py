@@ -23,7 +23,7 @@ Nothing here does network or key-store I/O on the main thread; draw code only re
 import threading
 import time
 
-from . import endpoint_connections, endpoint_keys, endpoint_routes
+from . import credential_binding, endpoint_connections, endpoint_keys, endpoint_routes
 from .display_text import Text
 from .endpoint_connections import account_admits, key_identity, needs_key
 from .ui_text import n_
@@ -184,7 +184,7 @@ def _apply_sourced(ui):
             _key_problems.pop(endpoint_id, None)
             if _keys.get(endpoint_id) != key:
                 try:
-                    _apply(ui, endpoint_id, key)
+                    _apply(ui, endpoint_id, key)   # The current route (renewal-route limit: ai_providers.rst).
                 except (ValueError, RuntimeError) as error:
                     _key_problems[endpoint_id] = error.args[0] if error.args else ""
         else:
@@ -240,6 +240,9 @@ def _withdraw(ui, identity):
             controller.provider = None
 
 
+withdraw_connection = _withdraw   # The same ending for a person's own server's connection (personal_endpoint_ui).
+
+
 def _end_stale(ui):
     """Close the runtime of each chat whose connection was withdrawn during its turn, once the turn has ended."""
     for identity in list(_stale):
@@ -264,6 +267,9 @@ def send_refusal(mode, connection_id):
     from . import runtime_relay
     if runtime_relay.relayed():
         return None
+    if endpoint_connections.is_personal(mode):   # The person's own server: the policy decides, not a seat.
+        from . import personal_endpoint_ui
+        return personal_endpoint_ui.send_refusal(mode, connection_id)
     record = _records.get(connection_id)
     return (reason(record) or None) if record is not None else Text(endpoint_connections.REMOVED)
 
@@ -317,24 +323,28 @@ def stored_value(secret):
     return endpoint_routes.read(secret)
 
 
-def _apply(ui, endpoint_id, secret):
-    from .api_connections import clean_key
-    secret = clean_key(secret)
+def _apply(ui, endpoint_id, secret, expected_route=None):
+    endpoint = endpoint_connections.find(endpoint_id)
+    route = endpoint_routes.route(endpoint)
+    bound = route if expected_route is None else expected_route
+    secret = credential_binding.enforce_binding(secret, bound, route, endpoint=endpoint)
     for record in _endpoint_records(endpoint_id):
         if ui.connection_in_use(record["id"]):
             raise RuntimeError(Text(n_("Stop this connection's active turns before replacing its key")))
-    _keys[endpoint_id] = secret
-    _routes[endpoint_id] = endpoint_routes.route(endpoint_connections.find(endpoint_id))   # The only route it takes.
+    _keys[endpoint_id], _routes[endpoint_id] = secret, route   # The only route it takes.
     _mirror(ui, endpoint_id)
     _checks.pop(endpoint_id, None)   # A check of the previous key says nothing about this one.
 
 
-def set_key(endpoint_id, secret, remember=True):
+def set_key(endpoint_id, secret, remember=True, expected_route=None):
     """The person typed their key for ``endpoint_id``: used now, and kept in the OS key store when ``remember``."""
     ui = _ui()
-    if endpoint_connections.find(endpoint_id) is None or _scope is None:
+    endpoint = endpoint_connections.find(endpoint_id)
+    if endpoint is None or _scope is None:
         raise ValueError(Text(endpoint_connections.REMOVED))
-    _apply(ui, endpoint_id, secret)
+    if endpoint.credential != "member_key":
+        raise ValueError("This model server does not accept a member key")
+    _apply(ui, endpoint_id, secret, expected_route=expected_route)
     _moved.pop(endpoint_id, None)
     vault, slot = _vault(), key_slot(endpoint_id)
     if vault is not None:
@@ -392,15 +402,20 @@ def status(record):
     return reason(record) or Text(READY)
 
 
-def start_check(endpoint_id):
+def start_check(endpoint_id, expected_route=None):
     """Run Test connection for ``endpoint_id`` with the person's key, off the main thread."""
     from . import endpoint_check
     endpoint, key = endpoint_connections.find(endpoint_id), _keys.get(endpoint_id)
     if endpoint is None:
         raise ValueError(Text(endpoint_connections.REMOVED))
+    route = endpoint_routes.route(endpoint)
+    if expected_route is not None and expected_route != route:
+        raise ValueError(endpoint_routes.change(expected_route, endpoint) or Text(NEEDS_KEY, endpoint=endpoint.name))
     if not key and needs_key(endpoint.credential):
         raise ValueError(Text(NEEDS_KEY, endpoint=endpoint.name) if endpoint.credential == "member_key"
                          else _key_problems.get(endpoint_id) or Text(COMMAND_PENDING))
+    if key:
+        key = credential_binding.enforce_binding(key, _routes.get(endpoint_id), route, endpoint=endpoint)
     if endpoint_id in _running:
         return False
     _running.add(endpoint_id)
@@ -469,6 +484,8 @@ def close():
     _withdrawn.clear()
     _stale.clear()
     _keys.clear()
+    _routes.clear()
+    _moved.clear()
     _loading.clear()
     _attempted.clear()
     _checks.clear()

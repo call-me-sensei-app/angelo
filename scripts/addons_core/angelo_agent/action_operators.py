@@ -43,6 +43,7 @@ from . import action_operator_families as _families
 from .action_schema_types import MAX_EDGES, MAX_EVALUATED_BONES, MAX_FACES, MAX_VERTICES
 from .rna_rules import FILE_SUBTYPES, PropertyPathError, check_value
 from . import operator_state
+from .rna_fields import property_declarations
 
 # Blender flags marking interactive, cursor-bound, internal or macro operators.
 DENIED_OPTIONS = frozenset({"INTERNAL", "MACRO", "BLOCKING", "GRAB_CURSOR", "GRAB_CURSOR_X", "GRAB_CURSOR_Y",
@@ -81,7 +82,7 @@ def admission(idname):
         raise OperatorError("INTERACTIVE", "%s is %s" % (idname, ", ".join(sorted(denied)).lower()))
     if "UNDO" not in options:
         raise OperatorError("NO_UNDO", "%s does not change data undoably" % idname)
-    for prop in rna.properties:
+    for prop in property_declarations(rna).values():
         if prop.identifier == "rna_type":
             continue
         if prop.type in {"POINTER", "COLLECTION"}:
@@ -96,10 +97,11 @@ def check_properties(idname, rna, spec, properties):
     """Raise unless every property suits the RNA definition; return the call keywords and amplifier values."""
     module = module_of(idname)
     hidden = _families.HIDDEN_SETTABLE.get(module, frozenset())  # The transform pivot, the edited constraint.
-    keywords, settable = {}, sorted(prop.identifier for prop in rna.properties if prop.identifier != "rna_type"
+    declarations = property_declarations(rna)
+    keywords, settable = {}, sorted(prop.identifier for prop in declarations.values() if prop.identifier != "rna_type"
                                     and (not prop.is_hidden or prop.identifier in hidden) and not prop.is_readonly)
     for name, value in properties.items():
-        prop = rna.properties.get(name)
+        prop = declarations.get(name)
         if prop is None or name == "rna_type":
             raise OperatorError("UNKNOWN_PROPERTY", "%s has no %s; settable: %s" % (idname, name, ", ".join(settable)[:600]))
         # Operator properties are all registered at run time; admission proved this one is a C operator.
@@ -120,13 +122,13 @@ def check_properties(idname, rna, spec, properties):
             raise OperatorError("PROPERTY_NOT_SETTABLE", "%s.%s keeps its default natively" % (idname, name))
         keywords[name] = set(value) if prop.type == "ENUM" and getattr(prop, "is_enum_flag", False) else value
     # Pinned values always, defaults unless set: nothing falls back to a tool setting the stage did not choose.
-    keywords.update({name: value for name, value in _families.PINNED.get(module, {}).items() if name in rna.properties})
+    keywords.update({name: value for name, value in _families.PINNED.get(module, {}).items() if name in declarations})
     for name, value in _families.DEFAULTS.get(module, {}).items():
-        if name in rna.properties:
+        if name in declarations:
             keywords.setdefault(name, value)
     amplifiers = {}
     for name, cap in CAPS.items():
-        prop = rna.properties.get(name)
+        prop = declarations.get(name)
         if prop is None or prop.type != "INT" or getattr(prop, "is_array", False):
             continue
         amplifiers[name] = int(properties.get(name, prop.default))
@@ -172,12 +174,14 @@ def poll_mode(context, obj, idname):
 
 
 def _ids():
-    """(Main collection, pointer) -> session UID of every ID in the file; old wrappers are never dereferenced."""
+    """Session UID -> Main collection of every ID in the file. Never addresses: an operator that frees a block and
+    makes another may give the new one the freed one's address, and an address-keyed list then read it as unchanged
+    (neither freed nor created)."""
     data, found = bpy.data, {}
-    for prop in data.bl_rna.properties:
+    for prop in property_declarations(data.bl_rna).values():
         if prop.type == "COLLECTION" and prop.identifier != "all_ids":  # all_ids repeats every other list.
             for block in getattr(data, prop.identifier):
-                found[(prop.identifier, block.as_pointer())] = block.session_uid
+                found[block.session_uid] = prop.identifier
     return found
 
 
@@ -214,28 +218,27 @@ def _stacks(obj):
             [(item.name, item.type) for item in obj.constraints])
 
 
-def _kept(block, pointers):
-    """False for an ID the operator freed. Blender invalidates a freed ID's wrapper, so even its
-    ``as_pointer()`` raises ReferenceError; pointers identify the rest."""
+def _kept(block, freed):
+    """False for an ID the operator freed. Blender invalidates a freed ID's wrapper, so reading it raises
+    ReferenceError; session UIDs identify the rest."""
     try:
-        return block.as_pointer() not in pointers
+        return block.session_uid not in freed
     except ReferenceError:
         return False
 
 
 def _account_ids(context, before, after):
     """Track every new ID and drop freed ones; return the refusal they imply, if any."""
-    freed = [key for key, uid in before.items() if after.get(key) != uid]
+    freed = {uid for uid in before if uid not in after}
     if freed:
-        pointers = {pointer for _collection, pointer in freed}
-        context.owned_ids = {block for block in context.owned_ids if _kept(block, pointers)}
-        context.created_ids = [block for block in context.created_ids if _kept(block, pointers)]
-    created = [(collection, pointer) for (collection, pointer) in after if (collection, pointer) not in before]
-    blocks = {collection: {block.as_pointer(): block for block in getattr(bpy.data, collection)}
-              for collection in {collection for collection, _pointer in created}}
+        context.owned_ids = {block for block in context.owned_ids if _kept(block, freed)}
+        context.created_ids = [block for block in context.created_ids if _kept(block, freed)]
+    created = [(collection, uid) for uid, collection in after.items() if uid not in before]
+    blocks = {collection: {block.session_uid: block for block in getattr(bpy.data, collection)}
+              for collection in {collection for collection, _uid in created}}
     unexpected = []
-    for collection, pointer in created:
-        context.track_id(blocks[collection][pointer])  # Owned by the stage, so cleanup removes it.
+    for collection, uid in created:
+        context.track_id(blocks[collection][uid])  # Owned by the stage, so cleanup removes it.
         if collection != "shape_keys":
             unexpected.append(collection)
     if freed:

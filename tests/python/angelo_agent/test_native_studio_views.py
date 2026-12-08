@@ -23,7 +23,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_cor
 studio_views = None   # Imported per test with a stand-in bpy that never outlives the test (other suites' stubs differ).
 
 _next = iter(range(1000, 10 ** 6))
-OPENED = set()   # studio_toggle._opened
+from angelo_agent import live_windows  # noqa: E402
+
+OPENED = set()   # studio_toggle._opened (Session keys)
 
 
 class Pointer:
@@ -31,6 +33,9 @@ class Pointer:
         self.pointer = pointer if pointer is not None else next(_next)
 
     def as_pointer(self):
+        return self.pointer
+    @property
+    def session_uid(self):   # A session number, as Blender's own.
         return self.pointer
 
 
@@ -91,13 +96,13 @@ class StudioViewTests(unittest.TestCase):
     def open_studio(self, pointer=None):   # studio_toggle.open_studio: a new window, forgotten first, then opened
         window = Window(self.screen(Area()), pointer)
         self.windows.append(window)
-        studio_views.forget_window(self.views, window.as_pointer())
-        OPENED.add(window.as_pointer())
+        studio_views.forget_window(self.views, window.session_uid)
+        OPENED.add(live_windows.uid(window))
         return window
 
     def close(self, window, toggle=True):
         if toggle:   # studio_toggle.close_studio
-            studio_views.forget_window(self.views, window.as_pointer())
+            studio_views.forget_window(self.views, window.session_uid)
         self.windows.remove(window)
 
     def worked_on(self, window):
@@ -152,14 +157,14 @@ class StudioViewTests(unittest.TestCase):
         window = self.open_studio()
         self.worked_on(window)
         self.close(window)
-        reopened = self.open_studio(pointer=window.as_pointer())
+        reopened = self.open_studio(pointer=window.session_uid)
         self.assertEqual(self.shows(reopened), ("IMAGE", "", []))
 
     def test_a_studio_window_closed_otherwise_reopens_fresh_even_in_the_same_tick(self):
         window = self.open_studio()
         self.worked_on(window)
         self.close(window, toggle=False)   # The OS close button or a script: no pump in between.
-        reopened = self.open_studio(pointer=window.as_pointer())
+        reopened = self.open_studio(pointer=window.session_uid)
         self.assertEqual(self.shows(reopened), ("IMAGE", "", []))
 
     def test_a_persons_window_at_a_closed_studio_windows_address_is_not_a_studio_window(self):
@@ -167,9 +172,9 @@ class StudioViewTests(unittest.TestCase):
         self.worked_on(window)
         self.close(window, toggle=False)
         self.pump()
-        self.assertNotIn(window.as_pointer(), OPENED)
+        self.assertNotIn(live_windows.uid(window), OPENED)
         first, second = Area(), Area()
-        mine = Window(self.screen(first), pointer=window.as_pointer())
+        mine = Window(self.screen(first), pointer=window.session_uid)
         self.windows.append(mine)
         self.view(first)["prompt"] = "first layout"
         mine.screen = self.screen(second)
@@ -238,7 +243,7 @@ class StudioViewTests(unittest.TestCase):
         window = Window(self.screen(area))
         self.windows.append(window)
         self.view(area)["prompt"] = "early"   # The pump drew it before open_studio added the window.
-        OPENED.add(window.as_pointer())
+        OPENED.add(live_windows.uid(window))
         self.assertEqual(self.shows(window)[1], "early")
         window.screen = self.screen(Area())
         self.assertEqual(self.shows(window)[1], "early")

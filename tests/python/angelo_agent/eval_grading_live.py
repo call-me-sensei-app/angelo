@@ -20,6 +20,22 @@ in four steps per task:
 * ``complete``: transient fixtures are undone, the record gets its ``grade``
   and the trial report its running totals.
 
+A preview task (``kind`` "preview") passes only through the preview step: its
+checks must hold after a preview the turn staged was COMMITTED, by the person's
+Accept (``record["accept"]``) or by the model's own ``angelo_accept_preview``,
+which the default Auto approval applies unasked (performance.rst). Both end in an
+``angelo_accept_preview`` call; ``record["preview_commits"]`` keeps each one's
+outcome (``preview_commits``): who ran it (the person's Accept by its exact call
+id) and the change families it wrote on the checked objects; ``record["live_changes"]``
+names every other call in the turn that may have changed the scene (the product's
+own rule). Only a call that completed with a ``committed`` result, no error, and
+wrote each checked object in a family that carries its check (``CHECK_FAMILIES``),
+in a turn with no other change, counts. An attempted accept that failed, a person's
+Accept whose commit receipt failed, a live change before or after the commit, a
+record without that evidence (graded before 2026-11-28) and the same end state
+reached with no preview fail with the reason
+(``preview_step_missing``), on every side alike.
+
 A gate set's edits pass through untouched: their ``host_check_passed`` is the
 driver's own, and only ``grade`` and ``evidence`` are added. Its questions are
 read like the survey's from gate-set version 2 (``eval_gate``); a version-1
@@ -39,6 +55,207 @@ import eval_live_tasks as live
 STATIC_ALIASES = {"$eval": live.EVAL_OBJECT, "$copy": live.COPY_OBJECT, "$rig": live.RIG_OBJECT,
                   "$sketch": live.SKETCH_OBJECT, "$cam": "Camera", "$key": "Light"}
 VACUOUS = "the checks already held before the turn, so they cannot show that the turn did anything"
+PREVIEW_NOT_STAGED = "no staged preview was left for the person to accept: the change was applied another way"
+PREVIEW_NOT_ACCEPTED = "the person's accept of the staged preview did not commit"
+PREVIEW_NOT_COMMITTED = "no accept of a staged preview committed the change the task checks"
+PREVIEW_UNKNOWN = "the commit's change list was cut short, so whether it held the checked change is unknown"
+PREVIEW_LIVE_CHANGE = "the turn also changed the scene outside a preview, so the checked state may not be the preview's"
+PREVIEW_UNCHECKABLE = "the task names no check this grader can tie to a commit"
+PREVIEW_UNRECORDED = "the record keeps no preview commit outcome, so a successful preview commit is not shown"
+MODEL_ACCEPT = "angelo_accept_preview"   # The model's own accept and the person's Accept both run this call.
+PERSON_REQUEST = "native_preview_accept"  # Controller.accept_native_preview's user row: it names its accept call.
+# The change families (program_verification.modified_row "fields") that can carry each preview check kind; a check
+# kind not listed cannot be tied to a commit and fails closed. A transform op records "object" (action_schemas), as
+# most mutations do, so this alone only shows the commit wrote the object: ``live_changes`` (no other change in the
+# whole turn, before or after) is what makes the checked state the preview's.
+CHECK_FAMILIES = {"transform": frozenset({"object", "transforms"})}
+
+
+EXECUTED = frozenset({"completed", "failed", "interrupted"})   # activity row states that ran
+
+
+def person_accept_call(rows):
+    """The call id of the person's latest Accept in ``rows``: the ``native_call_id`` its ``native_preview_accept``
+    user row keeps (Controller's event pump), or None."""
+    calls = [row.get("native_call_id") for row in rows if isinstance(row, dict) and row.get("role") == "user"
+             and row.get("request_kind") == PERSON_REQUEST and isinstance(row.get("native_call_id"), str)]
+    return calls[-1] if calls else None
+
+
+def person_accept_settled(rows):
+    """Whether the person's Accept in ``rows`` has its ``angelo_accept_preview`` activity row in a final state (one of
+    ``EXECUTED``). The chat goes idle and the commit's receipt completes a pump before that row's status and result
+    are written, so evidence read at idle kept ``running``/``ready_to_commit`` and failed a commit that succeeded
+    (eval_live_agent_dryrun and program_stress, every preview_accept trial on the b6edc4dae33 Mac 1 run; the saved
+    session shows the same row ``completed``/``committed``). True when nothing names an Accept: nothing to wait for."""
+    call = person_accept_call(rows)
+    if call is None:
+        return True
+    return any(isinstance(row, dict) and row.get("role") == "activity" and row.get("tool") == MODEL_ACCEPT
+               and row.get("call_id") == call and row.get("status") in EXECUTED for row in rows)
+
+
+ACCEPT_ROW_MISSING = "the Accept's own activity row never became final within the deadline"
+
+
+def accept_step(accept, idle, rows, now, started, receipt, deadline):
+    """One poll of the person's Accept (the live driver's ``on_accepting``): ``"wait"``, ``"grade"``, ``"stop"`` (the
+    turn is still active at the deadline: stop it) or ``"late_row"`` (idle, the commit timed, its own row not seen
+    final by the deadline, even if it is final at this later poll: grade with ``ACCEPT_ROW_MISSING``, never stopping a
+    turn that ended; the review of bcf643173f3: rows carry no publication time, so the evidence deadline is the
+    poll's). ``accept`` is the record's ``"accept"`` dict: at the first idle poll it gets ``accept_to_commit_ms`` (from
+    ``started``; never moved by a later poll) and ``receipt()``. ``rows``: the turn's chat rows; only the person's own
+    Accept call settles it."""
+    if not idle:
+        return "stop" if now > deadline else "wait"
+    if "accept_to_commit_ms" not in accept:   # Timed at idle, as always: the row's write after it is not the commit.
+        accept.update(accept_to_commit_ms=round((now - started) * 1000, 3), receipt=receipt())
+        if now > deadline:   # First seen idle only after the deadline: not a commit in time, whatever its row says.
+            accept["timed_out"] = True
+            return "grade"
+    if now > deadline:   # Its own row seen final only after the deadline (published late): never a timely commit.
+        accept["row_missing"] = True
+        return "late_row"
+    return "grade" if person_accept_settled(rows) else "wait"
+
+
+def live_changes(rows):
+    """The tool names of the rows in ``rows`` that may have changed the scene outside a committed preview, by the
+    product's own split between failure and success (controller.decline_tool, request_recovery):
+
+    * a failed or interrupted call (a declined one, a failed accept included) counts only when its result says the
+      scene may have changed anyway (``request_recovery.may_have_changed``: ``partial_changes_possible`` once a
+      mutation started);
+    * a completed call of one of Angelo's own scene tools (every Angelo tool spec minus ``READ_ONLY_TOOLS`` and
+      ``FILE_TOOLS``) counts unless its result says ``scene_changed`` is False: a typed edit says nothing, so it
+      counts, and a worker's parts reach this scene only through its (not read-only) merge call;
+    * any other completed row (a read-only tool, a workspace file, a provider's own ``web_search``, an accept's
+      commit) counts only when its result says it may have changed the scene (``angelo_view`` reports a change add-on
+      Python made during the view).
+    """
+    from angelo_agent.request_recovery import may_have_changed
+    from angelo_agent import tool_specs
+    specs = list(tool_specs.TOOL_MAP.values()) + list(tool_specs.JOB_TOOLS) + list(tool_specs.WORKER_TOOLS) \
+        + list(tool_specs.PART_TOOLS)   # every Angelo tool spec, as READ_ONLY_TOOLS reads them
+    scene_tools = (tool_specs.KNOWN_TOOLS | {spec["name"] for spec in specs}) - tool_specs.READ_ONLY_TOOLS \
+        - tool_specs.FILE_TOOLS - {MODEL_ACCEPT}
+    found = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("role") != "activity" or row.get("status") not in EXECUTED:
+            continue
+        result = row.get("result") if isinstance(row.get("result"), dict) else {}
+        if row.get("tool") == MODEL_ACCEPT:   # a commit is the preview step; a failed one counts when it may have left
+            changed = row.get("status") != "completed" and may_have_changed(result)   # changes (rollback_error, ...)
+        elif result.get("status") == "preview" and result.get("scene_changed") is False:
+            changed = False   # a staged preview writes only its private copies
+        else:
+            changed = may_have_changed(result) or (row.get("status") == "completed" and row.get("tool") in scene_tools
+                                                   and result.get("scene_changed") is not False)
+        if changed:
+            found.append(str(row.get("tool")))
+    return found
+
+
+def preview_evidence(rows, task, accept=None):
+    """What a preview task's record keeps from its turn's rows (the driver writes exactly this): every accept's
+    outcome, the tools that changed the scene outside a preview, and the person's Accept's own call id."""
+    evidence = {"preview_commits": preview_commits(rows, checked_objects(task)), "live_changes": live_changes(rows)}
+    if isinstance(accept, dict):
+        evidence["accept"] = dict(accept, call_id=person_accept_call(rows))
+    return evidence
+
+
+def preview_commits(rows, checked):
+    """Content-free outcome of every ``angelo_accept_preview`` call in ``rows`` (a turn's chat rows, the person's
+    Accept continuation included). Each keeps who ran it (the person's Accept: the call its user row names in
+    ``native_call_id``), the row's and result's status, whether it carried an error, the change families
+    its commit wrote on each of the ``checked`` objects (only those names), and whether that list was cut short
+    (a later or earlier change in the turn is ``live_changes``')."""
+    wanted, person, out = set(checked), person_accept_call(rows), []
+    rows = [row for row in rows if isinstance(row, dict)]
+    for row in rows:
+        if row.get("role") != "activity" or row.get("tool") != MODEL_ACCEPT:
+            continue
+        result = row.get("result") if isinstance(row.get("result"), dict) else {}
+        changes = result.get("changes") if isinstance(result.get("changes"), dict) else {}
+        families = {}
+        for item in changes.get("modified") or ():
+            if isinstance(item, dict) and item.get("name") in wanted:
+                families.setdefault(item["name"], set()).update(str(f) for f in item.get("fields") or ())
+        for item in changes.get("added") or ():
+            if isinstance(item, dict) and item.get("name") in wanted:
+                families.setdefault(item["name"], set()).update(("object", "transforms"))   # made by this commit
+        out.append({"by": "person" if person is not None and row.get("call_id") == person else "model",
+                    "status": row.get("status"), "result": result.get("status"),
+                    "error": bool(result.get("error") or result.get("error_code")),
+                    "checked": {name: sorted(value) for name, value in sorted(families.items())},
+                    "truncated": bool(changes.get("truncated"))})
+    return out
+
+
+def checked_objects(task):
+    """The object names a preview task's checks read (``$eval`` and the other static aliases resolved)."""
+    return sorted({STATIC_ALIASES.get(check["target"], check["target"]) for check in task.get("checks") or ()
+                   if isinstance(check, dict) and isinstance(check.get("target"), str)})
+
+
+def _commit_problem(task, commit):
+    """Why ``commit`` is not the checked change (None when it is): each check's object written in a family that
+    carries that check's kind, and nothing changed the scene after it."""
+    if not isinstance(commit, dict) or commit.get("status") != "completed" or commit.get("result") != "committed" \
+            or commit.get("error"):
+        return PREVIEW_NOT_COMMITTED
+    checked = commit.get("checked") if isinstance(commit.get("checked"), dict) else {}
+    for check in task.get("checks") or ():
+        name = STATIC_ALIASES.get(check.get("target"), check.get("target")) if isinstance(check, dict) else None
+        families = CHECK_FAMILIES.get(check.get("kind")) if isinstance(check, dict) else None
+        if not isinstance(name, str) or families is None:
+            return PREVIEW_UNCHECKABLE
+        if name not in checked:
+            return PREVIEW_UNKNOWN if commit.get("truncated") else PREVIEW_NOT_COMMITTED
+        if not families & set(checked[name]):
+            return PREVIEW_NOT_COMMITTED
+    return None
+
+
+def preview_step_missing(task, record):
+    """Why a preview task's result did not come through a successful commit of the checked change, or None (it did,
+    or the task isn't a preview task). Reads only the record (``record["accept"]``, ``record["preview_commits"]``), so
+    a saved run is graded again the same way."""
+    if task.get("kind") != "preview":
+        return None
+    if not task.get("checks"):
+        return PREVIEW_UNCHECKABLE   # fail closed: nothing ties a commit to the task
+    accept = record.get("accept")
+    commits = record.get("preview_commits")
+    if isinstance(accept, dict):
+        # The person's Accept: admitted, committed in time, and its commit receipt completed (a timing field alone
+        # is not a commit: the 2026-11-28 audit found one beside a "failed" receipt).
+        receipt = accept.get("receipt") if isinstance(accept.get("receipt"), dict) else {}
+        if not accept.get("accepted") or accept.get("timed_out") or "accept_to_commit_ms" not in accept \
+                or receipt.get("status") != "completed":
+            return PREVIEW_NOT_ACCEPTED
+        if accept.get("row_missing"):   # A completed receipt, but no final row of its own to show what it wrote.
+            return ACCEPT_ROW_MISSING
+    if not isinstance(commits, list):
+        tools = (record.get("activity") or {}).get("tools") if isinstance(record.get("activity"), dict) else None
+        return PREVIEW_UNRECORDED if isinstance(accept, dict) or isinstance(tools, dict) and tools.get(MODEL_ACCEPT) \
+            else PREVIEW_NOT_STAGED
+    if not commits and not isinstance(accept, dict):
+        return PREVIEW_NOT_STAGED
+    if not isinstance(record.get("live_changes"), list):
+        return PREVIEW_UNRECORDED
+    if record["live_changes"]:   # anything else that changed the scene in the turn, before or after the commit
+        return PREVIEW_LIVE_CHANGE
+    # With the person's Accept, only its own call counts; without one, the model's own accept of what it staged.
+    own = [commit for commit in commits if isinstance(commit, dict)
+           and commit.get("by") == ("person" if isinstance(accept, dict) else "model")]
+    problems = [_commit_problem(task, commit) for commit in own]
+    if None in problems:
+        return None
+    return next((problem for problem in problems if problem != PREVIEW_NOT_COMMITTED), PREVIEW_NOT_COMMITTED)
+
+
 UNPAIRED = "its other variant was not graded, so a constant answer is not ruled out"
 
 
@@ -188,6 +405,10 @@ class LiveGrading:
         if passed and self.turn.get("held_before"):
             record["host_check"]["vacuous"] = VACUOUS
             return None
+        missing = preview_step_missing(task, record)
+        if passed and missing:
+            record["host_check"] = dict(record.get("host_check") or {}, preview_step=missing)
+            return False
         return passed
 
     def _question(self, task, record, passed, rows):

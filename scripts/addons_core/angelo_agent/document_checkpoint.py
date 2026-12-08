@@ -7,6 +7,8 @@ the window passes its main window, a worker its background window record (``Ange
 factory start-up file's window with no OS window). Main thread only.
 """
 
+from .rna_fields import property_declarations
+
 
 def capture(bpy, store, window, original, *, capture_mode, purpose, retain_native=False, load=None):
     """``checkpoint_capture.capture_checkpoint`` with the capture's own preference holds (checkpoint_policy.rst).
@@ -29,7 +31,7 @@ def capture(bpy, store, window, original, *, capture_mode, purpose, retain_nativ
     filepaths = prefs.filepaths
     preview_type, save_images = filepaths.file_preview_type, filepaths.save_modified_images
     dirty = prefs.is_dirty
-    dirty_editable = not prefs.bl_rna.properties['is_dirty'].is_readonly
+    dirty_editable = not property_declarations(prefs.bl_rna)['is_dirty'].is_readonly
     from .checkpoint_images import capture_packs
     autopack = bpy.data.use_autopack and capture_packs()
     try:

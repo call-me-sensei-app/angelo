@@ -6,7 +6,7 @@ import json
 import sys
 import bpy
 
-from . import document_scene, edit_tool_hold
+from . import document_scene, edit_tool_hold, rtl_text
 from .display_text import error_notice
 from .request_rows import person_request
 from .ui_text import display_notice, iface_, join, n_, plural_
@@ -43,7 +43,8 @@ def display_text(message):
                       parts=", ".join(message.get("parts") or ()))
     text = display_notice(message) if message["role"] in {"system", "error"} else message["text"]
     if message.get("references"):
-        text += "\n" + join(iface_("Reference: {name}", name=r["name"]) for r in message["references"])
+        references = join(iface_("Reference: {name}", name=ref["name"]) for ref in message["references"])
+        text = rtl_text.join_lines(text, references)
     if message["role"] == "activity":
         from .activity_text import friendly_error
         from .chat_view import tool_title
@@ -54,6 +55,9 @@ def display_text(message):
     if message["role"] == "tool" and ": " in text and not text.startswith("Approval required"):
         return _tool_row(text) or text[:2000]
     if message["role"] == "assistant":
+        source = rtl_text._source(text)
+        if source is not None:
+            return rtl_text.display_visual(source.replace("**", "")) if "**" in source else text
         return text.replace("**", "")
     return text
 
@@ -231,7 +235,7 @@ def redraw_chats(controllers):
 def render(context, force=False):
     from .ui import get_controller
     controller = get_controller()
-    pointer = context.area.as_pointer()
+    pointer = context.area.session_uid
     version = (controller.state["id"], controller.version)
     if not force and _versions.get(pointer) == version:
         return

@@ -36,7 +36,7 @@ from angelo_agent.strict_schema import JSON_TEXT, decode, encode, inline_referen
 from angelo_agent.schema_compaction import compact_schema
 from angelo_agent.team_library_spec import TEAM_NAMES
 from angelo_agent.tool_specs import COLLABORATOR_TOOLS, TOOL_MAP, validate_call
-from strict_plan_vectors import GATE_OUTPUTS, NAMED, union_vectors
+from strict_plan_vectors import GATE_OUTPUTS, NAMED, OUTPUT_SCHEMA_CAP, union_vectors
 from test_native_round_savings import committed, program, staged_preview
 
 try:
@@ -168,8 +168,16 @@ class StrictSchemaContractTests(unittest.TestCase):
         doc/angelo/engine_preflight.rst). 37,105 -> 37,127: the deferred engine link tools named (toolset 50,
         doc/angelo/engine_link.rst, "The agent"). 37,127 -> 37,141 (measured +14 B): the deferred angelo_download
         named (toolset 55, doc/angelo/downloads.rst): agent scripts have no network.
+        37,141 -> 37,164 (measured +23 B): the deferred angelo_engine_export name lets a plan request the checked
+        file export. Its arguments are deferred (toolset 66 in doc/angelo/agent_integration.rst).
+        37,164 -> 39,740 (measured 39,715 B): Wave 2/2.5 kinds/checks + Wave 4 angelo_view in Codex plans and
+        optional post_views on angelo_scene_program so Codex can inspect its build in the same round.
+        39,740 -> 40,078 (measured 40,053 B, +338 B): 18 kind names the later Wave 4-5 merges added to the deferred
+        list (anime character kit, create_lathe/create_sweep, mesh_cleanup/mesh_bridge_fill, material_pbr_preset,
+        scene_studio_setup, object_place_on_surface/object_arrange, body_pose, root_motion_extract, rig_retarget,
+        anim_layer); their arguments stay deferred. The cap is strict_plan_vectors.OUTPUT_SCHEMA_CAP.
         """
-        self.assertLessEqual(len(json.dumps(output_schema(), separators=(",", ":"))), 37141)
+        self.assertLessEqual(len(json.dumps(output_schema(), separators=(",", ":"))), OUTPUT_SCHEMA_CAP)
 
     def test_only_plan_tools_and_no_reads_python_or_files(self):
         tools = set()
@@ -178,7 +186,8 @@ class StrictSchemaContractTests(unittest.TestCase):
             spec = tool["properties"]["tool"]
             tools.update([spec["const"]] if "const" in spec else spec["enum"])
         self.assertEqual(tools, set(PLAN_TOOLS))
-        for name in ("angelo_execute_python", "angelo_write_file", "angelo_scene_search", "angelo_view"):
+        self.assertIn("angelo_view", tools)
+        for name in ("angelo_execute_python", "angelo_write_file", "angelo_scene_search"):
             self.assertNotIn(name, tools)
         self.assertEqual(output_schema()["required"], ["reply", "operations"])
 
@@ -363,7 +372,8 @@ class PropertyOrderTests(unittest.TestCase):
         # A program may stop after its operations or its checks; the bindings the host infers come last.
         *shorter, program = self.arguments_of(schema, "angelo_scene_program")
         self.assertEqual(list(program["properties"]),
-                         ["mode", "operations", "expected_checks", "recovery_observation", "read_set", "write_set"])
+                         ["mode", "operations", "expected_checks", "recovery_observation", "read_set", "write_set",
+                          "post_views"])   # Optional views after an APPLY commit (Wave 4 Track 5), last.
         self.assertEqual([list(member["properties"]) for member in shorter],
                          [["mode", "operations"], ["mode", "operations", "expected_checks"]])
         for member in self.arguments_of(schema, "angelo_apply_recipe"):
@@ -601,6 +611,30 @@ class ParsePlanTests(unittest.TestCase):
         self.assertIsNone(plan)
         self.assertIn("operations[0].arguments.operations[0].parameters: invalid JSON text", problem)
 
+    def test_a_view_item_reaches_the_host_as_written(self):
+        """W-25 sweep review: in angelo_view's views (a framing, a view_id or a camera object), a camera written as
+        JSON text decodes to the object; a view_id and a framing stay strings; malformed or too-deep text is the
+        model's to rewrite, named by its field, never a crash past the correction path."""
+        def plan(item):
+            view = {"tool": "angelo_view", "arguments": {"targets": [], "views": [item]}}
+            return parse_plan(json.dumps({"reply": "", "operations": [view]}))
+        camera = {"location": [6.0, -6.0, 4.0], "look_at": [0.0, 0.0, 1.0]}
+        view_id = "00000000-0000-4000-8000-000000000001"
+        braced = "{%s}" % view_id   # A spelling the host reads as a view_id too (uuid.UUID).
+        for item, decoded in ((json.dumps(camera), camera), (view_id, view_id), (braced, braced), ("ISO", "ISO")):
+            with self.subTest(item=item):
+                result, problem = plan(item)
+                self.assertIsNone(problem)
+                self.assertEqual(result["operations"][0]["arguments"]["views"], [decoded])
+        for item, words in (("{oops", "invalid JSON text"), ('{"a": ' + "[" * 100000 + "]" * 100000 + "}",
+                                                             "invalid JSON text"),
+                            ('{"location": [1%s, 0, 0], "look_at": [0, 0, 0]}' % ("0" * 5000), "invalid JSON text")):
+            with self.subTest(item=item[:12]):
+                result, problem = plan(item)
+                self.assertIsNone(result)
+                self.assertIn("operations[0].arguments.views[0]", problem)
+                self.assertIn(words, problem)
+
     def test_only_the_last_message_runs(self):
         turns = codex_plan.PlanTurns()
         edit = json.dumps(encode(plan_of(NAMED["generic REMESH add"]), ordinary_schema()))
@@ -752,6 +786,14 @@ class PlanTurnFixture(unittest.TestCase):
         self.c.pump_events()
         return status
 
+    def end_request(self, status):
+        """The request's ``finished`` as Controller emits it (``turn_end.ending``), and the turn's end it runs."""
+        from angelo_agent import turn_end
+        self.c.emit("finished", dict({"status": status}, **turn_end.ending(self.context)))
+        self.c.pump_events()
+        self.c.busy = True   # The fixture's next request in the same test, on the same fence: a new request's
+        vars(self.c).pop("closed_request", None)   # generation would leave the closing mark behind (turn_end.closed).
+
     def plan_text(self, *operations, reply=""):
         return json.dumps(encode(plan_of(*operations, reply=reply), ordinary_schema()))
 
@@ -792,11 +834,45 @@ class CodexPlanTurnTests(PlanTurnFixture):
         self.assertEqual(len(self.starts()), 1)
 
     def test_an_edit_already_run_in_turn_is_not_run_again(self):
+        from angelo_agent import plan_notice
         self.results["angelo_scene_program"] = [committed()]
-        self.run_turns([("tool", "angelo_scene_program", program()["arguments"]),
-                        ("message", self.plan_text(program()))])
+        self.end_request(self.run_turns([("tool", "angelo_scene_program", program()["arguments"]),
+                                         ("message", self.plan_text(program()))]))
         self.assertEqual([name for _, name, _ in self.dispatched], ["angelo_scene_program"])
-        self.assertTrue([row for row in self.c.state["messages"] if row.get("host_summary")])
+        rows = self.c.state["messages"]
+        self.assertEqual(len([row for row in rows if row.get("host_summary")]), 1, "the certified ending, once")
+        self.assertFalse([row for row in rows if row.get("text") == plan_notice.FINISHED], "and no generic notice")
+
+    def test_a_blank_reply_that_only_repeats_what_ran_still_ends_with_a_notice(self):
+        """Deferred audit #101 (backlog: a Codex request could end with no reply and no closing notice): the final typed
+        plan only repeats an edit that already ran in-turn, its reply is blank, and the in-turn result is not one the host
+        can certify: the turn ended with the step receipt alone. It now ends with exactly one neutral notice
+        (plan_notice.FINISHED), never "Changes applied" from a receipt that only says a change may have begun (review of
+        42f15d3b352, MUST 2 and SHOULD 2); nothing runs twice. Held out: an empty plan with a blank reply; and no notice
+        of its own when the reply has words. The row is the turn's end's (turn_end.ending), so a step waiting at its
+        card gets the end's own account instead, whenever its card is answered (test_native_turn_closing_rows)."""
+        from angelo_agent import plan_notice
+        endings = {codex_plan.NOT_CERTIFIED, plan_notice.FINISHED}
+
+        def closing(rows):
+            return [row.get("text") for row in rows if row.get("role") == "system" and (row.get("host_summary")
+                    or row.get("text") in endings)]
+        for receipt in ({"success": True}, {"success": True, "partial_changes_possible": True, "mutation_started": False}):
+            with self.subTest(receipt=receipt):
+                before, self.dispatched[:] = len(self.c.state["messages"]), []
+                self.results["angelo_scene_program"] = [receipt]   # No receipt the host can certify.
+                self.end_request(self.run_turns([("tool", "angelo_scene_program", program()["arguments"]),
+                                                 ("message", self.plan_text(program()))]))
+                self.assertEqual([name for _, name, _ in self.dispatched], ["angelo_scene_program"], "never run twice")
+                self.assertEqual(closing(self.c.state["messages"][before:]), [plan_notice.FINISHED])
+        before = len(self.c.state["messages"])
+        self.dispatched.clear()
+        self.end_request(self.run_turns([("message", self.plan_text())]))
+        self.assertEqual(self.dispatched, [])
+        self.assertEqual(closing(self.c.state["messages"][before:]), [plan_notice.FINISHED])
+        before = len(self.c.state["messages"])
+        self.end_request(self.run_turns([("message", self.plan_text(reply="Nothing to change."))]))
+        self.assertEqual(closing(self.c.state["messages"][before:]), [], "its reply is the ending")
 
     def test_a_repeat_is_found_whatever_revision_the_host_bound(self):
         """An in-turn commit moves the observed revision; the repeat would bind the new one and apply twice."""

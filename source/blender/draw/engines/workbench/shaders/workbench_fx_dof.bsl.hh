@@ -202,6 +202,7 @@ struct Blur1 {
   [[sampler(3)]] sampler2D half_res_color_tx;
   [[sampler(5)]] sampler2D noise_tx;
   [[uniform(1)]] float4 samples[dof_sample_count];
+  [[push_constant]] bool use_reduced_kernel;
 
   float2 get_random_vector(float2 frag_co, float offset) const
   {
@@ -234,18 +235,43 @@ struct Blur1Out {
 
   float coc = dof_decode_coc(texelFetch(srt.input_coc_tx, texel, 0).rg);
   float max_radius = coc;
+  if (max_radius < 0.25f) {
+    /* UNORM_8_8 quantizes non-zero CoC to >= 100/255 (~0.39px), so < 0.25px is strictly zero
+     * CoC where all 49 gather taps collapse onto `uv` with weight 0. */
+    out.color = textureLod(srt.half_res_color_tx, uv, 0.0f);
+    return;
+  }
+
+  /* Select concentric bokeh ring count adaptively based on CoC radius and TAA sample budget.
+   * `samples[]` is ring-ordered: [0..8] = ring 0..1 (scaled 1/3), [0..24] = ring 0..2 (2/3),
+   * [0..48] = ring 0..3 (1.0). For small CoC, outer ring tap spacing stays sub-texel in half-res
+   * space; for large CoC (> 20px), per-sample jitter is active so 25 taps integrate smoothly
+   * across >= 16 TAA samples while medium radii (5-20px) keep all 49 taps. */
+  int tap_count = dof_sample_count;
+  float ring_scale = 1.0f;
+  if (max_radius <= 1.5f) {
+    tap_count = 9;
+    ring_scale = 3.0f;
+  }
+  else if (max_radius <= 5.0f || (srt.use_reduced_kernel && max_radius > 20.0f)) {
+    tap_count = 25;
+    ring_scale = 1.5f;
+  }
+
   float2 noise = srt.get_random_vector(frag_co.xy, dof.noise_offset) * 0.2f *
                  clamp(max_radius * 0.2f - 4.0f, 0.0f, 1.0f);
-  for (int i = 0; i < dof_sample_count; i++) {
-    float2 tc = uv + (noise + srt.samples[i].xy) * dof.inverted_viewport_size * max_radius;
+  float2 radius_uv = dof.inverted_viewport_size * max_radius;
+  for (int i = 0; i < tap_count; i++) {
+    float2 tc = uv + (noise + srt.samples[i].xy * ring_scale) * radius_uv;
 
-    /* decode_signed_coc return biggest coc. */
-    coc = abs(dof_decode_signed_coc(texture(srt.input_coc_tx, tc).rg));
+    /* decode_signed_coc return biggest coc. Explicit LOD 0 avoids quad-derivative artifacts
+     * under adaptive tap counts and in-focus early returns. */
+    coc = abs(dof_decode_signed_coc(textureLod(srt.input_coc_tx, tc, 0.0f).rg));
 
     float lod = log2(clamp((coc + min(coc, max_radius)) * 0.5f - 21.0f, 0.0f, 16.0f) * 0.25f);
     float4 samp = textureLod(srt.half_res_color_tx, tc, lod);
 
-    float radius = srt.samples[i].z * max_radius;
+    float radius = srt.samples[i].z * ring_scale * max_radius;
     float weight = abs(coc) * smoothstep(radius - 0.5f, radius + 0.5f, abs(coc));
 
     color += samp * weight;
@@ -341,6 +367,11 @@ struct Blur2Out {
    * since this filter is not weighted by CoC
    * and can bleed a bit. */
   float rad = clamp(coc - 9.0f, 0.0f, 1.0f);
+  if (rad == 0.0f) {
+    /* When rad == 0, all 9 median taps sample `uv` identically. */
+    out.color = textureLod(srt.blur_tx, uv, 0.0f);
+    return;
+  }
 
   float4 v[9];
 
@@ -395,7 +426,13 @@ struct ResolveOut {
   float coc = dof.calculate_coc(zdepth);
 
   float blend = smoothstep(1.0f, 3.0f, abs(coc));
-  out.color_add = texture(srt.half_res_color_tx, uv) * blend;
+  if (blend == 0.0f) {
+    gpu_discard_fragment();
+    return;
+  }
+  /* Full-screen pass sampling half-res texture has constant LOD 0; explicit textureLod avoids
+   * undefined derivatives next to discarded fragments. */
+  out.color_add = textureLod(srt.half_res_color_tx, uv, 0.0f) * blend;
   out.color_mul = float4(1.0f - blend);
 }
 

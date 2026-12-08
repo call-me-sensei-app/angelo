@@ -6,7 +6,8 @@ through ``ui_text.iface_`` with whole sentences and named placeholders; exact De
 from collections.abc import Mapping
 
 from .approval_families import family_module as _family_module
-from .ui_text import iface_, plural_
+from .rtl_text import join_lines, literal
+from .ui_text import iface_, join, plural_
 from .recovery_review import _recovery_text, _with_recovery
 
 
@@ -31,7 +32,7 @@ def _range(values):
 
 def _coordinates(step):
     region = step.get('region')
-    return iface_("World offsets from region “{region}”", region=region) if region else iface_("Absolute world coordinates")
+    return iface_("World offsets from region “{region}”", region=literal(region)) if region else iface_("Absolute world coordinates")
 
 
 def _protection(step):
@@ -39,15 +40,16 @@ def _protection(step):
     if step.get('region'):
         masks = iface_("{masks}; region face-set constraint also applies when configured", masks=masks)
     symmetry = iface_("None") if step['symmetry'] == 'NONE' else iface_("local {axes}", axes=step['symmetry'])
-    return (iface_("Symmetry: {symmetry} · Front faces only: {front}", symmetry=symmetry,
-                   front=iface_("Yes") if step['front_faces_only'] else iface_("No")) + '\n' +
-            iface_("Falloff: {falloff} · Automatic masking: {masking}", falloff=_label(step.get('falloff', 'SMOOTH')), masking=masks))
+    return join_lines(iface_("Symmetry: {symmetry} · Front faces only: {front}", symmetry=symmetry,
+                             front=iface_("Yes") if step['front_faces_only'] else iface_("No")),
+                      iface_("Falloff: {falloff} · Automatic masking: {masking}",
+                             falloff=_label(step.get('falloff', 'SMOOTH')), masking=masks))
 
 
 def _pass_summary(step, index=None):
     points = [point for path in step['paths'] for point in path]
-    coordinates = ', '.join(axis + ' ' + _range([p['position'][i] for p in points])
-                            for i, axis in enumerate(('X', 'Y', 'Z')))
+    coordinates = join((join((axis, _range([p['position'][i] for p in points])), " ")
+                        for i, axis in enumerate(('X', 'Y', 'Z'))), ", ")
     head = iface_("{brush} · {direction} · radius {radius} · strength {strength}", brush=_label(step['brush']),
                   direction=_label(step['direction']), radius=_number(step['radius']), strength=_number(step['strength']))
     if index is not None:
@@ -57,9 +59,9 @@ def _pass_summary(step, index=None):
                     points=plural_(len(points), "{count} control point", "{count} control points"),
                     pressure=_range([p['pressure'] for p in points]), scale=_range([p.get('radius_scale', 1) for p in points]),
                     tilt_x=_range([p.get('tilt', [0, 0])[0] for p in points]), tilt_y=_range([p.get('tilt', [0, 0])[1] for p in points]))
-    return '\n'.join((head, iface_("{coordinates}: {values}", coordinates=_coordinates(step), values=coordinates), counts,
+    return join_lines(head, iface_("{coordinates}: {values}", coordinates=_coordinates(step), values=coordinates), counts,
                       _protection(step), iface_("Outward world normal: {normal} · spacing {spacing} × radius",
-                                                normal=position(step['normal']), spacing=_number(step['spacing']))))
+                                                normal=position(step['normal']), spacing=_number(step['spacing'])))
 
 
 def _pass_details(step, index=None):
@@ -230,7 +232,7 @@ def _shared_lines(rows):
             lines.append(iface_("Step {step} changes material “{material}” for every object that uses it.",
                                 step=row["step"], material=row["material"] or "?"))
             continue
-        shown = ", ".join(iface_("“{name}”", name=name) for name in names[:8])
+        shown = join((iface_("“{name}”", name=name) for name in names[:8]), ", ")
         if count > len(names[:8]):
             shown = iface_("{names} and {count} more", names=shown, count=count - len(names[:8]))
         if count:
@@ -239,7 +241,7 @@ def _shared_lines(rows):
                                  step=row["step"], material=row["material"], names=shown))
         if row.get("holders"):
             lines.append(iface_("Step {step} also changes it in data no object uses: {names}.", step=row["step"],
-                                names=", ".join(iface_("“{name}”", name=name) for name in row["holders"][:8])))
+                                names=join((iface_("“{name}”", name=name) for name in row["holders"][:8]), ", ")))
     if len(rows) > 4:
         lines.append(plural_(len(rows) - 4, "And {count} more shared material edit; see Shared edits in Details.",
                              "And {count} more shared material edits; see Shared edits in Details."))
@@ -294,7 +296,7 @@ def review_arguments(call):
     return detached_arguments(call)
 
 
-def approval_message(name, args, usage_label="", target_labels=None, chat_id=""):
+def approval_message(name, args, usage_label="", target_labels=None, chat_id="", usage_route=None):
     if name == "angelo_apply_recipe":
         if "program" not in args:
             # Expansion precedes every approval; never present an unexpanded recipe.
@@ -303,7 +305,7 @@ def approval_message(name, args, usage_label="", target_labels=None, chat_id="")
                     "warning": iface_("Nothing runs before the expanded program is reviewed.")}
         message = approval_message("angelo_scene_program", args["program"], target_labels=target_labels)
         return _with_recovery(dict(message, title=iface_("{recipe} recipe · {summary}", recipe=args["recipe"], summary=message["title"]),
-                                  body=iface_("Planned from the object as it is right now.") + "\n" + message["body"]), args)
+                                  body=join_lines(iface_("Planned from the object as it is right now."), message["body"])), args)
     if name == "angelo_expand_recipe":
         return {"title": iface_("Plan the {recipe} recipe (read-only)", recipe=args["recipe"]),
                 "body": iface_("Work out the exact steps for {target}.", target=args["target"]),
@@ -332,10 +334,10 @@ def approval_message(name, args, usage_label="", target_labels=None, chat_id="")
             warning = iface_("Angelo works on a copy, checks that your scene hasn't changed, then applies everything "
                              "as one Undo step. Stop cancels between steps.")
         if args.get("unverified_effects"):
-            warning += " " + iface_("Verification is partial. Some effects cannot be checked automatically; see Unverified effects in Details.")
+            warning = join((warning, iface_("Verification is partial. Some effects cannot be checked automatically; see Unverified effects in Details.")), " ")
         if args.get("shared_edits"):
-            warning += "\n" + "\n".join(_shared_lines(args["shared_edits"]))
-        return _with_recovery({"title": title, "body": "\n".join(lines), "warning": warning}, args)
+            warning = join_lines(warning, *_shared_lines(args["shared_edits"]))
+        return _with_recovery({"title": title, "body": join_lines(*lines), "warning": warning}, args)
     if name in {"angelo_accept_preview", "angelo_discard_preview"}:
         accept = name == "angelo_accept_preview"
         message = {"title": iface_("Apply the preview") if accept else iface_("Discard the preview"),
@@ -350,45 +352,52 @@ def approval_message(name, args, usage_label="", target_labels=None, chat_id="")
     module = _family_module(name)
     if module is not None:   # A family's own card text; the two library families take no usage label.
         plain = module.__name__.rsplit(".", 1)[-1] in {"team_library_approvals", "library_approvals"}
-        return module.message(name, args) if plain else module.message(name, args, usage_label)
+        if plain:
+            return module.message(name, args)
+        labelled = {"target_labels": target_labels} if getattr(module, "LABELLED", False) else {}
+        if getattr(module, "ROUTE_AWARE", False):
+            labelled["usage_route"] = usage_route
+        return module.message(name, args, usage_label, **labelled)   # LABELLED: its card names what it acts on.
     if name == 'angelo_sculpt_program':
-        return {'title': iface_("Sculpt {object}", object=(target_labels or {}).get(args['object'], args['object'])),
-                'body': '\n\n'.join(_pass_summary(step, i + 1) for i, step in enumerate(args['steps'])) +
-                '\n\n' + iface_("Open Details for every ordered stroke point and exact control value."),
+        return {'title': iface_("Sculpt {object}", object=literal((target_labels or {}).get(args['object'], args['object']))),
+                'body': join_lines(*(_pass_summary(step, i + 1) for i, step in enumerate(args['steps'])),
+                                   iface_("Open Details for every ordered stroke point and exact control value."), separator="\n\n"),
                 'warning': iface_("One bounded native program and one Undo. Stop takes effect between programs. "
                                   "Partial failures retain recovery details.")}
     if name == 'angelo_sculpt_region':
         constraint = (iface_("Limit deformation to existing face set {face_set}.", face_set=args['face_set']) if args['face_set']
                       else iface_("No additional face-set constraint."))
-        return {'title': iface_("Define {region} on {object}", region=args['name'], object=args['object']),
-                'body': iface_("Save a surface landmark near {position} (world coordinates).", position=position(args['position'])) +
-                '\n' + iface_("Region radius: {radius} world units. {constraint}", radius=_number(args['radius']), constraint=constraint),
+        return {'title': iface_("Define {region} on {object}", region=literal(args['name']), object=literal(args['object'])),
+                'body': join_lines(iface_("Save a surface landmark near {position} (world coordinates).", position=position(args['position'])),
+                                   iface_("Region radius: {radius} world units. {constraint}", radius=_number(args['radius']), constraint=constraint)),
                 'warning': iface_("Follows the surface as it changes. Redefine after changing topology or working level.")}
     if name == 'angelo_sculpt_resolution':
         selection = (iface_("Automatic brush-footprint selection") if args['mode'] == 'AUTO'
                      else iface_("Level {level}", level=args['level']))
         return {'title': iface_("Set sculpt working resolution"),
-                'body': iface_("{object} · {stage} · {selection}", object=(target_labels or {}).get(args['object'], args['object']), stage=args['stage'].title(), selection=selection) +
-                '\n' + iface_("Brush radius: {radius} world units.", radius=_number(args['radius'])),
+                'body': join_lines(iface_("{object} · {stage} · {selection}", object=literal((target_labels or {}).get(args['object'], args['object'])),
+                                          stage=args['stage'].title(), selection=selection),
+                                   iface_("Brush radius: {radius} world units.", radius=_number(args['radius']))),
                 'warning': iface_("Selects an existing Multires level; preserves higher detail and base topology.")}
     if name == 'angelo_prepare_sculpt':
         levels = args['add_levels']
-        return {"title": iface_("Prepare {object} for sculpting", object=(target_labels or {}).get(args['object'], args['object'])),
+        return {"title": iface_("Prepare {object} for sculpting", object=literal((target_labels or {}).get(args['object'], args['object']))),
                 "body": (plural_(levels, "Add {count} non-destructive Multires level and enter Sculpt Mode.",
                                  "Add {count} non-destructive Multires levels and enter Sculpt Mode.") if levels else
                          iface_("Select this mesh and enter Sculpt Mode without changing its topology.")),
                 "warning": iface_("Preserves base mesh, UVs and masks. Working resolution is bounded; "
                                   "no automatic remeshing or modifier application.")}
     if name == 'angelo_sculpt_batch':
-        return {"title": iface_("{brush} sculpt pass on {object}", brush=args['brush'].title(), object=(target_labels or {}).get(args['object'], args['object'])),
-                "body": _pass_summary(args) + '\n\n' + iface_("Open Details for every ordered stroke point and exact control value."),
+        return {"title": iface_("{brush} sculpt pass on {object}", brush=args['brush'].title(), object=literal((target_labels or {}).get(args['object'], args['object']))),
+                "body": join_lines(_pass_summary(args), "", iface_("Open Details for every ordered stroke point and exact control value.")),
                 "warning": iface_("Uses native Blender brushes. Masks and hidden faces are protected. "  # app-name: stock Blender's own sculpt brushes, used unchanged
                                   "One Undo reverts the pass; Stop takes effect between passes.")}
     if name == "angelo_delegate":
         task = args["task"]
         return {"title": (iface_("Consult {model} via {account}", model=args["model"], account=usage_label) if usage_label
                           else iface_("Consult {model}", model=args["model"])),
-                "body": iface_("{task}… Open Details for the full question.", task=task[:800]) if len(task) > 800 else task,
+                "body": (iface_("{task}… Open Details for the full question.", task=literal(task[:800]))
+                         if len(task) > 800 else literal(task)),
                 "warning": iface_("Read-only collaborator. Uses the selected account's subscription quota or API billing; "
                                   "Fast is off. It cannot edit, run scripts or delegate again.")}
     if name == "angelo_set_transform":
@@ -400,12 +409,12 @@ def approval_message(name, args, usage_label="", target_labels=None, chat_id="")
                 "warning": ""}
     if name == "angelo_apply_batch":
         operations = args["operations"]
-        lines = ["• " + approval_message(op["tool"], op["arguments"])["title"] for op in operations[:4]]
+        lines = [join(("•", approval_message(op["tool"], op["arguments"])["title"]), " ") for op in operations[:4]]
         if len(operations) > 4:
             lines.append(plural_(len(operations) - 4, "And {count} more edit. Open Details to review all of them.",
                                  "And {count} more edits. Open Details to review all of them."))
         return {"title": plural_(len(operations), "Apply {count} scene edit", "Apply {count} scene edits"),
-                "body": "\n".join(lines), "warning": ""}
+                "body": join_lines(*lines), "warning": ""}
     if name == "angelo_execute_python":
         from .fallback_categories import uses_preferences
         warning = iface_("A script can do anything Angelo can, including reading files or using the network. "
@@ -415,14 +424,9 @@ def approval_message(name, args, usage_label="", target_labels=None, chat_id="")
                                      "and neither Undo nor a snapshot restores it.")
         return {"title": args["description"], "body": iface_("The agent will run this Blender Python code. Review it before approving."),  # Never claims a change: it may only read.
                 "warning": warning}
-    if name == "angelo_write_file":
-        return {"title": iface_("Write {path}", path=args["path"]),
-                "body": plural_(len(args['content'].encode('utf-8')), "Save {count:,} byte of text in the selected file workspace.",
-                                "Save {count:,} bytes of text in the selected file workspace."),
-                "warning": iface_("Existing contents will be replaced. Restoring a snapshot reverts this file; Undo doesn't.")}
-    if name == "angelo_delete_file":
-        return {"title": iface_("Delete {path}", path=args["path"]), "body": iface_("Remove this file from the selected workspace."),
-                "warning": iface_("A copy is kept, so restoring a snapshot brings the file back. Undo doesn't.")}
+    if name in {"angelo_write_file", "angelo_delete_file"}:
+        from . import file_place
+        return file_place.approval_message(name, args)
     if name in {"angelo_workers_start", "angelo_workers_merge"}:
         from . import worker_approval
         return (worker_approval.message(args) if name.endswith("start")
@@ -434,62 +438,57 @@ def approval_message(name, args, usage_label="", target_labels=None, chat_id="")
 
 
 def approval_details(name, args, target_labels=None):
+    before, title, after = approval_detail_parts(name, args, target_labels)
+    return before + (title or "") + after
+
+
+def approval_detail_parts(name, args, target_labels=None, *, named_attachment=False):
+    """Text around the title slot (None for raw controls). Only the card supplies a named attachment."""
     if name in {"angelo_scene_program", "angelo_apply_recipe", "angelo_accept_preview"} and "_recovery" in args:
         explanation = _recovery_text(args, complete=True)
         submitted = {key: value for key, value in args.items() if key != "_recovery"}
-        details = approval_details(name, submitted, target_labels=target_labels)
-        return explanation + "\n\n" + details if explanation else details
-    if name == "angelo_apply_recipe" and "program" in args:
-        from .agent_workspace_ui import readable_controls
-        message = approval_message(name, args, target_labels=target_labels)
-        # Every canonical control of the program that will be staged, then the
-        # recipe inputs (defaults included) that produced it.
-        return (readable_controls(args["program"], message["title"], target_labels=target_labels) + "\n\n" +
-                readable_controls({"recipe": args["recipe"], "parameters": args["parameters"]},
-                                  iface_("Recipe inputs, defaults included"), target_labels=target_labels)
-                + "\n\n" + message["warning"])
-    if name == "angelo_expand_recipe":
-        from .agent_workspace_ui import readable_controls
-        message = approval_message(name, args)
-        return readable_controls(args, message["title"], target_labels=target_labels) + "\n\n" + message["warning"]
-    if name == "angelo_memory_update":
-        message = approval_message(name, args)
-        return message["title"] + "\n" + message["body"] + "\n\n" + message["warning"]
-    if name == "angelo_scene_program":
-        from .agent_workspace_ui import readable_controls
-        message = approval_message(name, args)
-        return readable_controls(args, message["title"], target_labels=target_labels) + "\n\n" + message["warning"]
-    if name in {"angelo_accept_preview", "angelo_discard_preview"}:
-        message = approval_message(name, args)
-        return message["title"] + "\n" + message["body"] + "\n\n" + message["warning"]
+        before, title, after = approval_detail_parts(name, submitted, target_labels)
+        return (explanation + "\n\n" if explanation else "") + before, title, after
+    if name == "angelo_delegate":
+        return "", None, join_lines(iface_("Account: {account}", account=args["connection_id"]),
+                                    iface_("Model: {model}", model=args["model"]), "", literal(args["task"]))
+    if name == "angelo_execute_python":
+        return "", None, args["code"]
+    if name == "angelo_apply_batch":
+        messages = (approval_message(op["tool"], op["arguments"]) for op in args["operations"])
+        return "", None, "\n\n".join(step["title"] + "\n" + step["body"] for step in messages)
+    if name in ("angelo_write_file", "angelo_context_folder_write"):
+        return "", None, args["path"] + "\n\n" + args["content"]
+    labels = target_labels if name in {"angelo_scene_program", "angelo_apply_recipe"} else None
+    if named_attachment and name == "angelo_attachment_file":
+        labels = target_labels
+    message = approval_message(name, args, target_labels=labels)
+    title, body, warning = message["title"], message["body"], message["warning"]
+    recipe = name == "angelo_apply_recipe" and "program" in args
+    if recipe or name in {"angelo_scene_program", "angelo_expand_recipe"}:
+        from .agent_workspace_ui import control_lines, readable_controls
+        controls = "\n".join(control_lines(args["program"] if recipe else args, target_labels=target_labels))
+        if recipe:
+            controls += "\n\n" + readable_controls({"recipe": args["recipe"], "parameters": args["parameters"]},
+                                                   iface_("Recipe inputs, defaults included"), target_labels=target_labels)
+        return "", title or iface_("Exact settings"), "\n" + controls + "\n\n" + warning
+    if name in {"angelo_memory_update", "angelo_accept_preview", "angelo_discard_preview"}:
+        return "", title, "\n" + body + "\n\n" + warning
     if name.startswith(("angelo_flow_", "angelo_job_")):
         import json
-        summary = approval_message(name, args)
         shown = {k: v for k, v in args.items() if not k.startswith("_")}
-        return summary["title"] + "\n" + summary["body"] + "\n\n" + json.dumps(shown, indent=2, ensure_ascii=False) + "\n\n" + summary["warning"]
+        return "", title, "\n" + body + "\n\n" + json.dumps(shown, indent=2, ensure_ascii=False) + "\n\n" + warning
     if name.startswith("angelo_studio_"):
         import json
-        summary = approval_message(name, args)
-        return summary["title"] + "\n" + json.dumps(args, indent=2, ensure_ascii=False) + "\n\n" + summary["warning"]
-    if name in {'angelo_sculpt_batch', 'angelo_sculpt_program'}:
-        message = approval_message(name, args)
-        steps = args['steps'] if name == 'angelo_sculpt_program' else [args]
+        return "", title, "\n" + json.dumps(args, indent=2, ensure_ascii=False) + "\n\n" + warning
+    if name in {"angelo_sculpt_batch", "angelo_sculpt_program"}:
+        steps = args["steps"] if name == "angelo_sculpt_program" else [args]
         # validate_call bounds this to eight passes, 256 controls per pass and
         # one shared 512-dab budget. Never slice a purportedly complete review.
-        return (message['title'] + '\n' + iface_("Target mesh revision: {revision}", revision=args['mesh_revision']) + '\n\n' +
-                '\n\n'.join(_pass_details(step, i+1) for i, step in enumerate(steps)) + '\n\n' + message['warning'])
-    if name in {'angelo_sculpt_region', 'angelo_sculpt_resolution', 'angelo_prepare_sculpt'}:
-        message = approval_message(name, args)
-        return (message['title'] + '\n' + message['body'] + '\n' + iface_("Target mesh revision: {revision}", revision=args['mesh_revision']) +
-                '\n\n' + message['warning'])
-    if name == "angelo_delegate":
-        return (iface_("Account: {account}", account=args["connection_id"]) + "\n" + iface_("Model: {model}", model=args["model"]) +
-                "\n\n" + args["task"])
-    if name == "angelo_execute_python":
-        return args["code"]
-    if name == "angelo_apply_batch":
-        return "\n\n".join(approval_message(op["tool"], op["arguments"])["title"] + "\n" + approval_message(op["tool"], op["arguments"])["body"] for op in args["operations"])
-    if name in ("angelo_write_file", "angelo_context_folder_write"):   # Its path inside the folder, never on the disk.
-        return args["path"] + "\n\n" + args["content"]
-    message = approval_message(name, args)
-    return message["title"] + "\n" + message["body"]
+        revision = iface_("Target mesh revision: {revision}", revision=args["mesh_revision"])
+        controls = "\n\n".join(_pass_details(step, i + 1) for i, step in enumerate(steps))
+        return "", title, "\n" + revision + "\n\n" + controls + "\n\n" + warning
+    if name in {"angelo_sculpt_region", "angelo_sculpt_resolution", "angelo_prepare_sculpt"}:
+        revision = iface_("Target mesh revision: {revision}", revision=args["mesh_revision"])
+        return "", title, "\n" + body + "\n" + revision + "\n\n" + warning
+    return "", title, "\n" + body

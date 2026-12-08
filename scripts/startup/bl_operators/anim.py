@@ -2,9 +2,6 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-from __future__ import annotations
-
-
 import bpy
 from bpy.types import Operator
 from bpy.props import (
@@ -308,6 +305,23 @@ class NLA_OT_bake(Operator):
             if self.use_current_action else
             [(obj, None) for obj in objects]
         )
+
+        # Angelo: a bake overwrites one layer; an Action with several layers is merged first.
+        if any(anim_utils.action_is_layered(action) for _obj, action in object_action_pairs):
+            self.report({'ERROR'}, "An Action to overwrite has several animation layers: merge them first "
+                        "(Merge All in the Animation Layers panel), or bake into a new Action")
+            return {'CANCELLED'}
+        # Angelo: keys baked into a linked or overridden Action would be lost when the file is reopened.
+        linked = [action.name for _obj, action in object_action_pairs
+                  if action is not None and (not action.is_editable or action.override_library is not None
+                                             or any(len(fc.sampled_points) and not len(fc.keyframe_points)
+                                                    for layer in action.layers for strip in layer.strips
+                                                    for bag in strip.channelbags for fc in bag.fcurves))]
+        if linked:
+            self.report({'ERROR'}, "An Action to overwrite is linked or overridden, or has a curve baked to samples "
+                        "({:s}): make it local or convert it to keyframes first, or bake into a new "
+                        "Action".format(", ".join(linked[:4])))
+            return {'CANCELLED'}
 
         actions = anim_utils.bake_action_objects(
             object_action_pairs,

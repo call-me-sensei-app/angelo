@@ -16,12 +16,15 @@ import json
 import sys
 import tempfile
 import threading
+import os
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+# A key program as each system runs one: on Windows only an absolute .exe (endpoint_keys.windows_program).
+KEY_PROGRAM = "C:\\sso\\key.exe" if os.name == "nt" else "/opt/sso/key"
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -426,7 +429,7 @@ class FormatAndCredentialTests(unittest.TestCase):
     def test_a_key_program_runs_without_angelos_secrets_and_its_first_line_is_the_key(self):
         from angelo_agent import endpoint_keys
         (endpoint,), _ = custom_endpoints.endpoints(
-            [description(credential="command", command=["/opt/sso/key"], refreshSeconds=600)], "policy")
+            [description(credential="command", command=[KEY_PROGRAM], refreshSeconds=600)], "policy")
         seen = {}
 
         def run(argv, **options):
@@ -440,7 +443,7 @@ class FormatAndCredentialTests(unittest.TestCase):
             until(lambda: not endpoint_keys.running(endpoint.id), what="the key program's job")
         finished = endpoint_keys.take_finished(now=100.0)
         self.assertEqual(finished, [(endpoint.id, "short-lived-key", "", 600)])
-        self.assertEqual(seen["argv"], ["/opt/sso/key"])
+        self.assertEqual(seen["argv"], [KEY_PROGRAM])
         self.assertEqual(seen["env"], person)
         self.assertFalse(endpoint_keys.due(endpoint.id, now=100.0 + 0.5 * 600))
         self.assertTrue(endpoint_keys.due(endpoint.id, now=100.0 + 0.8 * 600))
@@ -693,11 +696,11 @@ class BindingSweepTests(unittest.TestCase):
 
 
 class TurnAndAccessTests(unittest.TestCase):
-    def test_an_unmapped_model_is_labelled_untested_in_the_picker(self):
+    def test_an_unmapped_model_is_labelled_not_rated_in_the_picker(self):
         from angelo_agent.chat_popovers import model_name
         with Endpoints(description()):
             house, = [m for m in spec_for(mode_for(HEX, "openai-responses"))["models"] if m["untested"]]
-        self.assertEqual(model_name(house), "house-model · untested")
+        self.assertEqual(model_name(house), "house-model · not rated by Angelo")   # endpoint_connections.MODEL_UNRATED
         self.assertEqual(model_name({"name": "team-gpt-sol", "untested": False}), "team-gpt-sol")
 
     def test_an_untested_model_turn_sends_no_effort(self):

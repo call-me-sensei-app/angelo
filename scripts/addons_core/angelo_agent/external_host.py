@@ -19,13 +19,15 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import change_clock, managed_policy, product_env
+from . import app_policy, change_clock, managed_policy, product_env
 from .external_agent import AgentChannels, AgentUi
 from .external_visibility import VisibilityUi
+from .external_app_names import conversation_title, display_name, first_row
 from .external_clients import AppRegistry
-from .display_text import Text, shown
+from .display_text import DETAILS, Text, own_words, shown
 from .chat_settings import clean_options
 from .external_cli import LocalCliServer, TransportUnavailable, key_id
+from .external_cli_reasons import held_by
 from .external_requests import AuditLog, ClientRegistry, external_label  # noqa: F401 (re-exported)
 from .external_service import RequestService
 from .invocations import MAX_MUTATION_IDS, InvocationGuardError, document_digest
@@ -34,6 +36,21 @@ from .ui_text import iface_, n_, notice
 
 # The listener's two steady states, shown translated in Preferences (any other status is an error, shown as written).
 OFF, LISTENING = n_("Off"), n_("Listening")
+# The card's status when access is off by itself, translated there (``display_text.shown``; MW-4).
+UNAVAILABLE = n_("Unavailable: {reason}")
+DISABLED_BY = n_("Disabled by {variable}=1")
+STOPPED = n_("Access stopped after an internal error ({details}). Turn access off and on to try again.")
+
+
+def status_parts():
+    """``(short, reason)`` of the status for a chip: a failure's short word ("Unavailable", "Stopped", "Off") and its
+    whole sentence for a line of its own, or ``(status, None)``. A sentence in the chip ran under the switch beside it
+    (Windows card captures, UI audit 2.2.0)."""
+    status = status_text()
+    template = getattr(status, "template", None)
+    short = {UNAVAILABLE: n_("Unavailable"), STOPPED: n_("Stopped"), DISABLED_BY: OFF, managed_policy.CLI_OFF: OFF,
+             managed_policy.SIGN_IN_REQUIRED: OFF}.get(template)   # The policy's sentence is the card's lock line.
+    return (short, status) if short else (status, None)
 # ANGELO_DISABLE_LOCAL_CLI=1 (or a deprecated spelling, see product_env) keeps the listener closed.
 KILL_SWITCH_NAME = "DISABLE_LOCAL_CLI"
 KILL_SWITCH = product_env.names(KILL_SWITCH_NAME)[0]
@@ -114,6 +131,7 @@ class ExternalHost(AgentChannels):
         self._goals = {}   # label -> conversation -> the goal the app's newest send carried (external_agent._state).
         self._held = {}   # label -> task -> (its pending message, the task it joined): external_status.track.
         self._looks, self._views = {}, {}   # Each app's last looks (throttle) and its viewport pictures (pruned).
+        self._policy = None   # The effective policy this tick (managed_policy.current), read by every app command.
 
     # Lifecycle ---------------------------------------------------------------
 
@@ -121,13 +139,14 @@ class ExternalHost(AgentChannels):
         reason = kill_switch_reason(self.environ)
         if reason:
             return False, reason
-        if not managed_policy.current().allow_local_cli_access:
-            return False, Text(managed_policy.CLI_OFF)  # AllowLocalCLIAccess: the socket stays closed.
+        if not (policy := managed_policy.current()).allow_local_cli_access:   # AllowLocalCLIAccess: socket closed.
+            return False, managed_policy.off_reason(policy, "allow_local_cli_access", managed_policy.CLI_OFF)
         if not self.env.access_requested():
             return False, "Off"
         return True, ""
 
     def pump(self):
+        self.follow_policy(managed_policy.current())
         wanted, reason = self.wanted()
         if not wanted:
             if self.server is not None:
@@ -136,6 +155,11 @@ class ExternalHost(AgentChannels):
             return
         if self.failed or self.server is None and not self.start():
             return
+        failure = getattr(self.server, "failure", None)
+        if failure:   # The listener stopped by itself: access is off until a fresh start (a new pipe name) succeeds.
+            self.stop(Text(UNAVAILABLE, reason=own_words(failure)))
+            self._retry_after = time.monotonic() + RETRY_START_SECONDS
+            return
         self.publish()
         self.drain()
         self.pump_agents()
@@ -143,6 +167,40 @@ class ExternalHost(AgentChannels):
     def apps(self):
         """Connected MCP apps, name -> record (main thread)."""
         return self._apps
+
+    def follow_policy(self, policy):
+        """Take this tick's effective policy (``app_policy``). An app the new policy no longer lets work (refused
+        outright, or now only looking) loses its work in Angelo at once, as on a Disconnect (``external_access``);
+        the first tick only records it (nothing ran yet). Costs a tuple comparison while the policy is unchanged."""
+        previous, self._policy = self._policy, policy
+        from . import addon_servers   # AllowAddOnServers: the add-on side of the same policy (a comparison).
+        addon_servers.follow(policy)
+        addon_servers.remember_message()   # Threads refuse in the person's language too (Blender translates here only).
+        from . import addon_server_notice   # An add-on's server stopped since the last tick, or its notice waiting.
+        addon_server_notice.pump()
+        if previous is None or app_policy.state(previous) == app_policy.state(policy):
+            return
+        from . import external_access
+        for label, record in sorted(self._apps.items()):
+            kind = record.get("app")
+            for action in (None, "send"):   # Refused outright (its queued commands and parked reads too), else only
+                why = app_policy.refusal(policy, kind, action)   # looking from now on (reads go on).
+                if why is not None and app_policy.reason(previous, kind, action) is None:
+                    if action is None:
+                        if self.service is not None:
+                            self.service.work.fail_label(label, self.refused(why))
+                        for waiter in [w for w in self._agent_waiters if w["label"] == label]:
+                            self._agent_waiters.remove(waiter)   # Answered with the policy, never "not open".
+                            if waiter["work"].response is None:
+                                waiter["work"].complete(self.refused(why))
+                    external_access.revoke(self, label, str(why), looking=action is not None)
+                    break
+
+    def refused(self, why):
+        """The answer an app gets when the organization's policy refuses its command: English only, since everything
+        in it reaches the app's model (MCP has no channel for the person alone); ``reason`` names the policy. The
+        person reads the reason in their language in Angelo (the External AI apps card, the conversation's notice)."""
+        return {"code": "refused", "message": str(why), "result": {"reason": app_policy.REASON}}
 
     def reload_apps(self, force=False):
         """Re-read the app registry when it changed; a person's Connect or Disconnect takes effect on the next tick."""
@@ -180,7 +238,8 @@ class ExternalHost(AgentChannels):
         try:
             server.start()
         except TransportUnavailable as error:
-            self.status, self._retry_after = "Unavailable: " + str(error), time.monotonic() + RETRY_START_SECONDS
+            self.status = Text(UNAVAILABLE, reason=own_words(error.args[0] if error.args else error))
+            self._retry_after = time.monotonic() + RETRY_START_SECONDS
             self.holder = error.holder
             return False
         self.server, self.service, self.closing, self.holder = server, service, False, None
@@ -238,6 +297,14 @@ class ExternalHost(AgentChannels):
                 work.complete({"code": "unavailable", "message": "This app was disconnected or connected again in "
                                "Angelo; connect it and send again"})
                 continue
+            if getattr(client, "app", False):   # The organization's policy, for every app command (app_policy).
+                action = (app_policy.action_of(work.payload) if work.kind == "agent" else
+                          "new_chat" if work.kind == "session_new" else None)
+                why = app_policy.refusal(self._policy or managed_policy.current(),
+                                         self._apps[client.label].get("app"), action)
+                if why is not None:
+                    work.complete(self.refused(why))
+                    continue
             try:
                 handlers[work.kind](work)
             except Exception as error:
@@ -286,14 +353,12 @@ class ExternalHost(AgentChannels):
         for floor in (approval, self._apps.get(label, {}).get("approval")):   # The conversation it replaces, and the
             if floor:   # mode the app's last conversation ended in (a delete too): the person's stricter choice holds.
                 state["options"]["approval"] = stricter(state["options"]["approval"], floor)
-        # The first user row titles the switcher entry `External: <label>`,
-        # also in builds that predate the CLI (they show it as an ordinary chat).
-        state["messages"].append({"role": "user", "text": "External: " + label,
-                                  "request_kind": "external_session", "client": label})
+        state["messages"].append(first_row(self._apps, label))   # "External: Claude Code", never "claude-code".
+        app = state["messages"][-1]["app"]
         if label in self.apps():
             note = notice("MCP app '{label}' works with Angelo's agent here. Approve or decline what the agent asks, "
                           "press Stop to end its work and Undo or restore as in any chat. The app can never approve.",
-                          label=label)
+                          label=display_name(label, app))
         elif previous:
             note = notice("Local CLI client '{label}'. It reads Angelo's status only and runs no tool: no scene, file, "
                           "memory, billing or provider changes. Rotated from conversation {previous} by `angelo session "
@@ -326,16 +391,18 @@ class ExternalHost(AgentChannels):
         if controller is not None:
             identity, ledger = controller.state["id"], controller.state.get("invocations") or {}
             result["conversation"] = {
-                "id": identity, "title": "External: " + work.client.label,
+                "id": identity, "title": conversation_title(first_row(self._apps, work.client.label)),
                 "policy": clean_options(controller.state.get("options"))["approval"],
                 "document_valid": not controller.document_invalid and controller.document == self.env.document_key(),
                 "busy": controller.busy,
                 "pending_calls": len(controller.pending),
                 "ledger": {"used": len(ledger.get("entries") or {}), "capacity": MAX_MUTATION_IDS,
                            "closed": bool(ledger.get("closed"))}}
-        from . import headless_window_app   # A hidden-window session names itself (mcp_headless_window.rst).
-        if headless_window_app.session():
-            result["hidden_session"] = headless_window_app.session()
+        from . import headless_window_app, headless_window_reveal   # A hidden-window session names itself, and once
+        if headless_window_app.session():   # shown, says whether the person can see it, and in front
+            result["hidden_session"] = headless_window_app.session()   # (mcp_headless_window.rst).
+        if headless_window_reveal.fact():
+            result["shown"] = headless_window_reveal.fact()
         self._reply(work, controller, "ok", "Local CLI access is on (read-only phase 1)", result=result)
 
     def handle_session_new(self, work):
@@ -368,10 +435,10 @@ def pump(ui):
         from . import swallowed_errors
         swallowed_errors.report("apps' access stopped after an internal error", error, quiet=True)   # Said below.
         try:
-            _host.stop("Stopped after an internal error: " + type(error).__name__)
+            _host.stop(Text(STOPPED, details=Text(DETAILS)))
         except Exception:
             _host.server = _host.service = None
-        _host.status = f"Stopped after an internal error ({type(error).__name__}: {error}); toggle access to retry"
+        _host.status = Text(STOPPED, details=Text(DETAILS))   # Its own words went to the report above (MW-4b).
         _host.failed = True
     from . import session_page   # Apps' live session pages, apart: a page's defect never touches the listener.
     session_page.pump_safely(_host)
@@ -403,7 +470,7 @@ def shutdown():
 def kill_switch_reason(environ=None):
     """``Disabled by <VARIABLE>=1`` naming the variable actually set, or None."""
     value, variable = product_env.lookup(KILL_SWITCH_NAME, environ)
-    return f"Disabled by {variable}=1" if value == "1" else None
+    return Text(DISABLED_BY, variable=variable) if value == "1" else None
 
 
 def status_text():
@@ -418,10 +485,16 @@ def holder():
 def draw_preferences(layout, prefs):
     box = layout.box()
     box.label(text="External AI apps (MCP) and the angelo CLI")
-    if not managed_policy.current().allow_local_cli_access:
-        box.label(text=shown(Text(managed_policy.CLI_OFF)), icon='LOCKED', translate=False)
+    if not (policy := managed_policy.current()).allow_local_cli_access:
+        box.label(text=shown(managed_policy.off_reason(policy, "allow_local_cli_access", managed_policy.CLI_OFF)),
+                  icon='LOCKED', translate=False)
     elif prefs is not None:
         box.prop(prefs, "allow_local_cli")
-    box.label(text=iface_("Status: {status}", status=iface_(status_text())), translate=False)  # Errors: as written.
+    (status, reason), held = status_parts(), holder()
+    if held is not None:   # Another build has access: the card's own sentence, in the interface language.
+        status, reason = held_by(*held), None
+    box.label(text=iface_("Status: {status}", status=shown(status)), translate=False)
+    if reason and managed_policy.current().allow_local_cli_access:   # Locked: the lock line above says why.
+        box.label(text=shown(reason), translate=False)
     box.label(text="Apps can never approve their own changes.")
     box.label(text="Private local connection with a key per app. No network port.")

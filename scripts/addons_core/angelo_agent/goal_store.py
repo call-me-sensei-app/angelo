@@ -170,7 +170,7 @@ class GoalStore:
             self._damaged = True
             return {}
         try:
-            fd = shared_replace.open_shared(self.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))   # Shares delete.
+            fd = shared_replace.open_shared(self.path, os.O_RDONLY, nofollow=True)   # Shares delete.
             with os.fdopen(fd, "rb") as handle:
                 raw = json.loads(handle.read(MAX_FILE_BYTES + 1))
         except FileNotFoundError:

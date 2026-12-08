@@ -55,7 +55,25 @@ def save(number):
 try:
     if not addon_utils.check("angelo_agent")[1]:
         addon_utils.enable("angelo_agent", default_set=False, persistent=False)
-    from angelo_agent import engine_link
+    from angelo_agent import engine_link, engine_link_writeback
+    run_write_back = engine_link_writeback.WriteBack._run
+
+    def held_write_back(self, key, blend, target, *args, **kwargs):
+        """While the driver holds (``cmd-hold.json``), crate.glb's write-back waits until this side's link switched
+        to crate.blend: the save then ends after its link did, every run, never only when the machine is slow (the
+        R2 Mac red, 12-04). Its "saved" must still reach Godot while crate.glb is Godot's link, before "ended"."""
+        if os.path.basename(target) == "crate.glb" and (OUT / "cmd-hold.json").exists():
+            waited = time.monotonic()
+            while not switched() and time.monotonic() - waited < 90:
+                time.sleep(0.02)
+            state.setdefault("held_write_backs", []).append({"seconds": round(time.monotonic() - waited, 2),
+                                                             "released": switched()})   # Never by timing out.
+        return run_write_back(self, key, blend, target, *args, **kwargs)
+
+    def switched():
+        found = engine_link._state["session"]
+        return found is not None and found["asset"].ident == "res://crate.blend"
+    engine_link_writeback.WriteBack._run = held_write_back
     engine_link.register()
     engine_link.start()
     state["checks"]["record_written"] = os.path.isfile(os.environ["ANGELO_LINK_RECORD"])
@@ -97,6 +115,8 @@ try:
     made = {(entry["asset"], entry["save"]) for entry in state["saves"]}
     state["checks"]["final_asset_newest_save_acknowledged"] = final in newest and (final, newest[final]) in reimported
     state["checks"]["acknowledgements_name_real_saves"] = bool(reimported) and reimported <= made
+    held = state.get("held_write_backs") or []
+    state["checks"]["write_back_was_held_past_the_switch"] = bool(held) and all(item["released"] for item in held)
     state["error"] = engine_link._state["error"]
     engine_link.stop()
     state["checks"]["record_removed"] = not os.path.exists(os.environ["ANGELO_LINK_RECORD"])

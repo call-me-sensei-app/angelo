@@ -49,8 +49,23 @@ FontBLF *global_font[BLF_MAX_FONT] = {nullptr};
 
 int blf_mono_font = -1;
 int blf_mono_font_render = -1;
+Mutex blf_mono_font_render_mutex;
 
 static Mutex g_blf_load_mutex;
+
+static void blf_font_unregister(int fontid);
+
+/**
+ * Angelo: a font's flags as one read under #ft_lib_mutex, the lock every flag write takes
+ * (#BLF_enable, #BLF_disable, and a face reopened on another thread setting #BLF_MONOSPACED). For
+ * the registry's own checks (ownership and fallback bits), which hold the load lock and must not
+ * hold #ft_lib_mutex while a glyph cache is freed.
+ */
+static FontFlags blf_font_flags_read(const FontBLF *font)
+{
+  std::scoped_lock lock(ft_lib_mutex);
+  return font->flags;
+}
 
 static FontBLF *blf_get(int fontid)
 {
@@ -71,6 +86,7 @@ int BLF_init()
 
 void BLF_exit()
 {
+  blf_font_stack_forget();
   for (int i = 0; i < BLF_MAX_FONT; i++) {
     FontBLF *font = global_font[i];
     if (font) {
@@ -88,18 +104,23 @@ void BLF_reset_fonts()
   std::lock_guard lock(g_blf_load_mutex); /* Angelo: as #BLF_unload_all. */
   for (int i = 0; i < BLF_MAX_FONT; i++) {
     FontBLF *font = global_font[i];
-    if (font && !ELEM(i, def_font, blf_mono_font, blf_mono_font_render) &&
-        !(font->flags & (BLF_DEFAULT | BLF_SCRIPT_OWNED | BLF_PRIVATE)))
+    if (font && !font->unique && !ELEM(i, def_font, blf_mono_font, blf_mono_font_render) &&
+        !(blf_font_flags_read(font) & (BLF_DEFAULT | BLF_SCRIPT_OWNED | BLF_PRIVATE)))
     {
       /* Remove fonts that are not used in the UI or part of the stack. */
+      blf_font_unregister(i);
       blf_font_free(font);
-      global_font[i] = nullptr;
     }
   }
 }
 
 void BLF_cache_clear()
 {
+  /* Angelo: under the load lock, which every font load and unload takes, so no font in the array
+   * is freed (another thread unloading its own font, such as a String to Image node's) or half
+   * published while its cache is cleared. Lock order: the load lock, then a font's glyph cache
+   * lock, then #ft_lib_mutex. */
+  std::lock_guard lock(g_blf_load_mutex);
   for (int i = 0; i < BLF_MAX_FONT; i++) {
     FontBLF *font = global_font[i];
     if (font) {
@@ -108,15 +129,24 @@ void BLF_cache_clear()
   }
 }
 
-static int blf_search_by_mem_name(const char *mem_name)
+/**
+ * Callers hold #g_blf_load_mutex. With `mem`, only an instance made from those same bytes (Angelo:
+ * a name alone, such as every VFont metrics read's "FTVFont", named different fonts).
+ */
+static int blf_search_by_mem_name_locked(const char *mem_name,
+                                         const void *mem = nullptr,
+                                         const size_t mem_size = 0)
 {
-  std::lock_guard lock(g_blf_load_mutex);
   for (int i = 0; i < BLF_MAX_FONT; i++) {
     const FontBLF *font = global_font[i];
-    if ((font == nullptr) || (font->mem_name == nullptr) || (font->flags & BLF_PRIVATE)) {
+    if ((font == nullptr) || (font->mem_name == nullptr) || font->unique ||
+        (blf_font_flags_read(font) & BLF_PRIVATE))
+    {
       continue;
     }
-    if (STREQ(font->mem_name, mem_name)) {
+    if (STREQ(font->mem_name, mem_name) &&
+        (mem == nullptr || (font->mem == mem && font->mem_size == mem_size)))
+    {
       return i;
     }
   }
@@ -124,12 +154,14 @@ static int blf_search_by_mem_name(const char *mem_name)
   return -1;
 }
 
-static int blf_search_by_filepath(const char *filepath)
+/** Callers hold #g_blf_load_mutex. */
+static int blf_search_by_filepath_locked(const char *filepath)
 {
-  std::lock_guard lock(g_blf_load_mutex);
   for (int i = 0; i < BLF_MAX_FONT; i++) {
     const FontBLF *font = global_font[i];
-    if ((font == nullptr) || (font->filepath == nullptr) || (font->flags & BLF_PRIVATE)) {
+    if ((font == nullptr) || (font->filepath == nullptr) || font->unique ||
+        (blf_font_flags_read(font) & BLF_PRIVATE))
+    {
       continue;
     }
     if (BLI_path_cmp(font->filepath, filepath) == 0) {
@@ -140,9 +172,47 @@ static int blf_search_by_filepath(const char *filepath)
   return -1;
 }
 
-static int blf_search_available()
+static int blf_search_by_mem_name(const char *mem_name)
 {
-  for (int i = 0; i < BLF_MAX_FONT; i++) {
+  std::lock_guard lock(g_blf_load_mutex);
+  return blf_search_by_mem_name_locked(mem_name);
+}
+
+static int blf_search_by_filepath(const char *filepath)
+{
+  std::lock_guard lock(g_blf_load_mutex);
+  return blf_search_by_filepath_locked(filepath);
+}
+
+static void blf_font_unregister(const int fontid)
+{
+  /* Lock because fallback font detection iterates over this array. */
+  std::scoped_lock lock(ft_lib_mutex);
+  global_font[fontid] = nullptr;
+}
+
+/**
+ * Angelo: publishing a font takes the same lock as #blf_font_unregister. Fonts are not only loaded
+ * on the main thread: a generated color grid loads its label font on whichever thread first makes
+ * one (image_gen.cc), while glyph fallback on other threads walks this array under #ft_lib_mutex.
+ */
+static void blf_font_register(const int fontid, FontBLF *font)
+{
+  std::scoped_lock lock(ft_lib_mutex);
+  global_font[fontid] = font;
+}
+
+/**
+ * Angelo: slot 0 is the interface's first font (#BLF_load_interface): Python's documented default
+ * and Angelo's own measurements draw with font ID 0, and fonts other threads own outlive a reload
+ * now, so one of them must never take slot 0 while the interface reloads its fonts.
+ */
+static int blf_search_available(const bool interface_font = false)
+{
+  if (interface_font && !global_font[0]) {
+    return 0;
+  }
+  for (int i = 1; i < BLF_MAX_FONT; i++) {
     if (!global_font[i]) {
       return i;
     }
@@ -155,6 +225,7 @@ bool BLF_has_glyph(int fontid, uint unicode)
 {
   FontBLF *font = blf_get(fontid);
   if (font) {
+    std::scoped_lock lock(ft_lib_mutex);
     return blf_get_char_index(font, unicode) != FT_Err_Ok;
   }
   return false;
@@ -175,28 +246,14 @@ bool BLF_is_loaded_id(int fontid)
   return blf_get(fontid) != nullptr;
 }
 
-int BLF_load(const char *filepath)
+/** A new font from `filepath` with `flags`, published. Callers hold #g_blf_load_mutex. */
+static int blf_load_new_locked(const char *filepath,
+                               const FontFlags flags,
+                               const bool unique,
+                               const bool interface_font = false,
+                               const bool fallback_stack = false)
 {
-  /* check if we already load this font. */
-  int i = blf_search_by_filepath(filepath);
-  if (i >= 0) {
-    FontBLF *font = global_font[i];
-    font->reference_count++;
-    return i;
-  }
-
-  return BLF_load_unique(filepath);
-}
-
-int BLF_load_unique(const char *filepath)
-{
-  return BLF_load_unique_flags(filepath, FontFlags(0));
-}
-
-int BLF_load_unique_flags(const char *filepath, const FontFlags flags)
-{
-  std::lock_guard lock(g_blf_load_mutex);
-  int i = blf_search_available();
+  int i = blf_search_available(interface_font);
   if (i == -1) {
     printf("Too many fonts!!!\n");
     return -1;
@@ -218,8 +275,109 @@ int BLF_load_unique_flags(const char *filepath, const FontFlags flags)
 
   font->reference_count = 1;
   font->flags |= flags; /* Before it is published: another thread only ever sees it with them. */
-  global_font[i] = font;
+  font->unique = unique;
+  font->fallback_stack = fallback_stack;
+  blf_font_register(i, font);
   return i;
+}
+
+int BLF_load_flags(const char *filepath, const FontFlags new_font_flags)
+{
+  /* Angelo: the lookup, the new reference and a new font's flags in one load-lock scope, so the
+   * found font cannot be released (and its slot reused) by another thread in between. */
+  std::lock_guard lock(g_blf_load_mutex);
+  /* check if we already load this font. */
+  const int i = blf_search_by_filepath_locked(filepath);
+  if (i >= 0) {
+    global_font[i]->reference_count++;
+    return i;
+  }
+  return blf_load_new_locked(filepath, new_font_flags, false);
+}
+
+int BLF_load(const char *filepath)
+{
+  return BLF_load_flags(filepath, FontFlags(0));
+}
+
+int BLF_load_unique(const char *filepath)
+{
+  return BLF_load_unique_flags(filepath, FontFlags(0));
+}
+
+int BLF_load_unique_flags(const char *filepath, const FontFlags flags)
+{
+  std::lock_guard lock(g_blf_load_mutex);
+  return blf_load_new_locked(filepath, flags, true);
+}
+
+int BLF_load_interface(const char *filepath, const FontFlags flags)
+{
+  std::lock_guard lock(g_blf_load_mutex);
+  return blf_load_new_locked(filepath, flags, true, true);
+}
+
+/** Whether `fontid` is a staged font: the caller's exclusively (unique, not a fallback stack
+ * font, referenced once), in a slot other than 0. */
+static bool blf_staged_font_ok(const int fontid)
+{
+  if (fontid <= 0 || fontid >= BLF_MAX_FONT) {
+    return false;
+  }
+  std::lock_guard lock(g_blf_load_mutex);
+  const FontBLF *font = global_font[fontid];
+  return font && font->unique && !font->fallback_stack && font->reference_count == 1;
+}
+
+bool BLF_interface_font_set_first(const int fontid)
+{
+  if (fontid <= 0 || fontid >= BLF_MAX_FONT) {
+    return fontid == 0 && global_font[0] != nullptr;
+  }
+  FontBLF *previous;
+  {
+    std::lock_guard lock(g_blf_load_mutex);
+    FontBLF *font = global_font[fontid];
+    /* Only the caller's own staged font: unique, not one of the fallback stack's, referenced once.
+     */
+    if (font == nullptr || !font->unique || font->fallback_stack || font->reference_count != 1) {
+      return false;
+    }
+    /* Move it into slot 0 in one step under both registry locks: font 0 is never vacant, and never
+     * another thread's font. */
+    std::scoped_lock ft_lock(ft_lib_mutex);
+    previous = global_font[0];
+    global_font[0] = font;
+    global_font[fontid] = nullptr;
+  }
+  /* The previous first font is the interface's own: freed outside #ft_lib_mutex (its glyph cache
+   * lock comes first). */
+  if (previous) {
+    blf_font_free(previous);
+  }
+  return true;
+}
+
+bool BLF_interface_font_promote(const int candidate, const float size)
+{
+  /* Anything but a staged font is left untouched (never sized or released here). */
+  if (!blf_staged_font_ok(candidate)) {
+    return false;
+  }
+  /* Opening and sizing the face proves it usable: a font whose file name is one of the bundled
+   * fonts' is published without opening its file (blf_font_new_impl), so a damaged or missing
+   * custom file would otherwise only fail once the interface measures with it. */
+  if (!BLF_size_checked(candidate, size) || !BLF_interface_font_set_first(candidate)) {
+    BLF_unload_id(candidate);
+    return false;
+  }
+  return true;
+}
+
+int BLF_load_fallback(const char *filepath, const FontFlags flags)
+{
+  std::lock_guard lock(g_blf_load_mutex);
+  return blf_load_new_locked(filepath, flags | BLF_DEFAULT, true, false, true);
 }
 
 void BLF_metrics_attach(const int fontid, const uchar *mem, const int mem_size)
@@ -231,25 +389,19 @@ void BLF_metrics_attach(const int fontid, const uchar *mem, const int mem_size)
   }
 }
 
-int BLF_load_mem(const char *name, const uchar *mem, int mem_size)
+/** Callers hold #g_blf_load_mutex. */
+static int blf_load_mem_new_locked(const char *name,
+                                   const uchar *mem,
+                                   int mem_size,
+                                   const bool unique)
 {
-  int i = blf_search_by_mem_name(name);
-  if (i >= 0) {
-    return i;
-  }
-  return BLF_load_mem_unique(name, mem, mem_size);
-}
-
-int BLF_load_mem_unique(const char *name, const uchar *mem, int mem_size)
-{
-  std::lock_guard lock(g_blf_load_mutex);
   int i = blf_search_available();
   if (i == -1) {
     printf("Too many fonts!!!\n");
     return -1;
   }
 
-  if (!mem_size) {
+  if (mem_size <= 0) { /* Angelo: a negative length too. */
     printf("Can't load font: %s from memory!!\n", name);
     return -1;
   }
@@ -261,8 +413,34 @@ int BLF_load_mem_unique(const char *name, const uchar *mem, int mem_size)
   }
 
   font->reference_count = 1;
-  global_font[i] = font;
+  font->unique = unique;
+  blf_font_register(i, font);
   return i;
+}
+
+int BLF_load_mem(const char *name, const uchar *mem, int mem_size)
+{
+  /* Angelo: lookup and load in one load-lock scope (as #BLF_load_flags). */
+  std::lock_guard lock(g_blf_load_mutex);
+  /* Angelo: an instance of these same bytes, referenced like #BLF_load's (each caller unloads what
+   * it loaded; a hit without a reference let the first caller's unload free the font under the
+   * second). */
+  if (mem_size <= 0) {
+    printf("Can't load font: %s from memory!!\n", name);
+    return -1;
+  }
+  const int i = blf_search_by_mem_name_locked(name, mem, size_t(mem_size));
+  if (i >= 0) {
+    global_font[i]->reference_count++;
+    return i;
+  }
+  return blf_load_mem_new_locked(name, mem, mem_size, false);
+}
+
+int BLF_load_mem_unique(const char *name, const uchar *mem, int mem_size)
+{
+  std::lock_guard lock(g_blf_load_mutex);
+  return blf_load_mem_new_locked(name, mem, mem_size, true);
 }
 
 void BLF_unload(const char *filepath)
@@ -270,7 +448,11 @@ void BLF_unload(const char *filepath)
   std::lock_guard lock(g_blf_load_mutex);
   for (int i = 0; i < BLF_MAX_FONT; i++) {
     FontBLF *font = global_font[i];
-    if (font == nullptr || font->filepath == nullptr || (font->flags & BLF_PRIVATE)) {
+    /* Angelo: only the shared instance a lookup by this path returns; a unique instance with the
+     * same file (the render stamp's, a Sequencer strip's) is its owner's to release. */
+    if (font == nullptr || font->filepath == nullptr || font->unique ||
+        (blf_font_flags_read(font) & BLF_PRIVATE))
+    {
       continue;
     }
 
@@ -279,8 +461,8 @@ void BLF_unload(const char *filepath)
       font->reference_count--;
 
       if (font->reference_count == 0) {
+        blf_font_unregister(i);
         blf_font_free(font);
-        global_font[i] = nullptr;
       }
     }
   }
@@ -295,8 +477,8 @@ bool BLF_unload_id(int fontid)
     font->reference_count--;
 
     if (font->reference_count == 0) {
+      blf_font_unregister(fontid);
       blf_font_free(font);
-      global_font[fontid] = nullptr;
       return true;
     }
   }
@@ -309,11 +491,12 @@ void BLF_unload_all()
   std::lock_guard lock(g_blf_load_mutex);
   for (int i = 0; i < BLF_MAX_FONT; i++) {
     FontBLF *font = global_font[i];
-    /* Angelo: a script's font outlives the interface's font reload (#BLF_SCRIPT_OWNED), and so does
-     * a caller's own font (#BLF_PRIVATE). */
-    if (font && !(font->flags & (BLF_SCRIPT_OWNED | BLF_PRIVATE))) {
+    /* Angelo: a script's font outlives the interface's font reload (#BLF_SCRIPT_OWNED), and so
+     * does a caller's own font (#BLF_PRIVATE, or any unique instance: the interface releases its
+     * own unique fonts itself, style_init). */
+    if (font && !font->unique && !(blf_font_flags_read(font) & (BLF_SCRIPT_OWNED | BLF_PRIVATE))) {
+      blf_font_unregister(i);
       blf_font_free(font);
-      global_font[i] = nullptr;
     }
   }
   blf_mono_font = -1;
@@ -332,6 +515,9 @@ void BLF_addref_id(int fontid)
 
 void BLF_enable(int fontid, FontFlags flag)
 {
+  /* Angelo: glyph fallback on other threads reads candidate fonts' flags under #ft_lib_mutex;
+   * taken before the lookup, so the font cannot be unregistered (also under it) in between. */
+  std::scoped_lock lock(ft_lib_mutex);
   FontBLF *font = blf_get(fontid);
 
   if (font) {
@@ -341,6 +527,7 @@ void BLF_enable(int fontid, FontFlags flag)
 
 void BLF_disable(int fontid, FontFlags flag)
 {
+  std::scoped_lock lock(ft_lib_mutex); /* Angelo: as #BLF_enable. */
   FontBLF *font = blf_get(fontid);
 
   if (font) {
@@ -460,6 +647,24 @@ void BLF_size(int fontid, float size)
   if (font) {
     blf_font_size(font, size);
   }
+}
+
+bool BLF_size_checked(int fontid, float size)
+{
+  FontBLF *font = blf_get(fontid);
+  return font && blf_font_size(font, size);
+}
+
+int BLF_keep_if_usable(const int fontid, const float size)
+{
+  if (fontid == -1) {
+    return -1;
+  }
+  if (!BLF_size_checked(fontid, size)) {
+    BLF_unload_id(fontid);
+    return -1;
+  }
+  return fontid;
 }
 
 void BLF_color4ubv(int fontid, const uchar rgba[4])
@@ -1160,6 +1365,7 @@ bool BLF_get_vfont_metrics(int fontid, float *ascend_ratio, float *em_ratio, flo
     return false;
   }
 
+  std::scoped_lock lock(ft_lib_mutex);
   if (!blf_ensure_face(font)) {
     return false;
   }

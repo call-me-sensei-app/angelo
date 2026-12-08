@@ -145,7 +145,7 @@ class ApprovalTests(unittest.TestCase):
                  "outputs": outputs.entries(plan, 1)}
         body = approval_message("angelo_job_start", {"kind": "RENDER_STILL", "output": "renders/shot.png",
                                                      "_facts": facts})["body"].split("\n")
-        start = body.index("Writes renders/shot in this chat's file workspace (new; nothing is overwritten)")
+        start = body.index("Writes renders/shot in this chat's own folder (new; nothing is overwritten)")
         self.assertEqual(body[start + 1:start + 6], [
             "frame_0001_L.png · View left", "frame_0001_R.png · View right",
             "Passes/Beauty0001_L.png · File Output Passes: Beauty · View left",
@@ -161,7 +161,7 @@ class ApprovalTests(unittest.TestCase):
         self.assertIn("More files: 8", body)
         plain = approval_message("angelo_job_start", {"kind": "RENDER_STILL", "output": "renders/hero.png", "_facts": {
             "frames": [1, 1]}})["body"]
-        self.assertIn("Writes renders/hero.png in this chat's file workspace", plain)  # A plain still: as before.
+        self.assertIn("Writes renders/hero.png in this chat's own folder", plain)  # A plain still: as before.
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@
 
 HIDDEN_TOOLS = [
     {"name": "angelo_open_file", "title": "Work on a .blend without Angelo's window",
-     "description": ("When Angelo isn't open (macOS): start Angelo on this .blend with its window hidden, so "
+     "description": ("When Angelo isn't open (macOS, Windows): start Angelo on this .blend with its window hidden, so "
                      "angelo_send, angelo_read and the other agent tools work with Angelo's agent as with the window. "
                      "Angelo works on a copy next to the file, saved as it works and when the session ends; the file "
                      "itself is never written. Refused while Angelo is already open: then use that window. Approvals "

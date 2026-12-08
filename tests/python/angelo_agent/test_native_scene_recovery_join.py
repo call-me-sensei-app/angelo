@@ -41,7 +41,7 @@ class SceneRecoveryJoinTests(unittest.TestCase):
         raw.assert_called_once_with(scene)
         extra.assert_called_once_with(scene)
         other.assert_called_once_with(scene)
-        expected = json.dumps([scene_settings.REVISION_VERSION, 17, values, None, [], [], proven, generic],
+        expected = json.dumps([scene_settings.REVISION_VERSION, 17, values, None, [], [], proven, generic, None],
                               sort_keys=True, allow_nan=False, separators=(",", ":"))
         self.assertEqual(revision, hashlib.blake2b(expected.encode(), digest_size=32).hexdigest())
         self.assertEqual(records[HANDLE]["revision"], revision)

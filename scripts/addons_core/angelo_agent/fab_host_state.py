@@ -4,6 +4,7 @@
 import copy
 import uuid
 
+from . import hidden_text
 from .fab_catalog import FabError, MAX_RESULTS, MAX_VARIANTS, thumb_url
 from .fab_formats import BY_CODE, MAX_DOWNLOAD, RANK
 
@@ -31,7 +32,7 @@ def initial(generation=None, *, available=False, reason=None):
     return dict(version=1, generation=generation, request_id=0,
                 status='disconnected' if available else 'unavailable',
                 can_connect=available, can_disconnect=False, can_search=False,
-                reason_code=None if available else reason,
+                reason_code=None if available else reason, expired_sign_in=False,
                 search_status='idle', query='', items=[], lookup_status='idle',
                 selected_item_id=None, selected_item=None, selected_variant_id=None,
                 variants=[], import_ready=False)
@@ -39,6 +40,11 @@ def initial(generation=None, *, available=False, reason=None):
 
 def public(value):
     return copy.deepcopy(value)  # The owner stores only the bounded primitive records below.
+
+
+def expired(view):
+    """Whether this connection generation needs a fresh sign-in."""
+    return bool(view) and view.get('status') == 'error' and view.get('expired_sign_in') is True
 
 
 def identity(value):
@@ -87,6 +93,12 @@ def discoveries(result):
     return found
 
 
+JOINERS = '\u200b\u200c\u200d'   # Zero-width: kept inside a name, never one alone.
+
+
+visible = hidden_text.visible   # A glyph a person sees: not only fillers, joiners or blanks.
+
+
 def lookup(result):
     if type(result) is not dict or type(result.get('item')) is not dict:
         raise FabError('INVALID_METADATA')
@@ -107,8 +119,15 @@ def lookup(result):
     selected = dict(id=identity(item.get('id')), title=label(item.get('title')), license=license_name,
                     access=access, import_ready=ready)
     author = item.get('author')
-    if type(author) is str and 0 < len(author) <= 120 and author.isprintable():
+    shown_author = (type(author) is str and 0 < len(author) <= 120   # ZWSP/ZWNJ/ZWJ: kept, but never all of it.
+                    and all(c.isprintable() or c in JOINERS for c in author)
+                    and visible(author))   # A glyph that draws (r10 #5, r11 #2).
+    if shown_author:
         selected['author'] = author   # Fab's visible publisher label, shown as "by …".
+    # A publisher Angelo cannot show, or a blank title: never added unseen, never a silent no-op (r8 #5, r12 #3).
+    unshown = (author and not shown_author) or not visible(selected['title'])
+    if unshown:
+        ready = selected['import_ready'] = False
     if thumb_url(item.get('thumb')):
         selected['thumb'] = item['thumb']
     variants = item.get('variants')
@@ -133,8 +152,57 @@ def lookup(result):
     # the converter), then the format table's order. Within a format, the listing's own order.
     choices.sort(key=lambda choice: (choice['kind'] != 'material', RANK[choice['format']]))
     # What the person can act on comes first: buy it, or add it to their Fab library.
-    reason = (None if ready else 'LICENSE_UNVERIFIED' if result['download_permission'] == 'terms_required'
+    reason = (None if ready else 'METADATA_UNAVAILABLE' if unshown
+              else 'LICENSE_UNVERIFIED' if result['download_permission'] == 'terms_required'
               else 'PURCHASE_REQUIRED' if entitlement == 'purchase_required'
               else 'ACQUISITION_REQUIRED' if entitlement == 'acquisition_required'
               else 'DOWNLOAD_PERMISSION_UNKNOWN' if result['download_permission'] != 'available' else 'ACCOUNT_UNVERIFIED')
     return selected, choices, reason
+
+
+# A failure's closed code -> the reason the Fab panel shows (fab_ui.REASONS); anything else is SERVICE_UNAVAILABLE.
+REASONS = {
+    'CANCELLED': 'CANCELLED', 'EXPIRED': 'EXPIRED', 'BROWSER_REQUIRED': 'BROWSER_REQUIRED',
+    'UNSUPPORTED_PLATFORM': 'PLATFORM_UNAVAILABLE', 'PLATFORM_UNVERIFIED': 'PLATFORM_UNAVAILABLE', 'CHROME_REQUIRED': 'BROWSER_REQUIRED',
+    'X11_DISPLAY_REQUIRED': 'PLATFORM_UNAVAILABLE', 'X11_WINDOW_MANAGER_UNSUPPORTED': 'PLATFORM_UNAVAILABLE',
+    'DISPLAY_UNSAFE': 'DISPLAY_UNSAFE', 'DISPLAY_CHANGED': 'DISPLAY_CHANGED', 'CHROME_UNVERIFIED': 'CHROME_UNVERIFIED', 'MANUAL_WINDOW_CLOSED': 'SIGN_IN_WINDOW_CLOSED',
+    'CHROMIUM_CHANGED': 'CHROMIUM_CHANGED', 'CHROMIUM_NOT_RECORDED': 'CHROMIUM_NOT_RECORDED',
+    'CHROMIUM_UNVERIFIED': 'CHROMIUM_UNVERIFIED',
+    'USER_SIGN_IN_PENDING': 'SIGN_IN_REQUIRED', 'PURCHASE_REQUIRED': 'PURCHASE_REQUIRED', 'ACQUISITION_REQUIRED': 'ACQUISITION_REQUIRED',
+    'TERMS_REQUIRED': 'LICENSE_UNVERIFIED', 'UNSUPPORTED': 'UNSUPPORTED_FORMAT'}
+
+
+def closed_now(owner, first=None):
+    """A failed open's exact partial owner, closed at once on the worker as Disconnect would close it: None when that
+    worked, so the next Search can run, else the owner, kept for Disconnect (``cleanup_required``). Before 2.2.0 every
+    owner waited for Disconnect, so a failure before the browser even started left "Fab could not finish
+    disconnecting" and refused Search. Nothing kept changes: Disconnect runs the same close."""
+    if owner is None:
+        return None
+    try:
+        owner.close()
+    except (Exception, SystemExit, KeyboardInterrupt) as cleanup:
+        note_cleanup(first, cleanup)
+        return owner
+    return None
+
+
+def note_cleanup(first, cleanup):
+    """Why the cleanup after ``first`` is unproved, on ``first`` for the person's console (fab_failure_report)."""
+    if first is not None and getattr(first, 'cleanup_code', None) is None:
+        try:
+            code = getattr(cleanup, 'code', None)
+            first.cleanup_code = code if isinstance(code, str) and code.isupper() else 'CLEANUP_UNPROVED'
+            first.cleanup_reason = getattr(cleanup, 'reason', None)
+        except AttributeError:
+            pass
+
+
+def reviewed(view, item):
+    """Raise EXPIRED unless the Session's ``item`` is the listing the open details show: its title, license and (when
+    shown) publisher. An agent search can refresh the Session's record under open details; the person reviews it
+    again before it is chosen (review a2ced042bb9 MUST 1)."""
+    shown = (view or {}).get('selected_item') or {}
+    if (item.title, item.license) != (shown.get('title'), shown.get('license')) or (
+            shown.get('author') is not None and shown.get('author') != item.author):
+        raise FabError('EXPIRED')

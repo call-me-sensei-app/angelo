@@ -34,10 +34,11 @@ os.environ.update(ANGELO_DISABLE_DEFAULT_CHAT="1", ANGELO_CONNECTIONS_DIR=str(OU
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from angelo_agent import native_programs as native, scene_queries as queries, scene_settings  # noqa: E402
-from angelo_agent.action_properties import (DYNAMIC, PROPERTY_PATHS, RNA_TYPES, SCENE, holder_and_name,  # noqa: E402
+from angelo_agent.rna_rules import resolve  # noqa: E402
+from angelo_agent.action_properties import (DYNAMIC, PROPERTY_PATHS, RNA_TYPES, SCENE,  # noqa: E402
                                             owner_of, value_kind)
 from angelo_agent.tool_specs import validate_call  # noqa: E402
-from program_qa_helpers import no_stages, commit_operator  # noqa: E402
+from program_qa_helpers import no_stages, commit_operator, commit_qa_job  # noqa: E402
 
 report = {"checks": {}, "paths": {}, "paid_requests": 0, "binary_path": bpy.app.binary_path,
           "version": bpy.app.version_string}
@@ -104,7 +105,8 @@ def every_path_matches_rna(objects):
             candidates = [objects[kind] for kind in (PROPERTY_PATHS[path][1] or ("MESH",))]
         for owner in candidates:
             try:
-                holder, name = holder_and_name(owner, path)
+                holder, prop = resolve(owner, path)
+                name = prop.identifier
             except (AttributeError, ValueError):  # ValueError: PropertyPathError for a missing struct.
                 unavailable.append(path)
                 continue
@@ -135,7 +137,7 @@ def settle(job):
 
 
 def commit(job):
-    result = bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+    result = commit_qa_job(job)
     return "FINISHED" in result and job.result.get("status") == "committed"
 
 
@@ -215,12 +217,34 @@ def generic_paths():
           and window.scene.world.mist_settings.start == world_before and no_stages())
     cube = window.scene.objects["Cube"]
     bpy.types.Mesh.qa_runtime_setting = bpy.props.IntProperty(update=lambda self, context: None)  # Python-defined.
+    report["generic_refusals"] = {}
     for values, code in (({"data.qa_runtime_setting": 1}, "RUNTIME_PROPERTY"),
                          ({"data.vertices": 1}, "NOT_A_SETTING"), ({"data.no_such_setting": 1}, "PROPERTY_MISSING_IN_BUILD"),
                          ({"active_material.roughness": 7}, "RNA_RANGE"), ({"display.show_shadows": 1}, "RNA_TYPE_MISMATCH")):
         job = run([binding(cube)], [{"kind": "property_set", "target": queries.object_handle(cube),
                                      "parameters": {"values": values}}])
+        report["generic_refusals"][code] = {key: job.result.get(key) for key in ("status", "error", "error_code")}
         check("generic_refused_" + code.lower(), failed_with(job, code) and no_stages())
+
+    getter_calls = []
+
+    def computed_setting(_data):
+        getter_calls.append(True)
+        return 3
+
+    bpy.types.Mesh.qa_computed_setting = bpy.props.IntProperty(get=computed_setting)
+    try:
+        job = run([binding(cube)], [{"kind": "property_set", "target": queries.object_handle(cube),
+                                     "parameters": {"values": {"data.qa_computed_setting": 1}}}])
+        result = job.result or {}
+        report["computed_setting_refusal"] = {key: result.get(key) for key in
+                                             ("status", "error", "error_code", "scene_changed")}
+        check("generic_computed_setting_refused_before_read",
+              failed_with(job, "RUNTIME_PROPERTY") and result.get("error_code") == "UNSUPPORTED"
+              and result.get("scene_changed") is False and not getter_calls and no_stages())
+    finally:
+        del bpy.types.Mesh.qa_computed_setting
+
     job = run([binding(cube)], [{"kind": "property_set", "target": queries.object_handle(cube),
                                  "parameters": {"values": {"active_material.metallic": .7}}}])
     cube.active_material.metallic = .3  # A manual edit while the program waits: the object revision covers it.

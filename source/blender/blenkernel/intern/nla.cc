@@ -682,6 +682,21 @@ void BKE_nlatrack_remove_and_free(ListBaseT<NlaTrack> *tracks, NlaTrack *nlt, bo
   BKE_nlatrack_free(nlt, do_id_user);
 }
 
+void BKE_nlatrack_remove_and_free_from_animdata(AnimData &adt, NlaTrack *nlt, bool do_id_user)
+{
+  const bool was_solo = (nlt->flag & NLATRACK_SOLO) != 0;
+  BKE_nlatrack_remove_and_free(&adt.nla_tracks, nlt, do_id_user);
+  if (!was_solo) {
+    return;
+  }
+  for (const NlaTrack &track : adt.nla_tracks) {
+    if (track.flag & NLATRACK_SOLO) {
+      return;
+    }
+  }
+  adt.flag &= ~ADT_NLA_SOLO_TRACK;
+}
+
 bool BKE_nlatrack_is_enabled(const AnimData &adt, const NlaTrack &nlt)
 {
   if (adt.flag & ADT_NLA_SOLO_TRACK) {

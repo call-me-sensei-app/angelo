@@ -52,7 +52,7 @@ EXECUTION_WAITING = {"tool_waiting": True}   # What execution returns for a call
 RETRY_SECONDS = 0.1   # A deferred delivery asks again this often while the operation is in progress.
 NUDGE_SECONDS = 0.5   # A window with an operation in progress gets a timer event this often (``_nudge``).
 SHOW_AFTER = 1.0   # Seconds a hold with waiting work lasts before the status bar names it (``edit_tool_status``).
-_nudges = {}   # window as_pointer() -> its timer (never the window itself: live_target)
+_nudges = {}   # window session number -> its timer (never the window itself: live_target)
 
 
 def _window_manager():
@@ -72,8 +72,8 @@ def _nudge(window_manager, windows):
         return
     from . import live_windows
     try:
-        live = {window.as_pointer() for window in live_windows.every_window(window_manager)}
-        wanted = {window.as_pointer(): window for window in windows if window is not None}
+        live = {window.session_uid for window in live_windows.every_window(window_manager)}
+        wanted = {window.session_uid: window for window in windows if window is not None}
         for pointer in [pointer for pointer in _nudges if pointer not in wanted]:
             timer = _nudges.pop(pointer)
             if pointer in live:   # A closed window's timers were freed with it.
@@ -336,6 +336,7 @@ def hold(chat, scene_held):
     """``Controller._pump_tools``, each pump: True while ``chat``'s work waits for the person's operation. Pending
     calls' lifetimes do not run while it waits (unless the scene hold already moved them), and each it keeps from its
     first read is marked. ``scene_held``: the chat already waits for its scene (``document_scene.hold``), first."""
+    from .tool_deadlines import folder_import
     tool = None if scene_held or not _local(chat) else _tool()
     now, last = time.monotonic(), getattr(chat, "_tool_held_at", None)
     chat._tool_held, chat._tool_held_at = tool, (now if tool is not None else None)
@@ -347,7 +348,7 @@ def hold(chat, scene_held):
     for call in list(getattr(chat, "pending", {}).values()):
         if not getattr(call, "waited_for_tool", "") and _held_before_read(call):
             call.waited_for_tool = tool
-        if last is not None and getattr(call, "expires", None) is not None:
+        if last is not None and getattr(call, "expires", None) is not None and not folder_import(call):
             call.expires += now - last   # Its lifetime does not run while it waits.
     return True
 
@@ -407,24 +408,45 @@ def _snapshots(chat, kind, data):
 
 
 def next_event(chat):
-    """``Controller._pump_events``' next event: one held by ``defers`` first, once nothing is in progress; while
-    something still is, none (every later event waits behind it, so the order holds). Raises ``queue.Empty``."""
+    """Return the oldest runnable event. A modal hold keeps FIFO order while scene-held copies can wait on their own."""
     held = vars(chat).get("_tool_events")
     if held:
         if running():
             raise queue.Empty
-        return held.pop(0)
+        for index, (kind, data) in enumerate(held):
+            if not _scene_holds(chat, kind, data):
+                return held.pop(index)
     return chat.events.get_nowait()
 
 
-def defers(chat, kind, data):
-    """True, keeping the event first in line, when handling it now would snapshot the document under the person's
-    operation (a voice turn's request snapshot); the pump stops reading events until it ends."""
-    if not _local(chat) or not _snapshots(chat, kind, data) or not running():
+def _brings_in(kind, data):
+    """Whether the chat event is a folder file's copy arriving, which packs or imports it and pushes Undo when handled
+    (``attachment_folder.finish``; Codex review of ref-attach -v18, M5)."""
+    return kind == "delegate_finished" and getattr(data.get("_call"), "name", None) == "angelo_attachment_file"
+
+
+def _scene_holds(chat, kind, data):
+    if not _brings_in(kind, data) or "_copy" not in data.get("result", {}):
         return False
-    vars(chat).setdefault("_tool_events", []).insert(0, (kind, data))
-    note_waiting()
-    return True
+    call = data["_call"]
+    if chat.pending.get(call.id) is not call or call.folder_delivery is None:
+        return False
+    target = call.folder_delivery.target
+    return target.waits_for_scene(chat, target.live_document())
+
+
+def defers(chat, kind, data):
+    """Hold snapshots and attachment imports under a modal edit, or a ready folder copy while its scene is away."""
+    if not _local(chat):
+        return False
+    if (_snapshots(chat, kind, data) or _brings_in(kind, data)) and running():
+        vars(chat).setdefault("_tool_events", []).insert(0, (kind, data))
+        note_waiting()
+        return True
+    if _scene_holds(chat, kind, data):
+        vars(chat).setdefault("_tool_events", []).append((kind, data))
+        return True
+    return False
 
 
 def _later(function):

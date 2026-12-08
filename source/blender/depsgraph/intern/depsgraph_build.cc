@@ -147,6 +147,23 @@ void DEG_add_collection_geometry_relation(DepsNodeHandle *node_handle,
   deg_node_handle->builder->add_node_handle_relation(operation_key, deg_node_handle, description);
 }
 
+void DEG_add_collection_hierarchy_relation(DepsNodeHandle *node_handle,
+                                           Collection *collection,
+                                           const char *description)
+{
+  /* Collections flush a copy-on-evaluation tag to their hierarchy (the exception in
+   * #DepsgraphRelationBuilder::build_copy_on_eval_relations), which an unlink or link sets. */
+  deg::OperationKey operation_key{
+      &collection->id, deg::NodeType::HIERARCHY, deg::OperationCode::HIERARCHY};
+  deg::DepsNodeHandle *deg_node_handle = get_node_handle(node_handle);
+  /* A partial graph (the render pipeline's, built from a camera's dependencies) may hold the
+   * dependent without the collection: nothing there can change its lists, so no relation. */
+  if (!deg_node_handle->builder->has_operation(operation_key)) {
+    return;
+  }
+  deg_node_handle->builder->add_node_handle_relation(operation_key, deg_node_handle, description);
+}
+
 void DEG_add_collection_geometry_customdata_mask(DepsNodeHandle *node_handle,
                                                  Collection *collection,
                                                  const CustomData_MeshMasks *masks)
@@ -361,6 +378,29 @@ void DEG_relations_tag_update(Main *bmain)
   DEG_GLOBAL_DEBUG_PRINTF(TAG, "%s: Tagging relations for update.\n", __func__);
   for (deg::Depsgraph *depsgraph : deg::get_all_registered_graphs(bmain)) {
     DEG_graph_tag_relations_update(reinterpret_cast<Depsgraph *>(depsgraph));
+  }
+}
+
+void DEG_relations_tag_update_for_scene(Main *bmain, const Scene *scene)
+{
+  if (scene == nullptr) {
+    DEG_relations_tag_update(bmain);
+    return;
+  }
+  DEG_GLOBAL_DEBUG_PRINTF(
+      TAG, "%s: Tagging relations for update for scene %s.\n", __func__, scene->id.name);
+  for (deg::Depsgraph *depsgraph : deg::get_all_registered_graphs(bmain)) {
+    /* Walk the Scene.set background-scene chain (depth-bounded against cycles, matching SETLOOPER)
+     * so any depsgraph consuming `scene` as a background set is also tagged. */
+    int depth = 0;
+    for (const Scene *iter = depsgraph->scene; iter != nullptr && depth < 64;
+         iter = iter->set, depth++)
+    {
+      if (iter == scene) {
+        DEG_graph_tag_relations_update(reinterpret_cast<Depsgraph *>(depsgraph));
+        break;
+      }
+    }
   }
 }
 

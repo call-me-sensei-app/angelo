@@ -9,9 +9,13 @@
 
 #include "kernel/bvh/bvh.h"
 
+#include "kernel/film/light_passes.h"
+
+#include "kernel/integrator/guiding.h"
 #include "kernel/integrator/state.h"
 #include "kernel/integrator/state_flow.h"
 #include "kernel/integrator/state_util.h"
+#include "kernel/integrator/volume_stack.h"
 
 CCL_NAMESPACE_BEGIN
 
@@ -29,7 +33,6 @@ ccl_device_forceinline uint integrate_intersect_shadow_visibility(ConstIntegrato
 }
 
 ccl_device bool integrate_intersect_shadow_opaque(KernelGlobals kg,
-                                                  IntegratorShadowState state,
                                                   const ccl_private Ray *ray,
                                                   const uint visibility)
 {
@@ -42,13 +45,6 @@ ccl_device bool integrate_intersect_shadow_opaque(KernelGlobals kg,
                                      PATH_RAY_VISIBILITY_SHADOW_OPAQUE;
 
   const bool opaque_hit = scene_intersect_shadow(kg, ray, visibility & opaque_mask);
-
-  /* Only record the number of hits if nothing was hit, so that the shadow shading kernel does not
-   * consider any intersections. There is no need to write anything to the state if the hit is
-   * opaque because in this case the path is terminated. */
-  if (!opaque_hit) {
-    INTEGRATOR_STATE_WRITE(state, shadow_path, packed_num_hits) = 0;
-  }
 
   return opaque_hit;
 }
@@ -112,7 +108,8 @@ ccl_device_inline void sort_shadow_intersections(IntegratorShadowState state, ui
 ccl_device bool integrate_intersect_shadow_transparent(KernelGlobals kg,
                                                        IntegratorShadowState state,
                                                        const ccl_private Ray *ray,
-                                                       const uint visibility)
+                                                       const uint visibility,
+                                                       ccl_private uint &r_num_hits)
 {
   /* Limit the number hits to the max transparent bounces allowed and the size that we
    * have available in the integrator state. */
@@ -123,6 +120,7 @@ ccl_device bool integrate_intersect_shadow_transparent(KernelGlobals kg,
       kg, state, ray, visibility, max_transparent_hits, &num_hits, &throughput);
 
   const bool opaque_hit = is_zero(throughput);
+  r_num_hits = num_hits;
 
   /* Computed throughput from baked shadow transparency, where we can bypass recording
    * intersections and shader evaluation.
@@ -137,19 +135,17 @@ ccl_device bool integrate_intersect_shadow_transparent(KernelGlobals kg,
 
     if (num_recorded_hits > 0) {
       sort_shadow_intersections(state, num_recorded_hits);
+      INTEGRATOR_STATE_WRITE(state, shadow_path, packed_num_hits) = num_hits;
     }
-
-    INTEGRATOR_STATE_WRITE(state, shadow_path, packed_num_hits) = num_hits;
-  }
-  else {
-    INTEGRATOR_STATE_WRITE(state, shadow_path, packed_num_hits) = 0;
   }
 
   return opaque_hit;
 }
 #endif
 
-ccl_device void integrator_intersect_shadow(KernelGlobals kg, IntegratorShadowState state)
+ccl_device void integrator_intersect_shadow(KernelGlobals kg,
+                                            IntegratorShadowState state,
+                                            ccl_global float *ccl_restrict render_buffer)
 {
   PROFILING_INIT(kg, PROFILING_INTERSECT_SHADOW);
 
@@ -160,14 +156,16 @@ ccl_device void integrator_intersect_shadow(KernelGlobals kg, IntegratorShadowSt
   /* Compute visibility. */
   const uint visibility = integrate_intersect_shadow_visibility(state);
 
+  uint num_hits = 0;
 #ifdef __TRANSPARENT_SHADOWS__
   /* TODO: compile different kernels depending on this? Especially for OptiX
    * conditional trace calls are bad. */
   const bool opaque_hit = (kernel_data.integrator.transparent_shadows) ?
-                              integrate_intersect_shadow_transparent(kg, state, &ray, visibility) :
-                              integrate_intersect_shadow_opaque(kg, state, &ray, visibility);
+                              integrate_intersect_shadow_transparent(
+                                  kg, state, &ray, visibility, num_hits) :
+                              integrate_intersect_shadow_opaque(kg, &ray, visibility);
 #else
-  const bool opaque_hit = integrate_intersect_shadow_opaque(kg, state, &ray, visibility);
+  const bool opaque_hit = integrate_intersect_shadow_opaque(kg, &ray, visibility);
 #endif
 
   if (opaque_hit) {
@@ -176,11 +174,30 @@ ccl_device void integrator_intersect_shadow(KernelGlobals kg, IntegratorShadowSt
     return;
   }
 
-  /* Hit nothing or transparent surfaces, continue to shadow kernel
-   * for shading and render buffer output.
-   *
-   * TODO: could also write to render buffer directly if no transparent shadows?
-   * Could save a kernel execution for the common case. */
+  /* When no transparent surface intersections were recorded and the shadow volume stack is empty,
+   * write direct light directly to the render buffer and terminate the shadow path here. This
+   * eliminates the SHADE_SHADOW kernel dispatch, shadow state re-read, and queue synchronization
+   * for all opaque-scene shadow rays and unoccluded transparent-scene shadow rays. */
+  bool can_fuse_direct_light = (num_hits == 0);
+#ifdef __VOLUME__
+  if (can_fuse_direct_light && !integrator_state_shadow_volume_stack_is_empty(kg, state)) {
+    can_fuse_direct_light = false;
+  }
+#endif
+
+  if (can_fuse_direct_light) {
+    guiding_record_direct_light(kg, state);
+    film_write_direct_light(kg, state, render_buffer);
+    integrator_shadow_path_terminate(state, DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW);
+    return;
+  }
+
+  if (num_hits == 0) {
+    INTEGRATOR_STATE_WRITE(state, shadow_path, packed_num_hits) = 0;
+  }
+
+  /* Hit transparent surfaces or inside a volume, continue to shadow kernel
+   * for shading and render buffer output. */
   integrator_shadow_path_next(
       state, DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
 }

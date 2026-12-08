@@ -6,8 +6,11 @@
  * \ingroup GHOST
  */
 
+#include <cstdio>
 #include <limits>
 #include <map>
+#include <string>
+#include <thread>
 #include <vector>
 
 #include "GHOST_EventDragnDrop.hh"
@@ -164,9 +167,90 @@ static void initRawInput()
 
 typedef BOOL(API *GHOST_WIN32_EnableNonClientDpiScaling)(HWND);
 
+/** Angelo: whether the environment names a hidden-window session, by Python's own rule
+ * (`headless_window.hidden_start`): the flag and a session id as the launcher makes it, 32 lowercase
+ * hex. A start Python would not run as a session is never hidden, so nothing runs that nobody can see
+ * or own. Read once, when the system is created: Python removes the variables when the add-on
+ * registers. */
+static bool hidden_start_from_environment(std::wstring &session_id)
+{
+  wchar_t value[4] = {0};
+  const DWORD length = ::GetEnvironmentVariableW(L"ANGELO_HIDDEN_AGENT", value, 4);
+  if (length != 1 || value[0] != L'1') {
+    return false;
+  }
+  wchar_t session[40] = {0};
+  const DWORD session_length = ::GetEnvironmentVariableW(L"ANGELO_HIDDEN_SESSION", session, 40);
+  if (session_length != 32) {
+    return false;
+  }
+  for (DWORD i = 0; i < session_length; i++) {
+    const wchar_t c = session[i];
+    if (!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f'))) {
+      return false;
+    }
+  }
+  session_id.assign(session, session_length);
+  return true;
+}
+
+/** Angelo: how long a hidden start waits for its Python to claim it (`headless_window_app.register`
+ * sets the claim event): above the launcher's own wait (`headless_window.START_SECONDS`, 120 s) and
+ * its grace before ending a start that never claimed (`UNCLAIMED_SECONDS`), so the launcher acts
+ * first whenever it is alive (pinned by test_native_headless_window). */
+static constexpr DWORD HIDDEN_CLAIM_WAIT_MS = 180000;
+
+/** Angelo: an unclaimed hidden start ends itself, on a thread of its own, so even a main thread that
+ * never returns (an add-on's register() blocked on the network) cannot leave a process nobody sees
+ * and nobody owns once its launcher is gone (break-it delta2 S1). It holds nothing of anyone's: no
+ * agent call reached it before the claim, and its file is the launcher's untouched working copy. A
+ * window shown by any means ended the hidden start first, so a window anyone can see never ends. */
+/* What the watchdog reads: the process's own flag, never a pointer into the system object, which
+ * GHOST_DisposeSystem frees at quit while the detached thread may still wait (break-it delta3 NIT-3). */
+static std::atomic<bool> hidden_start_pending{false};
+
+static void watch_hidden_start(HANDLE claim)
+{
+  const DWORD waited = ::WaitForSingleObject(claim, HIDDEN_CLAIM_WAIT_MS);
+  ::CloseHandle(claim);
+  if (waited == WAIT_TIMEOUT && hidden_start_pending.load()) {
+    ::TerminateProcess(::GetCurrentProcess(), 3);
+  }
+}
+
+void GHOST_SystemWin32::endHiddenStart()
+{
+  hidden_start_ = false;
+  hidden_start_pending = false;
+}
+
+UINT GHOST_SystemWin32::revealHiddenMessage()
+{
+  static const UINT message = ::RegisterWindowMessageW(L"AngeloRevealHiddenWindow");
+  return message;
+}
+
 GHOST_SystemWin32::GHOST_SystemWin32() : has_performance_counter_(false), freq_(0)
 {
   console_status_ = true;
+  std::wstring hidden_session;
+  hidden_start_ = hidden_start_from_environment(hidden_session);
+  if (hidden_start_) {
+    /* The claim's name carries the session's id, a secret only its launcher and its Python hold. */
+    const std::wstring name = L"Local\\AngeloHiddenClaim-" + hidden_session;
+    HANDLE claim = ::CreateEventW(nullptr, TRUE, FALSE, name.c_str());
+    if (claim) {
+      hidden_start_pending = true;
+      std::thread(watch_hidden_start, claim).detach();
+    }
+    else {
+      /* Said, never silent: no watchdog, and Python's claim of this event then fails, so the start
+       * becomes the person's window (`headless_window_reveal.abandon`) rather than staying hidden. */
+      fprintf(stderr,
+              "Angelo: the hidden start's claim event could not be created (error %lu)\n",
+              ::GetLastError());
+    }
+  }
 
   /* Tell Windows we are per monitor DPI aware. This disables the default
    * blurry scaling and enables WM_DPICHANGED to allow us to draw at proper DPI. */
@@ -446,6 +530,7 @@ bool GHOST_SystemWin32::processEvents(bool waitForEvent)
       ::DispatchMessageW(&msg);
       hasEventHandled = true;
     }
+    reconcileInheritedKeys();
 
     processTrackpad();
 
@@ -1304,6 +1389,79 @@ void GHOST_SystemWin32::processWheelEventHorizontal(GHOST_WindowWin32 *window,
   system->wheel_delta_accum_horizontal_ = acc * direction;
 }
 
+static_assert(GHOST_Win32KeyState::kVkReturn == VK_RETURN);
+static_assert(GHOST_Win32KeyState::kVkShift == VK_SHIFT);
+static_assert(GHOST_Win32KeyState::kVkControl == VK_CONTROL);
+static_assert(GHOST_Win32KeyState::kVkMenu == VK_MENU);
+static_assert(GHOST_Win32KeyState::kVkPrior == VK_PRIOR);
+static_assert(GHOST_Win32KeyState::kVkNext == VK_NEXT);
+static_assert(GHOST_Win32KeyState::kVkEnd == VK_END);
+static_assert(GHOST_Win32KeyState::kVkHome == VK_HOME);
+static_assert(GHOST_Win32KeyState::kVkLeft == VK_LEFT);
+static_assert(GHOST_Win32KeyState::kVkUp == VK_UP);
+static_assert(GHOST_Win32KeyState::kVkRight == VK_RIGHT);
+static_assert(GHOST_Win32KeyState::kVkDown == VK_DOWN);
+static_assert(GHOST_Win32KeyState::kVkInsert == VK_INSERT);
+static_assert(GHOST_Win32KeyState::kVkDelete == VK_DELETE);
+static_assert(GHOST_Win32KeyState::kVkLWin == VK_LWIN);
+static_assert(GHOST_Win32KeyState::kVkRWin == VK_RWIN);
+static_assert(GHOST_Win32KeyState::kVkLShift == VK_LSHIFT);
+static_assert(GHOST_Win32KeyState::kVkRShift == VK_RSHIFT);
+static_assert(GHOST_Win32KeyState::kVkLControl == VK_LCONTROL);
+static_assert(GHOST_Win32KeyState::kVkRControl == VK_RCONTROL);
+static_assert(GHOST_Win32KeyState::kVkLMenu == VK_LMENU);
+static_assert(GHOST_Win32KeyState::kVkRMenu == VK_RMENU);
+
+static bool raw_input_waiting()
+{
+  return (HIWORD(::GetQueueStatus(QS_RAWINPUT)) & QS_RAWINPUT) != 0;
+}
+
+static bool async_vk_down(const unsigned char vk)
+{
+  return HIBYTE(::GetAsyncKeyState(vk)) != 0;
+}
+
+void GHOST_SystemWin32::forgetInheritedUp(const int only_vk)
+{
+  /* Sources whose virtual key is up now (only \a only_vk's, unless -1), once no raw input waits: a
+   * later make of any is a fresh press, whatever events were queued behind its last break. A key
+   * that went up while it was sampled has its break queued: it stays, so that break arrives
+   * inherited. */
+  key_state_.forget_inherited_up(only_vk, async_vk_down, raw_input_waiting);
+}
+
+void GHOST_SystemWin32::reconcileInheritedKeys()
+{
+  forgetInheritedUp(-1);
+}
+
+void GHOST_SystemWin32::keyboardActivated(const bool active)
+{
+  /* Breaks that happened while another application had the keyboard never arrive: what was seen
+   * held is forgotten. On activation the virtual keys physically down now are inherited, each
+   * source of one until its first delivered event (#processKeyEvent). The snapshot is conservative:
+   * a key pressed in the instant between the activation and this message counts as inherited, its
+   * press taken as held. Switching between Blender's own windows sends no WM_ACTIVATEAPP: holds
+   * carry on.
+   *
+   * Each down virtual key (reading side-specific modifiers individually rather than their
+   * families) is recorded by its active-layout scan code when mapped — plus its E0 twin only for
+   * dual-source virtual keys (VK_RETURN and the navigation/editing keys shared with the numpad,
+   * with exact entries taking precedence over aliases) — and by its virtual key so scanless
+   * (MakeCode == 0) packets match even when the layout maps a scan code; unmapped keyboard virtual
+   * keys (e.g. some media keys) also match hardware packets carrying a scan code. */
+  key_state_.keyboard_activated(
+      active,
+      async_vk_down,
+      [this](const unsigned char vk) {
+        return static_cast<uint32_t>(::MapVirtualKeyExW(UINT(vk), MAPVK_VK_TO_VSC_EX, keylayout_));
+      },
+      [this](const short vk, const short scan_code, const short extend) {
+        return convertKey(vk, scan_code, extend);
+      });
+}
+
 std::unique_ptr<GHOST_EventKey> GHOST_SystemWin32::processKeyEvent(GHOST_WindowWin32 *window,
                                                                    RAWINPUT const &raw)
 {
@@ -1334,11 +1492,42 @@ std::unique_ptr<GHOST_EventKey> GHOST_SystemWin32::processKeyEvent(GHOST_WindowW
    * to be supported. */
   bool is_repeat = false;
   bool is_repeated_modifier = false;
-  if (key_down) {
-    if (HIBYTE(::GetKeyState(vk)) != 0) {
+  /* A modifier's side-specific virtual key (raw input reports only its family's), for its repeat
+   * filter below. */
+  const unsigned char raw_vk = static_cast<unsigned char>(vk);
+  const unsigned char vk_index = GHOST_Win32KeyState::side_vk(key, raw_vk);
+  /* The physical source (make code and prefixes, so a layout switch during a hold names the same
+   * key, and main and keypad Enter differ; or GHOST's key when MakeCode == 0). A source down when
+   * the application was activated (#keyboardActivated) is inherited until Blender delivers an
+   * event of it (a repeat filter or an input method that takes the event leaves it inherited): its
+   * make starts a new held gesture, its break has no serial. Windows keeps one state per virtual
+   * key, so the snapshot marks both E0 twins of a dual-source virtual key down: a fresh make of
+   * the twin is taken as held too (it acts on nothing; pressed again, it does). */
+  const GHOST_Win32KeyState::EventDecision decision = system->key_state_.process_key(
+      raw_vk,
+      raw.data.keyboard.MakeCode,
+      (raw.data.keyboard.Flags & RI_KEY_E0) != 0,
+      (raw.data.keyboard.Flags & RI_KEY_E1) != 0,
+      key,
+      key_down);
+  const bool is_inherited = decision.is_inherited;
+  if (GHOST_KEY_MODIFIER_CHECK(key)) {
+    /* Its own side's state (the family's would take a fresh Right Shift for a repeat of Left). */
+    if (key_down && HIBYTE(::GetKeyState(vk_index)) != 0) {
       /* This thread's message queue shows this key as already down. */
       is_repeat = true;
-      is_repeated_modifier = GHOST_KEY_MODIFIER_CHECK(key);
+      is_repeated_modifier = true;
+    }
+  }
+  else {
+    is_repeat = decision.is_repeat;
+  }
+  if (!key_down) {
+    if (decision.reconcile_vk != 0) {
+      system->forgetInheritedUp(decision.reconcile_vk); /* Its virtual key up, nothing queued. */
+    }
+    if (decision.reconcile_unmapped_vk != 0) {
+      system->forgetInheritedUp(decision.reconcile_unmapped_vk);
     }
   }
 
@@ -1402,6 +1591,15 @@ std::unique_ptr<GHOST_EventKey> GHOST_SystemWin32::processKeyEvent(GHOST_WindowW
                                              key,
                                              is_repeat,
                                              utf8_char);
+    if (is_inherited) {
+      event->setInherited();
+    }
+    if (decision.physical_key != 0) {
+      event->setPhysicalKey(
+          decision.physical_key); /* Make code and E0/E1 prefixes; scanless keys keep GHOST's. */
+    }
+    system->key_state_.mark_delivered(
+        decision.source); /* Delivered: its later events are Blender's own. */
 
 #if 0 /* we already get this info via EventPrinter. */
     GHOST_PRINTF("%c\n", ascii);
@@ -1660,6 +1858,11 @@ LRESULT WINAPI GHOST_SystemWin32::s_wndProc(HWND hwnd, uint msg, WPARAM wParam, 
     }
 
     GHOST_WindowWin32 *window = (GHOST_WindowWin32 *)::GetWindowLongPtr(hwnd, GWLP_USERDATA);
+    if (window && msg != 0 && msg == GHOST_SystemWin32::revealHiddenMessage()) {
+      /* Angelo: a hidden-window session becomes the person's window (sent by its own Python). */
+      system->endHiddenStart();
+      return window->revealHidden() ? 1 : 0;
+    }
     if (window) {
       switch (msg) {
         /* We need to check if new key layout has AltGr. */
@@ -2348,6 +2551,12 @@ LRESULT WINAPI GHOST_SystemWin32::s_wndProc(HWND hwnd, uint msg, WPARAM wParam, 
         case WM_SHOWWINDOW:
           /* The WM_SHOWWINDOW message is sent to a window when the window is
            * about to be hidden or shown. */
+          if (wParam) {
+            /* Angelo: a hidden-start window shown by any means is a window like any other. */
+            window->endHiddenStart();
+            system->endHiddenStart();
+          }
+          [[fallthrough]];
         case WM_WINDOWPOSCHANGING:
           /* The WM_WINDOWPOSCHANGING message is sent to a window whose size, position, or place in
            * the Z order is about to change as a result of a call to the SetWindowPos function or
@@ -2368,6 +2577,10 @@ LRESULT WINAPI GHOST_SystemWin32::s_wndProc(HWND hwnd, uint msg, WPARAM wParam, 
            * different application than the active window is about to be activated.
            * The message is sent to the application whose window is being activated
            * and to the application whose window is being deactivated. */
+          if (msg == WM_ACTIVATEAPP) {
+            system->keyboardActivated(wParam != FALSE);
+          }
+          [[fallthrough]];
         case WM_TIMER: {
           /* The WIN32 docs say:
            * The WM_TIMER message is posted to the installing thread's message queue

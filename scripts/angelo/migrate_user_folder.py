@@ -120,6 +120,8 @@ def plan_and_run(platform=None, home=None, environ=None, version="5.2", apply=Fa
                             f"Merge {legacy} into {current} yourself, or rename {legacy}.")
     if not apply:
         return "planned", f"Would move {summary}. Re-run with --apply to do it."
+    from angelo_agent import session_lease
+    session_lease.release_for_migration()
     try:
         current.mkdir(parents=True, exist_ok=True, mode=0o700)
         folder_moves.write_note(current, state_migration.MARKER, json.dumps({"from": str(legacy)}))

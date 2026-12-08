@@ -698,7 +698,7 @@ struct SunSky {
 
   /* Parameter */
   float radiance_x, radiance_y, radiance_z;
-  float config_x[9], config_y[9], config_z[9], nishita_data[11];
+  float config_x[9], config_y[9], config_z[9], nishita_data[12];
 };
 
 /* Preetham model */
@@ -824,7 +824,9 @@ static void sky_texture_precompute_nishita(SunSky *sunsky,
                                            const float altitude,
                                            const float air_density,
                                            const float aerosol_density,
-                                           const float ozone_density)
+                                           const float ozone_density,
+                                           const float sun_temperature,
+                                           const float limb_darkening)
 {
   /* Sample 2 Sun pixels */
   float pixel_bottom[3];
@@ -838,11 +840,18 @@ static void sky_texture_precompute_nishita(SunSky *sunsky,
                                            aerosol_density,
                                            ozone_density,
                                            pixel_bottom,
-                                           pixel_top);
+                                           pixel_top,
+                                           sun_temperature);
   }
   else {
-    SKY_single_scattering_precompute_sun(
-        sun_elevation, sun_size, altitude, air_density, aerosol_density, pixel_bottom, pixel_top);
+    SKY_single_scattering_precompute_sun(sun_elevation,
+                                         sun_size,
+                                         altitude,
+                                         air_density,
+                                         aerosol_density,
+                                         pixel_bottom,
+                                         pixel_top,
+                                         sun_temperature);
   }
 
   float earth_intersection_angle = SKY_earth_intersection_angle(altitude);
@@ -859,6 +868,8 @@ static void sky_texture_precompute_nishita(SunSky *sunsky,
   sunsky->nishita_data[8] = sun_disc ? sun_size : -1.0f;
   sunsky->nishita_data[9] = sun_intensity;
   sunsky->nishita_data[10] = -earth_intersection_angle;
+  /* The limb coefficient's domain for callers that bypass RNA (Cycles XML), shared with EEVEE (intern/sky). */
+  sunsky->nishita_data[11] = SKY_limb_coefficient(limb_darkening);
 }
 
 float SkyTextureNode::get_sun_average_radiance()
@@ -874,7 +885,8 @@ float SkyTextureNode::get_sun_average_radiance()
                                          air_density,
                                          aerosol_density,
                                          pix_bottom,
-                                         pix_top);
+                                         pix_top,
+                                         sun_temperature);
   }
   else {
     SKY_multiple_scattering_precompute_sun(sun_elevation,
@@ -884,12 +896,14 @@ float SkyTextureNode::get_sun_average_radiance()
                                            aerosol_density,
                                            ozone_density,
                                            pix_bottom,
-                                           pix_top);
+                                           pix_top,
+                                           sun_temperature);
   }
 
   /* Sample center of Sun. */
   const float3 pixel_bottom = make_float3(pix_bottom[0], pix_bottom[1], pix_bottom[2]);
   const float3 pixel_top = make_float3(pix_top[0], pix_top[1], pix_top[2]);
+  /* The shader keeps the disc's flux whatever its limb darkening (svm/sky.h), so the estimate is the sun's. */
   float3 xyz = interp(pixel_bottom, pixel_top, 0.5f) * sun_intensity;
 
   /* We first approximate the Sun's contribution by
@@ -938,6 +952,8 @@ NODE_DEFINE(SkyTextureNode)
   SOCKET_FLOAT(air_density, "Air", 1.0f);
   SOCKET_FLOAT(aerosol_density, "Aerosol", 1.0f);
   SOCKET_FLOAT(ozone_density, "Ozone", 1.0f);
+  SOCKET_FLOAT(sun_temperature, "Sun Temperature", 5772.0f);
+  SOCKET_FLOAT(limb_darkening, "Limb Darkening", 0.6f);
   SOCKET_IN_POINT(vector, "Vector", zero_float3(), SocketType::LINK_TEXTURE_GENERATED);
   SOCKET_OUT_COLOR(color, "Color");
 
@@ -1008,7 +1024,9 @@ void SkyTextureNode::compile(SVMCompiler &compiler)
                                    altitude,
                                    air_density,
                                    aerosol_density,
-                                   ozone_density);
+                                   ozone_density,
+                                   sun_temperature,
+                                   limb_darkening);
     /* Sky texture image parameters */
     ImageManager *image_manager = compiler.scene->image_manager.get();
     ImageParams impar;
@@ -1023,7 +1041,8 @@ void SkyTextureNode::compile(SVMCompiler &compiler)
                                                             altitude,
                                                             air_density,
                                                             aerosol_density,
-                                                            ozone_density);
+                                                            ozone_density,
+                                                            sun_temperature);
       handle = image_manager->add_image(std::move(loader), impar);
     }
   }
@@ -1062,6 +1081,7 @@ void SkyTextureNode::compile(SVMCompiler &compiler)
         .angular_diameter = sunsky.nishita_data[8],
         .sun_intensity = sunsky.nishita_data[9],
         .earth_intersection_angle = sunsky.nishita_data[10],
+        .limb_darkening = sunsky.nishita_data[11],
         .texture_id = uint(handle.kernel_id()),
     });
   }
@@ -1091,7 +1111,9 @@ void SkyTextureNode::compile(OSLCompiler &compiler)
                                    altitude,
                                    air_density,
                                    aerosol_density,
-                                   ozone_density);
+                                   ozone_density,
+                                   sun_temperature,
+                                   limb_darkening);
     /* Sky texture image parameters */
     ImageManager *image_manager = compiler.scene->image_manager.get();
     ImageParams impar;
@@ -1106,7 +1128,8 @@ void SkyTextureNode::compile(OSLCompiler &compiler)
                                                             altitude,
                                                             air_density,
                                                             aerosol_density,
-                                                            ozone_density);
+                                                            ozone_density,
+                                                            sun_temperature);
       handle = image_manager->add_image(std::move(loader), impar);
     }
 
@@ -1121,7 +1144,7 @@ void SkyTextureNode::compile(OSLCompiler &compiler)
   compiler.parameter_array("config_x", sunsky.config_x, 9);
   compiler.parameter_array("config_y", sunsky.config_y, 9);
   compiler.parameter_array("config_z", sunsky.config_z, 9);
-  compiler.parameter_array("nishita_data", sunsky.nishita_data, 11);
+  compiler.parameter_array("nishita_data", sunsky.nishita_data, 12);
   compiler.add(this, "node_sky_texture");
 }
 

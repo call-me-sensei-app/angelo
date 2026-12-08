@@ -28,6 +28,9 @@ struct TilemapInit {
   /* When rendering shadows in a loop, we only tag for usage once and setup multiple times.
    * In this case `reset_used_flag` is set to false after the first iteration. */
   [[push_constant]] bool reset_used_flag;
+  /* Interactive viewport Z-range hysteresis envelope for directional shadow tilemaps:
+   * avoids invalidating all sun shadow pages when an edited object moves within the padded Z range. */
+  [[push_constant]] bool use_viewport_clip_hysteresis;
 
   [[shared]] int directional_range_changed;
 
@@ -71,12 +74,32 @@ void tilemap_init_main([[resource_table]] TilemapInit &srt,
       ShadowTileMapClip &clip_data = srt.tilemaps_clip_buf[clip_index];
       float clip_near_new = orderedIntBitsToFloat(clip_data.clip_near);
       float clip_far_new = orderedIntBitsToFloat(clip_data.clip_far);
-      bool near_changed = clip_near_new != clip_data.clip_near_stored;
-      bool far_changed = clip_far_new != clip_data.clip_far_stored;
-      srt.directional_range_changed = int(near_changed || far_changed);
-      /* NOTE(fclem): This assumes clip near/far are computed each time the initial phase runs. */
-      clip_data.clip_near_stored = clip_near_new;
-      clip_data.clip_far_stored = clip_far_new;
+      if (srt.use_viewport_clip_hysteresis && (clip_near_new <= clip_far_new)) {
+        float new_span = max(clip_far_new - clip_near_new, 1e-4f);
+        float stored_span = clip_data.clip_far_stored - clip_data.clip_near_stored;
+        bool stored_valid = !tilemap.is_dirty &&
+                            (clip_data.clip_near_stored < clip_data.clip_far_stored);
+        bool within_envelope = stored_valid &&
+                               (clip_near_new >= clip_data.clip_near_stored) &&
+                               (clip_far_new <= clip_data.clip_far_stored) &&
+                               (stored_span <= max(new_span * 2.5f, 1e-3f));
+        if (!within_envelope) {
+          /* Scale-aware padding preserves contact-shadow float32 depth precision in small scenes
+           * while keeping 25% hysteresis headroom for interactive viewport edits. */
+          float pad = max(new_span * 0.25f, 1e-4f);
+          clip_data.clip_near_stored = clip_near_new - pad;
+          clip_data.clip_far_stored = clip_far_new + pad;
+          srt.directional_range_changed = 1;
+        }
+      }
+      else {
+        bool near_changed = clip_near_new != clip_data.clip_near_stored;
+        bool far_changed = clip_far_new != clip_data.clip_far_stored;
+        srt.directional_range_changed = int(near_changed || far_changed);
+        /* NOTE(fclem): This assumes clip near/far are computed each time the initial phase runs. */
+        clip_data.clip_near_stored = clip_near_new;
+        clip_data.clip_far_stored = clip_far_new;
+      }
       /* Reset for next update. */
       clip_data.clip_near = floatBitsToOrderedInt(FLT_MAX);
       clip_data.clip_far = floatBitsToOrderedInt(-FLT_MAX);

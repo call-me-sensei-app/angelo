@@ -82,6 +82,9 @@ def _kind(call, aliases, module="", handler_names=()):
     func = ast.unparse(call.func)
     if (func.endswith("timers.register") or func in aliases) and call.args:
         return "timer"
+    if func.endswith("app_hooks.add_handler") and len(call.args) > 1:
+        target = ast.unparse(call.args[0]).split(".")
+        return "handler:" + target[-1] if len(target) >= 2 and target[-2] == "handlers" else "handler:dynamic"
     parts = func.split(".")
     if len(parts) >= 3 and parts[-1] in {"append", "insert"} and parts[-3] == "handlers" and call.args:
         return "handler:" + parts[-2]
@@ -100,6 +103,8 @@ def _kind(call, aliases, module="", handler_names=()):
 
 
 def _callback(call, kind):
+    if ast.unparse(call.func).endswith("app_hooks.add_handler"):
+        return call.args[1]
     if kind == "msgbus":
         return next((keyword.value for keyword in call.keywords if keyword.arg == "notify"), call.func)
     if kind.startswith("helper:") and len(call.args) > 1 and kind == "helper:host.after":
@@ -108,9 +113,16 @@ def _callback(call, kind):
 
 
 def _handler_values(tree):
-    """Names and ``self`` attributes bound to an expression that names ``bpy.app.handlers``."""
-    return {ast.unparse(target) for node in ast.walk(tree) if isinstance(node, ast.Assign)
-            and "handlers." in ast.unparse(node.value) for target in node.targets}
+    """Names and ``self`` attributes bound to an expression that names ``bpy.app.handlers``, and calls of the module's
+    functions that return one (``for handler, list_ in _watch_handlers():``)."""
+    values = {ast.unparse(target) for node in ast.walk(tree) if isinstance(node, ast.Assign)
+              and "handlers." in ast.unparse(node.value) for target in node.targets}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and any(
+                isinstance(ret, ast.Return) and ret.value is not None and "handlers." in ast.unparse(ret.value)
+                for ret in ast.walk(node)):
+            values.add(node.name + "()")
+    return values
 
 
 def sites():

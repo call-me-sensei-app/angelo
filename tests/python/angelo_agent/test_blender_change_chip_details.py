@@ -23,6 +23,7 @@ import traceback
 
 import addon_utils
 import bpy
+import cli_stubs
 import qa_boot
 import qa_input
 import qa_hit
@@ -41,10 +42,8 @@ state = dict(success=False, phase='boot', checks={}, screenshots=[], errors=[],
 # Resolve CLI lookup to owned inert files before registration; no CLI is executed.
 BIN = OUT / 'offline-bin'
 BIN.mkdir(exist_ok=False)
-for name in ('codex', 'claude'):
-    path = BIN / name
-    path.write_text('#!/bin/sh\nexit 1\n')
-    path.chmod(0o700)
+# Inert codex and claude, and every other registered provider CLI absent (cli_stubs): never the machine's own install.
+cli_stubs.inert(BIN, ('codex', 'claude'))
 os.environ['PATH'] = str(BIN) + os.pathsep + os.environ.get('PATH', '')
 os.environ.update(ANGELO_AGENT_RUNTIME='off', ANGELO_DISABLE_KEYCHAIN='1',
                   ANGELO_DISABLE_DEFAULT_CHAT='1')
@@ -130,7 +129,7 @@ def window():
 
 
 def area():
-    return next(a for a in window().screen.areas if a.as_pointer() == area_pointer)
+    return next(a for a in window().screen.areas if a.session_uid == area_pointer)
 
 
 def scene_stamp():
@@ -216,7 +215,7 @@ def tick():
             target = max(window().screen.areas, key=lambda a: a.width * a.height)
             target.type = 'CONSOLE'
             target.spaces.active.language = console.language_id
-            area_pointer = target.as_pointer()
+            area_pointer = target.session_uid
             chat_view.ensure_input(window(), target)
             target.tag_redraw()
             advance('wait_hit')

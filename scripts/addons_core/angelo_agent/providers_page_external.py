@@ -9,30 +9,45 @@ messages, follows its progress and sees what it sees; approvals and Stop stay
 the person's. Every string is translated here.
 """
 
-import sys
 
-from . import external_setup, external_ui, managed_policy
+from . import external_cli_reasons, external_setup, external_ui, managed_policy
 from .display_text import Text, shown
+from .external_app_names import reported_name
 from .external_clients import APP_NAMES, AppRegistry, DEFAULT_CLIENT
 from .ui_text import iface_, n_
 
 APP_ORDER = ("claude_code", "codex", "claude_desktop", "cursor", "vscode")   # Then each other MCP app, then "other".
-OTHER_NAME = n_("MCP app")   # external_clients.APP_NAMES["other"], as the card shows it.
-OTHER_NUMBERED = n_("MCP app {number}")   # The second and later other MCP apps (external_copy: one client each).
+# Each other MCP app connected: the name it gives for itself (external_clients.reported), else numbered from 1; then
+# the row that adds another (UI audit 2.2.0, MW-5: two rows both read "MCP app").
+OTHER_NUMBERED = n_("MCP app {number}")
+OTHER_ADD = n_("Other MCP app")
 OTHER_APP = n_("Any other app that speaks MCP.")
-COPY_CONNECTS = n_("Copy setup connects it in Angelo and copies what to paste into its MCP settings.")
+# Said once, under the card's title, rather than on every row with a Copy setup (UI/UX audit 2.2.0, MP-4).
+INTRO = n_("Angelo's own MCP server, so AI apps on this computer can work with Angelo's agent. Copy Setup connects an "
+           "app in Angelo and copies what to paste into its MCP settings.")
+# AllowAddOnServers false, said on this card (the managed notice's lock leads here; addon_server_notice too).
+ADDONS_OFF = n_("Your organization doesn't allow add-ons to accept connections in Angelo, so Blender MCP add-ons and "
+                "other bridges can't start their servers. Apps connected here aren't affected.")
+# Each row's mark, drawn (app_marks.APP_STROKES): no two apps share one (UI/UX audit 2.2.0, MP-3).
+APP_GLYPHS = {"claude_code": "app_prompt", "codex": "app_braces", "claude_desktop": "app_chat", "cursor": "app_pointer",
+              "vscode": "app_code", "other": "app_plug"}
 # A generic app's record whose key went missing (Copy setup break-it r2, S5): its row stays, so it can be repaired.
-KEY_MISSING = n_("Not connected: its key is missing. Copy setup connects it again; what you pasted keeps working.")
+KEY_MISSING = n_("Not connected: its key is missing. Copy Setup connects it again; what you pasted keeps working.")
 # Actions providers_page_host.act runs: action -> operator. A row's value is "app" or "app/client".
 # An app's entry left by another Angelo build or copy (external_setup.elsewhere): Connect points it here.
 ELSEWHERE_CHIP = n_("Starts another Angelo")
 ELSEWHERE = n_("{app}'s Angelo entry starts the MCP server in {where}. Connect {app} points it at this Angelo.")
+# Angelo has the app's key, but the app isn't on the connection and its settings have no Angelo entry: it can't reach
+# Angelo yet, so the row never says Connected beside Connect (UI/UX audit 2.2.0, MP-7).
+NOT_SET_UP_CHIP = n_("Not set up in {app}")
 # Another Angelo build has access for this user (external_host.holder): this one waits, never takes it.
 HELD_CHIP, HELD_CHIP_UNKNOWN = n_("Waiting for Angelo {version}"), n_("Waiting for another Angelo")
-HELD = n_("Angelo {version} (PID {pid}) has access for external apps for your user. Quit it, or turn off access "
-          "there; this Angelo takes over once it is free.")
-HELD_UNKNOWN = n_("Another Angelo (PID {pid}) has access for external apps for your user. Quit it, or turn off "
-                  "access there; this Angelo takes over once it is free.")
+# A state that keeps every app from reaching Angelo: a warning notice above the rows, saying why and what to do
+# (UI audit 2.2.0, MW-9: it read as the first line of the description, under a switch still on).
+BLOCKED = n_("Apps can't reach Angelo right now")
+RETRYING = n_("Angelo keeps trying and connects by itself once it can. If another Angelo is open on this computer, "
+              "quit it.")
+ENVIRONMENT = n_("Remove that setting from the environment Angelo starts in, then restart Angelo.")
 ACTIONS = {"mcp_connect": "external_app_connect", "mcp_disconnect": "external_app_disconnect",
            "mcp_copy": "external_app_copy_setup"}
 
@@ -55,30 +70,46 @@ def _connected(row, client, value):
     row["chip"] = (iface_("Connected"), "teal", False)
     row["lines"].append(iface_("Works through Angelo's agent: sends it messages, follows its progress and sees "
                                "what it sees."))
-    _button(row, iface_("Copy setup"), "mcp_copy", value, "ghost")   # Copies again; no new key.
+    _button(row, iface_("Copy Setup"), "mcp_copy", value, "ghost")   # Copies again; no new key.
     _button(row, iface_("Disconnect"), "mcp_disconnect", value, "ghost")
 
 
 def _result(row, key, value):
+    """The last Connect/Disconnect's line: a success under the row's text, a failure as an alert in the error colour
+    with Copy setup as its way out (UI audit 2.2.0: a failure read as more of the description)."""
     result = external_ui.line(key)
     if result:
-        row["lines"].append(result)
-        if not external_ui.results[key][0]:
-            _button(row, iface_("Copy setup"), "mcp_copy", value, "secondary", first=True)
+        if external_ui.results[key][0]:
+            row["lines"].append(result)
+        else:
+            row.setdefault("facts", []).append(("alert", result, "coral"))
+            _button(row, iface_("Copy Setup"), "mcp_copy", value, "secondary", first=True)
     if key in external_ui._busy:
         row["chip"] = (iface_("Working…"), "muted", True)
+
+
+def _live_clients():
+    """Clients on Angelo's connection now (``ExternalHost.apps``, main thread); none while it isn't listening."""
+    from . import external_host
+    host = getattr(external_host, "_host", None)
+    try:
+        return set(host.apps()) if host is not None else set()
+    except Exception:  # noqa: BLE001 - the card draws without it: an app then reads as its settings say.
+        return set()
 
 
 def _app_rows(state, locked):
     """One row per app Angelo knows, one per other MCP app connected (each its own client), then one to add another.
     Connected means a record with a readable key (``snapshot``: break-it review S1)."""
+    from .external_clients import reported
     from .external_copy import generic_clients, number
     registry = AppRegistry(state)
     connected = registry.snapshot()
+    live = _live_clients()
     rows = []
     for app in APP_ORDER:
-        name = iface_(APP_NAMES[app])
-        row = {"kind": "connection", "tile": name[:1], "name": name, "lines": [], "buttons": []}
+        name = APP_NAMES[app]   # Product names as written (Blender's catalogue has "Cursor": the 3D cursor).
+        row = {"kind": "connection", "glyph": APP_GLYPHS[app], "name": name, "lines": [], "buttons": [], "app": app}
         where = (external_setup.elsewhere(app, external_ui._python(), state, DEFAULT_CLIENT[app])
                  if app in external_ui.OFFERED and external_setup.installed(app) else "")
         if DEFAULT_CLIENT[app] in connected:
@@ -87,8 +118,12 @@ def _app_rows(state, locked):
                 row["chip"] = (iface_(ELSEWHERE_CHIP), "muted", False)
                 row["lines"][-1:] = [iface_(ELSEWHERE, app=name, where=where)]
                 _button(row, iface_("Connect {app}", app=name), "mcp_connect", app, "primary", first=True)
-            elif app in external_ui.OFFERED and external_setup.installed(app) and not external_setup.has_entry(app):
-                # Copied before it was installed, or its settings lost the entry: Connect writes them (S3).
+            elif DEFAULT_CLIENT[app] not in live and app in external_ui.OFFERED and external_setup.installed(app) \
+                    and not external_setup.has_entry(app):
+                # Copied before it was installed, or its settings lost the entry: Connect writes them (S3). An app on
+                # the connection right now reached Angelo from wherever its setup was pasted: Connected, nothing to add.
+                row["chip"] = (iface_(NOT_SET_UP_CHIP, app=name), "muted", False)
+                row["lines"][-1:] = [iface_("Adds Angelo to {app}'s MCP settings for your user.", app=name)]
                 _button(row, iface_("Connect {app}", app=name), "mcp_connect", app, "primary", first=True)
         elif app in external_ui.OFFERED and external_setup.installed(app):
             row["lines"].append(iface_(ELSEWHERE, app=name, where=where) if where else
@@ -97,42 +132,67 @@ def _app_rows(state, locked):
         else:
             if app in external_ui.OFFERED:
                 row["lines"].append(iface_("Not found on this computer."))
-            row["lines"].append(iface_(COPY_CONNECTS))
-            _button(row, iface_("Copy setup"), "mcp_copy", app, "ghost" if app in external_ui.OFFERED else "primary")
+            _button(row, iface_("Copy Setup"), "mcp_copy", app, "ghost" if app in external_ui.OFFERED else "primary")
         _result(row, app, app)
         rows.append(row)
     for client in generic_clients(registry.load()):
         index = number(client)
-        name = iface_(OTHER_NAME) if index == 1 else iface_(OTHER_NUMBERED, number=index)
-        row = {"kind": "connection", "tile": name[:1], "name": name, "lines": [], "buttons": []}
+        # Its own name, as written; one that reads as an app Angelo sets up says what it is (reported_name).
+        name = reported_name(reported(state, client)) or iface_(OTHER_NUMBERED, number=index)
+        row = {"kind": "connection", "glyph": APP_GLYPHS["other"], "name": name, "lines": [], "buttons": [],
+               "app": "other"}
         if client in connected:
             _connected(row, client, "other/" + client)
         else:   # Its record without a readable key: Copy setup repairs this client, Disconnect removes it.
             row["lines"].append(iface_(KEY_MISSING))
-            _button(row, iface_("Copy setup"), "mcp_copy", "other/" + client, "primary")
+            _button(row, iface_("Copy Setup"), "mcp_copy", "other/" + client, "primary")
             _button(row, iface_("Disconnect"), "mcp_disconnect", "other/" + client, "ghost")
         _result(row, client, "other/" + client)
         rows.append(row)
-    name = iface_(OTHER_NAME)
-    another = {"kind": "connection", "tile": name[:1], "name": name, "buttons": [],
-               "lines": [iface_(OTHER_APP), iface_(COPY_CONNECTS)]}
-    _button(another, iface_("Copy setup"), "mcp_copy", "other", "primary")   # A new client for each app copied.
+    name = iface_(OTHER_ADD)
+    another = {"kind": "connection", "glyph": APP_GLYPHS["other"], "name": name, "buttons": [], "app": "other",
+               "lines": [iface_(OTHER_APP)]}
+    _button(another, iface_("Copy Setup"), "mcp_copy", "other", "primary")   # A new client for each app copied.
     rows.append(another)
-    if locked:
+    if locked:   # No app may connect: each row says so by its chip; one with a setup keeps Disconnect (MP-9).
+        from .app_policy import refuse_row
         for row in rows:
-            row["buttons"] = []
+            refuse_row(row)
+    return one_primary(rows)
+
+
+def one_primary(rows):
+    """At most one primary button on the card, the first; the others read as secondary (UI/UX audit 2.2.0, MP-4)."""
+    seen = False
+    for row in rows:
+        buttons = []
+        for label, action, value, style in row.get("buttons", ()):
+            if style == "primary":
+                style, seen = ("secondary" if seen else "primary"), True
+            buttons.append((label, action, value, style))
+        row["buttons"] = buttons
     return rows
+
+
+def addon_row(policy):
+    """AllowAddOnServers false, as a row of this card; None while add-on servers are allowed."""
+    if policy.allow_add_on_servers:
+        return None
+    from .app_policy import MANAGED
+    return {"kind": "connection", "glyph": "lock", "name": iface_("Add-ons that accept connections"), "buttons": [],
+            "chip": (iface_(MANAGED), "managed", False),
+            "lines": [shown(managed_policy.off_reason(policy, "allow_add_on_servers", ADDONS_OFF))]}
 
 
 def section(ui, prefs, policy):
     from . import external_host
-    status, holder = external_host.status_text(), external_host.holder()
-    locked = not policy.allow_local_cli_access
+    (status, reason), holder = external_host.status_parts(), external_host.holder()
+    locked = not policy.allow_local_cli_access or not policy.allow_external_apps
     if holder is not None:   # Another build has access: which, and what to do (never the raw English error).
         version, pid = holder
         status = iface_(HELD_CHIP, version=version) if version else iface_(HELD_CHIP_UNKNOWN)
     access = {"kind": "switch", "name": iface_("Allow apps on this computer to reach Angelo"),
-              "chip": (iface_("Status: {status}", status=iface_(status)),
+              "chip": (iface_("Status: {status}", status=shown(status)),   # A Text reason translated too (MW-4).
                        "teal" if status.lower().startswith(("on", "listening", "running")) else "muted", False),
               "lines": [iface_("AI apps and coding agents running as you can work with Angelo's agent: they send it "
                                "messages, follow its progress and see what it sees, in their own chat. Approvals "
@@ -142,14 +202,37 @@ def section(ui, prefs, policy):
               "enabled": not locked,
               "facts": [("shield", iface_("Apps can never approve their own changes."), "muted"),
                         ("terminal", iface_("Private local connection with a key per app. No network port."), "muted")]}
-    if holder is not None:
-        access["lines"].insert(0, iface_(HELD, version=version, pid=pid) if version else
-                               iface_(HELD_UNKNOWN, pid=pid))
+    notices = [] if locked else _blocked(reason, holder)   # Locked, the card's lock line says it.
     if locked:
-        access["lock"] = shown(Text(managed_policy.CLI_OFF))
-    description = iface_("Angelo's own MCP server, so Claude Code and Codex can use Angelo.")
-    if sys.platform == "win32":   # The local connection is a Unix socket; Windows needs its named pipe first.
-        access.update(enabled=False, on=False, lines=[iface_("Coming to Windows in a later update.")])
-        return {"title": iface_("External AI apps (MCP)"), "description": description, "rows": [access]}
-    return {"title": iface_("External AI apps (MCP)"), "description": description,
-            "rows": [access] + _app_rows(ui.state_directory(), locked)}
+        name = "allow_local_cli_access" if not policy.allow_local_cli_access else "allow_external_apps"
+        access["lock"] = shown(managed_policy.off_reason(policy, name, managed_policy.CLI_OFF))
+        if managed_policy.can_sign_in_now(policy, name):   # The way out, on the lock line (MP-11): the page's own.
+            from . import team_connections   # The account-aware label every team sign-in control uses.
+            label = team_connections.sign_in_short(team_connections.current_view())
+            access["buttons"] = [(iface_(label), "team_sign_in", "", "primary")]
+    description = iface_(INTRO)
+    addons = [row for row in (addon_row(policy),) if row is not None]
+    from .app_policy import lock_rows   # ExternalApps and AllowExternalAppSteering, said on the rows they lock.
+    return {"title": iface_("External AI apps (MCP)"), "description": description, "id": "mcp_apps_card",
+            "notices": notices,
+            "rows": lock_rows([access] + _app_rows(ui.state_directory(), locked), policy) + addons}
+
+
+def _blocked(reason, holder):
+    """The warning notice for a state that keeps apps out, else none: another Angelo holding the connection (what to
+    quit), the listener unavailable (why, and that it retries by itself), stopped (turn access off and on) or turned
+    off by the environment (what to remove). Why is never the operating system's own words (MW-4b)."""
+    from . import external_host
+    if holder is not None:
+        version, pid = holder
+        lines = [shown(external_cli_reasons.held_by(version, pid))]
+    elif reason is None or managed_policy.is_off_reason(reason, managed_policy.CLI_OFF):   # The lock line says it.
+        return []
+    elif reason.template == external_host.UNAVAILABLE:
+        inner = reason.fields.get("reason")
+        lines = [shown(inner if isinstance(inner, Text) else Text(n_("Unavailable"))), shown(Text(RETRYING))]
+    elif reason.template == external_host.DISABLED_BY:
+        lines = [shown(reason), shown(Text(ENVIRONMENT))]
+    else:   # Stopped: its sentence says to turn access off and on.
+        lines = [shown(reason)]
+    return [{"tone": "amber", "glyph": "alert", "title": shown(Text(BLOCKED)), "lines": lines}]   # One lookup path.

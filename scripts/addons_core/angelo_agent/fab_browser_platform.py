@@ -9,11 +9,17 @@ from .fab_browser_process import BrowserUnavailable
 
 
 def _platform_name():
-    return sys.platform
+    """``sys.platform``, with every Linux spelling as ``linux``. Linux uses the macOS POSIX owners (BrowserProcess,
+    ProfileStore, Landing) with Linux process and window facts underneath (fab_browser_linux, fab_browser_x11)."""
+    return 'linux' if sys.platform.startswith('linux') else sys.platform
+
+
+def _posix():
+    return _platform_name() in ('darwin', 'linux')
 
 
 def browser_type():
-    if _platform_name() == 'darwin':
+    if _posix():
         from .fab_browser_process import BrowserProcess
         return BrowserProcess
     if _platform_name() == 'win32':
@@ -23,7 +29,7 @@ def browser_type():
 
 
 def profile_types():
-    if _platform_name() == 'darwin':
+    if _posix():
         from .fab_browser_profile import ProfileStore, ProfileLease, ProfileUnavailable
         return ProfileStore, ProfileLease, ProfileUnavailable
     if _platform_name() == 'win32':
@@ -33,8 +39,34 @@ def profile_types():
     raise BrowserUnavailable('PLATFORM_UNVERIFIED')
 
 
+def _resume_managed_expected(store, expected, *, stop=None, startup_stop=None):
+    """Acquire the exact retained lease before opening a native connection."""
+    from . import fab_browser_connection as managed
+    windows = _platform_name() == 'win32'
+    if ((stop is not None and stop.is_set()) or
+            (startup_stop is not None and startup_stop.is_set())):
+        error = BrowserUnavailable('CANCELLED')
+        if windows:
+            raise prelease_failure(store, error) from None
+        raise error
+    _Store, _Lease, ProfileUnavailable = profile_types()
+    Process = browser_type()
+    try:
+        program = managed.chrome_program() if Process is managed.BrowserProcess else chrome_program()
+        lease = store.resume_expected(expected)
+    except BaseException as error:
+        if windows:
+            raise prelease_failure(store, error) from None
+        if isinstance(error, ProfileUnavailable):
+            refused = BrowserUnavailable('PROFILE_UNAVAILABLE', reason=error.code)
+            refused.owner = error.owner
+            raise refused from None
+        raise
+    return managed._open_profile_connection(lease, program, store, stop, startup_stop=startup_stop)
+
+
 def chrome_program():
-    if _platform_name() == 'darwin':
+    if _posix():
         from .fab_browser_process import chrome_program as locate
     elif _platform_name() == 'win32':
         from .fab_browser_process_windows import chrome_program as locate
@@ -44,7 +76,7 @@ def chrome_program():
 
 
 def file_types():
-    if _platform_name() == 'darwin':
+    if _posix():
         from .fab_browser_download_file import Landing, CompletedFile
     elif _platform_name() == 'win32':
         from .fab_browser_download_file_windows import Landing, CompletedFile
@@ -115,7 +147,7 @@ def begin_manual_auth(browser, *, stop=None):
     ready = browser.begin_manual_auth(stop=stop)
     if stop is not None and stop.is_set():
         raise BrowserUnavailable('CANCELLED')
-    if _platform_name() == 'darwin':
+    if _posix():
         return ready
     from .fab_browser_windows_proof import _Binding
     proof = getattr(browser, '_physical_proof', None)
@@ -170,10 +202,20 @@ def close_profile_store(owner):
 def prelease_failure(store, cause):
     """Retain the WHOLE exact Windows Store plus any subordinate owner; perform no guessed cleanup."""
     code = cause.code if isinstance(cause, BrowserUnavailable) else 'PROFILE_UNAVAILABLE'
-    refused = BrowserUnavailable(code, reason=getattr(cause, 'code', None))
-    if type(store) is profile_types()[0]:
-        refused.owner = store
-        refused.native_partial_owner = getattr(cause, 'owner', None)
+    reason = getattr(cause, 'code', None)
+    Store, Lease, _error = profile_types()
+    partial = getattr(cause, 'owner', None)
+    owned_lease = (type(store) is Store and type(partial) is Lease and getattr(store, '_partial', None) is partial
+                   and partial.store is store and not partial._released)
+    if owned_lease and getattr(partial, '_legacy_recovery', False) and getattr(partial, '_cold_unadmitted', False):
+        reason = 'PROFILE_RECOVERY_REQUIRED'
+    refused = BrowserUnavailable(code, reason=reason)
+    if type(store) is Store:
+        if owned_lease:
+            refused.owner = _FactoryCleanupOwner(store, partial)
+        else:
+            refused.owner = store
+        refused.native_partial_owner = partial
         refused.original_error = cause
         # Keep subordinate constructor/setup/Root owners reachable when callers retain only .owner.
         refused.previous_prelease_error = getattr(store, '_fab_common_prelease_error', None)
@@ -197,6 +239,7 @@ class _FactoryCleanupOwner:
                 self.native_finished = True
             close_profile_store(self)
         except BaseException as cause:
-            error = BrowserUnavailable('PROFILE_CLEANUP_UNPROVED', reason=getattr(cause, 'code', None))
+            reason = getattr(cause, 'reason', None) or getattr(cause, 'code', None)
+            error = BrowserUnavailable('PROFILE_CLEANUP_UNPROVED', reason=reason)
             error.owner = self
             raise error from None

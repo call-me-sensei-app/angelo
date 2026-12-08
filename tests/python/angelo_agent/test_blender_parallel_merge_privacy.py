@@ -55,8 +55,9 @@ os.environ.update(ANGELO_DISABLE_DEFAULT_CHAT="1", ANGELO_CONNECTIONS_DIR=str(OU
                   ANGELO_STATE_DIR=str(OUT / "state"), ANGELO_ENABLE_PARALLEL_AGENTS="1")
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from angelo_agent import (private_roots, ui, worker_merge_media, worker_merge_verify,  # noqa: E402
+from angelo_agent import (chat_workspace, private_roots, ui, worker_merge_media, worker_merge_verify,  # noqa: E402
                           worker_paths, worker_sessions)
+from angelo_agent.sessions import SessionCollection  # noqa: E402
 try:   # The streamed check's scanner, whose finds the report lists; a check from before it has none (a fail-first run).
     from angelo_agent import worker_merge_scan  # noqa: E402
 except ImportError:
@@ -160,6 +161,7 @@ def textured(name, image):
 
 SIBLING = str(OUT / "state backup" / "x.png")   # A person's folder named like a private one, a space after it.
 SECRET = "angelo-secret-" + MARKER   # A private file's contents that must never be packed into the person's file.
+WORKSPACE = None   # The lead chat's own workspace (``Controller.workspace``), set once its chat id exists.
 
 
 def _secret(path):
@@ -275,7 +277,7 @@ def notes_checks(answer, saved, layouts_before):
     check("notes_merged", answer.get("success") is True, answer)
     check("notes_worker_workspace_left_behind", layouts() == layouts_before, (layouts(), layouts_before))
     bpy.ops.wm.save_as_mainfile(filepath=str(saved), compress=False)
-    workspace = str(OUT / "state" / "workspace" / "brick.png")
+    workspace = str(WORKSPACE / "brick.png")
     check("notes_saved_file_holds_nothing_private", not leaks(saved, [workspace]), leaks(saved, [workspace]))
     notes = bpy.data.objects["Notes"]
     unread = bpy.data.images.get("token.png")
@@ -316,7 +318,7 @@ def refused_checks(label, window, controller, number, saved, named, says="can't 
           and all(name in answer.get("error", "") for name in ([named] if isinstance(named, str) else named)), answer)
     check(label + "_refusal_leaves_every_datablock", every() == before, sorted(set(every()) ^ set(before)))
     bpy.ops.wm.save_as_mainfile(filepath=str(saved), compress=False)
-    workspace = str(OUT / "state" / "workspace" / "brick.png")
+    workspace = str(WORKSPACE / "brick.png")
     check(label + "_saved_file_holds_nothing_private", not leaks(saved, [workspace]), leaks(saved, [workspace]))
 
 
@@ -360,7 +362,7 @@ def _saved_and_read():
     bpy.ops.ed.redo()
     path = PERSON / "linked-parts.blend"
     bpy.ops.wm.save_as_mainfile(filepath=str(path), compress=False, copy=True)
-    found = leaks(path, [str(OUT / "state" / "workspace" / "brick.png")])   # The person's, kept where it was.
+    found = leaks(path, [str(WORKSPACE / "brick.png")])   # The person's, kept where it was.
     try:
         bpy.ops.wm.open_mainfile(filepath=str(path))
     except RuntimeError as error:
@@ -391,16 +393,17 @@ def run_checks():
     has_font = writers.write_part(part, Path(registered), family, own)
     report["details"]["font"] = has_font
     check("the_part_file_holds_the_private_paths_unmerged", MARKER.encode() in part.read_bytes())
+    global WORKSPACE
     kit_part = worker_paths.part_folder(OUT / "state", lead_id, 2, "kit", MARKER[:8]) / "part.blend"
-    workspace = OUT / "state" / "workspace"   # The chat's default workspace (``Controller.workspace``).
+    workspace = WORKSPACE = chat_workspace.folder(OUT / "state", SessionCollection(OUT / "state").active)
     workspace.mkdir(parents=True, exist_ok=True)
     brick = writers.write_kit(kit_part, workspace)
     notes_part = worker_paths.part_folder(OUT / "state", lead_id, 3, "notes", MARKER[:8]) / "part.blend"
     moved = Path(private_roots.allocate(private_roots.WORKER_PREFIX, OUT / "scratch"))
     moved = moved.rename(moved.with_name("moved " + MARKER))   # Its owner file goes with it.
-    writers.write_notes(notes_part, moved)
+    writers.write_notes(notes_part, moved, workspace)
     stale_part = worker_paths.part_folder(OUT / "state", lead_id, 4, "stale", MARKER[:8]) / "part.blend"
-    writers.write_stale(stale_part, OUT / "state")
+    writers.write_stale(stale_part, OUT / "state", workspace)
     folder = lambda number, name: worker_paths.part_folder(OUT / "state", lead_id, number, name, MARKER[:8])
     media_part = folder(5, "media") / "part.blend"
     expected = media.write_media(media_part, media_part.parent, quad, textured, SECRET)
@@ -417,11 +420,12 @@ def run_checks():
     saves_parts.write_variable(later[12], quad, sessions, OUT)
     saves_parts.write_long_sound(later[13])
     saves_parts.write_grass(later[14], quad)
-    link_packed = links.write(later, quad, sessions, BASE / "person library")
+    link_packed = links.write(later, quad, sessions, BASE / "person library", workspace)
 
     # A file never saved: Blender has no folder to make a path relative to.
     window, controller = lead({1: part, 2: kit_part, 3: notes_part, 4: stale_part, 5: media_part, 6: encoded[6],
                                7: encoded[7], 8: long_part, 9: encoded[9], **later})
+    assert controller.workspace == workspace, (controller.workspace, workspace)
     started = time.perf_counter()
     answer = lead_merge(window, controller, {1: [{}]})
     report["details"]["merge_seconds"] = round(time.perf_counter() - started, 3)
@@ -453,7 +457,7 @@ def run_checks():
         notes_checks(lead_merge(window, controller, {3: [{}]}), saved, before)
     step("notes", notes)
     step("stale", lambda: refused_checks("stale", window, controller, 4, saved, "eyes.png"))
-    persons = lambda path: leaks(path, [str(OUT / "state" / "workspace" / "brick.png")])   # Kept where it was.
+    persons = lambda path: leaks(path, [str(WORKSPACE / "brick.png")])   # Kept where it was.
     step("media", lambda: media.media_checks(check, lead_merge(window, controller, {5: [{}]}), saved, persons, SECRET,
                                              expected, MARKER))
     step("form_encoded", lambda: refused_checks("form_encoded", window, controller, 6, saved, "Encoded plus"))

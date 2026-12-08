@@ -26,9 +26,11 @@ import json
 import threading
 
 from . import cache_affinity, codex_team_keys, context_rebase
-from .codex_runtime import ELIGIBLE_MODES, Lease
+from .codex_runtime import ELIGIBLE_MODES, Lease, Retired, allows_warm_base
 from .codex_turns import STUCK_SHARED
 from .protocol import RpcError
+
+_MAX_THREAD_KEYS = 256
 
 # Codex no longer has the thread (an ephemeral fork after a restart), or another app-server holds it.
 LOST = ("no rollout found", "already has an active writer")
@@ -77,29 +79,104 @@ def initialize(rpc, controller, executable=None):
     return result
 
 
-def checks(rpc, controller, mode, external, models=None):
-    """Every connect's checks, on its own process or a shared one; its models (an external connection's ``models``)."""
-    from .chat_settings import normalize_models
-    if mode == "codex_api" and controller.api_key:
-        rpc.request("account/login/start", {"type": "apiKey", "apiKey": controller.api_key})
-    if not external:
-        account = rpc.request("account/read", {"refreshToken": False}).get("account") or {}
-        expected = "apiKey" if mode == "codex_api" else "chatgpt"
-        if account.get("type") != expected:
-            raise RpcError("Codex billing mode does not match. Sign in with ChatGPT in the official Codex CLI, then "
-                           "reconnect" if expected == "chatgpt" else "OpenAI API-key authentication failed")
-        if isinstance(rpc, Lease):
-            rpc.note_account(account)  # Its identity, not only its type, must be the one the process started with.
-    # Fail closed if a newer configuration source kept unrelated MCP servers enabled.
+def _can_cache_account(runtime, mode, api_key):
+    """Whether ``account/read`` may be reused across warm leases on ``runtime``.
+
+    Only when backed by a verifiable credential stamp: an ``auth.json`` file that exists and is
+    checked by ``Runtime.check_login`` on every lease, or a non-empty direct API key whose HMAC
+    fingerprint matches the cached entry. Keyring-backed subscriptions (no ``auth.json``) and
+    relayed worker credentials always verify ``account/read`` live.
+    """
+    if runtime is None:
+        return False
+    from . import runtime_relay
+    if runtime_relay.relayed():
+        return False
+    if mode == "codex_api":
+        return bool(api_key)
+    return runtime.login is not None and runtime.login_stamp is not None
+
+
+def _verify_account(rpc, mode, api_key):
+    account = rpc.request("account/read", {"refreshToken": False}).get("account") or {}
+    expected = "apiKey" if mode == "codex_api" else "chatgpt"
+    if account.get("type") != expected:
+        raise RpcError("Codex billing mode does not match. Sign in with ChatGPT in the official Codex CLI, then "
+                       "reconnect" if expected == "chatgpt" else "OpenAI API-key authentication failed")
+    if isinstance(rpc, Lease):
+        identity, kind = None, None
+        if mode == "codex_api" and api_key:
+            identity = cache_affinity.api_key_identity(api_key)
+            kind = "api_key_hmac"
+        rpc.note_account(account, identity=identity, kind=kind)
+
+
+def _check_mcp_isolation(rpc):
+    """Fail closed if a newer configuration source kept unrelated MCP servers enabled."""
     configuration = rpc.request("config/read", {}).get("config", {})
     if any(server.get("enabled", True) for server in configuration.get("mcp_servers", {}).values()):
         raise RpcError("Unrelated MCP servers remain enabled; select an isolated Angelo Codex profile")
-    # The desktop's catalog can include user-curated router models. This
-    # connection is explicitly OpenAI: never silently route to a
-    # slash-namespaced third-party account from a ChatGPT/API profile.
-    if not external:
-        models = [m for m in normalize_models(rpc.request("model/list", {}).get("data", [])) if "/" not in m["id"]]
-    return models
+
+
+def checks(rpc, controller, mode, external, models=None, *, force=False):
+    """Every connect's checks, on its own process or a shared one; its models (an external connection's ``models``).
+
+    On a warm shared ``Runtime`` (``Lease``) whose ``login_stamp`` and check generation are unchanged,
+    verified ``model/list`` (and credential-stamped ``account/read``) results are reused until invalidated
+    by login change, explicit reconnect/refresh, or retirement. Local ``config/read`` always runs on every
+    lease to enforce MCP isolation; keyring-backed and relayed accounts always verify ``account/read`` live.
+    """
+    from .chat_settings import normalize_models
+    runtime = rpc.runtime if isinstance(rpc, Lease) else None
+    api_key = getattr(controller, "api_key", "") or ""
+    key_fp = cache_affinity.api_key_fingerprint(api_key) if mode == "codex_api" and api_key else None
+    if runtime is None:
+        if mode == "codex_api" and api_key:
+            rpc.request("account/login/start", {"type": "apiKey", "apiKey": api_key})
+        if not external:
+            _verify_account(rpc, mode, api_key)
+        _check_mcp_isolation(rpc)
+        if not external:
+            models = [m for m in normalize_models(rpc.request("model/list", {}).get("data", [])) if "/" not in m["id"]]
+        return models
+    can_cache_acct = _can_cache_account(runtime, mode, api_key)
+    if force:
+        runtime.invalidate_checks()
+    for _attempt in range(3):
+        with runtime.lock:
+            if runtime.dead or runtime.retired:
+                raise Retired("This Codex app-server was retired")
+            captured_gen, captured_stamp = runtime.checks_generation, runtime.login_stamp
+        cached = None if force else runtime_cached_checks(
+            runtime, mode, external, key_fingerprint=key_fp,
+            expected_gen=captured_gen, expected_stamp=captured_stamp)
+        if cached is not None:
+            cached_models, acct_cached = cached
+            if not external and not (can_cache_acct and acct_cached):
+                _verify_account(rpc, mode, api_key)
+            _check_mcp_isolation(rpc)
+            with runtime.lock:
+                if runtime.dead or runtime.retired:
+                    raise Retired("This Codex app-server was retired")
+                if runtime.checks_generation == captured_gen and runtime.login_stamp == captured_stamp:
+                    return cached_models
+            continue
+        if mode == "codex_api" and api_key:
+            rpc.request("account/login/start", {"type": "apiKey", "apiKey": api_key})
+        if not external:
+            _verify_account(rpc, mode, api_key)
+        _check_mcp_isolation(rpc)
+        fetched = models if external else [
+            m for m in normalize_models(rpc.request("model/list", {}).get("data", [])) if "/" not in m["id"]]
+        if runtime_store_checks(runtime, mode, external, fetched, key_fingerprint=key_fp,
+                                expected_gen=captured_gen, expected_stamp=captured_stamp,
+                                account_verified=can_cache_acct):
+            return fetched
+        with runtime.lock:
+            if runtime.dead or runtime.retired:
+                raise Retired("This Codex app-server was retired")
+        force = False
+    raise Retired("The Codex connection checks kept changing; reconnecting")
 
 
 def _turn_options(controller):
@@ -118,11 +195,28 @@ def affinity_key(runtime, start, controller):
     effort, connection copy, state folder, working directory, process or chat. It
     reads only the thread's model and the output schema, never the turn's checked
     options, so an unavailable model or an unoffered Fast tier (which the turn
-    reports) still keys the thread. None outside ``ELIGIBLE_MODES``: an API-key or
-    other account has no per-person identity to key.
+    reports) still keys the thread. For ``codex_api``, the account identity is an
+    HMAC digest of the API key's SHA-256 digest under the per-user secret (or in
+    a relayed worker, the verified digest probed from the lead). None outside ``ELIGIBLE_MODES``.
     """
     if runtime.mode not in ELIGIBLE_MODES:
         return None
+    if runtime.mode == "codex_api":
+        from . import runtime_relay
+        if runtime_relay.relayed():
+            digest = runtime_relay.probe("cache_affinity", scope="personal", identity="").get("account")
+            if not digest:
+                return None
+            return _derive((runtime.mode, ""), None, start, controller, digest=digest)
+        identity = runtime.account
+        if getattr(runtime, "account_kind", None) == "api_key_hmac" and identity:
+            pass
+        else:
+            api_key = getattr(controller, "api_key", "") or ""
+            if not api_key:
+                return None  # Never key an anonymous apiKey runtime without an API key.
+            identity = cache_affinity.api_key_identity(api_key)
+        return _derive((runtime.mode, identity), None, start, controller)
     return _derive((runtime.mode, runtime.account), None, start, controller)
 
 
@@ -200,6 +294,7 @@ def open_thread(provider, parameters, tools, fork=True):
         if key is None:  # Never a keyless text thread on a keyed runtime.
             raise RpcError("This connection cannot open a keyed thread on Angelo's agent runtime")
         result = rpc.request("thread/start", dict(start, cacheAffinityKey=key))
+        _record_thread_key(runtime, result["thread"]["id"], key, str(start.get("model") or ""))
         usage.thread_started(result["thread"]["id"])
     elif runtime is None and fork and codex_team_keys.applies(provider):
         start = dict(parameters, dynamicTools=tools())
@@ -210,7 +305,7 @@ def open_thread(provider, parameters, tools, fork=True):
     else:
         start = dict(parameters, dynamicTools=tools())
         turn = variant = forked = None
-        if runtime is not None and fork:
+        if runtime is not None and fork and allows_warm_base(runtime):
             try:
                 turn = _turn_options(provider.controller)
             except ValueError:  # An unavailable model: the turn itself reports it.
@@ -269,16 +364,10 @@ def abandon(rpc, thread_id):
 
 
 def prepare_opening(provider, parameters, tools):
-    """The connection is ready (launch, a sign-in): ready the base this chat's next new thread would fork.
-
-    ``parameters`` and ``tools()`` are what ``open_thread`` would start with.
-    The remembered base is resumed (no model request), else one is warmed now
-    instead of after the first chat's first turn (``codex_bases.warm``: once per
-    variant, ``MAX_WARM_UPS``). Whether readying began.
-    """
+    """Ready the base this chat's next new thread would fork, if eligible for warm bases."""
     runtime = provider.rpc.runtime if isinstance(provider.rpc, Lease) else None
-    if runtime is None or runtime.cache_affinity:
-        return False  # A keyed process needs no base: its start and checks are what the opening readied.
+    if runtime is None or runtime.cache_affinity or not allows_warm_base(runtime):
+        return False  # Keyed or pay-per-token API runtimes never warm a billable base.
     try:
         turn = _turn_options(provider.controller)
     except ValueError:  # An unavailable model: its chat's turn reports it.
@@ -300,3 +389,93 @@ def after_turn(provider, status):
     pending, provider._warm_after_turn = getattr(provider, "_warm_after_turn", None), None
     if pending and status == "completed":
         prepare_base(*pending)
+
+
+def turn_affinity_key(provider, thread_id, turn_options, *, retry_attempt=0):
+    """Per-turn ``cacheAffinityKey`` override when the warm runtime supports ``turn/start.cacheAffinityKey``.
+
+    Returns ``<base_key>-r<retry_attempt>`` on a retry attempt, or a model-scoped key when
+    ``turn_options["model"]`` switches tiers on an existing keyed thread without unloading it.
+    Returns None when unsupported or unnecessary (zero wire change on stock runtimes).
+    """
+    rpc = getattr(provider, "rpc", None)
+    runtime = rpc.runtime if isinstance(rpc, Lease) else None
+    if runtime is None or not getattr(runtime, "turn_cache_affinity", False):
+        return None
+    recorded = runtime.thread_keys.get(thread_id)
+    if not recorded:
+        return None
+    base_key, thread_model = recorded
+    target_model = str((turn_options or {}).get("model") or "")
+    if target_model and thread_model and target_model != thread_model:
+        # Derive a deterministic per-model-tier override key without unloading the thread.
+        tag = hashlib.sha256(f"{base_key}:{target_model}".encode("utf-8")).hexdigest()[:10]
+        base_key = f"{base_key[:53]}-{tag}"
+    if retry_attempt > 0:
+        return cache_affinity.retry_key(base_key, retry_attempt)
+    if target_model and thread_model and target_model != thread_model:
+        return base_key if cache_affinity.valid(base_key) else None
+    return None
+
+
+def _record_thread_key(runtime, thread_id, key, model):
+    with runtime.lock:
+        runtime.thread_keys[thread_id] = (key, model)
+        if len(runtime.thread_keys) > _MAX_THREAD_KEYS:
+            for stale_id in [tid for tid in runtime.thread_keys if tid not in runtime.owners]:
+                runtime.thread_keys.pop(stale_id, None)
+                if len(runtime.thread_keys) <= _MAX_THREAD_KEYS:
+                    break
+
+
+def runtime_cached_checks(runtime, mode, external, key_fingerprint=None, *, expected_gen=None, expected_stamp=None):
+    """``(models, account_verified)`` for this warm runtime generation, or None on miss."""
+    with runtime.lock:
+        if runtime.dead or runtime.retired or runtime._cached_checks is None or (not external and runtime.account is None):
+            return None
+        gen, stamp, c_mode, c_ext, c_fp, acct_ok, models = runtime._cached_checks
+        target_gen = runtime.checks_generation if expected_gen is None else expected_gen
+        target_stamp = runtime.login_stamp if expected_stamp is None else expected_stamp
+        if (gen != target_gen or gen != runtime.checks_generation or stamp != target_stamp
+                or stamp != runtime.login_stamp or c_mode != mode or c_ext != external or c_fp != key_fingerprint):
+            return None
+        return ([dict(m) for m in models] if isinstance(models, list) else models), bool(acct_ok)
+
+
+def runtime_store_checks(runtime, mode, external, models, key_fingerprint=None, *,
+                         expected_gen=None, expected_stamp=None, account_verified=True):
+    """Cache verified ``checks`` models only if generation and login stamp did not advance in flight."""
+    with runtime.lock:
+        if runtime.dead or runtime.retired:
+            return False
+        if expected_gen is not None and runtime.checks_generation != expected_gen:
+            return False
+        if expected_stamp is not None and runtime.login_stamp != expected_stamp:
+            return False
+        copied = [dict(m) for m in models] if isinstance(models, list) else models
+        runtime._cached_checks = (runtime.checks_generation, runtime.login_stamp, mode, external,
+                                  key_fingerprint, bool(account_verified), copied)
+        return True
+
+
+def runtime_invalidate_checks(runtime):
+    with runtime.lock:
+        runtime.checks_generation += 1
+        runtime._cached_checks = None
+
+
+def runtime_note_account(runtime, account, *, identity=None, kind=None):
+    """Record or verify the account digest on ``runtime``; retire on mismatch."""
+    if identity is not None:
+        digest, resolved_kind = str(identity), kind or "api_key_hmac"
+    else:
+        from .runtime_filter import account_identity
+        digest = account_identity(account)
+        resolved_kind = kind or (account.get("type") if isinstance(account, dict) else None)
+    with runtime.lock:
+        if runtime.account is None:
+            runtime.account, runtime.account_kind = digest, resolved_kind
+        changed = digest != runtime.account
+    if changed:
+        runtime.retire()
+        raise Retired("The Codex sign-in changed since this app-server started")

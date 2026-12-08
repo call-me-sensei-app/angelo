@@ -138,8 +138,7 @@ class LedgerTests(unittest.TestCase):
         """Defined by C as it starts (``define_standard``), before any add-on or script could define it otherwise."""
         self.assertIn(self.ga.REVIEWED_SCRIPTS, angelo_guard_twin._STANDARD)
         self.assertIs(angelo_guard_twin._STANDARD[self.ga.REVIEWED_SCRIPTS], False)
-        core = (ADDON.parents[2] / "source/blender/python/intern/bpy_angelo_guard_authority_core.cc").read_text()
-        self.assertIn("define(REVIEWED_SCRIPTS, Value(false));", core)
+        self.assertIn("define(REVIEWED_SCRIPTS, Value(false));", angelo_guard_twin.standard_defines())
 
     def test_remembering_is_held_in_c_and_forgetting_ends_it(self):
         self.store.add(self.project, CODE, "Build ten cubes")

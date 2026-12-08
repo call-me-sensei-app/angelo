@@ -18,10 +18,15 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
+#include <string>
+#include <utility>
 
 #include <fmt/format.h>
 
@@ -35,6 +40,7 @@
 #include "BLI_listbase.hh"
 #include "BLI_math_color_c.hh"
 #include "BLI_math_vector_c.hh"
+#include "BLI_math_vector_types.hh"
 #include "BLI_path_utils.hh"
 #include "BLI_rect.hh"
 #include "BLI_string_utf8.hh"
@@ -118,6 +124,11 @@ struct TooltipData {
   uiFontStyle fstyle;
   int wrap_width;
   int toth, lineh;
+  bool prepared_rows = false;
+  /** Stock geometry is measured again from the same window-space placement when fonts reload. */
+  float2 init_position;
+  std::optional<rcti> init_rect_overlap;
+  std::uint64_t font_revision = 0;
   /** Angelo: the control it was opened for, as it was then (`tooltip_free`): only compared, never
    * read. */
   AngeloTooltipOwn angelo_own;
@@ -219,13 +230,16 @@ static void tooltip_region_draw_cb(const bContext * /*C*/, ARegion *region)
   /* Draw text. */
   BLF_size(data->fstyle.uifont_id, data->fstyle.points * UI_SCALE_FAC);
 
-  /* Wrap most text typographically with hard width limit. */
-  BLF_wordwrap(data->fstyle.uifont_id,
-               data->wrap_width,
-               BLFWrapMode::Typographical | BLFWrapMode::HardLimit);
-
-  /* Wrap paths with path-specific wrapping with hard width limit. */
-  BLF_wordwrap(blf_mono_font, data->wrap_width, BLFWrapMode::Path | BLFWrapMode::HardLimit);
+  if (data->prepared_rows) {
+    BLF_disable(data->fstyle.uifont_id, BLF_WORD_WRAP);
+  }
+  else {
+    /* Wrap prose typographically and paths at path-specific boundaries. */
+    BLF_wordwrap(data->fstyle.uifont_id,
+                 data->wrap_width,
+                 BLFWrapMode::Typographical | BLFWrapMode::HardLimit);
+    BLF_wordwrap(blf_mono_font, data->wrap_width, BLFWrapMode::Path | BLFWrapMode::HardLimit);
+  }
 
   bbox.xmin += 0.5f * pad_x; /* add padding to the text */
   bbox.ymax -= 0.5f * pad_y;
@@ -238,7 +252,7 @@ static void tooltip_region_draw_cb(const bContext * /*C*/, ARegion *region)
     if (field->format.style == TIP_STYLE_HEADER) {
       FontStyleDrawParams fs_params{};
       fs_params.align = UI_STYLE_TEXT_LEFT;
-      fs_params.word_wrap = true;
+      fs_params.word_wrap = !data->prepared_rows;
 
       /* Draw header and active data (is done here to be able to change color). */
       rgb_float_to_uchar(drawcol, tip_colors[TIP_LC_MAIN]);
@@ -348,7 +362,7 @@ static void tooltip_region_draw_cb(const bContext * /*C*/, ARegion *region)
       BLI_assert(field->format.style == TIP_STYLE_NORMAL);
       FontStyleDrawParams fs_params{};
       fs_params.align = UI_STYLE_TEXT_LEFT;
-      fs_params.word_wrap = true;
+      fs_params.word_wrap = !data->prepared_rows;
 
       /* Draw remaining data. */
       rgb_float_to_uchar(drawcol, tip_colors[int(field->format.color_id)]);
@@ -1462,65 +1476,89 @@ static std::unique_ptr<TooltipData> tooltip_data_from_custom_func(bContext *C, B
   return data->fields.is_empty() ? nullptr : std::move(data);
 }
 
-static ARegion *tooltip_create_with_data(bContext *C,
-                                         std::unique_ptr<TooltipData> data_uptr,
-                                         const float init_position[2],
-                                         const rcti *init_rect_overlap)
+static void tooltip_region_layout(const bContext *C, ARegion *region);
+
+static void tooltip_region_set_rect(ARegion &region, const rcti &bubble)
 {
-  wmWindow *win = CTX_wm_window(C);
-  const int2 win_size = WM_window_native_pixel_size(win);
+  TooltipData *data = static_cast<TooltipData *>(region.regiondata);
+  const int margin = UI_POPUP_MARGIN;
+  BLI_rcti_init(&data->bbox,
+                margin,
+                BLI_rcti_size_x(&bubble) + margin,
+                margin,
+                BLI_rcti_size_y(&bubble) + margin);
+  region.winrct = bubble;
+  BLI_rcti_pad(&region.winrct, margin, margin); /* Make room for the shadow. */
+}
+
+static ARegion *tooltip_region_create(
+    bContext *C, std::unique_ptr<TooltipData> data, const rcti &bubble)
+{
+  static ARegionType stock_type = [] {
+    ARegionType type{};
+    type.layout = tooltip_region_layout;
+    type.draw = tooltip_region_draw_cb;
+    type.free = tooltip_region_free_cb;
+    type.regionid = RGN_TYPE_TEMPORARY;
+    return type;
+  }();
+  static ARegionType prepared_type = [] {
+    ARegionType type = stock_type;
+    type.layout = nullptr; /* The canvas reflows its own prepared rows on renewal. */
+    return type;
+  }();
+
+  ARegion *region = region_temp_add(CTX_wm_screen(C));
+  region->runtime->type = data->prepared_rows ? &prepared_type : &stock_type;
+  region->regiondata = data.release(); /* Owned by the region until its free callback. */
+  tooltip_region_set_rect(*region, bubble);
+  ED_region_floating_init(region);
+  ED_region_tag_redraw(region);
+  return region;
+}
+
+static rcti tooltip_layout(const wmWindow &win, TooltipData &data)
+{
+  const int2 win_size = WM_window_native_pixel_size(&win);
+  const float2 &init_position = data.init_position;
+  const rcti *init_rect_overlap = data.init_rect_overlap ? &*data.init_rect_overlap : nullptr;
   rcti rect_i;
   FontFlags font_flag = BLF_NONE;
 
-  /* Create area region. */
-  ARegion *region = region_temp_add(CTX_wm_screen(C));
-
-  static ARegionType type;
-  memset(&type, 0, sizeof(ARegionType));
-  type.draw = tooltip_region_draw_cb;
-  type.free = tooltip_region_free_cb;
-  type.regionid = RGN_TYPE_TEMPORARY;
-  region->runtime->type = &type;
-  /* Move ownership to region data. The region type free callback puts it back into a unique
-   * pointer for save freeing. */
-  region->regiondata = data_uptr.release();
-
-  TooltipData *data = static_cast<TooltipData *>(region->regiondata);
-
   /* Set font, get bounding-box. */
   const uiStyle *style = style_get();
-  data->fstyle = style->tooltip; /* copy struct */
-  BLF_size(data->fstyle.uifont_id, data->fstyle.points * UI_SCALE_FAC);
-  int h = BLF_height_max(data->fstyle.uifont_id);
+  data.fstyle = style->tooltip; /* copy struct */
+  BLF_size(data.fstyle.uifont_id, data.fstyle.points * UI_SCALE_FAC);
+  int h = BLF_height_max(data.fstyle.uifont_id);
   const float pad_x = h * TIP_PADDING_X;
   const float pad_y = h * TIP_PADDING_Y;
 
-  fontstyle_set(&data->fstyle);
+  fontstyle_set(&data.fstyle);
 
-  data->wrap_width = min_ii(TIP_MAXWIDTH * UI_SCALE_FAC, win_size[0] - pad_x);
+  data.wrap_width = min_ii(TIP_MAXWIDTH * UI_SCALE_FAC, win_size[0] - pad_x);
 
   font_flag |= BLF_WORD_WRAP;
-  BLF_enable(data->fstyle.uifont_id, font_flag);
+  BLF_enable(data.fstyle.uifont_id, font_flag);
   BLF_enable(blf_mono_font, font_flag);
-  BLF_wordwrap(data->fstyle.uifont_id,
-               data->wrap_width,
+  BLF_wordwrap(data.fstyle.uifont_id,
+               data.wrap_width,
                BLFWrapMode::Typographical | BLFWrapMode::HardLimit);
-  BLF_wordwrap(blf_mono_font, data->wrap_width, BLFWrapMode::Path | BLFWrapMode::HardLimit);
+  BLF_wordwrap(blf_mono_font, data.wrap_width, BLFWrapMode::Path | BLFWrapMode::HardLimit);
 
   int i, fonth, fontw;
-  for (i = 0, fontw = 0, fonth = 0; i < data->fields.size(); i++) {
-    TooltipField *field = &data->fields[i];
+  for (i = 0, fontw = 0, fonth = 0; i < data.fields.size(); i++) {
+    TooltipField *field = &data.fields[i];
     ResultBLF info = {0};
     int w = 0;
     int x_pos = 0;
     int font_id;
 
     if (field->format.style == TIP_STYLE_MONO) {
-      BLF_size(blf_mono_font, data->fstyle.points * UI_SCALE_FAC);
+      BLF_size(blf_mono_font, data.fstyle.points * UI_SCALE_FAC);
       font_id = blf_mono_font;
     }
     else {
-      font_id = data->fstyle.uifont_id;
+      font_id = data.fstyle.uifont_id;
     }
 
     if (!field->text.empty()) {
@@ -1552,11 +1590,11 @@ static ARegion *tooltip_create_with_data(bContext *C,
     field->geom.x_pos = x_pos;
   }
 
-  BLF_disable(data->fstyle.uifont_id, font_flag);
+  BLF_disable(data.fstyle.uifont_id, font_flag);
   BLF_disable(blf_mono_font, font_flag);
 
-  data->toth = fonth;
-  data->lineh = h;
+  data.toth = fonth;
+  data.lineh = h;
 
   /* Compute position. */
   {
@@ -1692,33 +1730,47 @@ static ARegion *tooltip_create_with_data(bContext *C,
   /* add padding */
   BLI_rcti_pad(&rect_i, int(round(pad_x * 0.5f)), int(round(pad_y * 0.5f)));
 
-  /* widget rect, in region coords */
-  {
-    /* Compensate for margin offset, visually this corrects the position. */
+  if (init_rect_overlap != nullptr) {
+    /* Stock tooltips compensate for the shadow margin. */
     const int margin = UI_POPUP_MARGIN;
-    if (init_rect_overlap != nullptr) {
-      BLI_rcti_translate(&rect_i, margin, margin / 2);
-    }
+    BLI_rcti_translate(&rect_i, margin, margin / 2);
+  }
+  return rect_i;
+}
 
-    data->bbox.xmin = margin;
-    data->bbox.xmax = BLI_rcti_size_x(&rect_i) + margin;
-    data->bbox.ymin = margin;
-    data->bbox.ymax = BLI_rcti_size_y(&rect_i) + margin;
-
-    /* region bigger for shadow */
-    region->winrct.xmin = rect_i.xmin - margin;
-    region->winrct.xmax = rect_i.xmax + margin;
-    region->winrct.ymin = rect_i.ymin - margin;
-    region->winrct.ymax = rect_i.ymax + margin;
+static void tooltip_region_layout(const bContext *C, ARegion *region)
+{
+  TooltipData &data = *static_cast<TooltipData *>(region->regiondata);
+  const std::uint64_t revision = WM_tooltip_font_revision();
+  if (data.font_revision == revision) {
+    return;
   }
 
-  /* Adds sub-window. */
-  ED_region_floating_init(region);
+  /* Layout uses the owning window's DPI and runs before its tooltip framebuffer is sized. */
+  const wmWindow *win = CTX_wm_window(C);
+  const rcti old_cover = UI_angelo_temporary_cover(region);
+  tooltip_region_set_rect(*region, tooltip_layout(*win, data));
+  ED_region_update_rect(region);
+  data.font_revision = revision;
 
-  /* notify change and redraw */
-  ED_region_tag_redraw(region);
+  const rcti cover = UI_angelo_temporary_cover(region);
+  if (!BLI_rcti_inside_rcti(&cover, &old_cover)) {
+    ui_angelo_note_uncovered(win, old_cover, region, true, &data.angelo_own);
+  }
+}
 
-  return region;
+static ARegion *tooltip_create_with_data(bContext *C,
+                                         std::unique_ptr<TooltipData> data,
+                                         const float init_position[2],
+                                         const rcti *init_rect_overlap)
+{
+  data->init_position = {init_position[0], init_position[1]};
+  if (init_rect_overlap) {
+    data->init_rect_overlap = *init_rect_overlap;
+  }
+  data->font_revision = WM_tooltip_font_revision();
+  const rcti bubble = tooltip_layout(*CTX_wm_window(C), *data);
+  return tooltip_region_create(C, std::move(data), bubble);
 }
 
 /** \} */
@@ -1838,6 +1890,113 @@ ARegion *tooltip_create_from_func(bContext *C,
     return nullptr;
   }
   return tooltip_create_with_data(C, std::move(data), init_position, nullptr);
+}
+
+static int script_tooltip_pad_x(const int line_height)
+{
+  return int(std::round(line_height * TIP_PADDING_X * 0.5f));
+}
+
+static int script_tooltip_width_limit(const int window_width, const int pad_x)
+{
+  return std::max(0, std::min(int(TIP_MAXWIDTH * UI_SCALE_FAC), window_width - 2 * pad_x));
+}
+
+static float script_tooltip_row_width(const uiFontStyle &style, const StringRef row)
+{
+  const int font = style.uifont_id;
+  const FontFlags flags = (style.bold ? BLF_BOLD : BLF_NONE) |
+                          (style.italic ? BLF_ITALIC : BLF_NONE);
+  BLF_disable(font, BLF_WORD_WRAP);
+  BLF_enable(font, flags);
+  const float width = BLF_width(font, row.data(), row.size());
+  BLF_disable(font, flags);
+  return width;
+}
+
+void tooltip_measure_text(const wmWindow &win, const StringRef row, float r_widths[2])
+{
+  const uiFontStyle &style = style_get()->tooltip;
+  fontstyle_set(&style);
+  r_widths[0] = row.is_empty() ? 0.0f : script_tooltip_row_width(style, row);
+  const int pad_x = script_tooltip_pad_x(BLF_height_max(style.uifont_id));
+  r_widths[1] = float(script_tooltip_width_limit(WM_window_native_pixel_size(&win).x, pad_x));
+}
+
+static std::optional<rcti> script_tooltip_place(
+    const rcti &anchor, const int2 window, const int width, const int height)
+{
+  if (width > window.x || height > window.y) {
+    return std::nullopt;
+  }
+  const int gap = int(std::max(1.0f, float(U.pixelsize)) * 5);
+  const int centered_x = BLI_rcti_cent_x(&anchor) - width / 2;
+  const int aligned_y = anchor.ymax - height;
+  const int2 starts[] = {{anchor.xmax + gap, aligned_y},
+                         {anchor.xmin - gap - width, aligned_y},
+                         {centered_x, anchor.ymax + gap},
+                         {centered_x, anchor.ymin - gap - height}};
+  for (const int2 &start : starts) {
+    const int x = std::clamp(start.x, 0, window.x - width);
+    const int y = std::clamp(start.y, 0, window.y - height);
+    /* The window's cover includes the bubble's right and top edges. */
+    if (x + width < anchor.xmin || x >= anchor.xmax || y + height < anchor.ymin || y >= anchor.ymax) {
+      rcti bubble;
+      BLI_rcti_init(&bubble, x, x + width, y, y + height);
+      return bubble;
+    }
+  }
+  return std::nullopt;
+}
+
+ARegion *tooltip_create_from_text(bContext *C, const StringRef text, const rcti &control_rect)
+{
+  /* The caller broke logical text using the tooltip font. Recheck the budget in case the
+   * window or its style changed meanwhile. BLF must draw each prepared visual row as given. */
+  const int2 window = WM_window_native_pixel_size(CTX_wm_window(C));
+  std::unique_ptr<TooltipData> data = std::make_unique<TooltipData>();
+  data->prepared_rows = true;
+  data->fstyle = style_get()->tooltip;
+  fontstyle_set(&data->fstyle);
+  data->lineh = BLF_height_max(data->fstyle.uifont_id);
+  const int pad_x = script_tooltip_pad_x(data->lineh);
+  const int pad_y = int(std::round(data->lineh * TIP_PADDING_Y * 0.5f));
+  const int limit = script_tooltip_width_limit(window.x, pad_x);
+  if (data->lineh <= 0 || limit <= 0) {
+    return nullptr;
+  }
+  const int max_rows = (window.y - 2 * pad_y) / data->lineh;
+  int content_width = 0;
+  int64_t start = 0;
+  while (start <= text.size()) {
+    const int64_t end = text.find('\n', start);
+    const StringRef line = text.substr(start, end == StringRef::not_found ? text.size() - start : end - start);
+    if (!line.is_empty()) {
+      const float width = script_tooltip_row_width(data->fstyle, line);
+      if (width > limit || data->fields.size() >= max_rows) {
+        return nullptr;
+      }
+      content_width = std::max(content_width, int(std::ceil(width)));
+      tooltip_text_field_add(*data,
+                             std::string(line),
+                             {},
+                             data->fields.is_empty() ? TIP_STYLE_HEADER : TIP_STYLE_NORMAL,
+                             TIP_LC_MAIN,
+                             false);
+      data->fields.last().geom.lines = 1;
+    }
+    if (end == StringRef::not_found) {
+      break;
+    }
+    start = end + 1;
+  }
+  if (data->fields.is_empty()) {
+    return nullptr;
+  }
+  data->toth = int(data->fields.size()) * data->lineh;
+  const std::optional<rcti> bubble = script_tooltip_place(
+      control_rect, window, content_width + 2 * pad_x, data->toth + 2 * pad_y);
+  return bubble ? tooltip_region_create(C, std::move(data), *bubble) : nullptr;
 }
 
 static void tooltip_from_image(Image &ima, TooltipData &data)
@@ -2069,6 +2228,18 @@ ARegion *tooltip_create_from_search_item_generic(bContext *C,
   init_position[1] = item_rect->ymin + searchbox_region->winrct.ymin - (UI_POPUP_MARGIN / 2);
 
   return tooltip_create_with_data(C, std::move(data), init_position, nullptr);
+}
+
+bool tooltip_bounds(const ARegion *region, rcti *r_rect)
+{
+  /* Angelo: the bubble as drawn (`draw_tooltip_background` on `bbox`), without the region's shadow margin. */
+  const TooltipData *data = static_cast<const TooltipData *>(region->regiondata);
+  if (data == nullptr) {
+    return false;
+  }
+  *r_rect = data->bbox;
+  BLI_rcti_translate(r_rect, region->winrct.xmin, region->winrct.ymin);
+  return true;
 }
 
 void tooltip_free(bContext *C, bScreen *screen, ARegion *region)

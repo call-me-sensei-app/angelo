@@ -49,7 +49,7 @@ SURFACE_TABS = frozenset({'MATERIAL', 'TEXTURE'})                   # SpacePrope
 SURFACE_MODES = frozenset({'PAINT_TEXTURE'})                        # Context.mode
 ICON_SIZE = 32
 _icons = None
-_opened = set()   # Pointers of the windows this module opened as Media Studio (this session).
+_opened = set()   # Session keys (live_windows.Session) of the windows this module opened as Media Studio (this session).
 # Where Media Studio has shown this session: "window" (Director's own window) and "tab" (Manual's tab). AUTO picks the
 # tab from where the person came from until that destination first shows (1.0.5 review: one global flag left Manual's
 # tab on its default Image tab from Object mode after Director's window had shown, while Director gave 3D).
@@ -142,10 +142,10 @@ def new_window(window, failure=NOT_OPENED):
     region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
     if region is None:
         raise RuntimeError(failure)
-    before = {w.as_pointer() for w in live_windows.every_window(bpy.context.window_manager)}
+    before = {w.session_uid for w in live_windows.every_window(bpy.context.window_manager)}
     with bpy.context.temp_override(window=window, area=area, region=region):
         bpy.ops.screen.area_dupli('INVOKE_DEFAULT')
-    created = next((w for w in live_windows.windows(bpy.context.window_manager) if w.as_pointer() not in before), None)
+    created = next((w for w in live_windows.windows(bpy.context.window_manager) if w.session_uid not in before), None)
     if created is None or not live_windows.areas(created):
         raise RuntimeError(failure)
     return created
@@ -164,8 +164,8 @@ def open_studio(window):
     with bpy.context.temp_override(window=created, screen=created.screen, area=area):
         area.spaces.active.show_region_header = False
     from . import studio, studio_views
-    studio_views.forget_window(studio._views, created.as_pointer())   # Fresh, even at a closed window's address.
-    _opened.add(created.as_pointer())
+    studio_views.forget_window(studio._views, created.session_uid)   # Fresh, even at a closed window's address.
+    _opened.add(live_windows.uid(created))
     _note_shown("window")
     return created
 
@@ -209,16 +209,28 @@ def studio_area(window):
     return next((a for a in live_windows.areas(window) if studio.is_studio(a)), None)
 
 
+def _raise_studio_window(window):
+    """Bring an existing Studio window forward in place via ``Window.angelo_raise`` (``wm_window_raise``),
+    keeping its bounds, live area pointer, Expand prompt draft and in-flight AI Enhance state. Returns False when an
+    in-place raise is unavailable (a mixed add-on/native build without ``angelo_raise`` or a window with no native
+    handle); on Wayland, a compositor that omits or declines ``xdg_activation_v1`` may leave the window behind or
+    minimized even when this returns True."""
+    raiser = getattr(window, "angelo_raise", None)
+    return bool(raiser()) if callable(raiser) else False
+
+
 def open_media_studio(kind, window=None):
     """Media Studio in its own window; returns that window. ``kind`` "3d" or "image" selects that tab (the shelf's
     and browser's Generate); None keeps the tab an open Studio shows (a general entry: AUTO, doc/angelo/
     studio_entry_points.rst, "Behaviour"). ``window`` is the one the person is in (default: the context's); a new
     Studio is copied from it as the top-bar button does (``open_studio``, the one path).
 
-    A Studio window this module opened before is brought forward with what it held (prompt, references, folder, tab):
-    Blender cannot raise a window, so it closes and opens again in front, its state moved to the new area. A Studio
-    in the person's own layout is left alone. Raises ValueError for another kind and RuntimeError (translatable
-    text) when no window can open here."""
+    A Studio window this module opened before is raised in place via ``Window.angelo_raise`` (keeping its bounds, live
+    area, Expand draft and in-flight AI Enhance). When an in-place raise is unavailable (mixed add-on/native build or
+    no native handle) or a Wayland compositor omits/declines activation, the existing Studio window is left intact
+    rather than closed and reopened so drafts and in-flight requests are never lost. A Studio in the person's own
+    layout is left alone. Raises ValueError for another kind and RuntimeError (translatable text) when no window can
+    open here."""
     from . import studio, studio_workspaces
     tab = TABS.get(kind) if kind is not None else None
     if kind is not None and tab is None:
@@ -235,23 +247,16 @@ def open_media_studio(kind, window=None):
     existing = opened_window(live_windows.every_window(bpy.context.window_manager))
     if here is None or existing is not None and existing.screen is None:
         raise RuntimeError(NOT_OPENED)   # The Studio window is being created or closed (only between input events).
-    if existing is not None and existing.as_pointer() == here.as_pointer():
-        created = existing   # Asked from inside the Studio window: it is already in front.
+    if existing is not None:
+        if existing.session_uid != here.session_uid:
+            _raise_studio_window(existing)
+        created = existing   # Kept intact even if raise is unavailable: preserves bounds, area, Expand draft & Enhance.
     else:
-        kept = None
-        if existing is not None:
-            old = studio_area(existing)
-            kept = dict(studio.view(old)) if old else None
-            close_studio(existing)
         created = open_studio(here)
-        if kept:
-            for transient in ("hits", "fields", "geometry", "popover", "prompt_dialog"):
-                kept.pop(transient, None)
-            studio.view(live_windows.areas(created)[0]).update(kept)
     area = studio_area(created)
     if area is not None:
         if tab is not None:
-            studio.select_tab(studio.view(area), tab)   # Studio's own tab click.
+            studio.select_tab(studio.view(area), tab)   # Studio's own tab click (dismisses outgoing tab's popover).
         area.tag_redraw()
     from .chat_toggle import redraw_top_bars
     redraw_top_bars()
@@ -267,10 +272,10 @@ def _select_tab_before_shown(window, tab):
     target = studio_workspaces.tab("studio")
     if target is None:
         return
-    elsewhere = {w.screen.as_pointer() for w in live_windows.every_window(bpy.context.window_manager)
-                 if w.screen is not None and w.as_pointer() != window.as_pointer()}
+    elsewhere = {int(w.screen.session_uid) for w in live_windows.every_window(bpy.context.window_manager)
+                 if w.screen is not None and w.session_uid != window.session_uid}
     for screen in target.screens:
-        if screen.as_pointer() in elsewhere:
+        if int(screen.session_uid) in elsewhere:
             continue
         for area in live_windows.screen_areas(screen):
             if is_studio(area):
@@ -282,7 +287,7 @@ def _select_tab_when_shown(window, tab, tries=40):
     """Select Media Studio's ``tab`` on Manual's Media Studio tab once the switch to it has landed (a workspace
     change applies on the next event-loop pass)."""
     from . import studio, studio_workspaces
-    pointer = window.as_pointer()
+    pointer = window.session_uid
 
     def select(target):   # The live window (live_windows.deferred waits while it is between screens), or None: gone.
         nonlocal tries
@@ -295,18 +300,18 @@ def _select_tab_when_shown(window, tab, tries=40):
         studio.select_tab(studio.view(area), tab)
         area.tag_redraw()
         return None
-    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer, select), first_interval=0.01)
+    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), select), first_interval=0.01)
 
 
 def close_studio(window):
     from . import studio, studio_views
-    pointer = window.as_pointer()   # Read before the close: the closed window's RNA is gone after it.
+    pointer = window.session_uid   # Read before the close: the closed window's RNA is gone after it.
     studio_views.forget_window(studio._views, pointer)   # A Studio opened again starts fresh.
     area = next(iter(live_windows.areas(window)), None)
     region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
     with bpy.context.temp_override(window=window, area=area, region=region):
         bpy.ops.wm.window_close()
-    _opened.discard(pointer)
+    _opened.discard(live_windows.session(pointer))
 
 
 def draw(layout, context, compact=False):
@@ -355,7 +360,7 @@ class ANGELO_OT_toggle_studio(Operator):
     bl_label = "Media Studio"
     bl_description = "Open or close Media Studio in its own window"
     bl_options = {'INTERNAL'}
-    # TOGGLE: the top-bar button (pressed while open). OPEN: a menu entry, which never closes an open Studio.
+    # TOGGLE: the top-bar button (pressed while open). OPEN: a menu/+ entry (opens or brings an open Studio forward).
     mode: EnumProperty(items=(("TOGGLE", "", ""), ("OPEN", "", "")), default="TOGGLE", options={'SKIP_SAVE'})
 
     @classmethod
@@ -384,9 +389,13 @@ class ANGELO_OT_toggle_studio(Operator):
         if window is not None and window.screen is None:
             return {'CANCELLED'}   # Being created or closed: never closed half-built (only between input events).
         try:
+            if self.mode == 'OPEN':
+                # Brings an already-open Studio window forward with its state kept (open_media_studio) and redraws bars.
+                open_media_studio(None, here)
+                return {'FINISHED'}
             if window is None:
                 open_studio(here)
-            elif self.mode == 'TOGGLE':
+            else:
                 close_studio(window)
         except RuntimeError as error:
             self.report({'ERROR'}, iface_(str(error)))
@@ -429,7 +438,7 @@ class ANGELO_OT_open_media_studio(Operator):
 
 MENU_WHY = n_("Generate images and 3D models in one step")
 VIDEO_LABEL = n_("Video")
-VIDEO_WHY = n_("Make a video clip from a prompt, a still or a shot, through fal")
+VIDEO_WHY = n_("Make a video clip from a prompt, a still or a shot, through fal or BytePlus")
 WORKFLOWS_LABEL = n_("Workflows")
 WORKFLOWS_WHY = n_("Ready-made runs in Media Studio, such as a character image made into separate 3D parts")
 
@@ -448,16 +457,17 @@ def register():
     bpy.types.TOPBAR_MT_blender.prepend(menu_item)
     chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
         "media_studio", MENU_LABEL, MENU_WHY, glyph="studio", order=10, section=chat_destinations.CREATE,
-        operator="angelo.toggle_studio", properties=(("mode", "OPEN"),), owner="studio_toggle"))
-    # Media Studio's Workflows tab: Media Studio's glyph (it opens Media Studio; spec §2), listed after Generation Flows
+        operator="angelo.toggle_studio", properties=(("mode", "OPEN"),), owner="studio_toggle", opens="window"))
+    # Media Studio's Workflows tab: a glyph of its own (2.2.0 audit: it shared Media Studio's, and three top-level rows
+    # looked the same; test_native_plus_menu_glyphs), listed after Generation Flows
     # so Media Studio stays first and Flows second (spec §0); a contextual entry, so it always selects its tab.
     chat_destinations.register(chat_destinations.Feature(
-        "workflows", WORKFLOWS_LABEL, WORKFLOWS_WHY, glyph="studio", order=25, section=chat_destinations.CREATE,
-        operator="angelo.open_media_studio", properties=(("kind", "WORKFLOW"),), owner="studio_toggle"))
+        "workflows", WORKFLOWS_LABEL, WORKFLOWS_WHY, glyph="workflow", order=25, section=chat_destinations.CREATE,
+        operator="angelo.open_media_studio", properties=(("kind", "WORKFLOW"),), owner="studio_toggle", opens="window"))
     # Media Studio's Video tab, right after Media Studio itself (a contextual entry: it always selects its tab).
     chat_destinations.register(chat_destinations.Feature(
-        "video", VIDEO_LABEL, VIDEO_WHY, glyph="video", order=15, section=chat_destinations.CREATE,
-        operator="angelo.open_media_studio", properties=(("kind", "VIDEO"),), owner="studio_toggle"))
+        "video", VIDEO_LABEL, VIDEO_WHY, glyph="video_generate", order=15, section=chat_destinations.CREATE,
+        operator="angelo.open_media_studio", properties=(("kind", "VIDEO"),), owner="studio_toggle", opens="window"))
 
 
 def unregister():

@@ -805,7 +805,7 @@ static wmOperatorStatus camera_background_image_remove_exec(bContext *C, wmOpera
                   "Cannot remove background image %d from camera '%s', as it is from the linked "
                   "reference data",
                   index,
-                  cam->id.name + 2);
+                  static_cast<const char *>(cam->id.name + 2));
       return OPERATOR_CANCELLED;
     }
 
@@ -933,10 +933,14 @@ static wmOperatorStatus view3d_clipping_exec(bContext *C, wmOperator *op)
   WM_operator_properties_border_to_rcti(op, &rect);
 
   rv3d->rflag |= RV3D_CLIPPING;
+  MEM_SAFE_DELETE(rv3d->clipbb);
   rv3d->clipbb = MEM_new<BoundBox>("clipbb");
 
   /* nullptr object because we don't want it in object space */
   ED_view3d_clipping_calc(rv3d->clipbb, rv3d->clip, region, nullptr, &rect);
+  /* Clear unused depth slots so Alt+B does not inherit stale Quad View planes. */
+  zero_v4(rv3d->clip[4]);
+  zero_v4(rv3d->clip[5]);
 
   return OPERATOR_FINISHED;
 }

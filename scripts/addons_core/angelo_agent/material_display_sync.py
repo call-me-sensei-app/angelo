@@ -31,9 +31,9 @@ it is.
 """
 
 try:
-    from .material_display import FIELDS, derive, identity
+    from .material_display import FIELDS, derive
 except ImportError:   # studio_assets_convert runs it as a plain sibling module, outside the add-on package.
-    from material_display import FIELDS, derive, identity
+    from material_display import FIELDS, derive
 
 CREATED, EDITED, ADDED = "CREATED", "EDITED", "ADDED"
 DEFAULTS = {"color": (0.8, 0.8, 0.8), "alpha": 1.0, "metallic": 0.0, "roughness": 0.4}   # DNA_material_types.h
@@ -92,7 +92,7 @@ def _reader(images, read=None):
     def colour(image):
         if image is None:
             return None
-        key = identity(image)
+        key = image.session_uid
         if key not in read:
             read[key] = image_mean(image, load=images == LOAD) if len(read) < MAX_IMAGES_READ else None
         return read[key]

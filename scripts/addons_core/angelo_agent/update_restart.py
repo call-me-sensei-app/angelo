@@ -11,9 +11,10 @@ person presses Restart to Update, ``begin``:
 2. checks the prepared update again (``Preparer.still_valid``); a changed stage
    is prepared again instead of installed;
 3. asks to save unsaved changes (``SaveCard``: Save and Restart, Don't Save,
-   Cancel). An untitled file opens the File Browser, and a restored document's
-   first Save over its file asks its question (``restored_document``); the
-   restart continues only after the file was saved, and stops if it was not. Images with unsaved
+   Cancel). An untitled file opens the restart's own Save As
+   (``update_restart_save_as``): the restart continues only after that very save.
+   A restored document whose first Save still asks its question is never saved by
+   the restart (the answer is native and invisible to it): it says to save first. Images with unsaved
    pixels are saved with the file, and the restart stops if one can't be. Asset catalogs with
    unsaved changes (Blender's own quit dialog asks about them too) are written by that save, with
    "Save modified asset catalogs" on for it whatever the quit dialog last left, and the restart
@@ -34,15 +35,18 @@ version is offered as a download instead.
 """
 
 import os
+import secrets
 import time
 import sys
+import traceback
 from pathlib import Path
 
 import bpy
 
 from . import (app_version, card_host, card_kit as kit, live_windows, update_card, update_flow, update_install, update_state,
                work_guard)
-from . import owned_paths, update_restart_handoff as handoff
+from . import owned_paths, update_restart_handoff as handoff, update_restart_phase as phases
+from . import update_restart_save as save_watch
 from .ui_text import iface_, n_, plural_
 
 READY_TIMEOUT = 15.0
@@ -70,7 +74,8 @@ DOWNLOAD, CLOSE = n_("Download"), n_("Close", "Angelo")
 _installer = None  # Sole Popen/native owner; handoff borrows this module, never copies its record.
 DRAIN_TIMEOUT = 5.0
 
-_watch = None   # A save in progress: {"offer", "ready", "saved_path", "failed", "opened", "asking", "catalogs"}
+_watch = None   # The live Save As watch (``_watch_document``); its phase owns every handler and timer it added.
+_areas_seen = set()   # Areas the watches saw running the restart's own Save As: closed at unregister if orphaned.
 
 
 def _ready_module():
@@ -116,7 +121,9 @@ def _other_instances(ready):
 
 def begin(offer, ready, host):
     """The card's Restart to Update. ``offer`` is the card's whole offer: ``target`` says what installs, and every
-    card that comes back keeps both options. Every refusal leaves Angelo and the file as they were."""
+    card that comes back keeps both options. Every refusal leaves the file as it was; any press ends an earlier
+    restart's Save As watch or settle first (a newer decision)."""
+    phases.end_live()   # Pressed again: this press supersedes an earlier Save As watch or settle, refused or not.
     live = _ready_module()
     if ready is None:
         return
@@ -143,7 +150,7 @@ def begin(offer, ready, host):
 
 
 def _after_prompt(choice, offer, ready):
-    global _watch
+    phases.end_live()   # A newer answer (a second card) supersedes the earlier one's watch or settle, never doubles it.
     if choice == "cancel":
         from . import update_ui
         update_ui.show_notice(offer)   # The update stays ready; its card comes back.
@@ -159,17 +166,22 @@ def _after_prompt(choice, offer, ready):
     if is_recovery_copy(bpy.data.filepath):   # A refused Restore's private copy is never saved over: say why.
         _notice(SAVE_FAILED_TITLE, RECOVERY_COPY_BODY)
         return
-    asking = _restored_question()   # Its Save asks first, as File > Save does; a plain save is refused.
-    if not bpy.data.filepath or asking:
-        _watch = {"offer": offer, "ready": ready, "saved_path": None, "failed": False, "opened": time.monotonic(),
-                  "asking": asking, "catalogs": _catalogs_with_file(True)}   # Restored when the watch ends.
-        for handler, list_ in ((_on_saved, bpy.app.handlers.save_post), (_on_save_failed, bpy.app.handlers.save_post_fail)):
-            if handler not in list_:
-                list_.append(handler)
-        window = live_windows.first(bpy.context.window_manager)
-        with bpy.context.temp_override(window=window):
-            (bpy.ops.wm.save_mainfile if asking else bpy.ops.wm.save_as_mainfile)('INVOKE_DEFAULT')
-        bpy.app.timers.register(_watch_save, first_interval=0.5)
+    if _restored_question():   # Its first Save asks a native question whose answer the restart can't see: never
+        _notice(SAVE_FAILED_TITLE, SAVE_FAILED_BODY)   # authorized by a save it didn't make (review 7dcf445cc78).
+        return
+    if not bpy.data.filepath:
+        try:   # From the phase's start: a setup or an open that fails leaves nothing watching.
+            watch = _watch_document(offer, ready)
+            window = live_windows.first(bpy.context.window_manager)
+            with bpy.context.temp_override(window=window):
+                result = bpy.ops.angelo.restart_save_as('INVOKE_DEFAULT', token=watch["token"])
+        except Exception as error:
+            phases.end_live()
+            print("Angelo update: opening the save before the restart failed:", error)
+            _notice(SAVE_FAILED_TITLE, SAVE_FAILED_BODY)
+            return
+        if result == {'CANCELLED'}:
+            _stop_watching(watch)
         return
     if _save_file() and not _catalogs_left():
         _launch_settled(offer, ready, saved=True)
@@ -191,8 +203,8 @@ def _save_images():
     return unsaved
 
 
-def _save_file():
-    """Save the open file; False (and a notice) when the save did not succeed.
+def _save_file(path=None):
+    """Save the open file (to ``path``: the restart's own Save As); False (and a notice) when it did not succeed.
 
     The save operator's answer decides: Blender marks the file saved only when it handles the save's notifier,
     after this call, so ``bpy.data.is_dirty`` still reads True here (its quit-after-save dialog trusts the
@@ -200,7 +212,8 @@ def _save_file():
     """
     previous = _catalogs_with_file(True)   # The save's post handler writes the libraries' catalogs.
     try:
-        saved = bpy.ops.wm.save_mainfile() == {'FINISHED'}
+        saved = (bpy.ops.wm.save_as_mainfile(filepath=path, check_existing=False) if path
+                 else bpy.ops.wm.save_mainfile()) == {'FINISHED'}
     except RuntimeError as error:
         print("Angelo update: saving before the restart failed:", error)
         saved = False
@@ -220,95 +233,95 @@ def _catalogs_left():
     return False
 
 
-def _event_path(args):
-    """The file a save handler names; a capture of a private snapshot (Angelo's state folder) names none."""
-    path = next((value for value in args if isinstance(value, str)), "")
-    if not path:
-        return ""
-    try:
-        from . import ui
-        state = os.path.realpath(ui.state_directory())
-        private = os.path.commonpath([os.path.realpath(path), state]) == state
-    except Exception:   # No state folder known (a stand-in host): the path counts as the person's.
-        private = False
-    return "" if private else path
+_restored_question = save_watch.restored_question
+OWN_BROWSER_WAIT = 2.0   # How long the restart's own File Browser may take to appear, or stay gone, before it ends.
 
 
-def _on_saved(*args):
-    if _watch is not None and _event_path(args):
-        _watch["saved_path"] = _event_path(args)
+def _watch_document(offer, ready):
+    """Start the Save As watch as one phase (``update_restart_phase``). The restart's own operator
+    (``update_restart_save_as``, its ``token``) opens the File Browser: its save goes on (``_saved_as``), its cancel
+    ends the watch (``_save_as_cancelled``), and no other save, File Browser or Asset Browser counts. A persistent
+    poll ends a watch whose browser is gone without either, and ``_document_replaced`` one whose document a load
+    replaced; the add-on's unregister ends it too."""
+    global _watch
+    watch = {"offer": offer, "ready": ready, "token": secrets.token_hex(8), "opened": time.monotonic(), "seen": None}
+    watch["phase"] = phase = phases.start(bpy, "save_as", watch)
+    _watch = watch
+
+    def ended():
+        global _watch
+        if _watch is watch:
+            _watch = None
+    phase.on_end(ended)
+    phases.add_handler(phase, "load_post", _document_replaced)   # Persistent: it ends the watch at that load.
+    phase.timer(_watch_save, 0.1, persistent=True)   # Persistent: a Restore refused mid-load drops plain timers.
+    return watch
 
 
-def _on_save_failed(*args):
-    if _watch is not None and _event_path(args):
-        _watch["failed"] = True
+def _own_watch(token):
+    watch = _watch
+    return watch if watch is not None and token and watch["token"] == token and watch["phase"].live else None
 
 
-def _document_saved(watch):
-    """Whether the document was saved to its own path, its question closed and nothing left unsaved: read after the
-    handler, so a Save Copy elsewhere or a snapshot capture never counts."""
-    path, document = watch.get("saved_path"), bpy.data.filepath
-    try:
-        same = bool(path and document) and os.path.samefile(path, document)
-    except OSError:   # Not on disk (yet): the same spelling.
-        same = bool(path and document) and os.path.normpath(path) == os.path.normpath(document)
-    return same and not _restored_question() and not bpy.data.is_dirty
+def _saved_as(token, path):
+    """The restart's own File Browser confirmed ``path`` (``update_restart_save.saved_as``)."""
+    return save_watch.saved_as(sys.modules[__name__], token, path)
 
 
-def _restored_question():
-    """Whether the document is a restored one whose first Save over its file still asks (native)."""
-    try:
-        import _bpy
-        return bool(_bpy._angelo_checkpoint.restored_save_pending())
-    except (ImportError, AttributeError):
-        return False
+def _save_as_refused(token):
+    """Its File Browser confirmed a name that can't be written as shown: nothing is saved, the person is told, and its
+    own restart stops (a newer restart's watch stays)."""
+    _stop_watching(_own_watch(token))
+    _notice(SAVE_FAILED_TITLE, SAVE_FAILED_BODY)
 
 
-QUESTION_WAIT = 60.0   # How long a restored document's Save question may stay open before the restart gives up.
-
-
-def _browser_open():
-    return any(area.type == 'FILE_BROWSER' for _window, area in live_windows.window_areas(bpy.context.window_manager))
+def _save_as_cancelled(token):
+    """The restart's own File Browser was cancelled: the watch ends at once; the update stays ready."""
+    _stop_watching(_own_watch(token))
 
 
 def _watch_save():
-    """The untitled file's Save As: continue once it is saved, stop if it failed or the browser closed without it."""
-    global _watch
+    """The persistent poll: end a watch whose own File Browser never appeared or is gone without a save or a cancel.
+    An error ends the watch (with all it registered) and brings the update card back."""
     watch = _watch
-    if watch is None:
+    if watch is None or not watch["phase"].live:
         return None
-    if _document_saved(watch):
-        _watch = None
-        _stop_watching(watch)
-        if _dirty_images():   # Saved before the File Browser opened; nothing may have changed meanwhile.
-            _notice(SAVE_FAILED_TITLE, IMAGES_FAILED_BODY)
-        elif not _catalogs_left():
-            _launch_settled(watch["offer"], watch["ready"], saved=True)
+    try:
+        now, areas = time.monotonic(), save_watch.own_browsers(bpy, live_windows, watch["token"])
+        _areas_seen.update(areas)   # Kept past this watch: a superseded browser's queued Save or Cancel too.
+        if areas:
+            watch["seen"] = now
+        elif now - (watch["seen"] or watch["opened"]) > OWN_BROWSER_WAIT:
+            _stop_watching(watch)
+            return None
+        return 0.3
+    except Exception:
+        traceback.print_exc()
+        watch["phase"].end()
+        from . import update_ui
+        update_ui.show_notice(watch["offer"])   # Nothing was handed over; the update stays ready.
         return None
-    if watch["failed"]:
-        _watch = None
-        _stop_watching(watch)
-        _notice(SAVE_FAILED_TITLE, SAVE_FAILED_BODY)
-        return None
-    waited = time.monotonic() - watch["opened"]
-    if (watch["asking"] and waited > QUESTION_WAIT) or (not watch["asking"] and not _browser_open() and waited > 1.0):
-        _watch = None   # Cancelled: nothing happens, the update stays ready.
-        _stop_watching(watch)
-        return None
-    return 0.3
 
 
-def _stop_watching(watch=None):
-    if watch is not None and watch.get("catalogs") is not None:
-        _catalogs_with_file(watch["catalogs"])   # The quit dialog's setting, as it was before this save.
-    for handler, list_ in ((_on_saved, bpy.app.handlers.save_post), (_on_save_failed, bpy.app.handlers.save_post_fail)):
-        if handler in list_:
-            list_.remove(handler)
+def _document_replaced(*_args):
+    """load_post while the Save As is up: another window opened a file (Blender's file browser belongs to its window,
+    so File > Open elsewhere can succeed while it waits): the watch ends with that document. A failed open
+    (load_post_fail) keeps the document and its Save As."""
+    _stop_watching(_watch)
+
+
+# Persistent (the decorator's mark, set directly: host tests import this module over a stand-in bpy): it must outlive
+# the very load it watches for.
+_document_replaced._bpy_persistent = True
+
+
+def _stop_watching(watch):
+    """End the watch's phase, and with it everything it registered."""
+    if watch is not None:
+        watch["phase"].end()
 
 
 _quit_native = handoff.quit_native
-
-
 _catalog_generation = handoff.catalog_generation
 
 
@@ -321,14 +334,31 @@ def _installer_document_changed(*_args):
         _installer["changed"] = True
 
 
+# Persistent (the decorator's mark, set directly: host tests import this module over a stand-in bpy): a File > Open
+# while the installer runs is itself a change it must see, and Blender drops non-persistent handlers on load.
+_installer_document_changed._bpy_persistent = True
+
+
 def _change_handlers():
     return tuple(getattr(bpy.app.handlers, name) for name in handoff.CHANGE_KINDS)
 
 
 def _detach_change_handlers():
     for handlers in _change_handlers():
-        if _installer_document_changed in handlers:
-            handlers.remove(_installer_document_changed)
+        phases.drop(handlers, _installer_document_changed)   # By identity: never another add-on's __eq__.
+
+
+def unregister():
+    """The add-on goes (a reload, or Blender's quit): the live Save As watch or settle ends with all it registered,
+    and the restart's own File Browser is cancelled first (Blender would free its operator without ``cancel``, leaving
+    a browser with no Save or Cancel). A running installer keeps its own owner (``_installer``): only its committed
+    native exit or stand-down ends it."""
+    try:
+        save_watch.cancel_own_browsers(bpy, live_windows, set(_areas_seen))
+        _areas_seen.clear()
+    except Exception:
+        traceback.print_exc()
+    phases.end_live()
 
 
 _close_original = handoff.close_original
@@ -417,39 +447,8 @@ def _not_started(offer):
 
 def handle_results(preparer, state_directory):
     """At launch: what the previous session's installer did. Successful installs are cleaned up quietly."""
-    current = app_version.current()
-    keep = set()
-    for version, result in preparer.results():
-        work = owned_paths.require_writable(preparer.work(version))   # Under the vouched updates folder (C).
-        if version == current and (result["status"] == "installed" or result.get("step") == "interrupted"):
-            update_flow.remove_previous(work, preparer.support()[1])
-            _record(state_directory, "", 0)
-            if update_install.needs_reboot(result):   # Still a success; said once, even if the folder outlives this.
-                (work / update_install.RESULT_FILE).unlink(missing_ok=True)
-                _notice(REBOOT_TITLE, REBOOT_BODY, version=app_version.display(version))
-            continue
-        (work / update_install.RESULT_FILE).unlink(missing_ok=True)
-        update_flow.forget_note(work, preparer.support()[1])   # Linux: a stop before the swap leaves the app running.
-        if app_version.parse(version) > app_version.parse(current):
-            keep.add(version)
-            if result["status"] == "failed":
-                state = update_state.load(state_directory)
-                count = state.install_failures + 1 if state.install_failed_version == version else 1
-                _record(state_directory, version, count)
-                print("Angelo update: installing %s failed (%s %s)" % (version, result.get("step", ""),
-                                                                        result.get("code", "")))
-                _notice(FAILED_TITLE, FAILED_BODY, version=app_version.display(version))
-    for name in os.listdir(preparer.root) if preparer.root.is_dir() else ():
-        parsed = app_version.parse(name)
-        if parsed is not None and parsed > app_version.parse(current):
-            keep.add(name)   # A newer update, ready or partly downloaded: kept (and checked when it is offered).
-    preparer.clean(keep=keep)
-
-
-def _record(directory, version, count):
-    state = update_state.load(directory)
-    state.install_failed_version, state.install_failures = version, count
-    update_state.save(directory, state)
+    from . import update_restart_results
+    update_restart_results.handle_results(sys.modules[__name__], preparer, state_directory)
 
 
 class SaveCard(kit.BaseCard):
@@ -467,6 +466,7 @@ class SaveCard(kit.BaseCard):
         def build(size):
             width = min(SAVE_WIDTH * size, region_w - 40 * size)
             b = kit.Builder(view, size, width, ui, padding=24)
+            width = b.width   # A side strip over the view may narrow it (card_room).
             icon = 40 * size
             b.icon("alert", b.pad, b.y, 40)
             text_x = b.pad + icon + 14 * size

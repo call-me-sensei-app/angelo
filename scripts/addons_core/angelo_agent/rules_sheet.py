@@ -19,6 +19,7 @@ Main thread.
 """
 
 from . import project_rules, project_rules_host
+from .composer_edit import History
 from .ui_text import iface_, n_, notice
 
 PREFIX = "rules_sheet_"
@@ -53,11 +54,11 @@ NO_PROJECT_TEXT = n_("This file's rules can't be read: they are too long to be r
 
 
 class RulesLine:
-    """The composer's line while the page is open: ``body`` and a character ``current_character``, as a Console
-    line has (``composer_input`` keys a line without ``as_pointer`` by its ``id``, so its Undo history is its own)."""
+    """The rules editor's text, character caret and Undo history, owned by this open page."""
 
     def __init__(self, body):
         self.body, self.current_character = body, len(body)
+        self.undo_history = History()
 
 
 def _loaded(ui, scope):
@@ -115,6 +116,8 @@ def line_of(state, space):
     sheet = state.get("rules_sheet") if state else None
     if sheet is not None:
         return sheet["line"]
+    if state is not None:
+        state["composer_space_uid"] = space.session_uid
     return space.history[-1] if space.history else None
 
 
@@ -236,20 +239,8 @@ def _script_rows(controller):
     return (iface_(ABOUT_SCRIPTS) if rows else iface_(NO_SCRIPTS)), rows[:MAX_SHOWN]
 
 
-def _overlaps(a, b):
-    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
-
-
-def draw(view, state, controller, viewport, width, height, shown=None):
-    """The page as a card at the top of the transcript's ``viewport`` (layout units, y up), so the newest rows and any
-    approval waiting above the composer stay in view. Transcript hits under it are dropped; its own are the chat's.
-    ``shown``: the rules as the composer draws them this frame (the line's text when not given)."""
-    from . import ui_tokens as tk
-    sheet = state["rules_sheet"]
-    if sheet["session"] != controller.state["id"]:
-        close_sheet(state, controller)
-        return
-    sheet["shown"] = shown_digest(sheet["line"].body if shown is None else shown)
+def _layout(view, sheet, controller, viewport):
+    """The page's rectangle (layout units, y up) and its rows."""
     vx, vy, vw, vh = viewport
     x, w = vx + 12, vw - 24
     scripts = sheet["scope"] == "scripts"
@@ -257,10 +248,39 @@ def draw(view, state, controller, viewport, width, height, shown=None):
         ABOUT_REVIEW if sheet["review"] else ABOUT_GLOBAL if sheet["scope"] == "global" else ABOUT_PROJECT), [])
     rows = [row for row, _ in view.wrap(about, w - 32, 12, view._font)]
     errors = [row for row, _ in view.wrap(error_text(sheet), w - 32, 12, view._font)] if sheet["error"] else []
-    h = min(vh - 8, 36 + 38 + 26 + 18 * (len(rows) + len(errors)) + 30 * len(listed) + 52)
-    y = vy + vh - 8 - h
-    rect = (x, y, w, h)
-    state["hits"] = [hit for hit in state["hits"] if not _overlaps(hit[0], rect)]
+    natural = 36 + 38 + 26 + 18 * (len(rows) + len(errors)) + 30 * len(listed) + 52
+    h = min(vh - 8, natural)
+    return (x, vy + vh - 8 - h, w, h), rows, errors, listed, scripts, natural
+
+
+def cover(view, state, controller, viewport):
+    """Where the open page will cover the transcript this frame (drawn after it), or None: what a card discloses must
+    not be under it (approval_disclosure)."""
+    sheet = state.get("rules_sheet")
+    if not sheet or sheet["session"] != controller.state["id"]:
+        return None
+    (x, y, w, h), *_rows, natural = _layout(view, sheet, controller, viewport)
+    # Its whole content: in a viewport too short for it, what ``draw`` pushes past the panel is covered too (the
+    # union its draw registers), so this is never smaller than the cover it becomes.
+    return x, y + h - max(h, natural), w, max(h, natural)
+
+
+def draw(view, state, controller, viewport, width, height, shown=None):
+    """The page as a card at the top of the transcript's ``viewport`` (layout units, y up), so the newest rows and any
+    approval waiting above the composer stay in view. It is a cover (``chat_covers``): no transcript hit, C region,
+    hover or wheel reaches beneath it; its own hits are the chat's.
+    ``shown``: the rules as the composer draws them this frame (the line's text when not given)."""
+    from . import ui_tokens as tk
+    sheet = state["rules_sheet"]
+    if sheet["session"] != controller.state["id"]:
+        close_sheet(state, controller)
+        return
+    sheet["shown"] = shown_digest(sheet["line"].body if shown is None else shown)
+    rect, rows, errors, listed, scripts, _natural = _layout(view, sheet, controller, viewport)
+    x, y, w, h = rect
+    beneath, state["hits"] = state["hits"], []   # Its own hits, then the cover over what it is drawn on (the end).
+    from .chat_covers import Painted
+    view = Painted(view, rect)   # Where it paints, so the cover is where it is seen, however short the viewport.
     view.shape(x, y, w, h, tk.HIGHLIGHT, 12)
     view.shape(x + 1, y + 1, w - 2, h - 2, tk.RAISED, 11)
     top = y + h - 30
@@ -302,3 +322,6 @@ def draw(view, state, controller, viewport, width, height, shown=None):
         view.text(label, right + 14, y + 23, 12, tk.CANVAS if primary else tk.TEXT)
         state["hits"].append(((right, y + 12, button_w, 30), PREFIX + action, sheet["shown"] if primary else None))
         right -= 8
+    from .chat_covers import cover
+    own, state["hits"] = state["hits"], beneath
+    cover(state, view.bounds([r for r, _a, _v in own]), own=own, whole=True)   # Takes what it touches, as before.

@@ -11,7 +11,8 @@ Covered, each with a screenshot: the empty chat without a connection shows
 the connect options and a composer whose field waits (its + menu, Angelo's navigation, works; 1.0.5), and the
 showcase covers the 3D view
 (render, caption, a line pointing to the chat, Explore the empty scene); the
-first-launch welcome draws over it, with the showcase beneath its scrim; its
+first-launch welcome draws over it, with the showcase beneath its scrim and its caption never partly
+beneath the welcome; its
 link hovers as a link; Explore fades it out and the empty scene is usable;
 brought back, keys over it never reach the hidden scene, the chat's connect
 options still hover beside it, Tab reaches Connect Claude and Return chooses
@@ -72,7 +73,7 @@ def chat():
 
 def view():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def actions():
@@ -81,7 +82,7 @@ def actions():
 
 def hero_region():
     from angelo_agent import connect_hero
-    area = next(a for a in window().screen.areas if a.as_pointer() == connect_hero._state["area"])
+    area = next(a for a in window().screen.areas if a.session_uid == connect_hero._state["area"])
     return next(r for r in area.regions if r.type == 'WINDOW')
 
 
@@ -131,6 +132,21 @@ def hero_state():
             "plan": bool(hero.get("plan")), "yields": connect_hero._yields(hero["area"]) if hero else None,
             "fading": hero.get("fading_since") is not None if hero else None, "last_error": connect_hero.last_error,
             "claude_in_actions": CLAUDE in actions(), "actions": sorted(map(str, actions()))[:20]}
+
+
+def caption_clear(cover):
+    """The showcase's caption, as last drawn, is fully clear of ``cover`` and inside its picture, or not drawn."""
+    from angelo_agent import connect_hero
+    plan = connect_hero._state.get("plan") or {}
+    caption, image = plan.get("caption", "unrecorded"), plan.get("image")
+    state["caption_over_cover"] = {"caption": caption, "cover": cover, "image": image}
+    if caption is None:
+        return True
+    if caption == "unrecorded" or image is None:
+        return False
+    (x, y, w, h), (cx, cy, cw, ch), (ix, iy, iw, ih) = caption, cover, image
+    apart = x + w <= cx or cx + cw <= x or y + h <= cy or cy + ch <= y
+    return apart and ix <= x and x + w <= ix + iw and iy <= y and y + h <= iy + ih
 
 
 def finish(error=None):
@@ -184,6 +200,9 @@ def tick():
                                                      and connect_hero.SHOWCASE.ready)
             # Drawn from the GPU: no float copy of the still (23 MB at 1600 x 900) beside its texture.
             checks["drawn_showcase_keeps_no_float_copy"] = not connect_hero.SHOWCASE.holds_pixels()
+            state["caption_alone"] = connect_hero._state["plan"].get("caption")
+            checks["caption_drawn_when_nothing_covers_it"] = (caption_clear((0, 0, 0, 0))
+                                                            and bool(state["caption_alone"]))
             with bpy.context.temp_override(window=window()):
                 bpy.ops.angelo.intro('INVOKE_DEFAULT')
             state["phase"] = "welcome_over"
@@ -192,6 +211,7 @@ def tick():
             if not wait(phase, lambda: "plan" in intro._open):
                 return .2
             capture("hero-2-welcome-first.png")
+            checks["caption_clear_of_the_welcome"] = caption_clear(intro._open["plan"]["card"])
             checks["the_welcome_draws_over_the_showcase"] = (intro.is_open() and connect_hero.is_shown()
                                                              and connect_hero.last_error is None)
             press_key('ESC')
@@ -255,7 +275,13 @@ def tick():
         if phase == "focused_row":
             # A key grants on the control the person Tabbed to once C's shield has passed since focus arrived
             # (grant_operators.rst, "The keyboard"): a Return sooner is refused, as a person's would be.
-            if time.monotonic() - state.setdefault("tabbed_at", time.monotonic()) < 1.3:
+            import qa_input
+            if view().get("focus") != CLAUDE:   # The shield counts from focus on Connect Claude, held throughout.
+                state.pop("tabbed_at", None)
+                if time.monotonic() - state.setdefault("focus_wait_from", time.monotonic()) < 5:
+                    return .1
+                raise AssertionError("Tab never kept focus on Connect Claude: " + repr(view().get("focus")))
+            if not qa_input.focus_armed(state.setdefault("tabbed_at", time.monotonic())):
                 return .1
             checks["tab_reaches_connect_claude_without_a_composer"] = view().get("focus") == CLAUDE
             capture("hero-6-connect-claude-focused.png")

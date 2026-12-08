@@ -484,10 +484,10 @@ class BoundedWaitTests(Harness):
         from angelo_agent import shared_replace
         real_open = shared_replace.open_file
 
-        def gone(path, flags):   # Its file goes between ``attached_image`` and the open.
+        def gone(path, flags, **keywords):   # Its file goes between ``attached_image`` and the open.
             if Path(path).stem == "view-raced":
                 raise FileNotFoundError(2, "No such file or directory", str(path))
-            return real_open(path, flags)
+            return real_open(path, flags, **keywords)
         self.write("view-raced", WHOLE)
         self.controller.version += 1
         with mock.patch.object(shared_replace, "open_file", gone):

@@ -832,7 +832,8 @@ static bool rename_paths_action(bAction *dna_action,
   /* Since this code path is used for versioning of actions before they are converted to layered,
    * we have to keep support for legacy actions here. */
   if (animrig::versioning::action_is_layered(action)) {
-    const Span<FCurve *> fcurves = animrig::fcurves_for_action_slot(action, slot_handle);
+    /* Angelo: every layer's paths are renamed, never the active layer's alone. */
+    const Vector<FCurve *> fcurves = animrig::fcurves_all_layers(action, slot_handle);
     is_changed_action = fcurves_path_rename_fix(
         owner_id, prefix, old_infix, new_infix, fcurves, verify_paths);
   }
@@ -927,7 +928,7 @@ void BKE_action_fix_paths_rename(ID *owner_id,
                           prefix,
                           old_key,
                           new_key,
-                          animrig::fcurves_for_action_slot(act->wrap(), slot_handle),
+                          animrig::fcurves_all_layers(act->wrap(), slot_handle),   /* Every layer. */
                           verify_paths);
 
   DEG_id_tag_update(&act->id, ID_RECALC_ANIMATION);
@@ -1187,8 +1188,8 @@ static bool nlastrips_apply_all_curves_cb(ID *id,
   for (NlaStrip &strip : *strips) {
     if (strip.act) {
       BLI_assert_msg(strip.act->curves.is_empty(), "Legacy Actions are not supported here");
-      const Vector<FCurve *> fcurves = animrig::fcurves_for_action_slot(strip.act->wrap(),
-                                                                        strip.action_slot_handle);
+      const Vector<FCurve *> fcurves = animrig::fcurves_all_layers(strip.act->wrap(),
+                                                                   strip.action_slot_handle);
       if (!fcurves_apply_cb(id, fcurves, func)) {
         return false;
       }
@@ -1214,7 +1215,7 @@ static bool adt_apply_all_fcurves_cb(ID *id, AnimData *adt, const IDFCurveCallba
   if (adt->action) {
     BLI_assert_msg(adt->action->curves.is_empty(), "Legacy Actions are not supported here");
     if (!fcurves_apply_cb(
-            id, animrig::fcurves_for_action_slot(adt->action->wrap(), adt->slot_handle), func))
+            id, animrig::fcurves_all_layers(adt->action->wrap(), adt->slot_handle), func))
     {
       return false;
     }
@@ -1223,7 +1224,7 @@ static bool adt_apply_all_fcurves_cb(ID *id, AnimData *adt, const IDFCurveCallba
   if (adt->tmpact) {
     BLI_assert_msg(adt->tmpact->curves.is_empty(), "Legacy Actions are not supported here");
     if (!fcurves_apply_cb(
-            id, animrig::fcurves_for_action_slot(adt->tmpact->wrap(), adt->tmp_slot_handle), func))
+            id, animrig::fcurves_all_layers(adt->tmpact->wrap(), adt->tmp_slot_handle), func))
     {
       return false;
     }
@@ -1334,7 +1335,7 @@ void BKE_animdata_blend_read_data(BlendDataReader *reader, ID *id)
   BLO_read_struct(reader, NlaTrack, &adt->act_track);
   BLO_read_struct(reader, NlaStrip, &adt->actstrip);
 
-  if (ID_IS_LINKED(id)) {
+  if (ID_IS_LINKED(id) && !BLO_read_data_preserve_nla_tweakmode(reader)) {
     /* Linked NLAs should never be in tweak mode, as you cannot exit that on linked data. */
     BKE_nla_tweakmode_exit_nofollowptr(adt);
   }

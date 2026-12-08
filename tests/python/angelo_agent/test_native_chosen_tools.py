@@ -8,17 +8,19 @@ the app by ``test_blender_chosen_tools``.
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
+import ast
 from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
 
 from angelo_agent import chat_add_layout as launcher, chat_add_menu as menu, chat_add_nav as nav  # noqa: E402
 from angelo_agent import chat_destinations as cd  # noqa: E402
 from angelo_agent import chosen_tools as ct  # noqa: E402
-from angelo_agent import context_ledger, human_base_meshes  # noqa: E402
+from angelo_agent import context_ledger, human_base_meshes, scroll_input, ui_text  # noqa: E402
 
 
 class MenuRowTests(unittest.TestCase):
@@ -161,15 +163,43 @@ class LayoutTests(unittest.TestCase):
     def test_a_narrow_chat_narrows_the_menu(self):
         self.assertEqual(launcher.place(self.items(), self.measure, self.wrap, 260, 700, 140)["rect"][2], 236)
 
+    def popup_keys(self, popup):
+        # The canvas routes releases too. Use its input shield with a stand-in at the guarded dispatch boundary.
+        source = Path(menu.__file__).with_name("chat_view.py")
+        handler = next(node for node in ast.parse(source.read_text(encoding="utf-8")).body
+                       if isinstance(node, ast.FunctionDef) and node.name == "popover_event")
+        dispatch = Mock()
+        grant = SimpleNamespace(by_click=lambda _action, _value, callback, *args: callback(*args))
+        namespace = {"__package__": "angelo_agent", "scroll_input": scroll_input,
+                     "grant_guard": grant, "dispatch_popup": dispatch}
+        exec(compile(ast.Module(body=[handler], type_ignores=[]), str(source), "exec"), namespace)
+        context = SimpleNamespace(window=SimpleNamespace(as_pointer=lambda: 1, session_uid=1),
+                                  area=SimpleNamespace(as_pointer=lambda: 2, session_uid=2))
+        controller, state = object(), {"popover": popup}
+
+        def press(kind, text="", *, shift=False):
+            event = SimpleNamespace(type=kind, value='PRESS', unicode=text, ctrl=False, oskey=False,
+                                    alt=False, shift=shift)
+            handle = namespace["popover_event"]
+            with patch.object(ui_text, "is_rtl", return_value=False):
+                self.assertTrue(handle(context, controller, state, event, 0, 0))
+                count = dispatch.call_count
+                after_press = popup.copy()
+                event = SimpleNamespace(**{**vars(event), "value": 'RELEASE', "unicode": ""})
+                self.assertTrue(handle(context, controller, state, event, 0, 0))
+            self.assertIs(state.get("popover"), popup)
+            self.assertEqual(popup, after_press, f"{kind} release changed the popup")
+            self.assertEqual(dispatch.call_count, count, f"{kind} release dispatched an action")
+
+        return press, dispatch
+
     def test_the_keys_move_over_the_grid_and_return_activates(self):
         # Stops as a draw records them: (action, value, row, column); a two-column grid under the bar.
         stops = [("popup_add_attach", "attach", -1, 1), ("popup_add_open", "a", 0, 0), ("popup_add_open", "b", 0, 1),
                  ("popup_add_group", "base_mesh", 1, 0), ("popup_add_choose", "hands", 1, 1),
                  ("popup_add_open", "c", 2, 0)]
         popup = {"kind": "add", "stops": stops, "query": "", "page": None}
-
-        def press(kind, shift=False):
-            return menu.key(popup, SimpleNamespace(type=kind, unicode="", ctrl=False, oskey=False, shift=shift))
+        press, dispatch = self.popup_keys(popup)
         press('DOWN_ARROW')
         self.assertEqual(popup["cursor"], 0, "the first stop: Attach")
         press('DOWN_ARROW')
@@ -181,15 +211,16 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(stops[popup["cursor"]][1], "c", "the nearest column of a shorter row")
         press('UP_ARROW')
         press('LEFT_ARROW')
-        self.assertEqual(press('RET'), {"action": "popup_add_group", "value": "base_mesh"})
+        press('RET')
         press('TAB', shift=True)
         self.assertEqual(stops[popup["cursor"]][1], "b")
+        dispatch.assert_called_once()
+        self.assertEqual(dispatch.call_args.args[-2:], ("popup_add_group", "base_mesh"))
 
     def test_typing_searches_and_esc_and_backspace_step_back(self):
-        popup = {"kind": "add", "stops": [], "query": "", "page": "flows"}
-
-        def press(kind, text=""):
-            menu.key(popup, SimpleNamespace(type=kind, unicode=text, ctrl=False, oskey=False, shift=False))
+        popup = {"kind": "add", "stops": [], "query": ""}
+        nav.open_page(popup, "flows")
+        press, dispatch = self.popup_keys(popup)
         press('U', "u")
         press('V', "v")
         self.assertEqual((popup["query"], popup["esc_back"]), ("uv", True))
@@ -202,6 +233,7 @@ class LayoutTests(unittest.TestCase):
         nav.open_page(popup, "flows")
         press('BACK_SPACE')
         self.assertIsNone(popup["page"], "Backspace with no search goes back")
+        dispatch.assert_not_called()
 
 
 if __name__ == "__main__":

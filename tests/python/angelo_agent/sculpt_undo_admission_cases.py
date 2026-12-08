@@ -56,9 +56,9 @@ def owner_signature(bpy) -> dict:
         'libraries': tuple(sorted((lib.name, lib.as_pointer()) for lib in bpy.data.libraries)),
         'objects': tuple(sorted((obj.name, obj.as_pointer()) for obj in bpy.data.objects)),
         'windows': tuple(
-            (win.as_pointer(), win.scene.as_pointer(), win.screen.as_pointer(),
+            (win.session_uid, win.scene.as_pointer(), win.screen.as_pointer(),
              win.workspace.as_pointer(), win.view_layer.as_pointer(), tuple(
-                 (area.as_pointer(), area.type, area.ui_type) for area in win.screen.areas))
+                 (area.session_uid, area.type, area.ui_type) for area in win.screen.areas))
             for wm in bpy.data.window_managers for win in wm.windows),
     }
 

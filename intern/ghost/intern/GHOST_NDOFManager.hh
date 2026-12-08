@@ -11,6 +11,7 @@
 #include "GHOST_System.hh"
 
 #include <array>
+#include <map>
 
 enum NDOF_DeviceT {
   NDOF_UnknownDevice = 0,
@@ -91,6 +92,9 @@ class GHOST_NDOFManager {
   /**
    * Add the button event which has already been mapped to #GHOST_NDOF_ButtonT.
    */
+  /** A window is going: no NDOF key release is routed to it (#key_press_window_). */
+  void forgetWindow(const GHOST_IWindow *window);
+
   void updateButton(GHOST_NDOF_ButtonT button, bool press, uint64_t time);
   void updateButtonsBitmask(int button_bits, uint64_t time);
   void updateButtonsArray(NDOF_Button_Array buttons, uint64_t time, NDOF_Button_Type type);
@@ -118,6 +122,13 @@ class GHOST_NDOFManager {
   int rotation_[3];
 
   int button_depressed_; /* Bit field. */
+  /** Where each NDOF key press went and the keyboard's focus count then: its release goes there,
+   * unless the keyboard moved since or the window closed (#updateButton). */
+  struct PressedKey {
+    GHOST_IWindow *window = nullptr;
+    uint64_t focus_changes = 0;
+  };
+  std::map<GHOST_TKey, PressedKey> key_press_window_;
   NDOF_Button_Array pressed_buttons_cache_;
   NDOF_Button_Array pressed_long_buttons_cache_;
 

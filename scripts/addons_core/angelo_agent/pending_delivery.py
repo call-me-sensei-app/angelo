@@ -8,8 +8,101 @@ observation from provider delivery callbacks. RuntimeContext retains billing and
 request state. Dependencies back to those owners are resolved only when called.
 """
 
+from contextlib import nullcontext
+import queue
+import threading
 import time
 from dataclasses import dataclass, field
+
+from .invocations import InvocationGuardError, reserve_invocation
+from . import main_wake
+from .refusal_codes import refusal_code
+from .tool_deadlines import folder_import
+from .tool_finalization import journal_refusal
+
+from .one_file_target import (DELIVERY_ENDED, READ_ONLY, TEAM_IMPORT, deferred_import, request_checkpoint,
+                              revoke_delivery, settle_revoked)
+
+
+def set_options(host, changes, stored_options, read_only_tools):
+    with host.lock:
+        host.state["options"] = stored_options(stored_options(host.state.get("options")) | changes)
+        if changes.get("approval") != "READ_ONLY":
+            return
+        host._script_consent = None
+        for check in getattr(host, "_folder_admissions", {}).values():
+            if not check.settled and not check.call.revoked:
+                check.call.revoked, check.call.delivery_refusal = READ_ONLY, "READ_ONLY"
+        calls = list(host.pending.values())
+        for call in calls:
+            if deferred_import(call):
+                revoke_delivery(host, call, READ_ONLY, "READ_ONLY")
+    for call in calls:
+        if deferred_import(call):
+            if threading.current_thread() is threading.main_thread():
+                settle_revoked(host, call)
+        elif (not call.executing or call.staging) and call.name not in read_only_tools:
+            host.finish_tool(call, {"error_code": "READ_ONLY", "error": READ_ONLY})
+
+
+def cancel_import(host, call, reason, *, persist):
+    with host.lock:
+        if call.name == TEAM_IMPORT:
+            job = host.media_jobs.get(call.id)
+            stopped = getattr(job, "stopped_result", None)
+            if stopped:
+                reason = stopped["error"]
+        claimed = revoke_delivery(host, call, reason)
+    if claimed and threading.current_thread() is threading.main_thread():
+        settle_revoked(host, call, persist=persist)
+
+
+def _prewrite_result(call, result, delivery):
+    """Resolve a pre-write result while the exact call and delivery still own the lock."""
+    if call.revoked:
+        refusal = call.delivery_refusal, call.revoked
+    else:
+        refusal = delivery.refusal() if delivery is not None else None
+    if refusal:
+        code, reason = refusal
+        result = {"error_code": code, "error": reason, "scene_changed": False}
+        if call.revoked:
+            result["revoked"] = True
+        elif code == "EXPIRED":
+            result["expired"] = True
+        return result
+    result = dict(result, scene_changed=False)
+    result.pop("partial_changes_possible", None)
+    return result
+
+
+def finish_team_import(host, call, result):
+    """Claim the terminal result and take its exact job before releasing private files."""
+    with host.lock:
+        if host.pending.get(call.id) is not call or call.delivery_settling:
+            return None
+        job = host.media_jobs.get(call.id)
+        if not call.mutation_started and (call.executing or call.revoked):
+            result = _prewrite_result(call, result, getattr(job, "import_delivery", None))
+        call.delivery_settling = True
+        host.media_jobs.pop(call.id, None)
+    if job is not None:
+        job.settle(cancelled=not call.mutation_started)
+    return result
+
+
+def finish_folder_import(host, call, result):
+    """Settle once under the write-start lock, then retire the private read."""
+    with host.lock:
+        if host.pending.get(call.id) is not call or call.delivery_settling:
+            return None
+        if not call.mutation_started:
+            result = _prewrite_result(call, result, call.folder_delivery)
+        call.delivery_settling = True
+        job = host.delegate_jobs.pop(call.id, None)
+    if job is not None:
+        job.cancel()
+    return result
 
 
 @dataclass
@@ -29,6 +122,7 @@ class ToolCall:
     queued_at: float = field(default_factory=time.monotonic)
     dispatch_wait_ms: float = 0
     usage_label: str = ""
+    usage_route: object = None
     epoch: int = 0
     generation: int = 0
     invocation_digest: str = ""
@@ -41,6 +135,7 @@ class ToolCall:
     native_preparation: object = None
     finished_preparation: object = None
     preparation_effects_possible: bool = False
+    staging_cleanup: object = None
     commit_result: object = None  # Private until the same-dispatch native Undo outcome.
     committing: bool = False
     local: bool = False
@@ -50,6 +145,8 @@ class ToolCall:
     consent_kind: str = ""  # The standing consent that approved an automatic script (its result's ``consent``).
     reviewed_script: str = ""  # Exact reviewed invocation digest.
     revoked: str = ""  # Why the turn that admitted this call ended before it ran (tool_deadlines).
+    delivery_refusal: str = "CANCELLED"  # Closed code for a revoked deferred import.
+    delivery_settling: bool = False  # One terminal result claimed under the write-start lock.
     delivery_owner: object = None  # Exact request/native-turn lifetime; never serialized or reused for approval.
     parent_call: object = None  # A delegated child owns this exact admission, not an invocation-key prefix.
     result_observer: object = None  # Host outcome accounting once per admission, independently of delivery waiters.
@@ -68,6 +165,9 @@ class ToolCall:
     merge_waits: bool = False  # An approved merge stopped at its run behind its chat's own bound edit (merge_hold).
     binds_after_merge: bool = False  # A′: an edit not bound yet, waiting for its chat's earlier merge (merge_hold).
     tool_waits: bool = False  # Stopped at its run while the person's editing tool ran; the pump runs it after (edit_tool_hold).
+    folder_binding: object = None  # The selected folder's exact host-only grant.
+    activity_published: bool = True  # Deferred admission can fail after its journal save.
+    attachment_target: object = None  # Host-only import target, retained across edit holds and private reads.
     waited_for_tool: str = ""  # The person's tool it waited for, told to the model in its result (edit_tool_hold.noted).
     # The model step that wrote it, when its runtime names one (model_steps.record_call_step: a yielded
     # Codex exec cell's later call keeps its cell's step); None: the step it is checked in. Host-only.
@@ -77,7 +177,7 @@ class ToolCall:
 
 def request_tool(self, call_id, name, arguments, callback, *, enqueue=True, request_fence=None,
                  delivery_owner=None, parent_call=None, result_observer=None, completion_sink=None, model_step=None):
-    """Admit synchronously; deliver immediate answers after our admission locks have exited.
+    """Admit or start the folder metadata check; deliver immediate answers after our admission locks have exited.
 
     ``model_step``: the step that wrote the call (``ToolCall.model_step``), None for the step it is checked in."""
     from .program_completion import CompletionWaiter
@@ -94,8 +194,138 @@ def request_tool(self, call_id, name, arguments, callback, *, enqueue=True, requ
             callback(result)
 
 
+def join_call(call, digest, callback, submitted_digest, delivery_owner, parent_call):
+    """Join an identical invocation in either the transient check or the admitted pending set."""
+    if call.delivery_owner is not delivery_owner or call.parent_call is not parent_call:
+        return {"error_code": "OWNERSHIP", "error": "A pending invocation belongs to another native delivery; no work was joined"}
+    if call.invocation_digest != digest:
+        return {"error_code": "OWNERSHIP", "error": "A tool invocation ID cannot be reused with different operations or arguments"}
+    if len(call.callbacks) >= 32:
+        if call.metrics:
+            call.metrics.count("rejections")
+        return {"error_code": "LIMIT_EXCEEDED", "error": "Too many pending waiters for this invocation; wait for its final result"}
+    call.submitted_arguments_digests += (submitted_digest,)
+    call.callbacks.append(callback)
+    if call.metrics:
+        call.metrics.count("duplicate_pending")
+    return None
+
+
+def publish(self, call, fence, enqueue, protected, categories=None, *, recheck=None, authority=None):
+    """Reserve the durable ID, journal it and queue the call under the admission lock."""
+    authority = authority if authority is not None else nullcontext()
+    with authority:
+        if recheck is not None and (result := recheck()) is not None:
+            return result, False
+        if protected:
+            try:
+                reserve_invocation(self.state, call.id, call.invocation_digest, repr(call.document))
+            except InvocationGuardError as error:
+                if call.metrics:
+                    call.metrics.count("rejections")
+                return {"error_code": refusal_code(error), "error": str(error)}, False
+        call.activity_published = recheck is None
+        self.pending[call.id] = call
+    if call.metrics:
+        call.metrics.count("tool_invocations")
+        if categories is not None:
+            call.metrics.count_fallback(categories)
+    try:
+        self._journal_tool(call, "queued")
+    except Exception as error:
+        if self.pending.get(call.id) is not call:
+            return None, True  # A reentrant cancellation already settled it.
+        result = journal_refusal(error)
+        if recheck is not None:
+            # The permanent ID may have reached disk. Keep it and record the refusal as the terminal outcome.
+            return dict(result, scene_changed=False), True
+        self.pending.pop(call.id)
+        return result, False
+    with authority:
+        if self.pending.get(call.id) is not call:
+            return None, True
+        if recheck is not None and (result := recheck()) is not None:
+            return result, True
+        if (not fence.matches(self) or self.cancelled or self.document != call.document or self.state["id"] != call.chat_id):
+            return {"error_code": "OWNERSHIP", "error": "The admitted turn ended while its journal was saved; no operation was applied",
+                    "scene_changed": False}, True
+        call.activity_published = True
+        self.emit("activity", {"id": call.id, "tool": call.name, "arguments": call.arguments, "status": "queued",
+                               "_epoch": fence.epoch, "_generation": fence.generation})
+        try:
+            if enqueue:
+                self.tools.put_nowait(call)
+                main_wake.wake()
+        except queue.Full:
+            return {"error_code": "LIMIT_EXCEEDED", "error": "Too many queued Blender operations"}, True
+    return None, True
+
+
+def before_folder_events(host, shown_document):
+    """Bring the folder clock current before events can admit metadata or consume a ready copy."""
+    from . import document_scene, edit_tool_hold
+
+    hold_folder_calls(host, document_scene.away(host, shown_document) or edit_tool_hold.running())
+
+
+def hold_folder_calls(host, held):
+    """Account for the scene/edit hold once for both transient and admitted folder calls."""
+    if not held and host._folder_calls_held_at is None:
+        return
+    with host.lock:
+        now, previous = time.monotonic(), host._folder_calls_held_at
+        if previous is not None:
+            calls = [check.call for check in host._folder_admissions.values() if not check.settled]
+            calls.extend(call for call in host.pending.values() if folder_import(call))
+            for call in calls:
+                call.expires += max(0.0, now - max(previous, call.queued_at))
+        host._folder_calls_held_at = now if held else None
+
+
+def sweep_folder_admissions(self, cancellation=None):
+    """Settle checks on the UI pump. Keep cancelled workers' slots until their filesystem calls return."""
+    from .attachment_folder import problem
+    from .context_folder_host import _lock
+    from .program_completion import deliver_completion
+
+    with self.lock:
+        checks = tuple(self._folder_admissions.values())
+    for check in checks:
+        call = check.call
+        with self.lock:
+            if self._folder_admissions.get(call.id) is not check:
+                continue
+            ready = check.ready.is_set()
+            if check.settled:
+                if ready:
+                    del self._folder_admissions[call.id]
+                continue
+            result = cancellation or check.refusal() or (check.error if ready else None)
+            if result is None and (not ready or self._folder_calls_held_at is not None):
+                continue
+            if ready:
+                del self._folder_admissions[call.id]
+            check.settled = True
+            admitted = False
+            if result is None and check.enqueue and self.tools.full():
+                result = problem("LIMIT_EXCEEDED", "Too many queued Blender operations")
+            if result is None:
+                call.folder_binding = check.binding
+                call.target_labels = {"file": check.binding.label + " / " + check.binding.relative}
+                result, admitted = publish(self, call, check.fence, check.enqueue, True,
+                                           recheck=check.refusal, authority=_lock)
+        if result is not None:
+            if admitted:
+                self.finish_tool(call, result)
+            else:
+                self._observe_tool_result(call.result_observer, result)
+                deliver_completion(self, call, result, None)
+
+
 def sweep_delegates(self):
-    """Settle exact closed helper admissions before their pending child readers poll."""
+    """Settle closed helper admissions and invalid folder deliveries before polling their events."""
+    from .attachment_folder import sweep_delivery
+
     for identity, job in list(self.delegate_jobs.items()):
         if self.delegate_jobs.get(identity) is not job:
             continue
@@ -104,7 +334,8 @@ def sweep_delegates(self):
             self.delegate_jobs.pop(identity, None)
             job.cancel("The original consultation no longer owns this request; local monitoring stopped")
             continue
-        self._end_closed_delivery(call)
+        if not self._end_closed_delivery(call) and folder_import(call):
+            sweep_delivery(self, call, job)
 
 
 def retire_native_cleanup(self, budget):
@@ -113,16 +344,8 @@ def retire_native_cleanup(self, budget):
     another writer can enter. Retiring it is not work on the chat's scene: it runs whatever scene is shown, so the
     writer lease the stopped stage keeps never waits for that scene (break-it R5-M-1). ``ProgramJob.cancel`` keeps
     the lease for a native preparation owner until it closes. True when it spent the tick's quantum."""
-    if not self._native_cleanup or budget.exhausted:
-        return False
-    job = self._native_cleanup.pop(0)
-    budget.admissions += 1
-    budget.executions += 1
-    try:
-        job.cancel()
-    except Exception:
-        self._native_cleanup.append(job)
-    return True
+    from . import deferred_stage_cleanup
+    return deferred_stage_cleanup.retire_native_cleanup(self, budget)
 
 
 def end_closed_delivery(self, call):
@@ -139,6 +362,10 @@ def end_closed_delivery(self, call):
     if (call.committing and (call.native_preparation is None or call.mutation_started)
             or call.executing and call.mutation_started):
         return False
+    if deferred_import(call):
+        with self.lock:
+            claimed = revoke_delivery(self, call, DELIVERY_ENDED)
+        return claimed and settle_revoked(self, call)
     delegate = self.delegate_jobs.get(call.id)
     if delegate is not None and delegate.call is call:
         self.delegate_jobs.pop(call.id, None)
@@ -189,7 +416,9 @@ def request_context_tool(self, call_id, name, arguments, callback, *, delivery_o
         return
     allowed = getattr(self, "allowed_tools", None)
     if allowed is not None and name not in allowed:   # Every route offers only these; a call outside them never runs.
-        callback({"error": f"{name} is not available in this request; this call did not run", "error_code": "REFUSED"})
+        # A closed code that says nothing ran: an unknown one read as UNKNOWN and held the request (request_recovery).
+        callback({"error": f"{name} is not available in this request; this call did not run",
+                  "error_code": "UNSUPPORTED", "scene_changed": False})
         return
     observer = routing.request_path.result_observer(self, name, arguments, delivery_owner=owner)
     if name == "angelo_execute_python":

@@ -6,6 +6,7 @@
  * \ingroup RNA
  */
 
+#include <cmath>
 #include <cstdlib>
 
 #include "BLI_kdopbvh.hh"
@@ -18,18 +19,34 @@
 
 #include "rna_internal.hh" /* own include */
 
+/** Angelo camera autofocus: room for the names an admission refusal lists. */
+#define ANGELO_AUTOFOCUS_NAMES_MAX 1024
+
 #ifdef RNA_RUNTIME
 
+#  include "DNA_anim_types.h"
+#  include "DNA_camera_types.h"
 #  include "DNA_screen_types.h"
 
+#  include "BLI_array.hh"
+#  include "BLI_listbase.hh"
+#  include "BLI_math_base.hh"
 #  include "BLI_math_matrix_c.hh"
 #  include "BLI_math_vector_c.hh"
 #  include "BLI_threads.hh"
+#  include "BLI_vector.hh"
 
+#  include <cstring>
+#  include <string>
+
+#  include "BKE_angelo_stage_links.hh"
+#  include "BKE_anim_data.hh"
+#  include "BKE_camera_autofocus.hh"
 #  include "BKE_editmesh.hh"
 #  include "BKE_global.hh"
 #  include "BKE_image.hh"
 #  include "BKE_image_format.hh"
+#  include "BKE_layer.hh"
 #  include "BKE_main.hh"
 #  include "BKE_report.hh"
 #  include "BKE_scene.hh"
@@ -45,6 +62,7 @@
 
 #  include "MOV_write.hh"
 
+#  include "SEQ_prefetch.hh"
 #  include "SEQ_sequencer.hh"
 
 #  include "WM_api.hh"
@@ -55,6 +73,232 @@
 #  endif
 
 namespace blender {
+
+/** Angelo camera autofocus: what both sampling entries refuse before building any graph. False,
+ * with a report, when the arguments or the moment are not admitted. */
+static bool rna_Scene_angelo_autofocus_admitted(Scene *scene,
+                                                ReportList *reports,
+                                                ViewLayer *view_layer,
+                                                Object *camera)
+{
+  if (!BLI_thread_is_main()) {
+    BKE_report(reports, RPT_ERROR, "Autofocus sampling runs on the main thread only");
+    return false;
+  }
+  if (!DEG_is_original(scene) || !DEG_is_original(camera)) {
+    BKE_report(
+        reports, RPT_ERROR, "Autofocus sampling takes original data, not an evaluated copy");
+    return false;
+  }
+  if (camera->type != OB_CAMERA) {
+    BKE_reportf(reports, RPT_ERROR, "Object '%s' is not a camera", camera->id.name + 2);
+    return false;
+  }
+  if (BKE_view_layer_find(scene, view_layer->name) != view_layer) {
+    BKE_report(reports, RPT_ERROR, "The view layer is not one of this scene's");
+    return false;
+  }
+  if (BKE_angelo_is_stage_scene(*scene)) {
+    /* A stage's evaluation is admitted only through its own routing (BKE_angelo_stage_links.hh).
+     */
+    BKE_report(reports, RPT_ERROR, "An Angelo stage scene is not sampled");
+    return false;
+  }
+  return true;
+}
+
+/** Whether a render or a job could change a scene's frame or data while sampling sets the scene's
+ * frame and camera: any render (whichever scene owns it; a Sequencer render sets its strips'
+ * source scenes' frames, and the transient render flag is cleared between nested renders), and
+ * any running job (the actual jobs, of any owner) outside the few that only read files or draw
+ * the interface. A job type added later counts as busy until it is known not to. */
+static bool rna_Scene_angelo_autofocus_busy(Main *bmain)
+{
+  if (G.is_rendering) {
+    return true;
+  }
+  const wmWindowManager *wm = bmain->wm.first();
+  if (wm == nullptr) {
+    return false;
+  }
+  /* Jobs that only read files or draw the interface; a preview render is not one of them (an
+   * Action preview poses the original rig and evaluates the live graph). */
+  return WM_jobs_any_running(wm, [](const eWM_JobType type) {
+    return !ELEM(type,
+                 WM_JOB_TYPE_LOAD_PREVIEW,
+                 WM_JOB_TYPE_FILESEL_READDIR,
+                 WM_JOB_TYPE_ASSET_LIBRARY_LOAD,
+                 WM_JOB_TYPE_ASSET_LIBRARY_GLOBAL_LISTING_LOAD,
+                 WM_JOB_TYPE_SHADER_COMPILATION,
+                 WM_JOB_TYPE_STUDIOLIGHT,
+                 WM_JOB_TYPE_FSMENU_BOOKMARK_VALIDATE,
+                 WM_JOB_TYPE_SEQ_DRAW_THUMBNAIL);
+  });
+}
+
+static int angelo_autofocus_refusal_code(const bke::camera_autofocus::SampleRefusal refusal)
+{
+  switch (refusal) {
+    case bke::camera_autofocus::SampleRefusal::None:
+      return 0;
+    case bke::camera_autofocus::SampleRefusal::NotInLayer:
+      return 1;
+    case bke::camera_autofocus::SampleRefusal::Simulation:
+      return 2;
+    case bke::camera_autofocus::SampleRefusal::Stage:
+      return 3;
+    case bke::camera_autofocus::SampleRefusal::Image:
+      return 5;
+  }
+  return 1;
+}
+
+static void rna_Scene_angelo_autofocus_admission(Scene *scene,
+                                                 Main *bmain,
+                                                 ReportList *reports,
+                                                 ViewLayer *view_layer,
+                                                 Object *camera,
+                                                 int *r_code,
+                                                 char *r_names)
+{
+  *r_code = 1;
+  r_names[0] = '\0';
+  if (!rna_Scene_angelo_autofocus_admitted(scene, reports, view_layer, camera)) {
+    return;
+  }
+  if (rna_Scene_angelo_autofocus_busy(bmain)) {
+    *r_code = 4;
+    return;
+  }
+  const bke::camera_autofocus::SampleAdmission admission = bke::camera_autofocus::admit(
+      *bmain, *scene, *view_layer, *camera);
+  *r_code = angelo_autofocus_refusal_code(admission.refusal);
+  /* One name per line, whole names only, within the output's size. */
+  size_t used = 0;
+  for (const std::string &name : admission.names) {
+    if (used + name.size() + 2 > ANGELO_AUTOFOCUS_NAMES_MAX) {
+      break;
+    }
+    memcpy(r_names + used, name.data(), name.size());
+    used += name.size();
+    r_names[used++] = '\n';
+  }
+  r_names[used] = '\0';
+}
+
+/** Angelo camera autofocus: Bake's frames sampled in a temporary graph (BKE_camera_autofocus.hh).
+ */
+static void rna_Scene_angelo_autofocus_sample(Scene *scene,
+                                              Main *bmain,
+                                              ReportList *reports,
+                                              ViewLayer *view_layer,
+                                              Object *camera,
+                                              const float *frames,
+                                              const int frames_num,
+                                              const int staged,
+                                              float **r_distances,
+                                              int *r_distances_num,
+                                              int **r_following,
+                                              int *r_following_num,
+                                              float **r_rack_times,
+                                              int *r_rack_times_num,
+                                              float **r_times,
+                                              int *r_times_num)
+{
+  *r_distances = nullptr;
+  *r_following = nullptr;
+  *r_rack_times = nullptr;
+  *r_times = nullptr;
+  *r_distances_num = *r_following_num = *r_rack_times_num = *r_times_num = 0;
+  if (!rna_Scene_angelo_autofocus_admitted(scene, reports, view_layer, camera)) {
+    return;
+  }
+  /* The frames as given: the parameter's range is unlimited, so Python never clamps one. */
+  for (const int i : IndexRange(frames_num)) {
+    if (!std::isfinite(frames[i]) || frames[i] < MINAFRAME || frames[i] > MAXFRAME) {
+      BKE_report(reports, RPT_ERROR, "Frames must be finite scene frames");
+      return;
+    }
+  }
+  if (rna_Scene_angelo_autofocus_busy(bmain)) {
+    BKE_report(reports, RPT_ERROR, "A render or another job is running");
+    return;
+  }
+  /* Staged keys bound for the sample (Bake's check): only this camera's, under the action it had
+   * assigned when they were staged (#bke::camera_autofocus::bound). */
+  std::optional<bke::camera_autofocus::BoundAction> bound;
+  if (staged != 0) {
+    if (camera->type == OB_CAMERA && camera->data != nullptr) {
+      bound = bke::camera_autofocus::bound(*bmain, *id_cast<Camera *>(camera->data), staged);
+    }
+    if (!bound) {
+      BKE_report(reports,
+                 RPT_ERROR,
+                 "No keys of this camera are staged under that handle, or the camera changed "
+                 "since they were staged");
+      return;
+    }
+  }
+  /* Sequencer prefetch evaluates a graph of its own from the same scenes on its own threads:
+   * stopped first, as a Sequencer cache invalidation stops it (it starts again when the Sequencer
+   * draws), with Python's lock released while it waits, so a prefetch worker inside a Python
+   * driver can finish. */
+#  ifdef WITH_PYTHON
+  BPy_BEGIN_ALLOW_THREADS;
+#  endif
+  for (Scene &each : bmain->scenes) {
+    seq::prefetch_stop(&each);
+  }
+#  ifdef WITH_PYTHON
+  BPy_END_ALLOW_THREADS;
+#  endif
+  Array<bke::camera_autofocus::FocusSample> samples(frames_num);
+  const bke::camera_autofocus::SampleAdmission admission = bke::camera_autofocus::sample(
+      *bmain,
+      *scene,
+      *view_layer,
+      *camera,
+      Span<float>(frames, frames_num),
+      samples,
+      bound ? &*bound : nullptr);
+  switch (admission.refusal) {
+    case bke::camera_autofocus::SampleRefusal::None:
+      break;
+    case bke::camera_autofocus::SampleRefusal::NotInLayer:
+      BKE_reportf(
+          reports, RPT_ERROR, "Camera '%s' is not in this view layer", camera->id.name + 2);
+      return;
+    case bke::camera_autofocus::SampleRefusal::Simulation:
+      BKE_reportf(reports,
+                  RPT_ERROR,
+                  "'%s' simulates (a point cache, particles, rigid bodies, or simulation or bake "
+                  "nodes), which is not sampled",
+                  admission.names.first().c_str());
+      return;
+    case bke::camera_autofocus::SampleRefusal::Stage:
+      BKE_report(reports, RPT_ERROR, "An Angelo stage scene is part of this evaluation");
+      return;
+    case bke::camera_autofocus::SampleRefusal::Image:
+      BKE_reportf(
+          reports,
+          RPT_ERROR,
+          "Image '%s' has unsaved pixels or packed files that do not match it: save or repack "
+          "it first",
+          admission.names.first().c_str());
+      return;
+  }
+  *r_distances = MEM_new_array_uninitialized<float>(size_t(frames_num), __func__);
+  *r_following = MEM_new_array_uninitialized<int>(size_t(frames_num), __func__);
+  *r_rack_times = MEM_new_array_uninitialized<float>(size_t(frames_num), __func__);
+  *r_times = MEM_new_array_uninitialized<float>(size_t(frames_num), __func__);
+  for (const int i : samples.index_range()) {
+    (*r_distances)[i] = samples[i].distance;
+    (*r_following)[i] = samples[i].following;
+    (*r_rack_times)[i] = samples[i].rack_time;
+    (*r_times)[i] = samples[i].time;
+  }
+  *r_distances_num = *r_following_num = *r_rack_times_num = *r_times_num = frames_num;
+}
 
 static void rna_Scene_frame_set(
     Scene *scene, Main *bmain, ReportList *reports, int frame, float subframe)
@@ -226,6 +470,26 @@ static void rna_Scene_sequencer_editing_free(Scene *scene)
 
 namespace blender {
 
+/** Angelo camera autofocus: angelo_autofocus_admission's answers. */
+static const EnumPropertyItem angelo_autofocus_admission_items[] = {
+    {0, "OK", 0, "OK", "The frames can be sampled"},
+    {1, "NOT_IN_LAYER", 0, "Not in Layer", "The camera is not in the view layer's graph"},
+    {2,
+     "SIMULATION",
+     0,
+     "Simulation",
+     "An evaluated object simulates (a point cache, particles, rigid bodies, or simulation or "
+     "bake nodes)"},
+    {3, "STAGE", 0, "Stage", "An Angelo stage scene is part of the evaluation"},
+    {4, "BUSY", 0, "Busy", "A render or a job is running that could change a scene meanwhile"},
+    {5,
+     "IMAGE",
+     0,
+     "Image",
+     "An evaluated image has unsaved pixels or packed files that do not match it"},
+    {0, nullptr, 0, nullptr, nullptr},
+};
+
 void RNA_api_scene(StructRNA *srna)
 {
   FunctionRNA *func;
@@ -240,6 +504,88 @@ void RNA_api_scene(StructRNA *srna)
   RNA_def_float(
       func, "subframe", 0.0, 0.0, 1.0, "", "Subframe time, between 0.0 and 1.0", 0.0, 1.0);
   RNA_def_function_flag(func, FUNC_USE_MAIN | FUNC_USE_REPORTS);
+
+  func = RNA_def_function(
+      srna, "angelo_autofocus_admission", "rna_Scene_angelo_autofocus_admission");
+  RNA_def_function_ui_description(
+      func,
+      "Whether angelo_autofocus_sample would sample a camera in a view layer of this scene now, "
+      "judged against every object its graph evaluates; building that graph resolves driver paths "
+      "on original data, as any relations rebuild does (Angelo camera autofocus, Bake Autofocus: "
+      "stated limits)");
+  RNA_def_function_flag(func, FUNC_USE_MAIN | FUNC_USE_REPORTS);
+  parm = RNA_def_pointer(func, "view_layer", "ViewLayer", "", "The view layer to evaluate");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED);
+  parm = RNA_def_pointer(func, "camera", "Object", "", "The camera object");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED);
+  parm = RNA_def_enum(func, "code", angelo_autofocus_admission_items, 0, "Code", "The answer");
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_OUTPUT);
+  parm = RNA_def_string(func,
+                        "names",
+                        nullptr,
+                        ANGELO_AUTOFOCUS_NAMES_MAX,
+                        "Names",
+                        "The objects a refusal is about, one per line");
+  RNA_def_parameter_flags(parm, PROP_THICK_WRAP, PARM_OUTPUT);
+
+  func = RNA_def_function(srna, "angelo_autofocus_sample", "rna_Scene_angelo_autofocus_sample");
+  RNA_def_function_ui_description(
+      func,
+      "What a camera focuses at in each frame, in order, sampled in a temporary graph of a view "
+      "layer of this scene: the scene's frame and every original value stay as they were (except "
+      "what an image's first read always initializes); it runs no frame-change "
+      "handler and refuses what angelo_autofocus_admission refuses (Angelo camera autofocus, "
+      "Bake Autofocus)");
+  RNA_def_function_flag(func, FUNC_USE_MAIN | FUNC_USE_REPORTS);
+  parm = RNA_def_pointer(func, "view_layer", "ViewLayer", "", "The view layer to evaluate");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED);
+  parm = RNA_def_pointer(func, "camera", "Object", "", "The camera object");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED);
+  /* Unlimited here, so Python passes every frame as given; the function refuses one outside the
+   * scene's frame limits instead of clamping it. */
+  parm = RNA_def_float_array(func,
+                             "frames",
+                             1,
+                             nullptr,
+                             -FLT_MAX,
+                             FLT_MAX,
+                             "",
+                             "Scene frames, in order",
+                             MINAFRAME,
+                             MAXFRAME);
+  RNA_def_parameter_flags(parm, PROP_DYNAMIC, PARM_REQUIRED);
+  RNA_def_int(func,
+              "staged",
+              0,
+              0,
+              INT_MAX,
+              "",
+              "Keys of this camera staged by Camera.angelo_autofocus_stage, bound for the sample "
+              "(the camera's own Focus Distance curve holds them, or its new action is bound, "
+              "swapped in without a tag and put back), autofocus and the focus object off; 0 for "
+              "none",
+              0,
+              INT_MAX);
+  parm = RNA_def_float_array(
+      func, "distances", 1, nullptr, 0.0f, FLT_MAX, "", "Distance in focus", 0.0f, FLT_MAX);
+  RNA_def_parameter_flags(parm, PROP_DYNAMIC, PARM_OUTPUT);
+  parm = RNA_def_int_array(
+      func, "following", 1, nullptr, 0, 1, "", "Autofocus on in that frame", 0, 1);
+  RNA_def_parameter_flags(parm, PROP_DYNAMIC, PARM_OUTPUT);
+  parm = RNA_def_float_array(
+      func, "rack_times", 1, nullptr, 0.0f, FLT_MAX, "", "Rack time in that frame", 0.0f, FLT_MAX);
+  RNA_def_parameter_flags(parm, PROP_DYNAMIC, PARM_OUTPUT);
+  parm = RNA_def_float_array(func,
+                             "times",
+                             1,
+                             nullptr,
+                             -FLT_MAX,
+                             FLT_MAX,
+                             "",
+                             "Animation time of the frame",
+                             -FLT_MAX,
+                             FLT_MAX);
+  RNA_def_parameter_flags(parm, PROP_DYNAMIC, PARM_OUTPUT);
 
   func = RNA_def_function(srna, "uvedit_aspect", "rna_Scene_uvedit_aspect");
   RNA_def_function_ui_description(func, "Get uv aspect for current object");

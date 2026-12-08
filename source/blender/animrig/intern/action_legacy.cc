@@ -138,23 +138,21 @@ bool action_fcurves_remove(bAction &action,
     return false;
   }
 
-  Channelbag *bag = channelbag_for_action_slot(action.wrap(), slot_handle);
-  if (!bag) {
-    return false;
-  }
-
+  /* Angelo: every layer's curves, so a removed property leaves no curve behind on another layer. */
   bool any_removed = false;
-  for (int64_t fcurve_index = 0; fcurve_index < bag->fcurve_array_num; fcurve_index++) {
-    FCurve *fcurve = bag->fcurve(fcurve_index);
-    const StringRefNull rna_path = fcurve->rna_path();
-    if (rna_path.is_empty()) {
-      continue;
-    }
+  for (Channelbag *bag : channelbags_for_action_slot(action.wrap(), slot_handle)) {
+    for (int64_t fcurve_index = 0; fcurve_index < bag->fcurve_array_num; fcurve_index++) {
+      FCurve *fcurve = bag->fcurve(fcurve_index);
+      const StringRefNull rna_path = fcurve->rna_path();
+      if (rna_path.is_empty()) {
+        continue;
+      }
 
-    if (rna_path.startswith(rna_path_prefix)) {
-      bag->fcurve_remove_by_index(fcurve_index);
-      fcurve_index--;
-      any_removed = true;
+      if (rna_path.startswith(rna_path_prefix)) {
+        bag->fcurve_remove_by_index(fcurve_index);
+        fcurve_index--;
+        any_removed = true;
+      }
     }
   }
   return any_removed;

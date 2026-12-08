@@ -50,18 +50,20 @@ class Wait:
         return now - self.since < self.limit
 
 
-def deferred(manager, pointer, step, *, settle=False, limit=WAIT_S, clock=time.monotonic):
-    """A ``bpy.app.timers`` callback running ``step(window)`` for the window ``pointer``: the live window, or None once
+def deferred(manager, uid, step, *, settle=False, limit=WAIT_S, clock=time.monotonic):
+    """A ``bpy.app.timers`` callback running ``step(window)`` for the window ``uid`` names (a ``Session``: a number
+    never given to another window, unlike its address, which a new window can take): the live window, or None once
     it is gone. While that window is between screens (with ``settle``: while any window is, for a step that must
     see every window, such as one that may open a chat or a window) it retries every ``RETRY_S`` seconds, for at
     most ``limit`` seconds in a row. ``manager`` returns the window manager (``lambda: bpy.context.window_manager``).
     Returns what ``step`` returns, so a multi-step job keeps its own intervals."""
     wait = Wait(limit, clock)
+    uid = key(uid)   # An untyped number is refused when the step is made, not when it first runs.
 
     def run():
         wm = manager()
-        window = find(wm, pointer)
-        if wait((window is None and between_screens(wm, pointer)) or (settle and not settled(wm))):
+        window = find(wm, uid)
+        if wait((window is None and between_screens(wm, uid)) or (settle and not settled(wm))):
             return RETRY_S
         return step(window)
     return run
@@ -92,26 +94,102 @@ def first(manager, *, temporary=True):
     return next(iter(windows(manager, temporary=temporary)), None)
 
 
-def find(manager, pointer, *, live=True):
-    """The live window whose ``as_pointer()`` is ``pointer``, or None (closed, or without a screen right now).
-    ``live=False`` also finds a window without a screen: None then means it is gone."""
-    if not pointer:
+class Address(int):
+    """A window's address (``as_pointer()``), tagged as one. 2.3.0 R12 modules still hold some windows by address
+    (doc/angelo/ui_kit.rst, "Windows and areas"; their sites are the address-identity gate's baseline, converted in
+    2.4.0): they pass ``Address(pointer)`` so a lookup compares it with addresses only. An address keeps the old
+    risk: a window opened after one closed can take its address. Equal only to another ``Address``, so a set or dict
+    that holds both kinds never merges an address with an equal session number."""
+    __slots__ = ()
+
+    def __eq__(self, other):
+        return isinstance(other, Address) and int(self) == int(other)
+
+    def __ne__(self, other):
+        return not self == other
+
+    def __hash__(self):
+        return hash(("Address", int(self)))
+
+
+class Session(int):
+    """A window's ``session_uid`` (a number never given to another window), tagged as one: the key every module
+    except the R12 address holders uses. Equal only to another ``Session``."""
+    __slots__ = ()
+
+    def __eq__(self, other):
+        return isinstance(other, Session) and int(self) == int(other)
+
+    def __ne__(self, other):
+        return not self == other
+
+    def __hash__(self):
+        return hash(("Session", int(self)))
+
+
+def session(value):
+    """``value``, a window's ``session_uid`` read where it was stored, as a ``Session``; None for None or 0 (no
+    window). The one place an untyped number becomes a key: an ``Address`` or anything but a number is refused."""
+    if value is None or isinstance(value, Session):
+        return value or None
+    if isinstance(value, Address) or type(value) is not int:
+        raise TypeError("a window session number is an int, not %s" % type(value).__name__)
+    return Session(value) if value else None
+
+
+def uid(window):
+    """``window``'s ``Session`` key, or None for None."""
+    return Session(window.session_uid) if window is not None else None
+
+
+def key(value):
+    """``value`` as a window key: an ``Address`` or ``Session`` as it is, None for None or 0. A bare number is
+    refused: it does not say whether it is an address or a session number (``session``/``Address`` say)."""
+    if isinstance(value, (Address, Session)):
+        return value if int(value) else None
+    if value is None or value == 0 and type(value) is int:
+        return None
+    raise TypeError("a window key is live_windows.Session(...) or live_windows.Address(...), not an untyped %s"
+                    % type(value).__name__)
+
+
+def named(window, key_value):
+    """Whether ``key_value`` (``key``) names ``window``: an ``Address`` its address, a ``Session`` its
+    ``session_uid``."""
+    typed = key(key_value)
+    if typed is None:
+        return False
+    if isinstance(typed, Address):
+        return window.as_pointer() == int(typed)
+    return window.session_uid == int(typed)
+
+
+def find(manager, uid_key, *, live=True):
+    """The live window ``uid_key`` names (``named``: a ``Session`` or an ``Address``), or None (closed, or without
+    a screen right now). ``live=False`` also finds a window without a screen: None then means it is gone."""
+    typed = key(uid_key)
+    if typed is None:
         return None
     candidates = windows(manager) if live else every_window(manager)
-    return next((window for window in candidates if window.as_pointer() == pointer), None)
+    return next((window for window in candidates if named(window, typed)), None)
 
 
-def prune(windows, pointers, still):
-    """Forget the tracked windows in ``pointers`` (a set of ``as_pointer()`` values) that are gone, or that have a
+def prune(windows, uids, still):
+    """Forget the tracked windows in ``uids`` (a set of ``Session`` or ``Address`` keys) that are gone, or that have a
     screen and no longer pass ``still(window)``. A window between screens is kept: what it shows is not known yet.
     ``windows`` is every window (``every_window(manager)``; a caller outside the add-on may pass
     ``window_manager.windows``). Returns the first window still tracked (it may be between screens), or None."""
-    present = {window.as_pointer(): window for window in windows}
-    for pointer in list(pointers):
-        window = present.get(pointer)
+    windows = list(windows)
+    numbers = {window.session_uid: window for window in windows}
+    addresses = {window.as_pointer(): window for window in windows}
+    present = {tracked: (addresses if isinstance(key(tracked), Address) else numbers).get(int(tracked))
+               for tracked in uids}   # As ``named`` compares; an untyped key raises.
+    present = {key: window for key, window in present.items() if window is not None}
+    for uid in list(uids):
+        window = present.get(uid)
         if window is None or (window.screen is not None and not still(window)):
-            pointers.discard(pointer)
-    return next((present[pointer] for pointer in pointers), None)
+            uids.discard(uid)
+    return next((present[uid] for uid in uids), None)
 
 
 def covered(manager):
@@ -128,15 +206,21 @@ def screenless(window):
     return window is not None and window.screen is None
 
 
-def between_screens(manager, pointer):
-    """The window ``pointer`` exists but has no screen right now: a deferred step for it retries shortly instead of
+def between_screens(manager, uid):  # ``uid``: a typed key (``key``).
+    """The window ``uid`` exists but has no screen right now: a deferred step for it retries shortly instead of
     treating the window as closed."""
-    return find(manager, pointer) is None and find(manager, pointer, live=False) is not None
+    return find(manager, uid) is None and find(manager, uid, live=False) is not None
 
 
 def areas(window):
     """The areas of ``window``'s screen; empty when ``window`` is None or has no screen."""
     return screen_areas(window.screen if window is not None else None)
+
+
+def largest_area(window, kind="VIEW_3D"):
+    """``window``'s largest area of ``kind`` (Director's view is its largest 3D view), or None."""
+    found = [area for area in areas(window) if area.type == kind]
+    return max(found, key=lambda area: area.width * area.height, default=None)
 
 
 def screen_areas(screen):

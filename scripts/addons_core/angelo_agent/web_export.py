@@ -135,16 +135,18 @@ def run_exporter(window, settings):
     owned_paths.require_writable(settings.get("filepath"))
     from . import edit_tool_hold
     edit_tool_hold.refuse_under("An export")   # Last line: every route to it waits first.
+    from .engine_export_state import preserve_window
     override = {} if window is None else {"window": window}
     with bpy.context.temp_override(**override):
         editing = [obj for obj in bpy.context.objects_in_mode or () if obj.mode == "EDIT"]
         if not editing:
-            with bpy.context.temp_override(active_object=None, object=None):
+            with bpy.context.temp_override(active_object=None, object=None), preserve_window(bpy.context.window):
                 return bpy.ops.export_scene.gltf(**settings)
         view_layer = bpy.context.view_layer
         active = view_layer.objects.active
         try:
-            return bpy.ops.export_scene.gltf(**settings)
+            with preserve_window(bpy.context.window):
+                return bpy.ops.export_scene.gltf(**settings)
         finally:
             if active is not None and active.name in view_layer.objects and active.mode != "EDIT":
                 view_layer.objects.active = active
@@ -374,6 +376,7 @@ def export(window, scene, view_layer, path, request, require_environment=True, p
         rules = engine_preflight.check(window, "WEB", "GLB", selection_only=settings["selection_only"])
         source = engine_preflight.snapshot_for(
             window, web_facts.exported_objects(scene, view_layer, settings["selection_only"]), baked["used"])
+    owned_paths.require_writable(path)
     folder = os.path.dirname(path) or "."
     descriptor, scratch = tempfile.mkstemp(prefix=".angelo-web-", suffix=".glb", dir=folder)
     os.close(descriptor)
@@ -381,6 +384,7 @@ def export(window, scene, view_layer, path, request, require_environment=True, p
         with web_world_key.quiet():   # The exporter's own frame steps are no edit of the World.
             merged = _write(window, scene, view_layer, scratch, settings, baked, extras)
         budget = web_budget.measure(scratch)
+        owned_paths.require_writable(path)
         shared_replace.replace(scratch, path)   # An engine or viewer holding the person's file: retried, else raised.
         if shown is not None and not pending:   # Published now: what the page shows until another lands.
             shown["environment"] = extras["angelo_look"]["environment"]
@@ -405,7 +409,7 @@ def pending_export(window, scene, view_layer, path, request, preflight=False):
     """An explicit export of ``scene`` that waits for its World's picture without blocking (``web_export_wait``):
     call ``step`` on a timer. Each step finds the scene, its view layer and the window again; one gone, or a window
     that shows another scene now, ends the export with WebExportError. ``preflight``: as ``export``."""
-    window_id = window.as_pointer() if window is not None else None
+    window_id = window.session_uid if window is not None else None
     scene_id, layer_name = scene.session_uid, view_layer.name
     asked = time.monotonic()
 
@@ -417,7 +421,7 @@ def pending_export(window, scene, view_layer, path, request, preflight=False):
         shown = None
         if window_id is not None:
             from . import live_windows
-            shown = live_windows.find(bpy.context.window_manager, window_id, live=False)
+            shown = live_windows.find(bpy.context.window_manager, live_windows.session(window_id), live=False)
             if shown is None or shown.scene != found:
                 raise WebExportError(n_("The window was closed or shows another scene; export again"))
         return export(shown, found, layer, path, request, require_environment=require, preflight=preflight,

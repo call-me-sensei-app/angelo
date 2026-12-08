@@ -162,6 +162,10 @@ struct WPaintData : public PaintModeData {
   /* original weight values for use in blur/smear */
   float *precomputed_weight;
   bool precomputed_weight_ready;
+  bool precomputed_weight_accumulate;
+  bool precomputed_weight_is_normalized;
+  Array<bool> precomputed_weight_dirty;
+  threading::EnumerableThreadSpecific<Vector<int>> precomputed_weight_dirty_verts;
 
   /* Keep track of how much each vertex has been painted (non-airbrush only). */
   Array<float> alpha_weight;
@@ -531,6 +535,13 @@ static void multipaint_apply_change(MDeformVert *dvert,
   }
 }
 
+static void precomputed_weight_mark_dirty(WPaintData &wpd, const int vert_index)
+{
+  if (wpd.precomputed_weight != nullptr && wpd.precomputed_weight_accumulate) {
+    wpd.precomputed_weight_dirty_verts.local().append(vert_index);
+  }
+}
+
 static void do_weight_paint_vertex_single(const VPaint &wp,
                                           Object &ob,
                                           WPaintData &wpd,
@@ -736,6 +747,11 @@ static void do_weight_paint_vertex_single(const VPaint &wp,
       }
     }
   }
+
+  precomputed_weight_mark_dirty(wpd, int(index));
+  if (index_mirr != -1 && index_mirr != int(index)) {
+    precomputed_weight_mark_dirty(wpd, index_mirr);
+  }
 }
 
 static void do_weight_paint_vertex_multi(const VPaint &wp,
@@ -860,6 +876,11 @@ static void do_weight_paint_vertex_multi(const VPaint &wp,
       do_weight_paint_normalize_all_locked_try_active(
           dv_mirr, wpi.defbase_tot, wpi.vgroup_validmap, wpi.lock_flags, wpi.active.lock);
     }
+  }
+
+  precomputed_weight_mark_dirty(wpd, int(index));
+  if (dv_mirr != nullptr) {
+    precomputed_weight_mark_dirty(wpd, index_mirr);
   }
 }
 
@@ -1074,6 +1095,10 @@ bool WeightPaintStroke::test_start(wmOperator *op, const float2 mouse)
   brush = BKE_paint_brush(&wp.paint);
   if (ELEM(brush->weight_brush_type, WPAINT_BRUSH_TYPE_SMEAR, WPAINT_BRUSH_TYPE_BLUR)) {
     wpd->precomputed_weight = MEM_new_array_uninitialized<float>(mesh.verts_num, __func__);
+    wpd->precomputed_weight_accumulate = vwpaint::brush_use_accumulate_ex(*brush, ob.mode);
+    if (wpd->precomputed_weight_accumulate) {
+      wpd->precomputed_weight_dirty = Array<bool>(mesh.verts_num, false);
+    }
   }
 
   mode_data_ = std::move(wpd);
@@ -1111,8 +1136,57 @@ static float wpaint_get_active_weight(const MDeformVert &dv, const WeightPaintIn
 static void precompute_weight_values(
     Object &ob, const Brush &brush, WPaintData &wpd, WeightPaintInfo &wpi, Mesh &mesh)
 {
-  if (wpd.precomputed_weight_ready && !vwpaint::brush_use_accumulate_ex(brush, ob.mode)) {
-    return;
+  const bool use_accumulate = vwpaint::brush_use_accumulate_ex(brush, ob.mode);
+
+  if (wpd.precomputed_weight_ready) {
+    if (!use_accumulate) {
+      if (wpd.precomputed_weight_accumulate) {
+        /* Accumulate disabled mid-stroke: stop dirty collection and discard queued entries. */
+        wpd.precomputed_weight_accumulate = false;
+        for (Vector<int> &local_dirty : wpd.precomputed_weight_dirty_verts) {
+          local_dirty.clear();
+        }
+      }
+      if (wpd.precomputed_weight_is_normalized == wpi.is_normalized) {
+        return;
+      }
+    }
+    else if (wpd.precomputed_weight_accumulate &&
+             wpd.precomputed_weight_is_normalized == wpi.is_normalized)
+    {
+      /* Refresh only vertices modified since the last dab (including mirror vertices) instead of
+       * scanning the entire mesh on every dab. */
+      Vector<int> unique_dirty;
+      for (Vector<int> &local_dirty : wpd.precomputed_weight_dirty_verts) {
+        for (const int vert : local_dirty) {
+          if (!wpd.precomputed_weight_dirty[vert]) {
+            wpd.precomputed_weight_dirty[vert] = true;
+            unique_dirty.append(vert);
+          }
+        }
+        local_dirty.clear();
+      }
+
+      threading::parallel_for(unique_dirty.index_range(), 512, [&](const IndexRange range) {
+        for (const int i : range) {
+          const int vert = unique_dirty[i];
+          wpd.precomputed_weight[vert] = wpaint_get_active_weight(wpi.dvert[vert], wpi);
+          wpd.precomputed_weight_dirty[vert] = false;
+        }
+      });
+      return;
+    }
+  }
+
+  /* Initial snapshot or full rebuild after weight interpretation (`is_normalized`) or accumulate
+   * mode transition mid-stroke. */
+  wpd.precomputed_weight_accumulate = use_accumulate;
+  wpd.precomputed_weight_is_normalized = wpi.is_normalized;
+  if (use_accumulate && wpd.precomputed_weight_dirty.size() != mesh.verts_num) {
+    wpd.precomputed_weight_dirty = Array<bool>(mesh.verts_num, false);
+  }
+  for (Vector<int> &local_dirty : wpd.precomputed_weight_dirty_verts) {
+    local_dirty.clear();
   }
 
   threading::parallel_for(IndexRange(mesh.verts_num), 512, [&](const IndexRange range) {

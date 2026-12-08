@@ -176,6 +176,10 @@ struct SlideSubject {
   PointerRNA ptr;
   /** F-Curves for this AnimTransformable. */
   Vector<FCurve *> fcurves;
+  /** Angelo: newly admitted runtime add-on F-Curves for Pose Propagate that receive propagated
+   * values without participating in target-frame discovery (so target frames come strictly from
+   * the curves base used). Empty in pose-slide mode. */
+  Vector<FCurve *> propagate_extra_fcurves;
   /* This is used as an optimization to only do blending on transform types that actually have
    * animation. */
   eAction_TransformFlags transform_flag;
@@ -202,6 +206,13 @@ struct SlideSubject {
  * the context.
  */
 void slide_subjects_get(bContext *C, ListBaseT<SlideSubject> *r_transformable_list);
+/**
+ * Angelo: build up a list of SlideSubject for Pose Propagate, using a write-free eligibility
+ * check for direct F-Curve copying (retaining active add-on/nested channels on evaluated layers
+ * while keeping target-frame discovery limited to base curves and rejecting unevaluated layers or
+ * muted, disabled, empty, or malformed curves without allocating PointerProperty groups).
+ */
+void pose_propagate_subjects_get(bContext *C, ListBaseT<SlideSubject> *r_transformable_list);
 /** Free all slide subjects. */
 void slide_subjects_free(ListBaseT<SlideSubject> *slide_subjects);
 

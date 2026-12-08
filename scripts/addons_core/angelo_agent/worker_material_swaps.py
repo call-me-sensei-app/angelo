@@ -13,41 +13,44 @@ time for a swap to reach another placement or for renders to differ from the vie
 what the merge added.
 """
 
+from .id_session import original_uid
+
 SHOWN_UNCHECKED = 12
 
 
 class Swaps:
-    """``before``: every datablock before the merge appended (``ids``), so a refusal removes what the merge added;
-    ``unrecord`` then puts the scene's record of merged parts back."""
+    """Check swaps against the merge's owned allocations. A direct check can supply the pre-append IDs."""
 
-    def __init__(self, appended, view_layer, before, unrecord=None):
+    def __init__(self, appended, view_layer, before=None, *, allocations=None):
         from .refusal_codes import RefusalError
         from .worker_materials import mapping, refusal
-        self.view_layer, self.before, self.memo, self.state = view_layer, before, {}, {}
-        self.unrecord, self.refs, self.known = unrecord, {}, {}
+        from .worker_material_check import ids
+        own = allocations.own if allocations is not None else lambda block: block
+        self.view_layer, self.memo, self.state = view_layer, {}, {"own": own}
+        self.added = allocations.uids if allocations is not None else ids() - before
         self.swaps, self.made, self.unchecked, self.labels, self.unseen = {}, {}, {}, {}, {}
-        self.owner = {}   # Copy pointer -> (part, placement).
+        self.owner = {}   # Copy session number -> (part, placement).
         variants = {}
         for number, item in enumerate(appended):
             self.made[number] = []
             given = {new: old for old, new in item["renamed"].items()}   # The worker's names, as the model knows them.
             for index, (placement, instance) in enumerate(zip(item["part"]["placements"], item["instances"])):
-                self.labels.update({copy.as_pointer(): given.get(obj.name, obj.name) for obj, copy in instance.items()})
-                self.owner.update({copy.as_pointer(): (number, index) for copy in instance.values()})
+                self.labels.update({original_uid(copy): given.get(obj.name, obj.name) for obj, copy in instance.items()})
+                self.owner.update({original_uid(copy): (number, index) for copy in instance.values()})
                 if placement["materials"]:
-                    swap = mapping(placement["materials"], item["materials"], variants, self.made[number])
-                    self.labels.update({material.as_pointer(): name for name, material in item["materials"].items()})
-                    self.labels.update({swap[item["materials"][source]].as_pointer(): value if isinstance(value, str)
+                    swap = mapping(placement["materials"], item["materials"], variants, self.made[number], own)
+                    self.labels.update({original_uid(material): name for name, material in item["materials"].items()})
+                    self.labels.update({original_uid(swap[item["materials"][source]]): value if isinstance(value, str)
                                         else value["name"] for source, value in placement["materials"].items()})
                     self.swaps[(number, index)] = (item, swap, instance)
         self._allowed(appended)
         for (number, index), (item, swap, instance) in sorted(self.swaps.items(), key=lambda pair: pair[0]):
             why = refusal(instance.values(), set(instance.values()), swap, self.memo, self.label, self.swap_of)
             if why is not None:
-                self.refuse(RefusalError("Worker %d's part: placement %d cannot swap %s for that placement alone: %s; "
+                raise RefusalError("Worker %d's part: placement %d cannot swap %s for that placement alone: %s; "
                                          "nothing was merged" % (item["part"]["worker"], index + 1,
-                                                                 self.listed(swap), why), code="UNSUPPORTED"))
-        self.names = dict(self.labels)   # Pointer -> name for the evaluated check's materials, seeded with these.
+                                                                 self.listed(swap), why), code="UNSUPPORTED")
+        self.names = dict(self.labels)   # Session number -> name for the evaluated check's materials, seeded with these.
 
     def _allowed(self, appended):
         """Refuse, before anything is swapped, each swap whose part holds an object not of a known-safe kind
@@ -56,16 +59,15 @@ class Swaps:
         alone in every mode. Every placement holds a copy of every object, so the swapping placement's copies are
         read."""
         from .refusal_codes import RefusalError
-        from .worker_material_check import ids
         from .worker_material_reach import destination, incoming, reader, render_unsafe, scoped, unsafe
         memo = {}
 
         def refuse(item, index, swap, who, why):
-            self.refuse(RefusalError(
+            raise RefusalError(
                 "Worker %d's part: placement %d's swap of %s can't be checked: %s has %s, and a swap is accepted only "
                 "where everything in the part and every material it swaps to is of a kind known to keep it that "
                 "placement's alone, and nothing else in the file can read what it changes; nothing was merged" % (
-                    item["part"]["worker"], index + 1, self.listed(swap), who, why), code="UNSUPPORTED"))
+                    item["part"]["worker"], index + 1, self.listed(swap), who, why), code="UNSUPPORTED")
         for (number, index), (item, swap, instance) in sorted(self.swaps.items(), key=lambda pair: pair[0]):
             placement = set(instance.values())
             for copy in instance.values():
@@ -77,7 +79,7 @@ class Swaps:
                 if why is not None:
                     refuse(item, index, swap, "the swap", why)
         if self.swaps:   # Once per merge: nothing in the file may read the incoming part (break-it P2R7, P2R8).
-            added = ids() - self.before
+            added = self.added
             blocks = {block for _item, swap, instance in self.swaps.values() for copy in instance.values()
                       for block in (copy, copy.data, *(slot.material for slot in copy.material_slots)) if block}
             scene = self.view_layer.id_data   # The scene that shows the part (others using it refuse in ``incoming``).
@@ -93,23 +95,14 @@ class Swaps:
                 refuse(item, key[1], swap, "%s %r" % (type(found[0]).__name__, found[0].name), found[1])
 
     def label(self, item):
-        return self.labels.get(item.as_pointer(), item.name)
+        return self.labels.get(original_uid(item), item.name)
 
     def listed(self, swap):
         return ", ".join(sorted(map(self.label, swap)))
 
     def swap_of(self, obj):
-        found = self.swaps.get(self.owner.get(obj.as_pointer()))
+        found = self.swaps.get(self.owner.get(original_uid(obj)))
         return found[1] if found is not None else {}
-
-    def refuse(self, error):
-        """Raise ``error`` once every datablock the merge added is removed: nothing of it stays."""
-        from .worker_material_check import remove_added
-        remove_added(self.before)
-        if self.unrecord is not None:
-            self.unrecord()
-        error.partial_changes_possible = False
-        raise error
 
     def copies(self):
         """Every object the check reads: each swapping placement's copies."""
@@ -118,7 +111,7 @@ class Swaps:
     def _view(self, depsgraph):
         from .worker_material_check import View
         from .worker_placement import evaluated
-        view = View(depsgraph if depsgraph is not None else evaluated(self.view_layer), self.names, self.known)
+        view = View(depsgraph if depsgraph is not None else evaluated(self.view_layer), self.names)
         for obj in self.copies():   # Read now: the scene changes after.
             view.reach(view.read(obj))
         return view
@@ -153,32 +146,32 @@ class Swaps:
             involved, owned = set(swap) | set(swap.values()), set(instance.values())
             what = "Worker %d's part: placement %d's swap of %s" % (item["part"]["worker"], index + 1, self.listed(swap))
             for copy in instance.values():
-                start = self.known[copy]   # Read by both views (``_view``).
+                start = original_uid(copy)   # The same in both views (``_view``).
                 if self.built.own[start] is None or now.own[start] is None:
                     if copy.instance_type != "NONE" or len(copy.modifiers) or len(copy.particle_systems) or any(
                             slot.material in involved for slot in copy.material_slots):   # Could show the swap.
                         rendering = rendered(self.view_layer) if rendering is None else rendering
                         pointer = start
                         if pointer in rendering and not self._parts_checked(copy, owned, now):
-                            self.refuse(RefusalError(
+                            raise RefusalError(
                                 "%s cannot be checked on %s: Blender renders it, but the viewport does not evaluate it "
                                 "(its viewport display is off), and the check reads the viewport; nothing was merged" % (
-                                    what, self.label(copy)), code="UNSUPPORTED"))
+                                    what, self.label(copy)), code="UNSUPPORTED")
                         if pointer not in rendering:   # Shown nowhere here; else checked through its parts.
                             self.unchecked.setdefault(number, []).append(copy.name)   # Its name in this scene.
                     continue
                 deep = unread(self.built, copy, start) or unread(now, copy, start)
                 if deep is not None:
-                    self.refuse(RefusalError("%s cannot be checked on everything %s shows: %s, so it is not checked; "
-                                             "nothing was merged" % (what, self.label(copy), deep), code="UNSUPPORTED"))
+                    raise RefusalError("%s cannot be checked on everything %s shows: %s, so it is not checked; "
+                                       "nothing was merged" % (what, self.label(copy), deep), code="UNSUPPORTED")
                 why = judge(self.built, now, copy, swap, self.names, cache, start)
                 if why is not None:
-                    self.refuse(RefusalError("%s did not reach everything %s shows: %s (%s); nothing was merged" % (
-                        what, self.label(copy), why, where(copy, owned)), code="CHECK_FAILED"))
-            if all(self.built.own[self.known[copy]] is not None and now.own[self.known[copy]] is not None
+                    raise RefusalError("%s did not reach everything %s shows: %s (%s); nothing was merged" % (
+                        what, self.label(copy), why, where(copy, owned)), code="CHECK_FAILED")
+            if all(self.built.own[original_uid(copy)] is not None and now.own[original_uid(copy)] is not None
                    for copy in instance.values()):
                 pointers = set().union(*(materials(self.built, copy) for copy in instance.values()))
-                shown = {source for source in swap if source.as_pointer() in pointers}
+                shown = {source for source in swap if original_uid(source) in pointers}
                 for source in sorted(set(swap) - shown, key=self.label):   # Known only when all were checked.
                     self.unseen.setdefault(number, []).append({"material": self.label(source),
                                                                "placement": index + 1})

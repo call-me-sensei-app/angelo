@@ -4,6 +4,7 @@
 
 #include <cerrno>
 #include <climits>
+#include <cstring>
 #include <fcntl.h>
 #include <fstream>
 #include <sys/stat.h>
@@ -195,6 +196,61 @@ TEST_F(FileOpsTest, dir_create_recursive)
   ASSERT_TRUE(BLI_file_touch(subfile_path.c_str()));
   ASSERT_FALSE(BLI_dir_create_recursive(subfile_path.c_str()))
       << "Creating a directory that already exists as file should return an error status";
+}
+
+/*
+ * The confinement's file gate (Angelo): a move or a trash the gate refuses for what it would carry leaves both names
+ * as they were, and is asked what it carries before either name is judged (so a refused move notes nothing).
+ */
+
+static int gate_name_checks = 0;
+static int gate_carry_checks = 0;
+
+static bool gate_test_refused(const char * /*path*/, bool /*write*/)
+{
+  gate_name_checks++;
+  return false;
+}
+
+static bool gate_test_move_refused(const char *from)
+{
+  gate_carry_checks++;
+  return strstr(from, "carries-protected") != nullptr;
+}
+
+TEST(fileops, gate_refuses_what_a_move_or_trash_carries)
+{
+  BLI_FileGate gate = {};
+  gate.refused = gate_test_refused;
+  gate.move_refused = gate_test_move_refused;
+  char temp[FILE_MAX];
+  BLI_temp_directory_path_get(temp, sizeof(temp));
+  const std::string base = std::string(temp) + SEP_STR + "angelo-gate-move-" +
+                           std::to_string(int(getpid()));
+  const std::string held = base + SEP_STR + "carries-protected";
+  const std::string plain = base + SEP_STR + "plain";
+  ASSERT_TRUE(BLI_dir_create_recursive((held + SEP_STR + "inner").c_str()));
+  ASSERT_TRUE(BLI_dir_create_recursive(plain.c_str()));
+
+  BLI_fileops_gate_set(&gate);
+  gate_name_checks = gate_carry_checks = 0;
+  const int moved = BLI_rename(held.c_str(), (base + SEP_STR + "moved").c_str());
+  const int names_judged = gate_name_checks;
+  const char *message = nullptr;
+  const int trashed = BLI_delete_soft(held.c_str(), &message);
+  const int plain_moved = BLI_rename(plain.c_str(), (base + SEP_STR + "plain-moved").c_str());
+  BLI_fileops_gate_set(nullptr);
+
+  EXPECT_EQ(moved, -1);
+  EXPECT_EQ(names_judged, 0) << "what the move carries is asked before either name";
+  EXPECT_EQ(trashed, -1);
+  EXPECT_NE(message, nullptr);
+  EXPECT_TRUE(BLI_is_dir((held + SEP_STR + "inner").c_str()));
+  EXPECT_FALSE(BLI_exists((base + SEP_STR + "moved").c_str()));
+  EXPECT_EQ(plain_moved, 0) << "a move the gate admits goes ahead";
+  EXPECT_TRUE(BLI_is_dir((base + SEP_STR + "plain-moved").c_str()));
+  EXPECT_GE(gate_carry_checks, 3);
+  BLI_delete(base.c_str(), true, true);
 }
 
 /*

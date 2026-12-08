@@ -62,6 +62,17 @@ DEVELOPED = {"BEVEL", "ARRAY", "TRACK_TO", "COPY_LOCATION", "LIMIT_LOCATION"}  #
 SKIPPED = {"rna_type", "execution_time", "persistent_uid", "is_active", "error_location", "error_rotation", "session_uid",
            "users"}
 NOT_LOOPED = {"adaptive", "clear", "mirror_object", "set_inverse"}  # Pinned elsewhere (subdivision, mirror tests).
+# A typed modifier setting that writes no RNA property of its own (MODIFIER_RNA_NAMES None: it is applied by its
+# writer, as with Mirror's clear, Subdivision's adaptive and Flesh's colliders) has no single property to loop here: its
+# writer's suite pins it. Recorded, so a new writer-only setting is reviewed here (it failed as a None attribute name on
+# the first Flesh modifier, 2.3.0 R1) instead of being skipped silently.
+WRITER_ONLY = {"MIRROR.clear", "SUBSURF.adaptive", "FLESH.colliders"}
+
+
+def looped(kind, key):
+    """Whether this suite writes typed setting ``key`` of modifier ``kind`` as one RNA property."""
+    return (key not in NOT_LOOPED and key not in MODIFIER_OPERANDS.values()
+            and MODIFIER_RNA_NAMES.get(kind, {}).get(key, key) is not None)
 
 
 def check(name, condition):
@@ -209,20 +220,23 @@ def owner_with(kind, label, operand):
     if operand is not None:
         setattr(modifier, typed_rna(kind, MODIFIER_OPERANDS[kind]), operand)
     for key, spec in MODIFIER_SETTINGS[kind]["properties"].items():
-        if key not in NOT_LOOPED and key not in MODIFIER_OPERANDS.values():
+        if looped(kind, key):
             setattr(modifier, typed_rna(kind, key), value_for(spec, getattr(modifier, typed_rna(kind, key)), .37, key))
     return obj
 
 
 def modifier_configure():
     """Each setting configured alone ends the modifier exactly where writing that one property in Blender does."""
+    writer_only = {"%s.%s" % (kind, key) for kind, names in MODIFIER_RNA_NAMES.items()
+                   for key, name in names.items() if name is None and kind in MODIFIER_SETTINGS}
+    check("writer_only_settings_are_the_recorded_ones", writer_only == WRITER_ONLY)
     for kind, schema in MODIFIER_SETTINGS.items():
         window.scene = bpy.data.scenes.new("Configure " + kind)
         operand = operand_of(kind)
         obj, twin = owner_with(kind, "Owner", operand), owner_with(kind, "Twin", operand)
         required = {MODIFIER_OPERANDS[kind]: operand} if operand is not None else {}
         for key, spec in schema["properties"].items():
-            if key in NOT_LOOPED or key in MODIFIER_OPERANDS.values():
+            if not looped(kind, key):
                 continue
             prop = typed_rna(kind, key)
             value = value_for(spec, getattr(obj.modifiers["M"], prop), .61, key)
@@ -251,7 +265,7 @@ def modifier_add():
         obj, twin, operand = mesh("Owner " + kind), mesh("Twin " + kind), operand_of(kind)
         required = {MODIFIER_OPERANDS[kind]: operand} if operand is not None else {}
         for key, spec in schema["properties"].items():
-            if key in NOT_LOOPED or key in MODIFIER_OPERANDS.values():
+            if not looped(kind, key):
                 continue
             prop = typed_rna(kind, key)
             reference = twin.modifiers.new("Added", kind)

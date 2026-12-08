@@ -60,7 +60,7 @@ from itertools import islice
 import json
 import time
 
-from . import change_feed, goal_controls, object_bounds, planning_controls, visibility_facts, worker_facts
+from . import change_feed, goal_controls, object_bounds, planning_controls, turn_context_delta, visibility_facts, worker_facts
 from .legacy_names import WORKSPACE_DIRECTOR, read_property
 from .scene_read_values import label, revision_omission
 from .revision_budget import left_out
@@ -100,53 +100,56 @@ REVISION_NOTE = ("Exact handle/object_revision pairs in objects may bind angelo_
 
 
 class TurnContext:
-    """One prepared observation. ``commit()`` acknowledges its change feed."""
+    """One prepared observation. ``commit()`` acknowledges its change feed and delta baseline."""
 
-    def __init__(self, observation, stats, chat_id=None, baseline=None, through=0):
-        self.observation = observation
-        self.recovery_evidence = {}
-        self.stats = stats
-        self._chat_id, self._baseline, self._through = chat_id, baseline, through
+    def __init__(self, observation, stats, chat_id=None, baseline=None, through=0, delta_snapshot=None):
+        self.observation, self.recovery_evidence, self.stats = observation, {}, stats
+        self._chat_id, self._baseline, self._through, self._delta_snapshot = chat_id, baseline, through, delta_snapshot
 
-    def commit(self):
+    def commit(self, *, native_id=None):
         if self._baseline is not None and self._chat_id is not None:
             change_feed.acknowledge(self._chat_id, self._through, self._baseline)
             self._baseline = None
+        if self._delta_snapshot is not None and self._chat_id is not None:
+            turn_context_delta.commit(self._chat_id, self._delta_snapshot, native_id=native_id)
+            self._delta_snapshot = None
 
 
-def prepare(window, chat_id=None, clock=None, message=""):
+def prepare(window, chat_id=None, clock=None, message="", *, native_id=None, rebased=False, capture_delta=True):
     from .recovery_evidence import collect
     with collect() as records:
-        turn = _prepare(window, chat_id, clock, message)
+        turn = _prepare(window, chat_id, clock, message, native_id=native_id, rebased=rebased, capture_delta=capture_delta)
     turn.recovery_evidence = records
     return turn
 
 
-def _prepare(window, chat_id=None, clock=None, message=""):
-    """``message`` is the user's own text (empty for voice); names in it select rows.
-
-    ``clock`` measures the revision budget (``build``).
-    """
+def _prepare(window, chat_id=None, clock=None, message="", *, native_id=None, rebased=False, capture_delta=True):
+    """``message`` is user text; ``clock`` measures revision budget; ``native_id`` enables session deltas."""
     from .job_host import refuse_turn_while_locked
     refuse_turn_while_locked()  # A bake or export that locks Blender owns the scene until it ends.
     if change_feed.legacy_turn_context():
         return TurnContext(legacy_observation(window), {"version": 1})
     from . import scene_queries
-    epoch = scene_queries.document_epoch()
+    wall_started, cpu_started = time.perf_counter(), time.process_time()
+    epoch, hidden = scene_queries.document_epoch(), visibility_facts.Pass(window.view_layer)
     changed = change_feed.recent_objects(chat_id, int(window.scene.session_uid), epoch) if chat_id is not None else []
-    observation, stats, current = build(window, clock, message=message, changed=changed)
+    snap, delta_plan = turn_context_delta.prepare_plan(window, chat_id, epoch, native_id, rebased, changed, hidden, capture_delta)
+    observation, stats, current = build(window, clock, message=message, changed=changed, delta_plan=delta_plan, hidden=hidden)
     if scene_queries.document_epoch() != epoch:
-        # An ID replacement found while minting handles rotated the epoch; one
-        # rebuild keeps every handle in the payload from a single epoch. Feed
-        # rows from before it name objects of the replaced document.
-        observation, stats, current = build(window, clock, message=message)
+        hidden, delta_plan = visibility_facts.Pass(window.view_layer), None
+        observation, stats, current = build(window, clock, message=message, hidden=hidden)
+        snap, _ = turn_context_delta.prepare_plan(window, chat_id, scene_queries.document_epoch(), native_id, True, (), hidden, capture_delta)
     if chat_id is None:
         observation["changes_since_last_turn"] = {"status": "UNTRACKED"}
-        return TurnContext(_bounded(observation, stats), stats)
-    observation["changes_since_last_turn"], through = change_feed.report(chat_id, current)
-    observation.update(worker_facts.observed(chat_id), **goal_controls.observed_id(chat_id),   # State fields; held goal;
-                       **planning_controls.observed_id(chat_id))   # plan mode, while the chat plans (plan_mode.rst).
-    return TurnContext(_bounded(observation, stats), stats, chat_id, current, through)
+        bounded = _bounded(observation, stats)
+    else:
+        observation["changes_since_last_turn"], through = change_feed.report(chat_id, current)
+        observation.update(worker_facts.observed(chat_id), **goal_controls.observed_id(chat_id), **planning_controls.observed_id(chat_id))
+        bounded = _bounded(observation, stats)
+        if delta_plan is not None:
+            turn_context_delta.reconcile_delta_after_bound(bounded, stats, delta_plan, snap, current["object_count"])
+    stats.update(elapsed_ms=round((time.perf_counter() - wall_started) * 1000, 3), cpu_ms=round((time.process_time() - cpu_started) * 1000, 3))
+    return TurnContext(bounded, stats) if chat_id is None else TurnContext(bounded, stats, chat_id, current, through, snap)
 
 
 def legacy_observation(window):
@@ -159,14 +162,11 @@ def legacy_observation(window):
 
 
 def _ordered_objects(scene, layer, active, mentioned=(), changed=()):
-    """Active, mentioned, selected (view-layer order), recently changed, then
-    scene order; deduplicated. Selected objects leave room for the (at most
-    MAX_CHANGED_REVISIONS) recently changed ones."""
+    """Active, mentioned, selected (view-layer order), recently changed, then scene order; deduplicated."""
     chosen, seen = [], set()
 
     def take(obj):
-        key = obj.as_pointer()
-        if key not in seen:
+        if (key := obj.session_uid) not in seen:
             seen.add(key)
             chosen.append(obj)
 
@@ -174,7 +174,7 @@ def _ordered_objects(scene, layer, active, mentioned=(), changed=()):
         take(active)
     for obj in mentioned:
         take(obj)
-    room = MAX_OBJECTS - sum(obj.as_pointer() not in seen for obj in changed)
+    room = MAX_OBJECTS - sum(obj.session_uid not in seen for obj in changed)
     # Lazy iteration: a large selection is never materialized past the cap.
     for obj in islice(layer.objects.selected, MAX_OBJECTS + 1):
         if len(chosen) >= room:
@@ -182,7 +182,6 @@ def _ordered_objects(scene, layer, active, mentioned=(), changed=()):
         take(obj)
     for obj in changed:
         take(obj)
-    # A scene the list cannot hold whole gets at most MAX_FILL_OBJECTS scene-order rows besides these.
     limit = MAX_OBJECTS if len(scene.objects) <= MAX_OBJECTS else min(MAX_OBJECTS, len(chosen) + MAX_FILL_OBJECTS)
     for obj in scene.objects:
         if len(chosen) >= limit:
@@ -283,8 +282,8 @@ def _over_program_limits(obj):
     return mesh_over_limits(obj.data, (MAX_VERTICES, MAX_EDGES, MAX_FACES))
 
 
-def _rounded(values):
-    return [round(float(value), 6) for value in values]
+def _rounded(values, places=6):
+    return [0 if (r := round(float(v), places)) == 0.0 else (int(r) if r.is_integer() else r) for v in values]
 
 
 def _shape(obj, entry, instances=None):
@@ -369,7 +368,7 @@ def _scene_camera(scene, entry):
         axis = [-float(matrix[row][2]) for row in range(3)]
         length = sum(value * value for value in axis) ** .5
         entry["camera"] = {"handle": scene_queries.object_handle(camera), "location": _rounded(matrix.translation),
-                           "direction": [round(value / length, 3) for value in axis]}
+                           "direction": _rounded([value / length for value in axis], 3)}
     except (AttributeError, TypeError, ValueError, ReferenceError, ZeroDivisionError, IndexError):
         entry.pop("camera", None)
 
@@ -398,12 +397,8 @@ def _scene_settings(scene):
     return entry
 
 
-def build(window, clock=None, message="", changed=()):
-    """Return (observation, stats, feed baseline). Reads only bounded state.
-
-    ``changed`` holds the chat feed's (session UID, name) rows, most recent first.
-    ``clock`` measures ``REVISION_BUDGET_SECONDS`` (a new ``WorkClock`` by default).
-    """
+def build(window, clock=None, message="", changed=(), *, delta_plan=None, hidden=None):
+    """Return (observation, stats, feed baseline). Reads only bounded state."""
     from . import scene_queries
     clock = WorkClock() if clock is None else clock
     started, wall_started, cpu_started = clock(), time.perf_counter(), time.process_time()
@@ -412,25 +407,31 @@ def build(window, clock=None, message="", changed=()):
     stats = {"version": CONTEXT_VERSION, "revisions": 0}
     mentioned, mentions = _mentioned_objects(scene, message)
     recent, recent_report = _changed_objects(scene, changed)
-    named, changed_keys = {obj.as_pointer() for obj in mentioned}, {obj.as_pointer() for obj in recent}
+    named, changed_keys = {obj.session_uid for obj in mentioned}, {obj.session_uid for obj in recent}
     stats.update(mentioned=len(mentioned), recently_changed=len(recent))
     entries, revision_slots = [], MAX_SELECTED_REVISIONS
-    instances, hidden = object_bounds.InstanceFacts(getattr(layer, "depsgraph", None)), visibility_facts.Pass(layer)
+    instances = object_bounds.InstanceFacts(getattr(layer, "depsgraph", None))
+    hidden = visibility_facts.Pass(layer) if hidden is None else hidden
     small = len(scene.objects) <= SMALL_SCENE_OBJECTS
-    for obj in _ordered_objects(scene, layer, active, mentioned, recent):
+    if delta_plan is not None:
+        chosen, delta_full = turn_context_delta.ordered_delta_objects(
+            scene, layer, active, mentioned, recent, delta_plan, MAX_OBJECTS)
+    else:
+        chosen, delta_full = _ordered_objects(scene, layer, active, mentioned, recent), frozenset()
+    for obj in chosen:
         selected = bool(obj.select_get(view_layer=layer))
-        entry = {"name": label(obj.name), "type": obj.type, "handle": scene_queries.object_handle(obj),
-                 "location": [round(float(v), 6) for v in obj.location], "selected": selected,
-                 "active": obj == active, **hidden.entry(obj)}  # How it is hidden, if it is (visibility_facts).
+        handle = scene_queries.object_handle(obj)
+        entry = {"name": label(obj.name), "type": obj.type, "handle": handle,
+                 "location": _rounded(obj.location), "selected": selected,
+                 "active": obj == active, **hidden.entry(obj)}
         if obj.mode != "OBJECT":
             entry["mode"] = obj.mode
-        key = obj.as_pointer()
+        key = obj.session_uid
         if key in named:
             entry["mentioned"] = True
         if key in changed_keys:
             entry["recently_changed"] = True
-        if entry["active"] or key in named or key in changed_keys:
-            # Mentioned and changed objects are already bounded by their caps.
+        if entry["active"] or key in named or key in changed_keys or handle in delta_full:
             _shape(obj, entry, instances)
             _revision(window, obj, entry, started, clock, stats)
         elif (selected and revision_slots) or small:
@@ -440,8 +441,7 @@ def build(window, clock=None, message="", changed=()):
         elif selected:
             entry["revision_omitted"] = {"reason": "OVER_LIMIT", "detail": "selected_revision_count"}
         entries.append(entry)
-    object_count = len(scene.objects)
-    selected_count = len(layer.objects.selected)
+    object_count, selected_count = len(scene.objects), len(layer.objects.selected)
     active_handle = entries[0]["handle"] if entries and entries[0]["active"] else None
     workspace = getattr(window, "workspace", None)
     observation = {
@@ -458,6 +458,8 @@ def build(window, clock=None, message="", changed=()):
         observation["mentions"] = mentions
     if recent_report is not None:
         observation["recently_changed"] = recent_report
+    if delta_plan is not None:
+        turn_context_delta.finalize_delta_observation(observation, stats, delta_plan, object_count)
     current = {"scene_uid": int(scene.session_uid), "epoch": scene_queries.document_epoch(),
                "active_handle": active_handle, "mode": observation["mode"], "frame": scene.frame_current,
                "object_count": object_count, "selected_count": selected_count,
@@ -472,17 +474,14 @@ def _size(value):
 
 
 def _bounded(observation, stats):
-    """Keep the encoded payload under MAX_PAYLOAD_CHARS, dropping least relevant
-    entries first: objects that are not selected, mentioned or recently changed,
-    then feed rows, then the remaining non-active objects. The active object and
-    every top-level field always remain."""
+    """Keep encoded payload under MAX_PAYLOAD_CHARS, keeping active/selected/mentioned/changed rows."""
     total = _size(observation)
     if total <= MAX_PAYLOAD_CHARS:
         return observation
-    target = MAX_PAYLOAD_CHARS - 64  # Room for the flags set below.
-    entries = observation["objects"]
-    feed = observation.get("changes_since_last_turn", {})
-    droppable = [(entries, lambda e: not (e["selected"] or e["active"] or e.get("mentioned") or e.get("recently_changed")), None),
+    target, entries, feed = MAX_PAYLOAD_CHARS - 64, observation["objects"], observation.get("changes_since_last_turn", {})
+    total = turn_context_delta.trim_removed(observation, target, _size)
+    droppable = [(entries, lambda e: not (e["selected"] or e["active"] or e.get("mentioned") or e.get("recently_changed")
+                                          or e.get("added") or e.get("modified")), None),
                  (feed.get("objects", []), lambda _: True, "objects_overflow"),
                  (feed.get("datablocks", []), lambda _: True, "datablocks_overflow"),
                  (entries, lambda e: not e["active"], None)]
@@ -495,6 +494,5 @@ def _bounded(observation, stats):
                     feed[flag] = True
             index -= 1
     observation["truncated"] = observation["object_count"] > len(entries)
-    observation["payload_limited"] = True
-    stats["payload_limited"] = True
+    observation["payload_limited"] = stats["payload_limited"] = True
     return observation

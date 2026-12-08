@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <cstdint>
+#include <cstring>
+
+#include "BKE_curve.hh"
 #include "BKE_gtest_base.hh"
 #include "BKE_idtype.hh"
 #include "BKE_key.hh"
@@ -10,6 +14,10 @@
 #include "BKE_mesh.hh"
 #include "BKE_object.hh"
 
+#include "BLI_listbase.hh"
+
+#include "DNA_curve_types.h"
+#include "DNA_key_types.h"
 #include "DNA_object_types.h"
 
 #include "testing/testing.h"
@@ -356,6 +364,142 @@ TEST_F(ShapekeyTest, mesh_key_evaluation_absolute_uneqal_element_count)
   /* The values should be a linear interpolation between base and key1 at 95%. */
   EXPECT_NEAR(6.65, 0.95 * key1_data[6][0] + 0.05 * base_data[3][0], 0.001);
   MEM_delete(ob_eval);
+}
+
+TEST_F(ShapekeyTest, curve_bpoint_update_and_transform_zero_padding)
+{
+  Curve *cu = BKE_curve_add(bmain, "Test Poly Curve", OB_CURVES_LEGACY);
+  Nurb *nu = MEM_new<Nurb>(__func__);
+  nu->type = CU_POLY;
+  nu->pntsu = 2;
+  nu->pntsv = 1;
+  nu->bp = MEM_new_array_zeroed<BPoint>(2, __func__);
+  nu->bp[0].vec[0] = 1.0f;
+  nu->bp[0].vec[1] = 2.0f;
+  nu->bp[0].vec[2] = 3.0f;
+  nu->bp[0].vec[3] = 1.0f;
+  nu->bp[0].tilt = 0.25f;
+  nu->bp[0].radius = 1.5f;
+  nu->bp[1].vec[0] = 4.0f;
+  nu->bp[1].vec[1] = 5.0f;
+  nu->bp[1].vec[2] = 6.0f;
+  nu->bp[1].vec[3] = 1.0f;
+  nu->bp[1].tilt = -0.5f;
+  nu->bp[1].radius = 2.0f;
+  BLI_addtail(&cu->nurb, nu);
+
+  Key *key = BKE_key_add(bmain, &cu->id);
+  cu->key = key;
+  KeyBlock *kb = BKE_keyblock_add(key, "Basis");
+  const int tot = BKE_keyblock_curve_element_count(&cu->nurb);
+  ASSERT_EQ(tot, 2 * KEYELEM_ELEM_LEN_BPOINT);
+  const size_t byte_size = size_t(tot) * size_t(key->elemsize);
+  kb->data = MEM_new_array_uninitialized(size_t(tot), size_t(key->elemsize), __func__);
+  kb->totelem = tot;
+  /* Poison every byte with 0xFF (quiet NaN floats) before updating from curve. */
+  std::memset(kb->data, 0xFF, byte_size);
+
+  BKE_keyblock_update_from_curve(cu, kb, &cu->nurb);
+  const float *fp = static_cast<const float *>(kb->data);
+  for (int i = 0; i < 2; i++, fp += KEYELEM_FLOAT_LEN_BPOINT) {
+    EXPECT_FLOAT_EQ(fp[0], nu->bp[i].vec[0]);
+    EXPECT_FLOAT_EQ(fp[1], nu->bp[i].vec[1]);
+    EXPECT_FLOAT_EQ(fp[2], nu->bp[i].vec[2]);
+    EXPECT_FLOAT_EQ(fp[3], nu->bp[i].tilt);
+    EXPECT_FLOAT_EQ(fp[4], nu->bp[i].radius);
+    uint32_t pad_bits = 1u;
+    std::memcpy(&pad_bits, &fp[5], sizeof(pad_bits));
+    EXPECT_EQ(pad_bits, 0u);
+  }
+
+  /* BKE_keyblock_curve_data_transform must also zero fp[5] in a poisoned destination buffer. */
+  void *dst_raw = MEM_new_array_uninitialized(size_t(tot), size_t(key->elemsize), __func__);
+  std::memset(dst_raw, 0xFF, byte_size);
+  float mat[4][4] = {
+      {1.0f, 0.0f, 0.0f, 0.0f},
+      {0.0f, 1.0f, 0.0f, 0.0f},
+      {0.0f, 0.0f, 1.0f, 0.0f},
+      {0.0f, 0.0f, 0.0f, 1.0f},
+  };
+  BKE_keyblock_curve_data_transform(&cu->nurb, mat, kb->data, dst_raw);
+  const float *dst = static_cast<const float *>(dst_raw);
+  for (int i = 0; i < 2; i++, dst += KEYELEM_FLOAT_LEN_BPOINT) {
+    EXPECT_FLOAT_EQ(dst[0], nu->bp[i].vec[0]);
+    EXPECT_FLOAT_EQ(dst[1], nu->bp[i].vec[1]);
+    EXPECT_FLOAT_EQ(dst[2], nu->bp[i].vec[2]);
+    EXPECT_FLOAT_EQ(dst[3], nu->bp[i].tilt);
+    EXPECT_FLOAT_EQ(dst[4], nu->bp[i].radius);
+    uint32_t pad_bits = 1u;
+    std::memcpy(&pad_bits, &dst[5], sizeof(pad_bits));
+    EXPECT_EQ(pad_bits, 0u);
+  }
+  MEM_delete_void(dst_raw);
+}
+
+TEST_F(ShapekeyTest, curve_beztriple_update_and_transform_zero_padding)
+{
+  Curve *cu = BKE_curve_add(bmain, "Test Bezier Curve", OB_CURVES_LEGACY);
+  Nurb *nu = MEM_new<Nurb>(__func__);
+  nu->type = CU_BEZIER;
+  nu->pntsu = 2;
+  nu->pntsv = 1;
+  nu->bezt = MEM_new_array_zeroed<BezTriple>(2, __func__);
+  for (int i = 0; i < 2; i++) {
+    for (int h = 0; h < 3; h++) {
+      nu->bezt[i].vec[h][0] = float(i * 10 + h * 3 + 1);
+      nu->bezt[i].vec[h][1] = float(i * 10 + h * 3 + 2);
+      nu->bezt[i].vec[h][2] = float(i * 10 + h * 3 + 3);
+    }
+    nu->bezt[i].tilt = 0.375f + float(i) * 0.25f;
+    nu->bezt[i].radius = 1.25f + float(i) * 0.5f;
+  }
+  BLI_addtail(&cu->nurb, nu);
+
+  Key *key = BKE_key_add(bmain, &cu->id);
+  cu->key = key;
+  KeyBlock *kb = BKE_keyblock_add(key, "Basis");
+  const int tot = BKE_keyblock_curve_element_count(&cu->nurb);
+  ASSERT_EQ(tot, 2 * KEYELEM_ELEM_LEN_BEZTRIPLE);
+  const size_t byte_size = size_t(tot) * size_t(key->elemsize);
+  kb->data = MEM_new_array_uninitialized(size_t(tot), size_t(key->elemsize), __func__);
+  kb->totelem = tot;
+  /* Poison every byte with 0xFF (quiet NaN floats) before updating from curve. */
+  std::memset(kb->data, 0xFF, byte_size);
+
+  BKE_keyblock_update_from_curve(cu, kb, &cu->nurb);
+  const float *fp = static_cast<const float *>(kb->data);
+  for (int i = 0; i < 2; i++, fp += KEYELEM_FLOAT_LEN_BEZTRIPLE) {
+    for (int h = 0; h < 3; h++) {
+      EXPECT_FLOAT_EQ(fp[h * 3 + 0], nu->bezt[i].vec[h][0]);
+      EXPECT_FLOAT_EQ(fp[h * 3 + 1], nu->bezt[i].vec[h][1]);
+      EXPECT_FLOAT_EQ(fp[h * 3 + 2], nu->bezt[i].vec[h][2]);
+    }
+    EXPECT_FLOAT_EQ(fp[9], nu->bezt[i].tilt);
+    EXPECT_FLOAT_EQ(fp[10], nu->bezt[i].radius);
+    uint32_t pad_bits = 1u;
+    std::memcpy(&pad_bits, &fp[11], sizeof(pad_bits));
+    EXPECT_EQ(pad_bits, 0u);
+  }
+
+  /* BKE_keyblock_curve_data_transform must also zero fp[11] in a poisoned destination buffer. */
+  void *dst_raw = MEM_new_array_uninitialized(size_t(tot), size_t(key->elemsize), __func__);
+  std::memset(dst_raw, 0xFF, byte_size);
+  float mat[4][4] = {
+      {1.0f, 0.0f, 0.0f, 0.0f},
+      {0.0f, 1.0f, 0.0f, 0.0f},
+      {0.0f, 0.0f, 1.0f, 0.0f},
+      {0.0f, 0.0f, 0.0f, 1.0f},
+  };
+  BKE_keyblock_curve_data_transform(&cu->nurb, mat, kb->data, dst_raw);
+  const float *dst = static_cast<const float *>(dst_raw);
+  for (int i = 0; i < 2; i++, dst += KEYELEM_FLOAT_LEN_BEZTRIPLE) {
+    EXPECT_FLOAT_EQ(dst[9], nu->bezt[i].tilt);
+    EXPECT_FLOAT_EQ(dst[10], nu->bezt[i].radius);
+    uint32_t pad_bits = 1u;
+    std::memcpy(&pad_bits, &dst[11], sizeof(pad_bits));
+    EXPECT_EQ(pad_bits, 0u);
+  }
+  MEM_delete_void(dst_raw);
 }
 
 }  // namespace bke::tests

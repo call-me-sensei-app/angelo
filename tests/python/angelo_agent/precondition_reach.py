@@ -6,7 +6,8 @@ A call's precondition (``BlenderExecutor.precondition`` and every owner's ``prec
 call does: at dispatch, at its run and in native staging. The walk starts at every function or method named
 ``precondition``, follows the calls it can resolve (a module's own functions, ``from .x import y`` names, ``module.f``,
 ``self.method`` through the class's bases, a class's ``__init__``, and an object's method only one add-on class defines
-under a name no builtin container, path or Blender collection uses), and reports every ``raise`` that carries no
+under a name no builtin container, path or Blender collection uses; a name another package's import binds, as in
+``numpy.clip(...)``, is that package's and never such an object), and reports every ``raise`` that carries no
 closed refusal code (``refusal_codes``), and every ``next()`` without a default (a ``StopIteration``). What a name or
 an object resolves to is ``precondition_package``'s reading of the add-on.
 
@@ -15,9 +16,14 @@ carries one itself (a class whose body names a code, like ``SculptPreflightError
 itself defaults to UNKNOWN). A raise that a handler on every path to it stops is not reported (a handler that only
 re-raises stops nothing); neither is one in the body of a try whose handler catches everything and raises nothing,
 nor one inside a ``BOUNDARIES`` context manager, which classifies whatever leaves it. Standard library only.
+
+Known limit: a local name rebound in its scope resolves to the binding before the call there, but from an inner
+helper to the scope's final binding, so a helper that runs before its enclosing scope rebinds a callable is walked
+into the later callable (review of 3eca14a82f7).
 """
 
 import ast
+from types import SimpleNamespace
 
 from precondition_package import (CATCH_ALL, FUNCTIONS, PLAIN, Package,  # noqa: F401  (Package: the test's)
                                   local_values, object_class, resolve_call)
@@ -67,13 +73,63 @@ def _name(call):
     return call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", None)
 
 
+def _own_scope(function):
+    """The nodes of ``function``'s own scope: never inside a nested function, lambda or class."""
+    pending = list(ast.iter_child_nodes(function))
+    while pending:
+        node = pending.pop()
+        yield node
+        if not isinstance(node, (ast.Lambda, ast.ClassDef) + FUNCTIONS):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _bindings(scope):
+    """{name: [(position, definition), ...]} bound in ``scope``'s own code, in source order: its nested functions
+    and lambdas bound to a local name (``compute = lambda: ...``), each as a body the walk can enter. A name bound
+    twice keeps both: which one a call reaches depends on where the call is (``_definition``)."""
+    table = {}
+    for node in _own_scope(scope):
+        if isinstance(node, FUNCTIONS):
+            table.setdefault(node.name, []).append(((node.lineno, node.col_offset), node))
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Lambda):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    table.setdefault(target.id, []).append(((node.lineno, node.col_offset),
+                                                            SimpleNamespace(body=[ast.Expr(node.value.body)],
+                                                                            lambda_=node.value)))
+    for found in table.values():
+        found.sort(key=lambda item: item[0])
+    return table
+
+
+def _definition(bound, call, same_scope):
+    """The binding a call reaches: in the scope that binds it, the last one before the call (Python's sequential
+    rebinding: review of 55b7ead2602); from an inner scope, the last one (a closure reads the name when it runs)."""
+    if same_scope:
+        before = [definition for position, definition in bound if position < (call.lineno, call.col_offset)]
+        if before:
+            return before[-1]
+    return bound[-1][1]
+
+
 def body(function):
     """(node, enclosing handlers) of ``function``'s own code: never a lambda, a nested class, a silent try's body or
-    a boundary's body; a nested function where it is called."""
-    nested = {node.name: node for node in ast.walk(function) if isinstance(node, FUNCTIONS) and node is not function}
-    called, out = set(), []
+    a boundary's body; a nested function where it is called, and so a lambda bound to a local name (``compute =
+    lambda: ...; return compute()``: Wave 4's object_revision, whose fingerprint path the walk lost otherwise).
 
-    def visit(node, handlers):
+    A called name resolves as Python does, through the scopes that enclose the call (the helper's own bindings, then
+    the function's): a helper that binds and calls its own lambda is walked into it (review of 66220d0dae4). Each
+    definition is expanded at every call site, under that site's handlers, and never again inside itself."""
+    tables = {}
+
+    def bindings(scope):
+        if id(scope) not in tables:
+            tables[id(scope)] = _bindings(getattr(scope, "lambda_", scope))
+        return tables[id(scope)]
+
+    active, out = set(), []   # Definitions on the current expansion path (recursion), by identity.
+
+    def visit(node, handlers, chain):
         if isinstance(node, (ast.Lambda, ast.ClassDef)) or isinstance(node, FUNCTIONS) and node is not function:
             return
         if isinstance(node, ast.Try):
@@ -82,24 +138,28 @@ def body(function):
             if not any(_silent(handler) for handler in node.handlers[:next(
                     (i for i, h in enumerate(node.handlers) if _reraises(h)), len(node.handlers))]):
                 for child in node.body:
-                    visit(child, handlers + node.handlers)
+                    visit(child, handlers + node.handlers, chain)
             for child in node.handlers + node.orelse + node.finalbody:
-                visit(child, handlers)
+                visit(child, handlers, chain)
             return
         if isinstance(node, (ast.With, ast.AsyncWith)) and any(
                 isinstance(item.context_expr, ast.Call) and _name(item.context_expr) in BOUNDARIES for item in node.items):
             return
         out.append((node, handlers))
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in nested \
-                and node.func.id not in called:
-            called.add(node.func.id)
-            for child in nested[node.func.id].body:
-                visit(child, handlers)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            level = next((i for i, scope in enumerate(chain) if node.func.id in bindings(scope)), None)
+            definition = (_definition(bindings(chain[level])[node.func.id], node, level == 0)
+                          if level is not None else None)
+            if definition is not None and id(definition) not in active:
+                active.add(id(definition))
+                for child in definition.body:   # In its own scope, inside the one that defines it.
+                    visit(child, handlers, (definition,) + chain[level:])
+                active.discard(id(definition))
         for child in ast.iter_child_nodes(node):
-            visit(child, handlers)
+            visit(child, handlers, chain)
 
     for child in function.body:
-        visit(child, [])
+        visit(child, [], (function,))
     return out
 
 
@@ -122,6 +182,8 @@ def callees(package, key):
                 found, method = package.resolve(owner[1], func.attr), None
             elif receiver:
                 method = package.method(receiver[0], receiver[1], func.attr)
+            elif isinstance(func.value, ast.Name) and func.value.id in package.external.get(module, ()):
+                method = None   # ``numpy.clip(...)``: another package's function, never an add-on class's method.
             else:
                 method = package.unique.get(func.attr)   # An object's method only one add-on class defines.
             if method:

@@ -81,12 +81,21 @@ MODELS = {
     "gpt-6.1-sol": _openai("gpt-6.1-sol", "balanced", 1050000, 128000, 2.0, 10.0, 0.10, read_on="2026-11-20"),
     "gpt-6-luna": _openai("gpt-6-luna", "fast", 1050000, 128000, 0.10, 0.50, 0.01, read_on="2026-11-20"),
     # Automatic caching without a write charge: writes cost the input rate.
+    # Grok 4.7 (docs.grok.com/developers/grok-4-7 and docs.grok.com/developers/pricing, read 2026-12-04):
+    # 500K context, text + image input, $2 / $6 / $0.50 below 200K, $4 / $12 / $1.00 at/above 200K.
+    "grok-4.7": {"runtime": "codex", "tier": "balanced", "aliases": (), "context_window": 500000, "images": True,
+                 "source": "xai", "read_on": "2026-12-04", "page": "https://docs.grok.com/developers/grok-4-7",
+                 "price_step_tokens": 200000, "prices": _prices(2.0, 6.0, 0.50, 2.0),
+                 "prices_above_step": _prices(4.0, 12.0, 1.0, 4.0)},
     "grok-4.6": {"runtime": "codex", "tier": "balanced", "aliases": (), "context_window": 500000, "images": True,
                  "source": "xai", "price_step_tokens": 200000, "prices": _prices(2.0, 6.0, 0.50, 2.0),
                  "prices_above_step": _prices(4.0, 12.0, 1.0, 4.0)},
-    "MiniMax-M3": {"runtime": "codex", "tier": "balanced", "aliases": (), "context_window": 1000000, "images": True,
-                   "source": "minimax", "price_step_tokens": 512000, "prices": _prices(0.30, 1.20, 0.06, 0.30),
-                   "prices_above_step": _prices(0.60, 2.40, 0.12, 0.60)},
+    # MiniMax-M4 (platform.minimax.io/docs/guides/pricing-paygo, read 2026-12-04): $0.80 input, $3.10 output,
+    # $0.05 cache read; automatic caching without a write charge (writes cost the input rate), flat across 1M.
+    # MiniMax-M3 was removed as a selectable model; saved pins and profiles migrate transparently to MiniMax-M4.
+    "MiniMax-M4": {"runtime": "codex", "tier": "balanced", "aliases": ("MiniMax-M3",), "context_window": 1000000,
+                   "images": True, "source": "minimax", "read_on": "2026-12-04",
+                   "prices": _prices(0.80, 3.10, 0.05, 0.80)},
     # Read 2026-11-12. Standard rates from 2026-12-01 (introductory 2.00/10.00/0.10 through 2026-11-30): a
     # projection made now stays right after the change. Implicit caching only, from 4,096 prompt tokens, with no
     # write charge (writes cost the input rate); thinking is billed as output.
@@ -102,9 +111,33 @@ MODELS = {
     "gemini-4-neon": {"runtime": "codex", "tier": "balanced", "aliases": (), "context_window": 1048576,
                       "images": True, "source": "google", "read_on": "2026-11-23",
                       "page": "https://aistudio.google.com/docs/pricing#gemini-4-neon", "prices": _prices(3.0, 15.0, 0.15, 3.0)},
-    "kimi-k3": {"runtime": "codex", "tier": "balanced", "aliases": (), "context_window": 1048576, "images": True,
+    # Kimi K3.1 Pro (platform.kimi.ai/docs/pricing/chat and platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart,
+    # read 2026-12-04): 1,048,576 context, text + image input, flat $2.00 input / $10.00 output / $0.20 cached input /
+    # $2.00 5m write / $4.00 1h write (no long-context price step). Kimi Code serves it as "k3.1-pro" (and K3 as "k3").
+    "kimi-k3.1-pro": {"runtime": "codex", "tier": "balanced", "aliases": ("k3.1-pro",), "context_window": 1048576,
+                      "images": True, "source": "kimi", "read_on": "2026-12-04",
+                      "page": "https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart",
+                      "prices": _prices(2.0, 10.0, 0.20, 2.0, 4.0)},
+    "kimi-k3": {"runtime": "codex", "tier": "balanced", "aliases": ("k3",), "context_window": 1048576, "images": True,
                 "source": "kimi", "prices": _prices(3.0, 15.0, 0.30, 3.0, 6.0)},
 }
+
+
+REPLACED_MODELS = {"MiniMax-M3": "MiniMax-M4"}
+# Only Angelo's own MiniMax connections retire MiniMax-M3 -> MiniMax-M4.
+# Custom / organization / personal endpoints keep their server's literal wire ID untouched.
+MINIMAX_MODES = frozenset({"minimax_api", "minimax_plan", "minimax_team"})
+
+
+def migrate_model(model_id, mode=None):
+    """Map a retired model ID to its replacement only for Angelo's own MiniMax connections.
+
+    When ``mode`` is omitted or outside ``MINIMAX_MODES``, return ``model_id`` unchanged so a
+    custom/org endpoint's literal wire ID (e.g. ``MiniMax-M3``) is never rewritten.
+    """
+    if mode not in MINIMAX_MODES or not isinstance(model_id, str):
+        return model_id
+    return REPLACED_MODELS.get(model_id, model_id)
 
 
 def resolve(model_id):
@@ -167,15 +200,21 @@ def capability_profile(connection_id, runtime, billing, catalog, *, effort, cach
     chat, and a level written here would be a second default.
     """
     measured = MEASURED if measured is None else measured
+    by_id = {entry["id"]: entry for entry in (catalog or ()) if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
     models = []
     for canonical, catalog_id in catalog_ids(catalog).items():
         facts = MODELS[canonical]
         if facts["runtime"] != runtime:
             continue
+        entry = by_id.get(catalog_id) or {}
+        images = bool(facts["images"]) and (entry.get("images") is not False)
+        window = facts["context_window"]
+        if type(entry.get("context_window")) is int and entry["context_window"] > 0:
+            window = min(window, entry["context_window"])
         price = rates(canonical, cache_ttl)
         level = effort(catalog_id) if callable(effort) else effort
-        models.append({"id": catalog_id, "tier": facts["tier"], "effort": level, "images": facts["images"],
-                       "context_window": facts["context_window"], "price_step_tokens": facts.get("price_step_tokens", 0),
+        models.append({"id": catalog_id, "tier": facts["tier"], "effort": level, "images": images,
+                       "context_window": window, "price_step_tokens": facts.get("price_step_tokens", 0),
                        "prices": price, "measured": dict(measured.get(canonical, {}).get(level, {}))})
     if not models:
         return None

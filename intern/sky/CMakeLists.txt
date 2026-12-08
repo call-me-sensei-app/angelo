@@ -14,6 +14,7 @@ set(SRC
   source/sky_single_scattering.cpp
   source/sky_multiple_scattering.cpp
   source/sky_hosek.cpp
+  source/sky_star.cpp
   source/sky_hosek_data.h
 
   include/sky_hosek.h

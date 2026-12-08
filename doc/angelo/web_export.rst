@@ -32,8 +32,14 @@ Angelo's agent and an MCP app get the same file:
   * ``angelo_web_export`` (approved): one .glb at ``output``,
     workspace-relative, default ``web/scene.glb``, the measured budget and the
     findings. It writes like a job's output (``job_outputs``): held folders
-    that are never links, a free name when the name is taken, never over a
-    file, and a snapshot like any file edit. Its result also carries
+    that are never links, a free name when the name is taken, and a snapshot
+    like any file edit. Blender writes to private scratch first. The background
+    read-back takes its snapshot from the absolute published filename while
+    the result gives the workspace-relative receipt. Immediate and deferred
+    failures return closed codes. The failed chat row shows the translated
+    reason. If staging cleanup fails after publication,
+    the result keeps the published receipt and reports ``CLEANUP_FAILED``.
+    Filesystem diagnostics stay in the local log. Its result also carries
     ``preflight``: the engine preflight's ``WEB`` rules, and ``readback:
     "running"`` while a background Angelo reads the written file back; that
     comparison arrives as a chat notice and in the next request's ``preflight``

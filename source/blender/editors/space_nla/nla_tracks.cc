@@ -730,15 +730,9 @@ static wmOperatorStatus nlaedit_delete_tracks_exec(bContext *C, wmOperator * /*o
         continue;
       }
 
-      /* if track is currently 'solo', then AnimData should have its
-       * 'has solo' flag disabled
-       */
-      if (nlt->flag & NLATRACK_SOLO) {
-        adt->flag &= ~ADT_NLA_SOLO_TRACK;
-      }
-
-      /* call delete on this track - deletes all strips too */
-      BKE_nlatrack_remove_and_free(&adt->nla_tracks, nlt, true);
+      /* Call delete on this track - deletes all strips too. Angelo: the AnimData's 'has solo' flag
+       * is cleared only when no remaining track is soloed (joined armatures can carry several). */
+      BKE_nlatrack_remove_and_free_from_animdata(*adt, nlt, true);
       ale.update = ANIM_UPDATE_DEPS;
     }
   }

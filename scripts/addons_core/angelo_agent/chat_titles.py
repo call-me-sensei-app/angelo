@@ -89,6 +89,8 @@ OTHER = {"angelo_inspect_scene": (n_("Read scene"), n_("Reading the scene"), n_(
          "angelo_execute_python": (n_("Ran Blender Python"), n_("Running Blender Python"), n_("Run Blender Python")),
          "angelo_read_reference": (n_("Read attached file"), n_("Reading the attached file"),
                                    n_("Open the attached file")),
+         "angelo_attachment_file": (n_("Brought in an attached file"), n_("Bringing in an attached file"),
+                                    n_("Bring in an attached file")),
          "web_search": (n_("Searched the web"), n_("Searching the web"), n_("Search the web")),
          "WebSearch": (n_("Searched the web"), n_("Searching the web"), n_("Search the web")),
          "WebFetch": (n_("Read a web page"), n_("Reading a web page"), n_("Open a web page")),
@@ -106,6 +108,8 @@ OTHER = {"angelo_inspect_scene": (n_("Read scene"), n_("Reading the scene"), n_(
                                  n_("Check the scene for a game engine")),
          "angelo_engine_fix": (n_("Fixed the scene for a game engine"), n_("Fixing the scene for a game engine"),
                                n_("Fix the scene for a game engine")),
+         "angelo_engine_export": (n_("Exported for a game engine"), n_("Exporting for a game engine"),
+                                  n_("Export for a game engine")),
          "angelo_skeleton_check": (n_("Checked a rig for a game engine"), n_("Checking a rig for a game engine"),
                                    n_("Check a rig for a game engine")),
          "angelo_game_ready_check": (n_("Checked a mesh for games"), n_("Checking a mesh for games"),
@@ -255,13 +259,24 @@ def tool_title(message):
         forms = title_forms(message)
     else:
         forms = UNKNOWN
-    title = title_form(forms, message)
+    title = attachment_title(message) if name == "angelo_attachment_file" else title_form(forms, message)
     if message.get("collaborator"):
         title = iface_("{collaborator} · {action}", collaborator=message["collaborator"], action=title)
     if message.get("reverted"):
         return _with_state(title, "reverted")
     state = _state(message, {"queued": "queued", "running": "running", "approval": "approval", "failed": "failed"})
     return _with_state(title, _running_state(forms, message, state))
+
+
+def attachment_title(message):
+    """``angelo_attachment_file``: "Brought in “{name}”" once the file is in the scene (its result names it), else the
+    row's own forms (bringing in, bring in), which name no file the row does not know yet."""
+    result = message.get("result") if isinstance(message.get("result"), dict) else {}
+    named = str(result.get("name") or "").strip()[:120]
+    if named and happened(message) and not result.get("error"):
+        return iface_("Brought in “{name}”", name=named)
+    from .activity_text import title_forms
+    return title_form(title_forms(message), message)
 
 
 def delegate_title(message):

@@ -91,7 +91,9 @@ class GeminiSpecTests(unittest.TestCase):
         self.assertEqual((carbon["default"], neon["default"]), (True, False))   # Existing connections keep Carbon.
         self.assertEqual(spec["wire_api"], "gemini")
         coding_google = [mode for mode, s in SPECS.items() if s["group"] == CODING and s["provider"] == "GOOGLE"]
-        self.assertEqual(coding_google, ["gemini_api"])   # No team route until the gateway allows the path.
+        # No team route until the gateway allows the path; the subscription runs on Google's own CLI, not this wire.
+        self.assertEqual(coding_google, ["gemini_api", "gemini_subscription"])
+        self.assertNotIn("wire_api", SPECS["gemini_subscription"])
 
     def test_a_chat_that_chooses_neon_sends_neon_at_its_own_default(self):
         """The launch's process default is the connection's default model; each turn names the chosen one."""
@@ -119,9 +121,11 @@ class GeminiSpecTests(unittest.TestCase):
             self.assertTrue(provider_registry.available("gemini_api"))
             self.assertIn("GOOGLE", [p for p, _, _ in provider_registry.provider_items(CODING)])
             self.assertEqual(provider_registry.methods(CODING, "GOOGLE"), ("API_KEY",))
-        for mode in SPECS:   # Every other mode is unaffected by the gate.
-            if mode != "gemini_api":
-                self.assertTrue(provider_registry.available(mode), mode)
+        from unittest.mock import patch as patched   # A feed switch (gemini_subscription's) is not this gate.
+        with patched("angelo_agent.remote_features.enabled", return_value=True):
+            for mode in SPECS:   # Every other mode is unaffected by the gate.
+                if mode != "gemini_api":
+                    self.assertTrue(provider_registry.available(mode), mode)
 
     def test_the_form_s_provider_list_follows_availability_while_the_app_runs(self):
         """A remote switch or the runtime's wire can change what is available after the add-on loaded; the New
@@ -221,7 +225,7 @@ class GeminiSpecTests(unittest.TestCase):
 
     def test_an_inherited_gemini_key_never_reaches_a_child(self):
         with patch.dict(os.environ, {"ANGELO_GEMINI_API_KEY": OTHER, "GEMINI_API_KEY": OTHER, "GOOGLE_API_KEY": OTHER}):
-            env = runtime_launch.child_environment("grok_api", KEY)
+            env = runtime_launch.child_environment("grok_api", "xai-test-key-not-real-000000000000000")
         self.assertFalse({"ANGELO_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"} & set(env))
 
     def test_the_check_reads_googles_catalog_without_billing(self):
@@ -338,7 +342,7 @@ class FormContractTests(unittest.TestCase):
     def test_replacing_or_removing_a_source_reaches_its_dependents(self):
         replace = UI_SOURCE[UI_SOURCE.index("def replace_connection_key"):UI_SOURCE.index("def remember_saved_key")]
         self.assertIn("shared_keys_ui.in_use(identity)", replace)
-        self.assertIn("shared_keys_ui.share(identity)", replace)
+        self.assertIn("shared_keys_ui.share(identity, check=check)", replace)
         removal = UI_SOURCE[UI_SOURCE.index("class ANGELO_OT_connection_remove"):]
         self.assertIn("shared_keys_ui.strand(self.connection_id)", removal[:4000])
 

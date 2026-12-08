@@ -7,7 +7,8 @@ The agent runtime keeps the Codex version string of the release it is built from
 version. ``identity`` names the file the app will start, following the app's own rule
 (``agent_runtime.executable``): ``ANGELO_AGENT_RUNTIME=off`` is the person's own Codex, a path there
 is that file, and otherwise the runtime bundled beside the binary
-(``Angelo.app/Contents/Helpers/codex``, ``<install folder>/agent-runtime/codex.exe``). It hashes that
+(``Angelo.app/Contents/Helpers/codex``, ``<install folder>/agent-runtime/codex.exe``, Linux's
+``<extracted folder>/agent-runtime/codex``). It hashes that
 file once, before any trial, so no timing includes it. Standard library only.
 """
 
@@ -26,7 +27,9 @@ def bundled(binary, platform=None):
     binary = Path(binary)
     if (platform or sys.platform) == "darwin":
         return binary.parent.parent / "Helpers" / "codex"   # Angelo.app/Contents/MacOS/Angelo
-    return binary.parent / "agent-runtime" / "codex.exe"
+    if (platform or sys.platform) == "win32":
+        return binary.parent / "agent-runtime" / "codex.exe"
+    return binary.parent / "agent-runtime" / "codex"          # Linux: <extracted folder>/blender
 
 
 def digest(path, block=8 << 20):

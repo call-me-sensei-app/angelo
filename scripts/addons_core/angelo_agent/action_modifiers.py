@@ -40,6 +40,11 @@ def _configure_modifier(context, obj, modifier, kind, settings):
         modifier.object = operand
     if 'fit_type' in implied:
         modifier.fit_type = 'FIXED_COUNT'
+    if 'collection' in implied:  # A Flesh modifier's stated colliders: a collection of the bound scene, or none.
+        collection = flesh_colliders(context, settings['colliders'])
+        modifier.collection = collection
+        if modifier.collection != collection:
+            raise RefusalError('FLESH colliders did not retain its collection', code='INTERNAL_ERROR')
     for key, value in settings.items():
         name = renamed.get(key, key)
         if name is None or key in ('mirror_object', 'operand'):
@@ -67,6 +72,12 @@ def require_remesh(mode):
     if not available:
         raise RefusalError('REMESH_UNAVAILABLE: this Blender build lacks %s, so a %s Remesh modifier would do nothing'
                          % ('OpenVDB' if mode == 'VOXEL' else 'the remesh feature', mode), code='UNSUPPORTED')
+
+
+def flesh_colliders(context, name):
+    """A private evaluation copy of the collection bound at admission. None clears the pointer."""
+    from .program_flesh import resolve
+    return resolve(context, name)
 
 
 # A Shrinkwrap's target and a Curve modifier's object: staged objects, checked by _operand.

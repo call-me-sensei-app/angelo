@@ -624,12 +624,21 @@ enum class ARegionQuadviewIndex : uint8_t {
 enum ARegionRuntimeFlag : uint8_t {
   /** Move redo panel in +Y direction to avoid overlapping with other UI elements, see: #62258 */
   HUD_PADDING = (1 << 0),
+  /**
+   * Angelo: the last draw of this 3D view region showed a stand-in while its engine prepares what it needs
+   * (#DrawEngine::angelo_preparing; EEVEE's shaders, Cycles' first result). Read as `Region.angelo_engine_preparing`.
+   */
+  ANGELO_ENGINE_PREPARING = (1 << 1),
 };
 ENUM_OPERATORS(ARegionRuntimeFlag)
 
 struct ARegionRuntime {
   /** Callbacks for this region type. */
   struct ARegionType *type;
+
+  /** Angelo: this region's number for the session and its address then (BKE_angelo_ui_session_uid.hh). */
+  uint32_t session_uid = 0;
+  uint32_t session_uid_owner[2] = {};
 
   /** Runtime for partial redraw, same or smaller than #ARegion::winrct. */
   rcti drawrct = {};
@@ -881,6 +890,12 @@ struct AssetShelfType {
                             ui::Layout &layout);
 
   const AssetWeakReference *(*get_active_asset)(const AssetShelfType *shelf_type);
+
+  /**
+   * Angelo: whether the shelf type draws its own empty state for `shelf` as it stands (its library and catalog tab),
+   * so Blender leaves out its "No assets in this catalog." hint there. Asked when a build lists nothing.
+   */
+  bool (*angelo_own_empty_state)(const AssetShelfType *shelf_type, const AssetShelf *shelf);
 
   /** RNA integration. */
   ExtensionRNA rna_ext;

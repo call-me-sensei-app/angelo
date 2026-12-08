@@ -226,6 +226,10 @@ class SweepTests(unittest.TestCase):
     """The review of 93ef5b1, M1: a change a script's run left on the preference is put back at its end (On protects,
     so a run that turned it off is put back on)."""
 
+    class Property:
+        def __init__(self, identifier):
+            self.identifier = identifier
+
     def sweep(self, prefs):
         from angelo_agent import script_confinement_sweep as sweep
         bpy = types.SimpleNamespace(app=types.SimpleNamespace(handlers=types.SimpleNamespace(), driver_namespace={}),
@@ -246,13 +250,12 @@ class SweepTests(unittest.TestCase):
 
     def test_a_changed_definition_is_reported(self):
         """The review of a121c9a, M2's backstop: C refuses it; a definition that changed anyway is reported."""
-        pointers = {strict.NAME: 1, "allow_local_cli": 2}
-        properties = {name: types.SimpleNamespace(as_pointer=lambda name=name: pointers[name]) for name in pointers}
+        properties = {name: self.Property(name) for name in (strict.NAME, "allow_local_cli")}
         prefs = types.SimpleNamespace(allow_local_cli=False, strict_script_protection=True,
                                       bl_rna=types.SimpleNamespace(properties=properties))
         begin, end = self.sweep(prefs)
         snapshot = begin()
-        pointers[strict.NAME] = 3   # Redefined: a new PropertyRNA.
+        properties[strict.NAME] = self.Property(strict.NAME)   # Redefined: a new PropertyRNA.
         self.assertIn("a setting's definition changed", end(snapshot))
 
     def test_a_run_that_turned_it_on_keeps_it(self):
@@ -289,13 +292,12 @@ class SweepTests(unittest.TestCase):
     def test_on_at_the_start_reports_a_changed_widening_definition(self):
         """The perf re-read of 0874e40, SHOULD-1, while Strict protects: a widening setting redefined to read back its
         old value is caught by its definition."""
-        pointers = {strict.NAME: 1, "allow_local_cli": 2}
-        properties = {name: types.SimpleNamespace(as_pointer=lambda name=name: pointers[name]) for name in pointers}
+        properties = {name: self.Property(name) for name in (strict.NAME, "allow_local_cli")}
         prefs = types.SimpleNamespace(allow_local_cli=False, strict_script_protection=True,
                                       bl_rna=types.SimpleNamespace(properties=properties))
         begin, end = self.sweep(prefs)
         snapshot = begin()
-        pointers["allow_local_cli"] = 3
+        properties["allow_local_cli"] = self.Property("allow_local_cli")
         self.assertIn("a setting's definition changed", end(snapshot))
 
     def test_on_at_the_start_keeps_both_checks(self):

@@ -148,11 +148,17 @@ void RE_bake_margin(ImBuf *ibuf,
                     const char margin_type,
                     const Mesh *mesh,
                     const StringRef uv_layer,
-                    const float uv_offset[2])
+                    const float uv_offset[2],
+                    TextureMarginReplay *replay)
 {
   /* margin */
   switch (margin_type) {
     case R_BAKE_ADJACENT_FACES:
+      if (replay) { /* Angelo: found once for every pass of a multi-pass bake (RE_texture_margin.h). */
+        RE_generate_texturemargin_adjacentfaces_replayed(
+            ibuf, mask, margin, mesh, uv_layer, uv_offset, true, *replay);
+        break;
+      }
       RE_generate_texturemargin_adjacentfaces(ibuf, mask, margin, mesh, uv_layer, uv_offset, true);
       break;
     default:

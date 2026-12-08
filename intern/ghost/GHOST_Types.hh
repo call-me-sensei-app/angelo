@@ -21,6 +21,15 @@ VK_DEFINE_HANDLE(VmaAllocator)
 #include "MEM_guardedalloc.h"
 
 using GHOST_TBacktraceFn = void (*)(FILE *file_handle);
+/**
+ * Called once, on the main thread, when the connection to the display server is lost for good
+ * (see #GHOST_ISystem::setDisplayLostFn): the windows and GPU contexts are gone, the process ends
+ * right after it returns. \a server_gone: the server ended the connection (its socket closed or
+ * was reset: the compositor or X server stopped). False when this process's side closed it (a
+ * protocol error, a request for an extension the server lacks), which says something in this
+ * process, its GPU stack for example, failed.
+ */
+using GHOST_TDisplayLostFn = void (*)(bool server_gone);
 
 using GHOST_TUserDataPtr = void *;
 
@@ -780,6 +789,34 @@ struct GHOST_TEventKeyData {
    * All back-ends must set this variable for correct behavior regarding repeatable keys.
    */
   char is_repeat;
+
+  /** A key an NDOF device's button sends (Enter, Tab, Space...): another physical source than the
+   * keyboard's key of the same code (``WM_angelo_key_gesture.hh``). */
+  char from_ndof;
+
+  /** This event continues the previous key event's physical press without being a repeat: the
+   * second and later packets of one input-method commit (X11 sends one key event per character).
+   * Metadata only, for ``WM_angelo_key_gesture.hh``: ``is_repeat`` and text input are untouched. */
+  char is_continuation;
+
+  /** A key that was already down when this application gained the keyboard (its own press went
+   * elsewhere, or was before a focus boundary), at its first event since: a press is sent with
+   * ``is_repeat`` and starts a new held gesture for ``WM_angelo_key_gesture.hh``, never the
+   * continuation of a hold remembered from before the boundary (the key may have been released and
+   * pressed again meanwhile); a release ends the key's gesture with serial 0 (no press Blender saw). */
+  char is_inherited;
+
+  /** No physical key moved: the event repairs a window's modifier state (a window or the keyboard
+   * focus arrived or left with modifiers held). ``WM_angelo_key_gesture.hh`` leaves every gesture as
+   * it was and gives the event press serial 0. */
+  char is_state_repair;
+
+  /** The physical key, as the platform numbers it independently of layout and modifiers (X11
+   * keycode, Wayland evdev code, Win32 make code with its E0 prefix, Cocoa key code), plus one so
+   * that 0 means unknown (an input method's generated event, a state repair, a backend that has
+   * none). ``WM_angelo_key_gesture.hh`` keys gestures on it, so a layout change during a hold never
+   * splits or mismatches one. */
+  unsigned int physical_key;
 };
 
 enum GHOST_TUserSpecialDirTypes {

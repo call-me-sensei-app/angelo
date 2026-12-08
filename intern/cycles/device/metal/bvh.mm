@@ -5,7 +5,9 @@
 #ifdef WITH_METAL
 
 #  include <algorithm>
+#  include <atomic>
 #  include <chrono>
+#  include <condition_variable>
 #  include <thread>
 #  include <vector>
 
@@ -16,6 +18,7 @@
 
 #  include "util/progress.h"
 
+#  include "device/device.h"
 #  include "device/metal/bvh.h"
 #  include "device/metal/util.h"
 
@@ -43,13 +46,17 @@ CCL_NAMESPACE_BEGIN
       MTLAccelerationStructureUsage(1 << 4)
 #  endif
 
+static void flush_pending_blas_builds();
+
 /* Limit the number of concurrent BVH builds so that we don't approach unsafe GPU working set
  * sizes. */
 struct BVHMetalBuildThrottler {
   thread_mutex mutex;
+  std::condition_variable cond_var;
   size_t wired_memory = 0;
   size_t safe_wired_limit = 0;
   int requests_in_flight = 0;
+  std::atomic<int> waiting_count{0};
 
   BVHMetalBuildThrottler()
   {
@@ -59,7 +66,13 @@ struct BVHMetalBuildThrottler {
 
     /* Set a conservative limit, but which will still only throttle in extreme cases. */
     safe_wired_limit = [mtlDevice recommendedMaxWorkingSetSize] / 4;
+    [mtlDevice release];
     bvh_throttle_printf("safe_wired_limit = %zu\n", safe_wired_limit);
+  }
+
+  bool has_waiters() const
+  {
+    return waiting_count.load(std::memory_order_acquire) > 0;
   }
 
   /* Block until we're safely able to wire the requested resources. Returns false, wiring nothing, when
@@ -68,66 +81,123 @@ struct BVHMetalBuildThrottler {
   bool acquire(const size_t bytes_to_be_wired, Progress &progress)
   {
     bool throttled = false;
-    while (true) {
+    struct WaiterGuard {
+      std::atomic<int> &counter;
+      bool active = false;
+      explicit WaiterGuard(std::atomic<int> &c) : counter(c) {}
+      void activate()
       {
-        thread_scoped_lock lock(mutex);
-
-        /* Always allow a BVH build to proceed if no other is in flight, otherwise
-         * only proceed if we're within safe limits. */
-        if (wired_memory == 0 || wired_memory + bytes_to_be_wired <= safe_wired_limit) {
-          wired_memory += bytes_to_be_wired;
-          requests_in_flight += 1;
-          bvh_throttle_printf("acquire -- success (requests_in_flight = %d, wired_memory = %zu)\n",
-                              requests_in_flight,
-                              wired_memory);
-          return true;
+        if (!active) {
+          active = true;
+          counter.fetch_add(1, std::memory_order_release);
         }
-
-        if (!throttled) {
-          bvh_throttle_printf(
-              "acquire -- throttling (requests_in_flight = %d, wired_memory = %zu, "
-              "bytes_to_be_wired = %zu)\n",
-              requests_in_flight,
-              wired_memory,
-              bytes_to_be_wired);
+      }
+      ~WaiterGuard()
+      {
+        if (active) {
+          counter.fetch_sub(1, std::memory_order_release);
         }
-        throttled = true;
+      }
+    } waiter_guard(waiting_count);
+
+    thread_scoped_lock lock(mutex);
+    while (true) {
+      /* Always allow a BVH build to proceed if no other is in flight, otherwise
+       * only proceed if we're within safe limits. */
+      if (wired_memory == 0 || wired_memory + bytes_to_be_wired <= safe_wired_limit) {
+        wired_memory += bytes_to_be_wired;
+        requests_in_flight += 1;
+        bvh_throttle_printf("acquire -- success (requests_in_flight = %d, wired_memory = %zu)\n",
+                            requests_in_flight,
+                            wired_memory);
+        return true;
       }
 
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      if (!throttled) {
+        bvh_throttle_printf(
+            "acquire -- throttling (requests_in_flight = %d, wired_memory = %zu, "
+            "bytes_to_be_wired = %zu)\n",
+            requests_in_flight,
+            wired_memory,
+            bytes_to_be_wired);
+        throttled = true;
+        waiter_guard.activate();
+      }
+
+      /* Flush any uncommitted pending BLAS batches outside the throttler lock on every throttled
+       * iteration so pending batches can never pin wired_memory > 0 and deadlock a waiter. */
+      lock.unlock();
+      flush_pending_blas_builds();
       if (progress.get_cancel()) {
+        return false;
+      }
+      lock.lock();
+
+      if (wired_memory == 0 || wired_memory + bytes_to_be_wired <= safe_wired_limit) {
+        continue;
+      }
+
+      cond_var.wait_for(lock, std::chrono::milliseconds(10), [&]() {
+        return wired_memory == 0 || wired_memory + bytes_to_be_wired <= safe_wired_limit;
+      });
+      lock.unlock();
+      const bool cancelled = progress.get_cancel();
+      lock.lock();
+      if (cancelled) {
         return false;
       }
     }
   }
 
-  /* Notify of resources that have stopped being wired. */
-  void release(const size_t bytes_just_unwired)
+  bool would_throttle(const size_t bytes_to_be_wired)
   {
     thread_scoped_lock lock(mutex);
-    wired_memory -= bytes_just_unwired;
-    requests_in_flight -= 1;
-    bvh_throttle_printf("release (requests_in_flight = %d, wired_memory = %zu)\n",
-                        requests_in_flight,
-                        wired_memory);
+    return wired_memory != 0 && wired_memory + bytes_to_be_wired > safe_wired_limit;
+  }
+
+  /* Notify of resources that have stopped being wired. */
+  void release(const size_t bytes_just_unwired, const int count = 1)
+  {
+    {
+      thread_scoped_lock lock(mutex);
+      wired_memory -= bytes_just_unwired;
+      requests_in_flight -= count;
+      bvh_throttle_printf("release (requests_in_flight = %d, wired_memory = %zu)\n",
+                          requests_in_flight,
+                          wired_memory);
+    }
+    cond_var.notify_all();
   }
 
   /* Wait for all outstanding work to finish. Returns false when the session is cancelled first: the
    * builds still in flight finish on their own and write only through their BVH's build owner. */
   bool wait_for_all(Progress &progress)
   {
-    while (true) {
-      {
-        thread_scoped_lock lock(mutex);
-        if (wired_memory == 0) {
-          return true;
-        }
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    thread_scoped_lock lock(mutex);
+    while (wired_memory != 0) {
+      lock.unlock();
+      flush_pending_blas_builds();
       if (progress.get_cancel()) {
         return false;
       }
+      lock.lock();
+      if (wired_memory == 0) {
+        return true;
+      }
+
+      cond_var.wait_for(
+          lock, std::chrono::milliseconds(10), [&]() { return wired_memory == 0; });
+      if (wired_memory == 0) {
+        return true;
+      }
+      lock.unlock();
+      const bool cancelled = progress.get_cancel();
+      lock.lock();
+      if (cancelled) {
+        return false;
+      }
     }
+    return true;
   }
 } g_bvh_build_throttler;
 
@@ -163,6 +233,7 @@ BVHMetal::~BVHMetal()
     thread_scoped_lock lock(build_owner->mutex);
     build_owner->bvh = nullptr;
   }
+  flush_pending_blas_builds();
   set_accel_struct(nil);
   if (null_BLAS) {
     [null_BLAS release];
@@ -179,8 +250,706 @@ static void set_built_accel_struct(const std::shared_ptr<BVHMetal::BuildOwner> &
   if (owner->bvh) {
     owner->bvh->set_accel_struct(accel);
   }
-  else {
+  else if (accel) {
     [accel release];
+  }
+}
+
+/* Record an actual BLAS build/refit failure on its owner and clear any stale structure so TLAS
+ * construction propagates the error instead of silently omitting geometry or keeping stale data. */
+API_AVAILABLE(macos(11.0))
+static void record_build_failure(const std::shared_ptr<BVHMetal::BuildOwner> &owner,
+                                 const string &error_msg)
+{
+  if (!owner) {
+    return;
+  }
+  thread_scoped_lock lock(owner->mutex);
+  owner->failed = true;
+  if (owner->error_msg.empty()) {
+    owner->error_msg = error_msg;
+  }
+  if (owner->bvh) {
+    owner->bvh->set_accel_struct(nil);
+  }
+}
+
+/* Move-only owner for a queued BLAS build's Metal resources and throttler credit. Guarantees
+ * exactly-once release across cancellation, submission errors, exceptions, and completion. */
+struct API_AVAILABLE(macos(11.0)) PendingBLASBuild {
+  MTLAccelerationStructureDescriptor *accel_desc = nil;
+  id<MTLAccelerationStructure> accel_uncompressed = nil;
+  id<MTLAccelerationStructure> accel_refit_src = nil;
+  id<MTLBuffer> scratch_buf = nil;
+  std::vector<id<MTLBuffer>> temp_buffers;
+  std::shared_ptr<BVHMetal::BuildOwner> owner;
+  size_t wired_size = 0;
+  bool credit_acquired = false;
+  bool use_fast_trace_bvh = false;
+  bool refit = false;
+  const char *kind = "BLAS";
+
+  PendingBLASBuild() = default;
+  PendingBLASBuild(const PendingBLASBuild &) = delete;
+  PendingBLASBuild &operator=(const PendingBLASBuild &) = delete;
+
+  PendingBLASBuild(PendingBLASBuild &&other) noexcept
+      : accel_desc(other.accel_desc),
+        accel_uncompressed(other.accel_uncompressed),
+        accel_refit_src(other.accel_refit_src),
+        scratch_buf(other.scratch_buf),
+        temp_buffers(std::move(other.temp_buffers)),
+        owner(std::move(other.owner)),
+        wired_size(other.wired_size),
+        credit_acquired(other.credit_acquired),
+        use_fast_trace_bvh(other.use_fast_trace_bvh),
+        refit(other.refit),
+        kind(other.kind)
+  {
+    other.accel_desc = nil;
+    other.accel_uncompressed = nil;
+    other.accel_refit_src = nil;
+    other.scratch_buf = nil;
+    other.temp_buffers.clear();
+    other.wired_size = 0;
+    other.credit_acquired = false;
+  }
+
+  PendingBLASBuild &operator=(PendingBLASBuild &&other) noexcept
+  {
+    if (this != &other) {
+      release_all();
+      accel_desc = other.accel_desc;
+      accel_uncompressed = other.accel_uncompressed;
+      accel_refit_src = other.accel_refit_src;
+      scratch_buf = other.scratch_buf;
+      temp_buffers = std::move(other.temp_buffers);
+      owner = std::move(other.owner);
+      wired_size = other.wired_size;
+      credit_acquired = other.credit_acquired;
+      use_fast_trace_bvh = other.use_fast_trace_bvh;
+      refit = other.refit;
+      kind = other.kind;
+
+      other.accel_desc = nil;
+      other.accel_uncompressed = nil;
+      other.accel_refit_src = nil;
+      other.scratch_buf = nil;
+      other.temp_buffers.clear();
+      other.wired_size = 0;
+      other.credit_acquired = false;
+    }
+    return *this;
+  }
+
+  ~PendingBLASBuild()
+  {
+    release_all();
+  }
+
+  void release_temp_resources()
+  {
+    if (scratch_buf) {
+      [scratch_buf release];
+      scratch_buf = nil;
+    }
+    for (id<MTLBuffer> buf : temp_buffers) {
+      if (buf) {
+        [buf release];
+      }
+    }
+    temp_buffers.clear();
+    if (accel_desc) {
+      [accel_desc release];
+      accel_desc = nil;
+    }
+    if (accel_refit_src) {
+      [accel_refit_src release];
+      accel_refit_src = nil;
+    }
+  }
+
+  void release_credit()
+  {
+    if (credit_acquired) {
+      credit_acquired = false;
+      g_bvh_build_throttler.release(wired_size, 1);
+    }
+  }
+
+  void release_all()
+  {
+    release_temp_resources();
+    if (accel_uncompressed) {
+      [accel_uncompressed release];
+      accel_uncompressed = nil;
+    }
+    release_credit();
+  }
+};
+
+/* Move-only owning container for a detached batch of BLAS builds, retaining its Metal device and
+ * command queue from first insertion through GPU completion. */
+struct API_AVAILABLE(macos(11.0)) OwnedBLASBatch {
+  id<MTLDevice> device = nil;
+  id<MTLCommandQueue> queue = nil;
+  std::vector<PendingBLASBuild> items;
+
+  OwnedBLASBatch() = default;
+  OwnedBLASBatch(const OwnedBLASBatch &) = delete;
+  OwnedBLASBatch &operator=(const OwnedBLASBatch &) = delete;
+
+  OwnedBLASBatch(OwnedBLASBatch &&other) noexcept
+      : device(other.device), queue(other.queue), items(std::move(other.items))
+  {
+    other.device = nil;
+    other.queue = nil;
+  }
+
+  OwnedBLASBatch &operator=(OwnedBLASBatch &&other) noexcept
+  {
+    if (this != &other) {
+      reset();
+      device = other.device;
+      queue = other.queue;
+      items = std::move(other.items);
+      other.device = nil;
+      other.queue = nil;
+    }
+    return *this;
+  }
+
+  ~OwnedBLASBatch()
+  {
+    reset();
+  }
+
+  void reset()
+  {
+    items.clear();
+    if (queue) {
+      [queue release];
+      queue = nil;
+    }
+    if (device) {
+      [device release];
+      device = nil;
+    }
+  }
+
+  bool empty() const
+  {
+    return items.empty();
+  }
+};
+
+/* Batch per-geometry BLAS builds and compactions into shared command buffers and a single shared
+ * compaction-size buffer per batch, avoiding thousands of command buffers, 8-byte size buffers,
+ * and GCD dispatches on multi-object scenes. */
+struct API_AVAILABLE(macos(11.0)) BVHMetalBLASBatcher {
+  static constexpr size_t kMaxBatchCount = 32;
+  static constexpr size_t kMaxBatchWiredBytes = 64ull * 1024 * 1024;
+
+  thread_mutex mutex;
+  id<MTLDevice> pending_device = nil;
+  id<MTLCommandQueue> pending_queue = nil;
+  std::vector<PendingBLASBuild> pending_items;
+  size_t pending_wired_bytes = 0;
+  std::atomic<size_t> pending_count{0};
+
+  ~BVHMetalBLASBatcher()
+  {
+    pending_items.clear();
+    if (pending_queue) {
+      [pending_queue release];
+      pending_queue = nil;
+    }
+    if (pending_device) {
+      [pending_device release];
+      pending_device = nil;
+    }
+  }
+
+  bool has_pending() const
+  {
+    return pending_count.load(std::memory_order_acquire) != 0;
+  }
+
+  bool enqueue(id<MTLDevice> mtl_device,
+               id<MTLCommandQueue> queue,
+               PendingBLASBuild &&item,
+               Progress &progress)
+  {
+    /* Acquire throttle budget strictly before any command buffer is created. acquire() flushes
+     * pending batches on every throttled iteration so uncommitted work can never deadlock it. */
+    if (!g_bvh_build_throttler.acquire(item.wired_size, progress)) {
+      item.release_all();
+      if (has_pending()) {
+        flush_all();
+      }
+      return false;
+    }
+    item.credit_acquired = true;
+
+    const size_t batch_wired_limit = std::min<size_t>(
+        kMaxBatchWiredBytes, std::max<size_t>(1, g_bvh_build_throttler.safe_wired_limit / 4));
+
+    OwnedBLASBatch incompatible_batch;
+    OwnedBLASBatch full_batch;
+    {
+      /* Atomically check queue/device compatibility, detach any incompatible batch, retain
+       * device/queue on first insertion, append the item, and detach if threshold/waiters hit. */
+      thread_scoped_lock lock(mutex);
+      if (!pending_items.empty() && (pending_device != mtl_device || pending_queue != queue)) {
+        incompatible_batch.device = pending_device;
+        incompatible_batch.queue = pending_queue;
+        incompatible_batch.items = std::move(pending_items);
+        pending_device = nil;
+        pending_queue = nil;
+        pending_items.clear();
+        pending_wired_bytes = 0;
+        pending_count.store(0, std::memory_order_release);
+      }
+
+      const bool was_empty = pending_items.empty();
+      if (was_empty) {
+        pending_device = [mtl_device retain];
+        pending_queue = [queue retain];
+      }
+
+      const size_t item_wired = item.wired_size;
+      try {
+        pending_items.push_back(std::move(item));
+      }
+      catch (...) {
+        if (was_empty) {
+          [pending_queue release];
+          [pending_device release];
+          pending_queue = nil;
+          pending_device = nil;
+        }
+        throw;
+      }
+
+      pending_wired_bytes += item_wired;
+      pending_count.store(pending_items.size(), std::memory_order_release);
+
+      if (pending_items.size() >= kMaxBatchCount || pending_wired_bytes >= batch_wired_limit ||
+          g_bvh_build_throttler.has_waiters())
+      {
+        full_batch.device = pending_device;
+        full_batch.queue = pending_queue;
+        full_batch.items = std::move(pending_items);
+        pending_device = nil;
+        pending_queue = nil;
+        pending_items.clear();
+        pending_wired_bytes = 0;
+        pending_count.store(0, std::memory_order_release);
+      }
+    }
+
+    if (!incompatible_batch.empty()) {
+      commit_batch(std::move(incompatible_batch));
+    }
+    if (!full_batch.empty()) {
+      commit_batch(std::move(full_batch));
+    }
+    return true;
+  }
+
+  void flush_all()
+  {
+    OwnedBLASBatch batch_to_commit;
+    {
+      thread_scoped_lock lock(mutex);
+      if (pending_items.empty()) {
+        return;
+      }
+      batch_to_commit.device = pending_device;
+      batch_to_commit.queue = pending_queue;
+      batch_to_commit.items = std::move(pending_items);
+      pending_device = nil;
+      pending_queue = nil;
+      pending_items.clear();
+      pending_wired_bytes = 0;
+      pending_count.store(0, std::memory_order_release);
+    }
+    commit_batch(std::move(batch_to_commit));
+  }
+
+ private:
+  struct CompactEntry {
+    std::shared_ptr<BVHMetal::BuildOwner> owner;
+    id<MTLAccelerationStructure> uncompressed = nil;
+    id<MTLAccelerationStructure> compacted = nil;
+    uint64_t compressed_size = 0;
+    size_t wired_size = 0;
+    bool credit_acquired = false;
+    const char *kind = "BLAS";
+
+    CompactEntry() = default;
+    CompactEntry(const CompactEntry &) = delete;
+    CompactEntry &operator=(const CompactEntry &) = delete;
+
+    CompactEntry(CompactEntry &&other) noexcept
+        : owner(std::move(other.owner)),
+          uncompressed(other.uncompressed),
+          compacted(other.compacted),
+          compressed_size(other.compressed_size),
+          wired_size(other.wired_size),
+          credit_acquired(other.credit_acquired),
+          kind(other.kind)
+    {
+      other.uncompressed = nil;
+      other.compacted = nil;
+      other.wired_size = 0;
+      other.credit_acquired = false;
+    }
+
+    CompactEntry &operator=(CompactEntry &&other) noexcept
+    {
+      if (this != &other) {
+        release_all();
+        owner = std::move(other.owner);
+        uncompressed = other.uncompressed;
+        compacted = other.compacted;
+        compressed_size = other.compressed_size;
+        wired_size = other.wired_size;
+        credit_acquired = other.credit_acquired;
+        kind = other.kind;
+
+        other.uncompressed = nil;
+        other.compacted = nil;
+        other.wired_size = 0;
+        other.credit_acquired = false;
+      }
+      return *this;
+    }
+
+    ~CompactEntry()
+    {
+      release_all();
+    }
+
+    void release_credit()
+    {
+      if (credit_acquired) {
+        credit_acquired = false;
+        g_bvh_build_throttler.release(wired_size, 1);
+      }
+    }
+
+    void release_all()
+    {
+      if (compacted) {
+        [compacted release];
+        compacted = nil;
+      }
+      if (uncompressed) {
+        [uncompressed release];
+        uncompressed = nil;
+      }
+      release_credit();
+    }
+  };
+
+  static void commit_batch(OwnedBLASBatch &&batch)
+  {
+    @autoreleasepool {
+      if (batch.empty()) {
+        return;
+      }
+
+      auto owned_batch = std::make_shared<OwnedBLASBatch>(std::move(batch));
+      size_t num_compact = 0;
+      for (const PendingBLASBuild &item : owned_batch->items) {
+        if (item.use_fast_trace_bvh) {
+          num_compact++;
+        }
+      }
+
+      id<MTLBuffer> sizeBuf = (num_compact > 0) ?
+                                  [owned_batch->device
+                                      newBufferWithLength:num_compact * sizeof(uint64_t)
+                                                  options:MTLResourceStorageModeShared] :
+                                  nil;
+      const bool can_compact = (num_compact > 0 && sizeBuf != nil);
+      if (num_compact > 0 && !can_compact) {
+        metal_printf(
+            "Failed to allocate BLAS compaction size buffer (%zu items) - building uncompressed",
+            num_compact);
+      }
+
+      id<MTLCommandBuffer> accelCommands = [owned_batch->queue commandBuffer];
+      id<MTLAccelerationStructureCommandEncoder> accelEnc =
+          accelCommands ? [accelCommands accelerationStructureCommandEncoder] : nil;
+      if (!accelCommands || !accelEnc) {
+        const string err = "Failed to create Metal command buffer/encoder for BLAS build";
+        metal_printf("%s (%zu items)", err.c_str(), owned_batch->items.size());
+        for (PendingBLASBuild &item : owned_batch->items) {
+          record_build_failure(item.owner, err);
+        }
+        if (sizeBuf) {
+          [sizeBuf release];
+        }
+        /* owned_batch destructor releases all resources, credits, queue, and device once. */
+        return;
+      }
+
+      size_t compact_slot = 0;
+      for (const PendingBLASBuild &item : owned_batch->items) {
+        if (item.refit) {
+          [accelEnc refitAccelerationStructure:item.accel_refit_src
+                                    descriptor:item.accel_desc
+                                   destination:item.accel_uncompressed
+                                 scratchBuffer:item.scratch_buf
+                           scratchBufferOffset:0];
+        }
+        else {
+          [accelEnc buildAccelerationStructure:item.accel_uncompressed
+                                    descriptor:item.accel_desc
+                                 scratchBuffer:item.scratch_buf
+                           scratchBufferOffset:0];
+        }
+        if (can_compact && item.use_fast_trace_bvh) {
+          [accelEnc writeCompactedAccelerationStructureSize:item.accel_uncompressed
+                                                   toBuffer:sizeBuf
+                                                     offset:compact_slot * sizeof(uint64_t)
+                                               sizeDataType:MTLDataTypeULong];
+          compact_slot++;
+        }
+      }
+      [accelEnc endEncoding];
+
+      [accelCommands addCompletedHandler:^(id<MTLCommandBuffer> command_buffer) {
+        @autoreleasepool {
+          size_t total_wired = 0;
+          int total_count = 0;
+          for (PendingBLASBuild &item : owned_batch->items) {
+            item.release_temp_resources();
+          }
+
+          const bool build_ok = (command_buffer.status == MTLCommandBufferStatusCompleted &&
+                                 command_buffer.error == nil);
+          if (!build_ok) {
+            const char *err_desc = command_buffer.error ?
+                                       [[command_buffer.error localizedDescription] UTF8String] :
+                                       nullptr;
+            const string err = string_printf(
+                "Metal batched BLAS build (%zu items) failed (status=%ld%s%s)",
+                owned_batch->items.size(),
+                (long)command_buffer.status,
+                err_desc ? ": " : "",
+                err_desc ? err_desc : "");
+            metal_printf("%s", err.c_str());
+            for (PendingBLASBuild &item : owned_batch->items) {
+              record_build_failure(item.owner, err);
+              if (item.accel_uncompressed) {
+                [item.accel_uncompressed release];
+                item.accel_uncompressed = nil;
+              }
+              if (item.credit_acquired) {
+                item.credit_acquired = false;
+                total_wired += item.wired_size;
+                total_count++;
+              }
+            }
+            if (sizeBuf) {
+              [sizeBuf release];
+            }
+            owned_batch->items.clear();
+            if (total_count > 0) {
+              g_bvh_build_throttler.release(total_wired, total_count);
+            }
+            return;
+          }
+
+          const uint64_t *sizes = (can_compact && sizeBuf) ? (const uint64_t *)sizeBuf.contents :
+                                                             nullptr;
+          size_t slot = 0;
+          size_t immediate_wired = 0;
+          int immediate_count = 0;
+          auto compact_list = std::make_shared<std::vector<CompactEntry>>();
+
+          for (PendingBLASBuild &item : owned_batch->items) {
+            if (can_compact && item.use_fast_trace_bvh && sizes != nullptr) {
+              const uint64_t compressed_size = sizes[slot++];
+              if (compressed_size == 0) {
+                /* Optional compaction reported zero size: publish the valid uncompressed BLAS. */
+                metal_printf(
+                    "%s BLAS compaction reported zero size - using uncompressed BLAS", item.kind);
+                set_built_accel_struct(item.owner, item.accel_uncompressed);
+                item.accel_uncompressed = nil;
+                if (item.credit_acquired) {
+                  item.credit_acquired = false;
+                  immediate_wired += item.wired_size;
+                  immediate_count++;
+                }
+              }
+              else {
+                CompactEntry entry;
+                entry.owner = item.owner;
+                entry.uncompressed = item.accel_uncompressed;
+                entry.compressed_size = compressed_size;
+                entry.wired_size = item.wired_size;
+                entry.credit_acquired = item.credit_acquired;
+                entry.kind = item.kind;
+                item.accel_uncompressed = nil;
+                item.credit_acquired = false;
+                compact_list->push_back(std::move(entry));
+              }
+            }
+            else {
+              set_built_accel_struct(item.owner, item.accel_uncompressed);
+              item.accel_uncompressed = nil;
+              if (item.credit_acquired) {
+                item.credit_acquired = false;
+                immediate_wired += item.wired_size;
+                immediate_count++;
+              }
+            }
+          }
+
+          if (sizeBuf) {
+            [sizeBuf release];
+          }
+          owned_batch->items.clear();
+          if (immediate_count > 0) {
+            g_bvh_build_throttler.release(immediate_wired, immediate_count);
+          }
+
+          if (compact_list->empty()) {
+            return;
+          }
+
+          dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            @autoreleasepool {
+              size_t fallback_wired = 0;
+              int fallback_count = 0;
+              auto valid_entries = std::make_shared<std::vector<CompactEntry>>();
+              valid_entries->reserve(compact_list->size());
+
+              for (CompactEntry &entry : *compact_list) {
+                entry.compacted = [owned_batch->device
+                    newAccelerationStructureWithSize:entry.compressed_size];
+                if (!entry.compacted) {
+                  /* Optional compaction allocation failed: publish the uncompressed BLAS. */
+                  metal_printf(
+                      "Failed to allocate compacted %s BLAS (%llu bytes) - using uncompressed BLAS",
+                      entry.kind,
+                      entry.compressed_size);
+                  set_built_accel_struct(entry.owner, entry.uncompressed);
+                  entry.uncompressed = nil;
+                  if (entry.credit_acquired) {
+                    entry.credit_acquired = false;
+                    fallback_wired += entry.wired_size;
+                    fallback_count++;
+                  }
+                }
+                else {
+                  valid_entries->push_back(std::move(entry));
+                }
+              }
+              compact_list->clear();
+
+              if (fallback_count > 0) {
+                g_bvh_build_throttler.release(fallback_wired, fallback_count);
+              }
+
+              if (valid_entries->empty()) {
+                return;
+              }
+
+              id<MTLCommandBuffer> compactCommands = [owned_batch->queue commandBuffer];
+              id<MTLAccelerationStructureCommandEncoder> compactEnc =
+                  compactCommands ? [compactCommands accelerationStructureCommandEncoder] : nil;
+              if (!compactCommands || !compactEnc) {
+                metal_printf(
+                    "Failed to create Metal compaction encoder (%zu items) - using uncompressed "
+                    "BLAS",
+                    valid_entries->size());
+                size_t release_wired = 0;
+                int release_count = 0;
+                for (CompactEntry &entry : *valid_entries) {
+                  if (entry.compacted) {
+                    [entry.compacted release];
+                    entry.compacted = nil;
+                  }
+                  set_built_accel_struct(entry.owner, entry.uncompressed);
+                  entry.uncompressed = nil;
+                  if (entry.credit_acquired) {
+                    entry.credit_acquired = false;
+                    release_wired += entry.wired_size;
+                    release_count++;
+                  }
+                }
+                valid_entries->clear();
+                if (release_count > 0) {
+                  g_bvh_build_throttler.release(release_wired, release_count);
+                }
+                return;
+              }
+
+              for (const CompactEntry &entry : *valid_entries) {
+                [compactEnc copyAndCompactAccelerationStructure:entry.uncompressed
+                                        toAccelerationStructure:entry.compacted];
+              }
+              [compactEnc endEncoding];
+
+              [compactCommands addCompletedHandler:^(id<MTLCommandBuffer> compact_cmd_buf) {
+                @autoreleasepool {
+                  const bool compact_ok =
+                      (compact_cmd_buf.status == MTLCommandBufferStatusCompleted &&
+                       compact_cmd_buf.error == nil);
+                  if (!compact_ok) {
+                    metal_printf(
+                        "Batched BLAS compaction (%zu items) failed (status=%ld) - using "
+                        "uncompressed BLAS",
+                        valid_entries->size(),
+                        (long)compact_cmd_buf.status);
+                  }
+                  size_t release_wired = 0;
+                  int release_count = 0;
+                  for (CompactEntry &entry : *valid_entries) {
+                    if (compact_ok) {
+                      set_built_accel_struct(entry.owner, entry.compacted);
+                      entry.compacted = nil;
+                      [entry.uncompressed release];
+                      entry.uncompressed = nil;
+                    }
+                    else {
+                      [entry.compacted release];
+                      entry.compacted = nil;
+                      set_built_accel_struct(entry.owner, entry.uncompressed);
+                      entry.uncompressed = nil;
+                    }
+                    if (entry.credit_acquired) {
+                      entry.credit_acquired = false;
+                      release_wired += entry.wired_size;
+                      release_count++;
+                    }
+                  }
+                  valid_entries->clear();
+                  if (release_count > 0) {
+                    g_bvh_build_throttler.release(release_wired, release_count);
+                  }
+                }
+              }];
+              [compactCommands commit];
+            }
+          });
+        }
+      }];
+
+      [accelCommands commit];
+    }
+  }
+} g_bvh_build_batcher;
+
+static void flush_pending_blas_builds()
+{
+  if (g_bvh_build_batcher.has_pending()) {
+    g_bvh_build_batcher.flush_all();
   }
 }
 
@@ -236,12 +1005,25 @@ bool BVHMetal::build_BLAS_mesh(Progress &progress,
   else {
     posBuf = [mtl_device newBufferWithLength:num_verts * num_motion_steps * sizeof(verts[0])
                                      options:MTLResourceStorageModeShared];
-    packed_float3 *dest_data = (packed_float3 *)[posBuf contents];
-    for (size_t step = 0; step < num_motion_steps; ++step) {
-      const packed_float3 *verts = attr_P->data_at_time_step<packed_float3>(step,
-                                                                            num_motion_steps);
-      std::copy_n(verts, num_verts, dest_data + num_verts * step);
+    if (posBuf) {
+      packed_float3 *dest_data = (packed_float3 *)[posBuf contents];
+      for (size_t step = 0; step < num_motion_steps; ++step) {
+        const packed_float3 *verts = attr_P->data_at_time_step<packed_float3>(step,
+                                                                              num_motion_steps);
+        std::copy_n(verts, num_verts, dest_data + num_verts * step);
+      }
     }
+  }
+
+  if (!indexBuf || !posBuf) {
+    [indexBuf release];
+    [posBuf release];
+    const string err = "Failed to allocate Metal geometry buffers for mesh BLAS";
+    record_build_failure(build_owner, err);
+    if (device) {
+      device->set_error(err);
+    }
+    return false;
   }
 
   /* Create an acceleration structure. */
@@ -325,94 +1107,46 @@ bool BVHMetal::build_BLAS_mesh(Progress &progress,
       accelerationStructureSizesWithDescriptor:accelDesc];
   id<MTLAccelerationStructure> accel_uncompressed = [mtl_device
       newAccelerationStructureWithSize:accelSizes.accelerationStructureSize];
-  id<MTLBuffer> scratchBuf = [mtl_device newBufferWithLength:accelSizes.buildScratchBufferSize
-                                                     options:MTLResourceStorageModePrivate];
-  id<MTLBuffer> sizeBuf = [mtl_device newBufferWithLength:8 options:MTLResourceStorageModeShared];
-  /* Estimated size of resources that will be wired for the GPU accelerated build.
-   * Acceleration-struct size is doubled to account for possible compaction step. */
-  size_t wired_size = posBuf.allocatedSize + indexBuf.allocatedSize + scratchBuf.allocatedSize +
-                      accel_uncompressed.allocatedSize * 2;
-
-  /* Wait until it's safe to proceed with GPU acceleration struct build. Before any command buffer
-   * exists: a cancelled session returns here, releasing only what it allocated (a command buffer
-   * that is dropped uncommitted still runs its completion handlers on deallocation). */
-  if (!g_bvh_build_throttler.acquire(wired_size, progress)) {
-    [scratchBuf release];
-    [posBuf release];
-    [indexBuf release];
-    [sizeBuf release];
+  const NSUInteger scratch_size = refit ? accelSizes.refitScratchBufferSize :
+                                          accelSizes.buildScratchBufferSize;
+  id<MTLBuffer> scratchBuf = (scratch_size > 0) ?
+                                 [mtl_device newBufferWithLength:scratch_size
+                                                         options:MTLResourceStorageModePrivate] :
+                                 nil;
+  if (!accel_uncompressed || (scratch_size > 0 && !scratchBuf)) {
     [accel_uncompressed release];
+    [scratchBuf release];
+    [indexBuf release];
+    [posBuf release];
+    const string err = "Failed to allocate Metal acceleration structure or scratch buffer for mesh BLAS";
+    record_build_failure(build_owner, err);
+    if (device) {
+      device->set_error(err);
+    }
     return false;
   }
+  /* Estimated size of resources that will be wired for the GPU accelerated build.
+   * Acceleration-struct size is doubled when compaction will allocate a second structure. */
+  const size_t scratch_wired = scratchBuf ? scratchBuf.allocatedSize : 0;
+  const size_t accel_wired = use_fast_trace_bvh ? (accel_uncompressed.allocatedSize * 2) :
+                                                  accel_uncompressed.allocatedSize;
+  const size_t refit_src_wired = (refit && accel_struct) ? accel_struct.allocatedSize : 0;
+  size_t wired_size = posBuf.allocatedSize + indexBuf.allocatedSize + scratch_wired + accel_wired +
+                      refit_src_wired;
 
-  id<MTLCommandBuffer> accelCommands = [queue commandBuffer];
-  id<MTLAccelerationStructureCommandEncoder> accelEnc =
-      [accelCommands accelerationStructureCommandEncoder];
-  if (refit) {
-    [accelEnc refitAccelerationStructure:accel_struct
-                              descriptor:accelDesc
-                             destination:accel_uncompressed
-                           scratchBuffer:scratchBuf
-                     scratchBufferOffset:0];
-  }
-  else {
-    [accelEnc buildAccelerationStructure:accel_uncompressed
-                              descriptor:accelDesc
-                           scratchBuffer:scratchBuf
-                     scratchBufferOffset:0];
-  }
-  if (use_fast_trace_bvh) {
-    [accelEnc writeCompactedAccelerationStructureSize:accel_uncompressed
-                                             toBuffer:sizeBuf
-                                               offset:0
-                                         sizeDataType:MTLDataTypeULong];
-  }
-  [accelEnc endEncoding];
+  PendingBLASBuild item;
+  item.accel_desc = [accelDesc retain];
+  item.accel_uncompressed = accel_uncompressed;
+  item.accel_refit_src = refit ? [accel_struct retain] : nil;
+  item.scratch_buf = scratchBuf;
+  item.temp_buffers = {indexBuf, posBuf};
+  item.owner = build_owner;
+  item.wired_size = wired_size;
+  item.use_fast_trace_bvh = use_fast_trace_bvh;
+  item.refit = refit;
+  item.kind = "Mesh";
 
-  const std::shared_ptr<BuildOwner> owner = build_owner;
-  [accelCommands addCompletedHandler:^(id<MTLCommandBuffer> /*command_buffer*/) {
-    /* free temp resources */
-    [scratchBuf release];
-    [indexBuf release];
-    [posBuf release];
-
-    if (use_fast_trace_bvh) {
-      /* Compact the accel structure */
-      uint64_t compressed_size = *(uint64_t *)sizeBuf.contents;
-
-      dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        id<MTLCommandBuffer> accelCommands = [queue commandBuffer];
-        id<MTLAccelerationStructureCommandEncoder> accelEnc =
-            [accelCommands accelerationStructureCommandEncoder];
-        id<MTLAccelerationStructure> accel = [mtl_device
-            newAccelerationStructureWithSize:compressed_size];
-        [accelEnc copyAndCompactAccelerationStructure:accel_uncompressed
-                              toAccelerationStructure:accel];
-        [accelEnc endEncoding];
-        [accelCommands addCompletedHandler:^(id<MTLCommandBuffer> /*command_buffer*/) {
-          set_built_accel_struct(owner, accel);
-          [accel_uncompressed release];
-
-          /* Signal that we've finished doing GPU acceleration struct build. */
-          g_bvh_build_throttler.release(wired_size);
-        }];
-        [accelCommands commit];
-      });
-    }
-    else {
-      /* set our acceleration structure to the uncompressed structure */
-      set_built_accel_struct(owner, accel_uncompressed);
-
-      /* Signal that we've finished doing GPU acceleration struct build. */
-      g_bvh_build_throttler.release(wired_size);
-    }
-
-    [sizeBuf release];
-  }];
-
-  [accelCommands commit];
-
-  return true;
+  return g_bvh_build_batcher.enqueue(mtl_device, queue, std::move(item), progress);
 }
 
 bool BVHMetal::build_BLAS_hair(Progress &progress,
@@ -503,6 +1237,18 @@ bool BVHMetal::build_BLAS_hair(Progress &progress,
                                              length:radiusData.size() * sizeof(float)
                                             options:MTLResourceStorageModeShared];
 
+      if (!idxBuffer || !cpBuffer || !radiusBuffer) {
+        [idxBuffer release];
+        [cpBuffer release];
+        [radiusBuffer release];
+        const string err = "Failed to allocate Metal geometry buffers for hair BLAS";
+        record_build_failure(build_owner, err);
+        if (device) {
+          device->set_error(err);
+        }
+        return false;
+      }
+
       std::vector<MTLMotionKeyframeData *> cp_ptrs;
       std::vector<MTLMotionKeyframeData *> radius_ptrs;
       cp_ptrs.reserve(num_motion_steps);
@@ -551,7 +1297,8 @@ bool BVHMetal::build_BLAS_hair(Progress &progress,
       /* (Match optix behavior: unsigned int build_flags =
        * OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL;) */
       geomDescCrv.allowDuplicateIntersectionFunctionInvocation = false;
-      geomDescCrv.opaque = true;
+      /* Curves require the intersection function for end-cap and ribbon filtering. */
+      geomDescCrv.opaque = false;
       geomDesc = geomDescCrv;
     }
     else {
@@ -604,6 +1351,18 @@ bool BVHMetal::build_BLAS_hair(Progress &progress,
                                              length:radiusData.size() * sizeof(float)
                                             options:MTLResourceStorageModeShared];
 
+      if (!idxBuffer || !cpBuffer || !radiusBuffer) {
+        [idxBuffer release];
+        [cpBuffer release];
+        [radiusBuffer release];
+        const string err = "Failed to allocate Metal geometry buffers for hair BLAS";
+        record_build_failure(build_owner, err);
+        if (device) {
+          device->set_error(err);
+        }
+        return false;
+      }
+
       geomDescCrv.controlPointBuffer = cpBuffer;
       geomDescCrv.radiusBuffer = radiusBuffer;
       geomDescCrv.controlPointCount = cpData.size();
@@ -630,7 +1389,8 @@ bool BVHMetal::build_BLAS_hair(Progress &progress,
       /* (Match optix behavior: unsigned int build_flags =
        * OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL;) */
       geomDescCrv.allowDuplicateIntersectionFunctionInvocation = false;
-      geomDescCrv.opaque = true;
+      /* Curves require the intersection function for end-cap and ribbon filtering. */
+      geomDescCrv.opaque = false;
       geomDesc = geomDescCrv;
     }
 
@@ -671,97 +1431,47 @@ bool BVHMetal::build_BLAS_hair(Progress &progress,
         accelerationStructureSizesWithDescriptor:accelDesc];
     id<MTLAccelerationStructure> accel_uncompressed = [mtl_device
         newAccelerationStructureWithSize:accelSizes.accelerationStructureSize];
-    id<MTLBuffer> scratchBuf = [mtl_device newBufferWithLength:accelSizes.buildScratchBufferSize
-                                                       options:MTLResourceStorageModePrivate];
-    id<MTLBuffer> sizeBuf = [mtl_device newBufferWithLength:8
-                                                    options:MTLResourceStorageModeShared];
-    /* Estimated size of resources that will be wired for the GPU accelerated build.
-     * Acceleration-struct size is doubled to account for possible compaction step. */
-    size_t wired_size = cpBuffer.allocatedSize + radiusBuffer.allocatedSize +
-                        idxBuffer.allocatedSize + scratchBuf.allocatedSize +
-                        accel_uncompressed.allocatedSize * 2;
-
-    /* Wait until it's safe to proceed with GPU acceleration struct build. Before any command buffer
-     * exists: a cancelled session returns here, releasing only what it allocated (a command buffer
-     * that is dropped uncommitted still runs its completion handlers on deallocation). */
-    if (!g_bvh_build_throttler.acquire(wired_size, progress)) {
+    const NSUInteger scratch_size = refit ? accelSizes.refitScratchBufferSize :
+                                            accelSizes.buildScratchBufferSize;
+    id<MTLBuffer> scratchBuf = (scratch_size > 0) ?
+                                   [mtl_device newBufferWithLength:scratch_size
+                                                           options:MTLResourceStorageModePrivate] :
+                                   nil;
+    if (!accel_uncompressed || (scratch_size > 0 && !scratchBuf)) {
+      [accel_uncompressed release];
       [scratchBuf release];
       [cpBuffer release];
       [radiusBuffer release];
       [idxBuffer release];
-      [sizeBuf release];
-      [accel_uncompressed release];
+      const string err = "Failed to allocate Metal acceleration structure or scratch buffer for hair BLAS";
+      record_build_failure(build_owner, err);
+      if (device) {
+        device->set_error(err);
+      }
       return false;
     }
+    /* Estimated size of resources that will be wired for the GPU accelerated build.
+     * Acceleration-struct size is doubled when compaction will allocate a second structure. */
+    const size_t scratch_wired = scratchBuf ? scratchBuf.allocatedSize : 0;
+    const size_t accel_wired = use_fast_trace_bvh ? (accel_uncompressed.allocatedSize * 2) :
+                                                    accel_uncompressed.allocatedSize;
+    const size_t refit_src_wired = (refit && accel_struct) ? accel_struct.allocatedSize : 0;
+    size_t wired_size = cpBuffer.allocatedSize + radiusBuffer.allocatedSize +
+                        idxBuffer.allocatedSize + scratch_wired + accel_wired + refit_src_wired;
 
-    id<MTLCommandBuffer> accelCommands = [queue commandBuffer];
-    id<MTLAccelerationStructureCommandEncoder> accelEnc =
-        [accelCommands accelerationStructureCommandEncoder];
-    if (refit) {
-      [accelEnc refitAccelerationStructure:accel_struct
-                                descriptor:accelDesc
-                               destination:accel_uncompressed
-                             scratchBuffer:scratchBuf
-                       scratchBufferOffset:0];
-    }
-    else {
-      [accelEnc buildAccelerationStructure:accel_uncompressed
-                                descriptor:accelDesc
-                             scratchBuffer:scratchBuf
-                       scratchBufferOffset:0];
-    }
-    if (use_fast_trace_bvh) {
-      [accelEnc writeCompactedAccelerationStructureSize:accel_uncompressed
-                                               toBuffer:sizeBuf
-                                                 offset:0
-                                           sizeDataType:MTLDataTypeULong];
-    }
-    [accelEnc endEncoding];
+    PendingBLASBuild item;
+    item.accel_desc = [accelDesc retain];
+    item.accel_uncompressed = accel_uncompressed;
+    item.accel_refit_src = refit ? [accel_struct retain] : nil;
+    item.scratch_buf = scratchBuf;
+    item.temp_buffers = {cpBuffer, radiusBuffer, idxBuffer};
+    item.owner = build_owner;
+    item.wired_size = wired_size;
+    item.use_fast_trace_bvh = use_fast_trace_bvh;
+    item.refit = refit;
+    item.kind = "Hair";
 
-    const std::shared_ptr<BuildOwner> owner = build_owner;
-    [accelCommands addCompletedHandler:^(id<MTLCommandBuffer> /*command_buffer*/) {
-      /* free temp resources */
-      [scratchBuf release];
-      [cpBuffer release];
-      [radiusBuffer release];
-      [idxBuffer release];
-
-      if (use_fast_trace_bvh) {
-        uint64_t compressed_size = *(uint64_t *)sizeBuf.contents;
-
-        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-          id<MTLCommandBuffer> accelCommands = [queue commandBuffer];
-          id<MTLAccelerationStructureCommandEncoder> accelEnc =
-              [accelCommands accelerationStructureCommandEncoder];
-          id<MTLAccelerationStructure> accel = [mtl_device
-              newAccelerationStructureWithSize:compressed_size];
-          [accelEnc copyAndCompactAccelerationStructure:accel_uncompressed
-                                toAccelerationStructure:accel];
-          [accelEnc endEncoding];
-          [accelCommands addCompletedHandler:^(id<MTLCommandBuffer> /*command_buffer*/) {
-            set_built_accel_struct(owner, accel);
-            [accel_uncompressed release];
-
-            /* Signal that we've finished doing GPU acceleration struct build. */
-            g_bvh_build_throttler.release(wired_size);
-          }];
-          [accelCommands commit];
-        });
-      }
-      else {
-        /* set our acceleration structure to the uncompressed structure */
-        set_built_accel_struct(owner, accel_uncompressed);
-
-        /* Signal that we've finished doing GPU acceleration struct build. */
-        g_bvh_build_throttler.release(wired_size);
-      }
-
-      [sizeBuf release];
-    }];
-
-    [accelCommands commit];
-
-    return true;
+    return g_bvh_build_batcher.enqueue(mtl_device, queue, std::move(item), progress);
   }
 #  else  /* MAC_OS_VERSION_14_0 */
   (void)progress;
@@ -802,6 +1512,14 @@ bool BVHMetal::build_BLAS_pointcloud(Progress &progress,
   id<MTLBuffer> aabbBuf = [mtl_device
       newBufferWithLength:num_aabbs * sizeof(MTLAxisAlignedBoundingBox)
                   options:MTLResourceStorageModeShared];
+  if (!aabbBuf) {
+    const string err = "Failed to allocate Metal AABB buffer for pointcloud BLAS";
+    record_build_failure(build_owner, err);
+    if (device) {
+      device->set_error(err);
+    }
+    return false;
+  }
   MTLAxisAlignedBoundingBox *aabb_data = (MTLAxisAlignedBoundingBox *)[aabbBuf contents];
 
   /* Get AABBs for each motion step */
@@ -901,91 +1619,45 @@ bool BVHMetal::build_BLAS_pointcloud(Progress &progress,
       accelerationStructureSizesWithDescriptor:accelDesc];
   id<MTLAccelerationStructure> accel_uncompressed = [mtl_device
       newAccelerationStructureWithSize:accelSizes.accelerationStructureSize];
-  id<MTLBuffer> scratchBuf = [mtl_device newBufferWithLength:accelSizes.buildScratchBufferSize
-                                                     options:MTLResourceStorageModePrivate];
-  id<MTLBuffer> sizeBuf = [mtl_device newBufferWithLength:8 options:MTLResourceStorageModeShared];
-  /* Estimated size of resources that will be wired for the GPU accelerated build.
-   * Acceleration-struct size is doubled to account for possible compaction step. */
-  size_t wired_size = aabbBuf.allocatedSize + scratchBuf.allocatedSize +
-                      accel_uncompressed.allocatedSize * 2;
-
-  /* Wait until it's safe to proceed with GPU acceleration struct build. Before any command buffer
-   * exists: a cancelled session returns here, releasing only what it allocated (a command buffer
-   * that is dropped uncommitted still runs its completion handlers on deallocation). */
-  if (!g_bvh_build_throttler.acquire(wired_size, progress)) {
+  const NSUInteger scratch_size = refit ? accelSizes.refitScratchBufferSize :
+                                          accelSizes.buildScratchBufferSize;
+  id<MTLBuffer> scratchBuf = (scratch_size > 0) ?
+                                 [mtl_device newBufferWithLength:scratch_size
+                                                         options:MTLResourceStorageModePrivate] :
+                                 nil;
+  if (!accel_uncompressed || (scratch_size > 0 && !scratchBuf)) {
+    [accel_uncompressed release];
     [scratchBuf release];
     [aabbBuf release];
-    [sizeBuf release];
-    [accel_uncompressed release];
+    const string err =
+        "Failed to allocate Metal acceleration structure or scratch buffer for pointcloud BLAS";
+    record_build_failure(build_owner, err);
+    if (device) {
+      device->set_error(err);
+    }
     return false;
   }
+  /* Estimated size of resources that will be wired for the GPU accelerated build.
+   * Acceleration-struct size is doubled when compaction will allocate a second structure. */
+  const size_t scratch_wired = scratchBuf ? scratchBuf.allocatedSize : 0;
+  const size_t accel_wired = use_fast_trace_bvh ? (accel_uncompressed.allocatedSize * 2) :
+                                                  accel_uncompressed.allocatedSize;
+  const size_t refit_src_wired = (refit && accel_struct) ? accel_struct.allocatedSize : 0;
+  size_t wired_size = aabbBuf.allocatedSize + scratch_wired + accel_wired + refit_src_wired;
 
-  id<MTLCommandBuffer> accelCommands = [queue commandBuffer];
-  id<MTLAccelerationStructureCommandEncoder> accelEnc =
-      [accelCommands accelerationStructureCommandEncoder];
-  if (refit) {
-    [accelEnc refitAccelerationStructure:accel_struct
-                              descriptor:accelDesc
-                             destination:accel_uncompressed
-                           scratchBuffer:scratchBuf
-                     scratchBufferOffset:0];
-  }
-  else {
-    [accelEnc buildAccelerationStructure:accel_uncompressed
-                              descriptor:accelDesc
-                           scratchBuffer:scratchBuf
-                     scratchBufferOffset:0];
-  }
-  if (use_fast_trace_bvh) {
-    [accelEnc writeCompactedAccelerationStructureSize:accel_uncompressed
-                                             toBuffer:sizeBuf
-                                               offset:0
-                                         sizeDataType:MTLDataTypeULong];
-  }
-  [accelEnc endEncoding];
+  PendingBLASBuild item;
+  item.accel_desc = [accelDesc retain];
+  item.accel_uncompressed = accel_uncompressed;
+  item.accel_refit_src = refit ? [accel_struct retain] : nil;
+  item.scratch_buf = scratchBuf;
+  item.temp_buffers = {aabbBuf};
+  item.owner = build_owner;
+  item.wired_size = wired_size;
+  item.use_fast_trace_bvh = use_fast_trace_bvh;
+  item.refit = refit;
+  item.kind = "Pointcloud";
 
-  const std::shared_ptr<BuildOwner> owner = build_owner;
-  [accelCommands addCompletedHandler:^(id<MTLCommandBuffer> /*command_buffer*/) {
-    /* free temp resources */
-    [scratchBuf release];
-    [aabbBuf release];
-
-    if (use_fast_trace_bvh) {
-      /* Compact the accel structure */
-      uint64_t compressed_size = *(uint64_t *)sizeBuf.contents;
-
-      dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        id<MTLCommandBuffer> accelCommands = [queue commandBuffer];
-        id<MTLAccelerationStructureCommandEncoder> accelEnc =
-            [accelCommands accelerationStructureCommandEncoder];
-        id<MTLAccelerationStructure> accel = [mtl_device
-            newAccelerationStructureWithSize:compressed_size];
-        [accelEnc copyAndCompactAccelerationStructure:accel_uncompressed
-                              toAccelerationStructure:accel];
-        [accelEnc endEncoding];
-        [accelCommands addCompletedHandler:^(id<MTLCommandBuffer> /*command_buffer*/) {
-          set_built_accel_struct(owner, accel);
-          [accel_uncompressed release];
-
-          /* Signal that we've finished doing GPU acceleration struct build. */
-          g_bvh_build_throttler.release(wired_size);
-        }];
-        [accelCommands commit];
-      });
-    }
-    else {
-      /* set our acceleration structure to the uncompressed structure */
-      set_built_accel_struct(owner, accel_uncompressed);
-
-      /* Signal that we've finished doing GPU acceleration struct build. */
-      g_bvh_build_throttler.release(wired_size);
-    }
-
-    [sizeBuf release];
-  }];
-
-  [accelCommands commit];
-  return true;
+  return g_bvh_build_batcher.enqueue(mtl_device, queue, std::move(item), progress);
 }
 
 bool BVHMetal::build_BLAS(Progress &progress,
@@ -1044,16 +1716,42 @@ bool BVHMetal::build_TLAS(Progress &progress,
                           id<MTLCommandQueue> queue,
                           bool refit)
 {
-  /* Wait for all BLAS builds to finish; a cancelled session stops waiting (the builds in flight write
-   * only through their own BVH's build owner). */
+  /* Flush any pending batched BLAS builds before waiting for all BLAS builds to finish; a
+   * cancelled session stops waiting (the builds in flight write only through their own BVH's
+   * build owner). */
+  g_bvh_build_batcher.flush_all();
   if (!g_bvh_build_throttler.wait_for_all(progress)) {
     return false;
+  }
+
+  /* Propagate any BLAS build/refit failure before constructing the TLAS so a failed command buffer
+   * never silently omits geometry via degenerate instances. */
+  for (Geometry *geom : geometry) {
+    const BVHMetal *blas = static_cast<const BVHMetal *>(geom->bvh.get());
+    if (blas && blas->build_owner) {
+      thread_scoped_lock owner_lock(blas->build_owner->mutex);
+      if (blas->build_owner->failed) {
+        const string err = blas->build_owner->error_msg.empty() ?
+                               "Metal BLAS build failed" :
+                               blas->build_owner->error_msg;
+        owner_lock.unlock();
+        if (device) {
+          device->set_error(err);
+        }
+        progress.set_error(err);
+        return false;
+      }
+    }
   }
 
   auto make_null_BLAS = [this](id<MTLDevice> mtl_device,
                                id<MTLCommandQueue> queue) -> id<MTLAccelerationStructure> {
     id<MTLBuffer> nullBuf = [mtl_device newBufferWithLength:sizeof(packed_float3)
                                                     options:MTLResourceStorageModeShared];
+    if (!nullBuf) {
+      metal_printf("Null BLAS buffer allocation failed");
+      return nil;
+    }
 
     /* Create an acceleration structure. */
     MTLAccelerationStructureTriangleGeometryDescriptor *geomDesc =
@@ -1080,13 +1778,28 @@ bool BVHMetal::build_TLAS(Progress &progress,
         accelerationStructureSizesWithDescriptor:accelDesc];
     id<MTLAccelerationStructure> accel_struct = [mtl_device
         newAccelerationStructureWithSize:accelSizes.accelerationStructureSize];
-    id<MTLBuffer> scratchBuf = [mtl_device newBufferWithLength:accelSizes.buildScratchBufferSize
-                                                       options:MTLResourceStorageModePrivate];
-    id<MTLBuffer> sizeBuf = [mtl_device newBufferWithLength:8
-                                                    options:MTLResourceStorageModeShared];
+    const NSUInteger scratch_size = accelSizes.buildScratchBufferSize;
+    id<MTLBuffer> scratchBuf = (scratch_size > 0) ?
+                                   [mtl_device newBufferWithLength:scratch_size
+                                                           options:MTLResourceStorageModePrivate] :
+                                   nil;
+    if (!accel_struct || (scratch_size > 0 && !scratchBuf)) {
+      metal_printf("Null BLAS acceleration structure allocation failed");
+      [accel_struct release];
+      [scratchBuf release];
+      [nullBuf release];
+      return nil;
+    }
     id<MTLCommandBuffer> accelCommands = [queue commandBuffer];
     id<MTLAccelerationStructureCommandEncoder> accelEnc =
-        [accelCommands accelerationStructureCommandEncoder];
+        accelCommands ? [accelCommands accelerationStructureCommandEncoder] : nil;
+    if (!accelCommands || !accelEnc) {
+      metal_printf("Null BLAS command buffer/encoder creation failed");
+      [accel_struct release];
+      [scratchBuf release];
+      [nullBuf release];
+      return nil;
+    }
     [accelEnc buildAccelerationStructure:accel_struct
                               descriptor:accelDesc
                            scratchBuffer:scratchBuf
@@ -1094,11 +1807,18 @@ bool BVHMetal::build_TLAS(Progress &progress,
     [accelEnc endEncoding];
     [accelCommands commit];
     [accelCommands waitUntilCompleted];
+    const bool ok = (accelCommands.status == MTLCommandBufferStatusCompleted &&
+                     accelCommands.error == nil);
 
     /* free temp resources */
     [scratchBuf release];
     [nullBuf release];
-    [sizeBuf release];
+
+    if (!ok) {
+      metal_printf("Null BLAS build failed (status=%ld)", (long)accelCommands.status);
+      [accel_struct release];
+      return nil;
+    }
 
     return accel_struct;
   };
@@ -1145,8 +1865,18 @@ bool BVHMetal::build_TLAS(Progress &progress,
   }
 
   /* Allocate a GPU buffer for the instance data and populate it */
-  id<MTLBuffer> instanceBuf = [mtl_device newBufferWithLength:num_instances * instance_size
-                                                      options:MTLResourceStorageModeShared];
+  id<MTLBuffer> instanceBuf = (num_instances > 0) ?
+                                  [mtl_device newBufferWithLength:num_instances * instance_size
+                                                          options:MTLResourceStorageModeShared] :
+                                  nil;
+  if (num_instances > 0 && !instanceBuf) {
+    const string err = "Failed to allocate Metal TLAS instance buffer";
+    if (device) {
+      device->set_error(err);
+    }
+    progress.set_error(err);
+    return false;
+  }
   id<MTLBuffer> motion_transforms_buf = nil;
   MTLPackedFloat4x3 *matrix_motion_transforms = nullptr;
 #  if defined(MAC_OS_VERSION_15_0)
@@ -1159,7 +1889,9 @@ bool BVHMetal::build_TLAS(Progress &progress,
         motion_transforms_buf = [mtl_device
             newBufferWithLength:num_motion_transforms * sizeof(MTLComponentTransform)
                         options:MTLResourceStorageModeShared];
-        decomposed_motion_transforms = (MTLComponentTransform *)motion_transforms_buf.contents;
+        if (motion_transforms_buf) {
+          decomposed_motion_transforms = (MTLComponentTransform *)motion_transforms_buf.contents;
+        }
       }
     }
     else
@@ -1168,7 +1900,18 @@ bool BVHMetal::build_TLAS(Progress &progress,
       motion_transforms_buf = [mtl_device
           newBufferWithLength:num_motion_transforms * sizeof(MTLPackedFloat4x3)
                       options:MTLResourceStorageModeShared];
-      matrix_motion_transforms = (MTLPackedFloat4x3 *)motion_transforms_buf.contents;
+      if (motion_transforms_buf) {
+        matrix_motion_transforms = (MTLPackedFloat4x3 *)motion_transforms_buf.contents;
+      }
+    }
+    if (!motion_transforms_buf) {
+      [instanceBuf release];
+      const string err = "Failed to allocate Metal TLAS motion transform buffer";
+      if (device) {
+        device->set_error(err);
+      }
+      progress.set_error(err);
+      return false;
     }
   }
 
@@ -1191,6 +1934,13 @@ bool BVHMetal::build_TLAS(Progress &progress,
        * the descriptor. */
       if (!null_BLAS) {
         null_BLAS = make_null_BLAS(mtl_device, queue);
+        if (!null_BLAS) {
+          if (motion_transforms_buf) {
+            [motion_transforms_buf release];
+          }
+          [instanceBuf release];
+          return false;
+        }
       }
       blas_array.push_back(null_BLAS);
     }
@@ -1201,12 +1951,22 @@ bool BVHMetal::build_TLAS(Progress &progress,
     uint32_t accel_struct_index = get_blas_index(blas);
 
     /* The MetalRT visibility mask can only contain 8 bits by default. */
-    uint32_t mask = ob->visibility_for_tracing() & 0xFF;
+    const uint32_t low_visibility_mask = ob->visibility_for_tracing() & 0xFF;
+    uint32_t mask = low_visibility_mask;
 
     /* Have to have at least one bit in the mask, or else instance would always be culled. */
     if (0 == mask) {
       mask = 0xFF;
     }
+
+    /* Mark triangle instances with an exact 8-bit hardware visibility mask as opaque so
+     * hardware ray tracing can skip software intersection functions on the fast path.
+     * Curves and objects whose visibility only lives in high bits (> 0xFF) remain non-opaque
+     * so their intersection functions are always invoked. */
+    const MTLAccelerationStructureInstanceOptions instance_options =
+        (blas != nullptr && (geom->is_mesh() || geom->is_volume()) && low_visibility_mask != 0) ?
+            MTLAccelerationStructureInstanceOptionOpaque :
+            MTLAccelerationStructureInstanceOptionNonOpaque;
 
     /* Set user instance ID to object index */
     uint32_t primitive_offset = 0;
@@ -1243,6 +2003,7 @@ bool BVHMetal::build_TLAS(Progress &progress,
       desc.motionStartBorderMode = MTLMotionBorderModeVanish;
       desc.motionEndBorderMode = MTLMotionBorderModeVanish;
       desc.intersectionFunctionTableOffset = 0;
+      desc.options = instance_options;
 
       array<DecomposedTransform> decomp(ob->get_motion().size());
       transform_motion_decompose(decomp.data(), ob->get_motion().data(), ob->get_motion().size());
@@ -1315,7 +2076,7 @@ bool BVHMetal::build_TLAS(Progress &progress,
       desc.userID = primitive_offset;
       desc.mask = mask;
       desc.intersectionFunctionTableOffset = 0;
-      desc.options = MTLAccelerationStructureInstanceOptionOpaque;
+      desc.options = instance_options;
 
       float *t = (float *)&desc.transformationMatrix;
       if (ob->get_geometry()->is_instanced()) {
@@ -1381,11 +2142,43 @@ bool BVHMetal::build_TLAS(Progress &progress,
       accelerationStructureSizesWithDescriptor:accelDesc];
   id<MTLAccelerationStructure> accel = [mtl_device
       newAccelerationStructureWithSize:accelSizes.accelerationStructureSize];
-  id<MTLBuffer> scratchBuf = [mtl_device newBufferWithLength:accelSizes.buildScratchBufferSize
-                                                     options:MTLResourceStorageModePrivate];
+  const NSUInteger scratch_size = refit ? accelSizes.refitScratchBufferSize :
+                                          accelSizes.buildScratchBufferSize;
+  id<MTLBuffer> scratchBuf = (scratch_size > 0) ?
+                                 [mtl_device newBufferWithLength:scratch_size
+                                                         options:MTLResourceStorageModePrivate] :
+                                 nil;
+  if (!accel || (scratch_size > 0 && !scratchBuf)) {
+    [accel release];
+    [scratchBuf release];
+    if (motion_transforms_buf) {
+      [motion_transforms_buf release];
+    }
+    [instanceBuf release];
+    const string err = "Failed to allocate Metal TLAS acceleration structure or scratch buffer";
+    if (device) {
+      device->set_error(err);
+    }
+    progress.set_error(err);
+    return false;
+  }
   id<MTLCommandBuffer> accelCommands = [queue commandBuffer];
   id<MTLAccelerationStructureCommandEncoder> accelEnc =
-      [accelCommands accelerationStructureCommandEncoder];
+      accelCommands ? [accelCommands accelerationStructureCommandEncoder] : nil;
+  if (!accelCommands || !accelEnc) {
+    [accel release];
+    [scratchBuf release];
+    if (motion_transforms_buf) {
+      [motion_transforms_buf release];
+    }
+    [instanceBuf release];
+    const string err = "Failed to create Metal command buffer/encoder for TLAS build";
+    if (device) {
+      device->set_error(err);
+    }
+    progress.set_error(err);
+    return false;
+  }
   if (refit) {
     [accelEnc refitAccelerationStructure:accel_struct
                               descriptor:accelDesc
@@ -1402,12 +2195,25 @@ bool BVHMetal::build_TLAS(Progress &progress,
   [accelEnc endEncoding];
   [accelCommands commit];
   [accelCommands waitUntilCompleted];
+  const bool ok = (accelCommands.status == MTLCommandBufferStatusCompleted &&
+                   accelCommands.error == nil);
 
   if (motion_transforms_buf) {
     [motion_transforms_buf release];
   }
   [instanceBuf release];
   [scratchBuf release];
+
+  if (!ok) {
+    const string err = string_printf("TLAS build failed (status=%ld)", (long)accelCommands.status);
+    metal_printf("%s", err.c_str());
+    [accel release];
+    if (device) {
+      device->set_error(err);
+    }
+    progress.set_error(err);
+    return false;
+  }
 
   /* Cache top and bottom-level acceleration structs */
   set_accel_struct(accel);
@@ -1426,6 +2232,12 @@ bool BVHMetal::build(Progress &progress,
                      id<MTLCommandQueue> queue,
                      bool refit)
 {
+  {
+    thread_scoped_lock lock(build_owner->mutex);
+    build_owner->failed = false;
+    build_owner->error_msg.clear();
+  }
+
   if (refit) {
     /* It isn't valid to refit a non-existent BVH, or one which wasn't constructed as dynamic.
      * In such cases, assert in development but try to recover in the wild. */

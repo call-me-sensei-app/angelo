@@ -73,7 +73,7 @@ def block(message, role, identity, expanded, width, size, line_height):
             return None
     from . import activity_text, chat_guard, chat_view, learn_resolver
     from .chat_titles import happened
-    if not happened(message) or activity_text.step_status(message) != "done":   # Not a preview, nor reverted.
+    if not happened(message) or activity_text.step_status(message) not in activity_text.FINISHED:   # Not a preview.
         return None
     steps = chat_guard.call("A step's how-to card", learn_resolver.card, message, default=())   # Never stops the row.
     if not steps:

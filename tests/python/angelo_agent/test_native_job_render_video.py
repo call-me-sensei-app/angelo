@@ -325,19 +325,38 @@ class Stopping(unittest.TestCase):
         self.assertNotIn(encoder, job_render_video._running)
 
     def test_a_cancelled_job_keeps_polling_until_its_child_has_ended(self):
+        times, held = self.cancelled_job_polls()
+        self.assert_never_held(times, held)
+
+    def test_a_cancelled_job_polls_through_the_kill_on_a_slow_tick(self):
+        # A loaded machine ticks slowly (win-3, 2026-11-28: fewer than six ticks fitted in the 0.6 s stop window and the
+        # old count failed on heads with no lane code). The job's polling is judged by the clock and the child, never
+        # by how many ticks fitted (the late-ticker reproduction: TICK 0.2).
+        with patch.object(self, "TICK", 0.2):
+            self.cancelled_job_polls()
+
+    def cancelled_job_polls(self):
+        """A cancelled job's polls on each tick: it stays (stopping, no longer encoding) until its child has ended,
+        through the kill at the stop deadline, and only then ends with the stop's failure."""
         encoder = self.stuck()
         runner = SimpleNamespace(encoder=encoder, video_result=None, total=4, _check_output_path=lambda: None)
-        states = []
+        polls = []   # (when, the poll's state, whether the child had ended by then)
 
-        def polled():   # The manager's poll on each tick: the job stays (stopping) while its child runs.
-            states.append(job_render_video.poll(runner))
-            return states[-1] is None
+        def polled():   # The manager's poll on each tick.
+            state = job_render_video.poll(runner)
+            polls.append((time.monotonic(), state, encoder.process.poll() is not None))
+            return state is None
         times, held = self.ticks(polled, lambda: job_render_video.halt(runner))
-        self.assert_never_held(times, held)
-        self.assertTrue(len(states) > 5 and all(state is not None for state in states[:-1]))
-        self.assertFalse(states[0]["encoding"])   # Stopping, no longer making the MP4.
+        self.assertGreaterEqual(len(polls), 2, "no poll while it was stopping")
+        self.assertTrue(all(state is not None for _, state, _ in polls[:-1]), "the job ended before its child")
+        self.assertIsNone(polls[-1][1], "the job never ended")
+        self.assertTrue(polls[-1][2], "the job ended while its child still ran")
+        self.assertGreaterEqual(polls[-1][0], encoder.deadline, "the job did not stay through the stop deadline")
+        self.assertTrue(encoder.killed)   # The child ignored the stop: it was killed at its deadline.
+        self.assertFalse(polls[0][1]["encoding"])   # Stopping, no longer making the MP4.
         self.assertIsNone(runner.encoder)
         self.assertEqual(runner.video_result, (False, "the encoding was stopped"))
+        return times, held
 
     def test_a_discarded_job_removes_its_staging_only_after_its_child(self):
         class Base:

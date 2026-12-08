@@ -36,10 +36,10 @@ in its object's mutable closure), so a live edit to one fails verification
 as before.
 
 A yield must leave a closed private graph (``_angelo_stage.detach``) and a
-bundle must never carry a live material, so ``release`` clears every borrowed
-slot before suspension and ``restore`` puts the same live material back after
-hydration, by pointer and session UID, or refuses with STALE_DEPENDENCY. While
-the stage is resident, ``resident_pointers`` proves each borrowed slot still
+bundle must never carry a live material. ``release`` clears the proved slots,
+then ``stage_links.stand_in`` substitutes any remaining edges to those materials.
+Hydration restores both to the same live ID, or refuses with STALE_DEPENDENCY. While
+the stage is resident, ``resident_uids`` proves each borrowed slot still
 holds its own material (stage validation) and ``assert_unanimated`` that no
 borrowed block, and no ID the stage owns, gained animation, before every
 stage evaluation. A new stage that owns an animated copy anyway unborrows
@@ -80,7 +80,9 @@ def program_borrows(binding):
     """An APPLY program whose every operation is material-blind and that binds no material identity."""
     from .program_material_obligations import needs_material_binding
     program = binding["program"]
-    return (program.get("mode") == "APPLY" and all(material_blind(operation) for operation in program["operations"])
+    # A collider reference can use the same live material through a slot outside our borrowed-slot ledger.
+    return (binding.get("colliders") is None and program.get("mode") == "APPLY"
+            and all(material_blind(operation) for operation in program["operations"])
             and not needs_material_binding(program))
 
 
@@ -95,9 +97,9 @@ class Borrowing:
     """The live wrappers of one resident stage's borrowed materials and their families."""
 
     def __init__(self):
-        self.plan = {}  # Material pointer -> (family rows, family blocks, clone bound); create_stage only.
-        self.materials = {}  # Material pointer -> live material.
-        self.blocks = {}  # Pointer -> every borrowed family block (material, tree, groups).
+        self.plan = {}  # Material session number -> (family rows, family blocks, clone bound); create_stage only.
+        self.materials = {}  # Material session number -> live material.
+        self.blocks = {}  # Session number -> every borrowed family block (material, tree, groups).
 
 
 def _family(material, links):
@@ -112,14 +114,14 @@ def _family(material, links):
     rows, blocks, stack, visits = [], [], [(material, 0, ())], 0
     while stack:
         block, depth, path = stack.pop()
-        pointer = block.as_pointer()
+        uid = int(block.session_uid)
         visits += 1  # A group reached by many paths is visited once per path: bound the work, then copy.
-        if pointer in path or depth > MAX_DEPTH or visits > 4 * MAX_FAMILY:
+        if uid in path or depth > MAX_DEPTH or visits > 4 * MAX_FAMILY:
             return None  # A recursive, too deep or too wide group graph: cloning bounds or refuses it, as before.
         if (block.library is not None or getattr(block, "override_library", None) is not None
                 or getattr(block, "animation_data", None) is not None):
             return None
-        row = (block.id_type, int(block.session_uid), pointer)
+        row = (block.id_type, uid, block.as_pointer())
         if row not in rows:
             rows.append(row)
             blocks.append(block)
@@ -130,7 +132,7 @@ def _family(material, links):
                 continue
             if not isinstance(dependency, types.NodeTree):
                 return None  # An object, text, material or other datablock: copy, remap or refuse as before.
-            stack.append((dependency, depth + 1, path + (pointer,)))
+            stack.append((dependency, depth + 1, path + (uid,)))
     return tuple(rows), blocks, visits
 
 
@@ -140,7 +142,8 @@ def plan(binding):
     Pure reads, before the stage exists. Inside the staging job's exact fence
     the links come from the bind that just read the same closures.
     """
-    if not program_borrows(binding):
+    from . import stage_links
+    if not program_borrows(binding) or not stage_links.available():
         return None
     from . import exact_fence
     from .program_dependencies import _embedded_links
@@ -156,39 +159,41 @@ def _copied(original):
     own an animated copy.
     """
     from .program_dependencies import _mutable_dependencies
+    from .rna_fields import read_optional
     data = original.data
-    return [*_mutable_dependencies(original), data, getattr(data, "shape_keys", None) if data is not None else None]
+    return [*_mutable_dependencies(original), data, read_optional(data, "shape_keys")]
 
 
 def _plan(originals, links):
+    from .rna_fields import read_declared
     if any(_animated(block) for original in originals.values() for block in _copied(original)):
         return None  # Its evaluation could write a borrowed material through a slot or a pointer: copy everything.
     borrowing, seen = Borrowing(), set()
     for original in originals.values():
         data = original.data
-        materials = list(data.materials) if data is not None and hasattr(data, "materials") else []
+        materials = list(read_declared(data, "materials", ()))
         materials += [slot.material for slot in original.material_slots if slot.link == "OBJECT"]
         for material in materials:
-            if material is None or material.as_pointer() in seen:
+            if material is None or material.session_uid in seen:
                 continue
-            seen.add(material.as_pointer())
+            seen.add(material.session_uid)
             family = _family(material, links)
             if family is not None:
-                borrowing.plan[material.as_pointer()] = family
+                borrowing.plan[material.session_uid] = family
     return borrowing
 
 
 def borrows(stage, material):
     """Whether copy_object keeps this live material in its staged slot."""
     return (material is not None and stage.borrowing is not None
-            and material.as_pointer() in stage.borrowing.plan)
+            and material.session_uid in stage.borrowing.plan)
 
 
 def record(stage, handle, link, slot, material):
     """Remember one borrowed slot (``link`` DATA or OBJECT) of a staged object."""
-    rows, blocks, _visits = stage.borrowing.plan[material.as_pointer()]
-    stage.borrowing.materials[material.as_pointer()] = material
-    stage.borrowing.blocks.update((block.as_pointer(), block) for block in blocks)
+    rows, blocks, _visits = stage.borrowing.plan[material.session_uid]
+    stage.borrowing.materials[material.session_uid] = material
+    stage.borrowing.blocks.update((block.session_uid, block) for block in blocks)
     entries = list(stage.extras.get(BORROWED, ()))
     entries.append((handle, link, slot, int(material.session_uid), material.as_pointer(), rows))
     stage.extras[BORROWED] = tuple(entries)  # Immutable: suspended descriptors share this value.
@@ -217,21 +222,22 @@ def _same(block, uid, pointer):
         return False
 
 
-def resident_pointers(stage):
-    """Pointers of the borrowed live materials, after proving each staged slot still holds its own."""
-    pointers = set()
+def resident_uids(stage):
+    """Session numbers of the borrowed live materials, after proving each staged slot still holds its own."""
+    uids = set()
     for handle, link, slot, uid, pointer, _rows in getattr(stage, "extras", {}).get(BORROWED, ()):
         if not _same(_slot_material(stage.objects[handle], link, slot), uid, pointer):
             raise ProgramError("A borrowed live material changed in its staged slot", code="INTERNAL_ERROR")
-        pointers.add(pointer)
-    return pointers
+        uids.add(uid)
+    return uids
 
 
 def release(stage):
-    """Clear every borrowed slot before a yield: a suspended graph references no live material."""
-    resident_pointers(stage)
+    """Clear the proved slots and return the material identities the link walk must check."""
+    uids = resident_uids(stage)
     for handle, link, slot, *_rest in getattr(stage, "extras", {}).get(BORROWED, ()):
         _assign(stage.objects[handle], link, slot, None)
+    return uids
 
 
 def clone_bound(stage):
@@ -239,8 +245,8 @@ def clone_bound(stage):
 
     ``privatize`` makes one clone per live material of each object, as copy_object does.
     """
-    pairs = {(row[0], row[4]) for row in getattr(stage, "extras", {}).get(BORROWED, ())}
-    return sum(stage.borrowing.plan[pointer][2] for _handle, pointer in pairs)
+    pairs = {(row[0], row[3]) for row in getattr(stage, "extras", {}).get(BORROWED, ())}
+    return sum(stage.borrowing.plan[uid][2] for _handle, uid in pairs)
 
 
 def borrows_any(stage):
@@ -273,12 +279,25 @@ def privatize(stage, clone):
     entries = getattr(stage, "extras", {}).get(BORROWED, ())
     if not entries:
         return
-    resident_pointers(stage)
-    clones = {}  # (object handle, live material pointer) -> that object's one private copy.
-    for handle, link, slot, _uid, pointer, _rows in entries:
-        if (handle, pointer) not in clones:
-            clones[handle, pointer] = clone(stage.borrowing.materials[pointer])
-        _assign(stage.objects[handle], link, slot, clones[handle, pointer])
+    from . import stage_links
+    released = release(stage)
+    # A non-slot edge has no object-slot provenance. Keep it and every slot
+    # that held the same material on a common private ID.
+    common = {}
+    if stage_links.available():
+        holders = stage_links._holders(stage_links._blocks(stage))
+        extra_edges = {int(block.session_uid): block for block in stage_links.outside(holders)
+                       if int(block.session_uid) in released}
+        common = {uid: clone(block) for uid, block in extra_edges.items()}
+        if common:
+            remaining, _ = stage_links.relink(holders, [(block, common[uid]) for uid, block in extra_edges.items()])
+            if any(int(block.session_uid) in released for block in remaining):
+                raise ProgramError(stage_links.ALIASING, code='INTERNAL_ERROR')
+    clones = {}  # (object handle, live material session number) -> that object's one private copy.
+    for handle, link, slot, uid, _pointer, _rows in entries:
+        if (handle, uid) not in clones:
+            clones[handle, uid] = common[uid] if uid in common else clone(stage.borrowing.materials[uid])
+        _assign(stage.objects[handle], link, slot, clones[handle, uid])
     del stage.extras[BORROWED]
     stage.borrowing = None
     if stage.context is not None:
@@ -302,14 +321,14 @@ def _rebuild(stage):
         material = materials.get((uid, pointer))
         if material is None:
             raise _stale(handle)
-        borrowing.materials[pointer] = material
+        borrowing.materials[uid] = material
         for id_type, block_uid, block_pointer in rows:
             block = (material if (block_uid, block_pointer) == (uid, pointer) else
                      material.node_tree if _same(material.node_tree, block_uid, block_pointer) else
                      groups.get((block_uid, block_pointer)) if id_type == "NODETREE" else None)
             if block is None:
                 raise _stale(handle)
-            borrowing.blocks[block_pointer] = block
+            borrowing.blocks[block_uid] = block
     return borrowing
 
 
@@ -321,8 +340,8 @@ def restore(stage):
     if stage.borrowing is None:
         stage.borrowing = _rebuild(stage)
     _recheck(stage, entries)
-    for handle, link, slot, uid, pointer, _rows in entries:
-        material = stage.borrowing.materials.get(pointer)
+    for handle, link, slot, uid, _pointer, _rows in entries:
+        material = stage.borrowing.materials.get(uid)
         obj = stage.objects[handle]
         if _slot_material(obj, link, slot) is not None:
             raise ProgramError("A suspended stage kept a live material reference", code="INTERNAL_ERROR")
@@ -343,12 +362,12 @@ def _recheck(stage, entries):
     checked = set()
     with exact_fence.fence():
         for handle, _link, _slot, uid, pointer, rows in entries:
-            material = stage.borrowing.materials.get(pointer)
+            material = stage.borrowing.materials.get(uid)
             if not _same(material, uid, pointer):
                 raise _stale(handle)
-            if pointer in checked:
+            if uid in checked:
                 continue
-            checked.add(pointer)
+            checked.add(uid)
             family = _family(material, _embedded_links)
             if family is None or family[0] != rows:
                 raise _stale(handle)

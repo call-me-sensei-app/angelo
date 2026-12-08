@@ -664,7 +664,9 @@ void OBJParser::parse_string_buffer(StringRef &buffer_str,
       }
     }
     else if (parse_keyword(p, end, "mtllib")) {
-      add_mtl_library(StringRef(p, end).trim());
+      if (!import_params_.angelo_single_file) {
+        add_mtl_library(StringRef(p, end).trim());
+      }
     }
     else if (parse_keyword(p, end, "#MRGB")) {
       geom_add_mrgb_colors(p, end, r_global_vertices);
@@ -716,7 +718,9 @@ void OBJParser::parse(Vector<std::unique_ptr<Geometry>> &r_all_geometries,
 
   r_global_vertices.flush_mrgb_block();
   use_all_vertices_if_no_faces(curr_geom, r_all_geometries, r_global_vertices);
-  add_default_mtl_library();
+  if (!import_params_.angelo_single_file) {
+    add_default_mtl_library();
+  }
 }
 
 static MTLTexMapType mtl_line_start_to_texture_type(const char *&p, const char *end)

@@ -68,17 +68,30 @@ def build(*, windows, manual):
     program = 'C:\\Fixture\\chrome.exe' if windows else '/fixture/Google Chrome'
     browser = SimpleNamespace(profile='fixture-owned-profile', _manual_login=manual)
     values = {'self': browser, 'program': program, 'manual_login': manual,
-              'pipe_arguments': [] if manual else ['--remote-debugging-pipe'], 'str': str}
+              'pipe_arguments': [] if manual else ['--remote-debugging-pipe'], 'str': str,
+              'SIGN_IN_PAGE': sign_in_page()}
     name = 'fab_browser_process_windows.py' if windows else 'fab_browser_process.py'
     exec(compile(argv_statements(name, windows=windows), '<actual-argv-source>', 'exec'), values)
     return values.get('arguments') if windows else values['args'], browser, program
 
 
+def sign_in_page():
+    """fab_browser_launch.SIGN_IN_PAGE, read from its source as the argv statements are."""
+    tree = ast.parse((ROOT / 'fab_browser_launch.py').read_text(encoding='utf-8'))
+    (value,) = [node.value.value for node in tree.body if isinstance(node, ast.Assign)
+                and [getattr(target, 'id', None) for target in node.targets] == ['SIGN_IN_PAGE']]
+    return value
+
+
 class StartupArgumentsTests(unittest.TestCase):
     def check(self, *, windows, manual):
         argv, browser, program = build(windows=windows, manual=manual)
+        # Chrome's own sign-in is off in the private browser on every system (--allow-browser-signin=false, verified
+        # on Chrome 158: the profile's signin.allowed reads false): a web Google sign-in never offers to move the tab
+        # into another Chrome profile or window, where the sign-in would be lost (QA 12-01, a Google Workspace account).
         original = [program, '--user-data-dir=fixture-owned-profile',
-                    '--no-first-run', '--no-default-browser-check', '--new-window', 'https://www.fab.com/']
+                    '--no-first-run', '--no-default-browser-check', '--new-window', '--allow-browser-signin=false',
+                    'https://www.fab.com/']   # Fab's home, whose own Sign in survives the sign-in (QA 12-01), on every system.
         if manual:
             self.assertEqual(list(argv), original)
             for flag in (*FLAGS, '--remote-debugging-pipe'):

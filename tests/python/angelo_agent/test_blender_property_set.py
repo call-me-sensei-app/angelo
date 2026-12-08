@@ -23,6 +23,7 @@ import sys
 import tempfile
 import traceback
 from pathlib import Path
+from unittest.mock import patch
 
 import bpy
 
@@ -38,7 +39,7 @@ from angelo_agent import native_programs as native, scene_queries as queries, sc
 from angelo_agent import scene_settings as settings_module  # noqa: E402
 from angelo_agent.scene_settings import settings_revision  # noqa: E402
 from angelo_agent.tool_specs import validate_call  # noqa: E402
-from program_qa_helpers import no_stages, commit_operator  # noqa: E402
+from program_qa_helpers import no_stages, commit_operator, commit_qa_job, checked_settings_commit  # noqa: E402
 
 report = {"checks": {}, "paid_requests": 0, "binary_path": bpy.app.binary_path, "version": bpy.app.version_string}
 window = bpy.context.window_manager.windows[0]
@@ -58,7 +59,7 @@ def settle(job):
 
 
 def commit(job):
-    result = bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+    result = commit_qa_job(job)
     return "FINISHED" in result and job.result.get("status") == "committed"
 
 
@@ -156,11 +157,12 @@ def data_settings():
     bpy.ops.ed.undo_push(message="property_set QA text baseline")
     queries.invalidate()
     arguments = program([property_set(handle(text), **{"data.body": "Angelo", "data.size": 2.5, "data.extrude": .1,
-                                                       "data.align_x": "CENTER"})], writes=[binding(text)])
+                                                       "data.align_x": "CENTER", "data.offset": .025})], writes=[binding(text)])
     job = native.begin(window, "angelo_scene_program", arguments)
     settle(job)
     check("text_data_commits", commit(job) and text.data.body == "Angelo" and abs(text.data.size - 2.5) < 1e-6
-          and text.data.align_x == "CENTER" and abs(text.data.extrude - .1) < 1e-6)
+          and text.data.align_x == "CENTER" and abs(text.data.extrude - .1) < 1e-6
+          and abs(text.data.offset - .025) < 1e-6)
     check("text_derived_check_passed", derived_property_checks_passed(job, arguments))
     camera = objects()["Camera"]
     lens = camera.data.lens
@@ -241,6 +243,336 @@ def scene_settings():
     report["scene_after_undo"] = {"values": values_of(scene, paths), "before": before,
                                   "camera": scene.camera.name if scene.camera else None}
     check("scene_two_undos_restore", values_of(scene, paths) == before and scene.camera.name == camera_name and no_stages())
+
+
+def unit_system_round_trip():
+    scene = window.scene
+    units = scene.unit_settings
+    original = (units.system, units.length_unit, units.mass_unit)
+    units.system = "METRIC"
+    units.length_unit, units.mass_unit = "CENTIMETERS", "GRAMS"
+    bpy.ops.ed.undo_push(message="property_set QA unit effect baseline")
+    queries.invalidate()
+    entry, _ = scene_binding()
+    path = "unit_settings.system"
+    arguments = program([property_set(entry["handle"], **{path: system})
+                         for system in ("IMPERIAL", "METRIC")], writes=[entry])
+    job = native.begin(window, "angelo_scene_program", arguments)
+    staged = settle(job)
+    check("unit_effects_ready", staged.get("ready_to_commit") and units.length_unit == "CENTIMETERS"
+          and units.mass_unit == "GRAMS")
+    details = next(row for row in job.delta["details"] if row["handle"] == entry["handle"])
+    effects = details["changes"]["properties"]
+    length = effects["unit_settings.length_unit"]["after"]
+    mass = effects["unit_settings.mass_unit"]["after"]
+    check("unit_effects_committed", commit(job)
+          and (units.system, units.length_unit, units.mass_unit) == ("METRIC", length, mass))
+    bpy.ops.ed.undo()
+    units = window.scene.unit_settings
+    check("unit_effects_undo", (units.system, units.length_unit, units.mass_unit) == ("METRIC", "CENTIMETERS", "GRAMS"))
+    units.system, units.length_unit, units.mass_unit = original
+    queries.invalidate()
+
+
+def staged_scene_values(path, *values):
+    entry, _ = scene_binding()
+    arguments = program([property_set(entry["handle"], **{path: value}) for value in values], writes=[entry])
+    job = native.begin(window, "angelo_scene_program", arguments)
+    result = settle(job)
+    assert result.get("ready_to_commit"), result
+    details = next(row for row in job.delta["details"] if row["handle"] == entry["handle"])
+    return job, details["changes"]["properties"]
+
+
+def display_device_effects():
+    from angelo_agent import live_checks
+    from angelo_agent.program_jobs import ProgramError
+
+    def colors():
+        scene = window.scene
+        return scene.display_settings.display_device, scene.view_settings.view_transform, scene.view_settings.look
+
+    original = colors()
+    scene = window.scene
+    scene.display_settings.display_device = "sRGB"
+    scene.view_settings.view_transform = "Filmic"
+    baseline = colors()
+    bpy.ops.ed.undo_push(message="property_set QA display effect baseline")
+    queries.invalidate()
+    path = "display_settings.display_device"
+    job, effects = staged_scene_values(path, "Display P3", "sRGB")
+    view = effects["view_settings.view_transform"]["after"]
+    look = effects.get("view_settings.look", {}).get("after", baseline[2])
+    check("display_round_trip_keeps_live_during_staging", colors() == baseline and view != baseline[1])
+    check("display_round_trip_commits_the_staged_view", commit(job) and colors() == ("sRGB", view, look))
+    bpy.ops.ed.undo()
+    queries.invalidate()
+    check("display_round_trip_undo", colors() == baseline)
+
+    job, effects = staged_scene_values(path, "Display P3")
+    changed_view = effects["view_settings.view_transform"]["after"]
+    reached = []
+
+    def fail_after_live_update(*_args):
+        reached.append(colors())
+        raise ProgramError("Injected failure after updating the live display device", code="CHECK_FAILED")
+
+    with patch.object(live_checks, "verify_live", side_effect=fail_after_live_update):
+        result = checked_settings_commit(job)
+    check("display_late_failure_restores_both_holders", len(reached) == 1 and reached[0][:2] == ("Display P3", changed_view)
+          and result.get("rollback_verified") and not result.get("success") and colors() == baseline and no_stages())
+    scene = window.scene
+    scene.display_settings.display_device, scene.view_settings.view_transform, scene.view_settings.look = original
+    queries.invalidate()
+
+
+def stored_thread_count():
+    render = window.scene.render
+    original_mode = render.threads_mode
+    render.threads_mode = "FIXED"
+    original_count = render.threads
+    render.threads_mode = "AUTO"
+    auto_threads = render.threads
+    fixed_threads = 7 if auto_threads != 7 else 6
+    render.threads_mode = "FIXED"
+    render.threads = fixed_threads
+    render.threads_mode = "AUTO"
+    bpy.ops.ed.undo_push(message="property_set QA thread count baseline")
+    queries.invalidate()
+    job, effects = staged_scene_values("render.threads_mode", "FIXED")
+    check("automatic_thread_count_is_not_an_effect", "render.threads" not in effects and render.threads_mode == "AUTO")
+    check("fixed_mode_keeps_the_saved_thread_count",
+          commit(job) and render.threads_mode == "FIXED" and render.threads == fixed_threads)
+    bpy.ops.ed.undo()
+    queries.invalidate()
+    render = window.scene.render
+    check("fixed_mode_undo", render.threads_mode == "AUTO")
+    entry, _ = scene_binding()
+    arguments = program([property_set(entry["handle"], **{"render.threads_mode": "FIXED", "render.threads": 9})],
+                        writes=[entry])
+    job = native.begin(window, "angelo_scene_program", arguments)
+    check("fixed_thread_write_replays_after_its_mode", settle(job).get("ready_to_commit") and commit(job)
+          and render.threads_mode == "FIXED" and render.threads == 9 and no_stages())
+    render.threads, render.threads_mode = original_count, original_mode
+    queries.invalidate()
+
+
+def stage_keeps_fractional_frame_and_render_views():
+    from angelo_agent import live_checks
+    from angelo_agent.program_jobs import ProgramError
+
+    scene = window.scene
+    render = scene.render
+    frame, subframe, show = scene.frame_current, scene.frame_subframe, scene.show_subframe
+    view_format, multiview, active = render.views_format, render.use_multiview, render.views.active_index
+    baseline = render.resolution_percentage
+    changed = 63 if baseline != 63 else 64
+    extra = None
+    try:
+        scene.show_subframe = True
+        scene.frame_set(frame, subframe=.375)
+        render.use_multiview = True
+        render.views_format = "MULTIVIEW"
+        extra = render.views.new("Side camera")
+        extra.camera_suffix = "_side"
+        render.views.active_index = len(render.views) - 1
+        entry, _ = scene_binding()
+        operations = [property_set(entry["handle"], **{"render.resolution_percentage": changed})]
+        job = native.begin(window, "angelo_scene_program", program(operations, writes=[entry], mode="PREVIEW"))
+        result = settle(job)
+        check("fractional_frame_preview_retained", result.get("status") == "preview")
+        with native.preview_context(result["preview_id"], window=window) as stage:
+            private = stage.scene
+            check("unrelated_setting_keeps_staged_subframe",
+                  private.show_subframe and (private.frame_current, private.frame_subframe) == (frame, .375))
+            check("stage_copies_saved_render_view_list_and_selection",
+                  [(view.name, view.camera_suffix) for view in private.render.views]
+                  == [(view.name, view.camera_suffix) for view in render.views]
+                  and private.render.views.active_index == render.views.active_index)
+        native.begin(window, "angelo_discard_preview", {"preview_id": result["preview_id"]})
+        check("fractional_frame_stays_live", scene.frame_subframe == .375 and no_stages())
+
+        def late_refusal(*_args):
+            check("object_mode_failure_sees_live_write_and_fractional_frame",
+                  render.resolution_percentage == changed and scene.frame_subframe == .375)
+            raise ProgramError("Injected failure after evaluating the Object Mode settings commit", code="CHECK_FAILED")
+
+        job = native.begin(window, "angelo_scene_program", program(operations, writes=[entry]))
+        check("fractional_frame_apply_ready", settle(job).get("ready_to_commit"))
+        with patch.object(live_checks, "verify_live", side_effect=late_refusal):
+            result = checked_settings_commit(job)
+        scene, render = window.scene, window.scene.render
+        check("object_mode_failure_restores_settings_and_keeps_fractional_frame",
+              result.get("rollback_verified") and render.resolution_percentage == baseline
+              and scene.frame_subframe == .375 and no_stages())
+    finally:
+        scene, render = window.scene, window.scene.render
+        if extra is not None and (kept := render.views.get("Side camera")) is not None:
+            render.views.remove(kept)
+        render.views_format, render.use_multiview, render.views.active_index = view_format, multiview, active
+        scene.show_subframe = show
+        scene.frame_set(frame, subframe=subframe)
+        queries.invalidate()
+
+
+def video_codec_round_trip():
+    if not bpy.app.build_options.codec_ffmpeg:   # Blender names the option codec_ffmpeg.
+        report["ffmpeg_codec_round_trip"] = "FFmpeg unavailable in this build"
+        return
+    render = window.scene.render
+    image, video = render.image_settings, render.ffmpeg
+    original = image.media_type, image.file_format, video.codec, image.color_depth
+    image.media_type, image.file_format, video.codec, image.color_depth = "VIDEO", "FFMPEG", "H264", "10"
+    bpy.ops.ed.undo_push(message="property_set QA video codec baseline")
+    queries.invalidate()
+    job, effects = staged_scene_values("render.ffmpeg.codec", "MPEG4", "H264")
+    check("codec_preview_tracks_the_image_depth", effects["render.image_settings.color_depth"] == {"before": "10", "after": "8"}
+          and image.color_depth == "10")
+    check("codec_round_trip_commits_the_image_depth", commit(job) and video.codec == "H264" and image.color_depth == "8")
+    bpy.ops.ed.undo()
+    queries.invalidate()
+    render = window.scene.render
+    check("codec_round_trip_undo", render.ffmpeg.codec == "H264" and render.image_settings.color_depth == "10")
+    image = render.image_settings
+    image.media_type, image.file_format, render.ffmpeg.codec, image.color_depth = original
+    queries.invalidate()
+
+
+def reject_late(job, observe):
+    from angelo_agent import live_checks
+    from angelo_agent.program_jobs import ProgramError
+
+    seen = []
+
+    def fail(*_args):
+        seen.append(observe(window.scene))
+        raise ProgramError("Injected failure after the live settings evaluation", code="CHECK_FAILED")
+
+    with patch.object(live_checks, "verify_live", side_effect=fail):
+        result = checked_settings_commit(job)
+    queries.invalidate()
+    assert result.get("rollback_verified") and not result.get("success") and no_stages(), result
+    assert len(seen) == 1, seen
+    return seen[0]
+
+
+def media_type_round_trip():
+    if not bpy.app.build_options.codec_ffmpeg:   # Blender names the option codec_ffmpeg.
+        report["ffmpeg_media_type_round_trip"] = "FFmpeg unavailable in this build"
+        return
+    render = window.scene.render
+    render.image_settings.media_type = "IMAGE"
+    render.ffmpeg.video_bitrate = 0  # Entering VIDEO repairs an unset video preset.
+
+    def state(scene):
+        render = scene.render
+        video = render.ffmpeg
+        return render.image_settings.media_type, video.codec, video.format, video.video_bitrate
+
+    bpy.ops.ed.undo_push(message="Settings media type baseline")
+    queries.invalidate()
+    before = state(window.scene)
+    path = "render.image_settings.media_type"
+    job, _ = staged_scene_values(path, "VIDEO", "IMAGE")
+    after = reject_late(job, state)
+    check("media_type_round_trip_resets_ffmpeg_in_live_replay", after[0] == "IMAGE" and after[-1] > before[-1])
+    check("media_type_undo_restores_the_entire_preset", state(window.scene) == before)
+    job, _ = staged_scene_values(path, "VIDEO", "IMAGE")
+    check("media_type_round_trip_commits_implicit_video_settings", commit(job) and state(window.scene) == after)
+    bpy.ops.ed.undo()
+    queries.invalidate()
+
+
+def multiview_and_authored_subframe():
+    scene = window.scene
+    render = scene.render
+    render.use_multiview, render.views_format = True, "MULTIVIEW"
+    extra = render.views.new("Auxiliary view")
+    render.views.active_index = render.views.find(extra.name)
+    initial_index = render.views.active_index
+    scene.show_subframe = True
+    scene.frame_set(scene.frame_current, subframe=.625)
+    bpy.ops.ed.undo_push(message="Multiview and fractional frame baseline")
+    queries.invalidate()
+    job, _ = staged_scene_values("render.views_format", "STEREO_3D", "MULTIVIEW")
+    check("multiview_round_trip_replays_the_active_index_reset", commit(job)
+          and window.scene.render.views.active_index == 1)
+    bpy.ops.ed.undo()
+    queries.invalidate()
+    check("multiview_undo_restores_the_active_index", window.scene.render.views.active_index == initial_index)
+    job, _ = staged_scene_values("show_subframe", False)
+    check("authored_show_subframes_clears_fraction_during_replay",
+          reject_late(job, lambda live: (live.show_subframe, live.frame_subframe)) == (False, 0.0))
+    check("authored_subframe_failure_restores_the_fraction",
+          window.scene.show_subframe and window.scene.frame_subframe == .625)
+    scene = window.scene
+    scene.render.views.remove(scene.render.views["Auxiliary view"])
+    scene.render.views_format, scene.render.use_multiview = "STEREO_3D", False
+    scene.show_subframe = False
+    queries.invalidate()
+
+
+def curve_override_late_failure():
+    scene = window.scene
+    scene.view_settings.use_curve_mapping = True
+    scene.view_settings.curve_mapping.curves[3].points.new(.3, .7)
+    image = scene.render.image_settings
+    image.color_management = "OVERRIDE"
+    image.view_settings.curve_mapping.curves[3].points.new(.6, .2)
+    image.color_management = "FOLLOW_SCENE"
+
+    def state(scene):
+        image = scene.render.image_settings
+        curve = image.view_settings.curve_mapping
+        return image.color_management, curve.tone, tuple(tuple(point.location) for point in curve.curves[3].points)
+
+    bpy.ops.ed.undo_push(message="Output curve baseline")
+    queries.invalidate()
+    before = state(scene)
+    entry, _ = scene_binding()
+    operations = [property_set(entry["handle"], **{"render.image_settings.color_management": "OVERRIDE"}),
+                  property_set(entry["handle"], **{"render.image_settings.view_settings.curve_mapping.tone": "FILMLIKE"})]
+    job = native.begin(window, "angelo_scene_program", program(operations, writes=[entry]))
+    check("curve_override_is_staged", settle(job).get("ready_to_commit"))
+    after = reject_late(job, state)
+    check("later_curve_tone_resolves_the_replaced_curve", after[:2] == ("OVERRIDE", "FILMLIKE") and after[2] != before[2])
+    check("curve_override_undo_restores_original_allocation_contents", state(window.scene) == before)
+    window.scene.view_settings.use_curve_mapping = False
+    queries.invalidate()
+
+
+def file_accept_detects_an_alias_hidden_by_rna():
+    import ctypes
+
+    scene = window.scene
+    scene.view_settings.view_transform, scene.view_settings.look = "AgX", "AgX - Punchy"
+    scene.sequencer_colorspace_settings.name = "Linear Rec.709"
+    bpy.ops.ed.undo_push(message="Stored colour baseline")
+    queries.invalidate()
+    entry, _ = scene_binding()
+    arguments = program([property_set(entry["handle"], **{"view_settings.view_transform": "Standard"})],
+                        writes=[entry], mode="PREVIEW")
+    preview = settle(native.begin(window, "angelo_scene_program", arguments))
+    check("colour_preview_is_retained", preview.get("status") == "preview")
+    accepted = native.begin(window, "angelo_accept_preview", {"preview_id": preview["preview_id"]})
+    check("colour_preview_is_file_backed", accepted.stage.native_owner is None and bool(accepted.stage.bundle))
+    validate_stage = accepted.backend.validate_stage
+
+    def replace_with_alias(stage):
+        validate_stage(stage)
+        settings = stage.scene.sequencer_colorspace_settings
+        name = settings.name
+        # The first char[64] in ColorManagedColorspaceSettings is the name stored in the file.
+        # This simulates a retained bundle with an equivalent OCIO alias and exactly the same getter value.
+        alias = b"lin_rec709_scene"
+        ctypes.memmove(settings.as_pointer(), alias.ljust(64, b"\0"), 64)
+        check("the_colour_alias_has_the_same_rna_value", settings.name == name)
+
+    with patch.object(accepted.backend, "validate_stage", side_effect=replace_with_alias):
+        result = settle(accepted)
+    check("file_accept_refuses_the_stored_alias_drift", result.get("error_code") == "CHECK_FAILED"
+          and "stored settings" in result.get("error", "") and scene.view_settings.look == "AgX - Punchy"
+          and no_stages())
 
 
 def admitted_scene_paths(scene):
@@ -364,6 +696,94 @@ def preview_accept():
     bpy.ops.ed.undo()
     queries.invalidate()
     check("scene_preview_one_undo", window.scene.view_settings.exposure == exposure)
+
+
+def runtime_pointer_preimages():
+    class PropertySetFixture(bpy.types.PropertyGroup):
+        gain: bpy.props.FloatProperty(default=1.0)
+
+    def stored_settings(owner):
+        storage = owner.bl_system_properties_get()
+        return storage.to_dict() if storage is not None else None
+
+    obj = bpy.data.objects.new("Untouched settings owner", objects()["Cube"].data)
+    window.scene.collection.objects.link(obj)
+    bpy.utils.register_class(PropertySetFixture)
+    bpy.types.Object.property_set_fixture = bpy.props.PointerProperty(type=PropertySetFixture)
+    try:
+        queries.invalidate()
+        target = handle(obj)
+        before = stored_settings(obj)
+        check("refused_runtime_group_starts_unset", "property_set_fixture" not in (before or {}))
+        refused = program([property_set(target, **{"property_set_fixture.gain": 2.0})], writes=[binding(obj)])
+        result = settle(native.begin(window, "angelo_scene_program", refused))
+        check("refused_runtime_group_does_not_allocate", result.get("status") == "failed"
+              and "RUNTIME_PROPERTY" in result.get("error", "") and stored_settings(obj) == before)
+
+        check("admitted_runtime_group_starts_unset", "angelo_physics" not in (before or {}))
+        preview = program([property_set(target, **{"angelo_physics.body": "RIGID"})],
+                          writes=[binding(obj)], mode="PREVIEW")
+        result = settle(native.begin(window, "angelo_scene_program", preview))
+        check("admitted_runtime_group_preview_does_not_allocate", result.get("status") == "preview"
+              and stored_settings(obj) == before and no_stages())
+    finally:
+        del bpy.types.Object.property_set_fixture
+        bpy.utils.unregister_class(PropertySetFixture)
+        bpy.data.objects.remove(obj, do_unlink=True)
+
+
+def unset_scene_settings_stay_unset():
+    cycles = bpy.types.Scene.bl_rna.properties.get("cycles")
+    if cycles is None:
+        report["cycles_storage"] = "Cycles RNA unavailable in this build"
+        return
+    original_scene = window.scene
+    scene = bpy.data.scenes.new("Unobserved settings")
+    window.scene = scene
+
+    def storage():
+        group = scene.bl_system_properties_get()
+        return group.to_dict() if group is not None else None
+
+    try:
+        before = storage()
+        check("cycles_starts_unset_before_observation", "cycles" not in (before or {}))
+        entry, observation = scene_binding()
+        path = "cycles.samples"
+        expected = cycles.fixed_type.properties["samples"].default
+        check("scene_observation_reads_unset_defaults", observation["values"][path] == expected and storage() == before)
+        verification = scene_validation.execute(window, "angelo_scene_verify", {
+            "read_set": [entry], "checks": [{"kind": "property", "target": entry["handle"], "values": {path: expected}}],
+        })
+        check("scene_verification_does_not_allocate_cycles", verification["passed"] and storage() == before)
+        job = native.begin(window, "angelo_scene_program", program(
+            [property_set(entry["handle"], **{path: expected + 1})], writes=[entry], mode="PREVIEW"))
+        check("scene_binding_does_not_allocate_cycles", settle(job).get("status") == "preview" and storage() == before)
+        native.begin(window, "angelo_discard_preview", {"preview_id": job.result["preview_id"]})
+    finally:
+        window.scene = original_scene
+        bpy.data.scenes.remove(scene)
+        queries.invalidate()
+
+
+def image_data_settings_are_refused():
+    from angelo_agent import rna_rules
+
+    image = bpy.data.images.new("Image for settings refusal", width=1, height=1)
+    obj = bpy.data.objects.new("Image Empty for settings refusal", None)
+    try:
+        obj.empty_display_type = "IMAGE"
+        obj.data = image
+        for path in ("data.pixels", "data.alpha_mode"):
+            try:
+                rna_rules.resolve(obj, path, allocate=False)
+            except rna_rules.PropertyPathError as error:
+                check(path + "_image_storage_is_outside_settings_undo", error.code == "NOT_ALLOWED")
+            else:
+                check(path + "_image_storage_is_outside_settings_undo", False)
+    finally:
+        bpy.data.objects.remove(obj, do_unlink=True)
+        bpy.data.images.remove(image)
 
 
 def frame_rebind():
@@ -583,12 +1003,24 @@ def run_checks():
     native.register()
     bpy.utils.register_class(commit_operator(report))
     queries.invalidate()
+    unset_scene_settings_stay_unset()
     object_settings()
     data_settings()
     scene_settings()
+    unit_system_round_trip()
+    display_device_effects()
+    stored_thread_count()
+    stage_keeps_fractional_frame_and_render_views()
+    video_codec_round_trip()
+    media_type_round_trip()
+    multiview_and_authored_subframe()
+    curve_override_late_failure()
+    file_accept_detects_an_alias_hidden_by_rna()
     generic_scene_paths_are_bound()
     current_frame()
     preview_accept()
+    runtime_pointer_preimages()
+    image_data_settings_are_refused()
     frame_rebind()
     rejections()
     cycles_engine()

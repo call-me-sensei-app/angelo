@@ -61,7 +61,7 @@ def add(window, area, region, item, at=None):
     else:
         targets = []
     names = [o.name for o in targets]
-    window_pointer, area_pointer = window.as_pointer(), area.as_pointer()
+    window_pointer, area_pointer = window.session_uid, area.session_uid
     state["progress"] = (0.02, iface_("Getting “{title}”", title=item["title"]))
     progress = {"fraction": 0.02}
 
@@ -128,7 +128,7 @@ def _select(context, result):
 
 def _live(window_pointer, area_pointer):
     for window, area in live_windows.window_areas(bpy.context.window_manager):
-        if area.as_pointer() == area_pointer and window.as_pointer() == window_pointer:
+        if area.session_uid == area_pointer and window.session_uid == window_pointer:
             region = _overlay().main_region(area)
             return (window, area, region) if region is not None else None
     return None
@@ -142,7 +142,7 @@ def _watch_progress(area_pointer, progress):
             return None
         state["progress"] = (progress["fraction"], state["progress"][1])
         for _window, area in live_windows.window_areas(bpy.context.window_manager):
-            if area.as_pointer() == area_pointer:
+            if area.session_uid == area_pointer:
                 area.tag_redraw()
         return 0.15
     bpy.app.timers.register(tick, first_interval=0.15)

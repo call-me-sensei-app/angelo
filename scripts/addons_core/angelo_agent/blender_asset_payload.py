@@ -15,7 +15,7 @@ import shutil
 import stat
 import threading
 
-from . import blender_asset_index as index, private_roots
+from . import blender_asset_index as index, nofollow, private_roots
 from . import owned_paths  # noqa: E402  (what Angelo made: its cleanups remove only that)
 
 
@@ -50,8 +50,8 @@ class PayloadCopy:
                 target = index.inside(self.folder, file['relative'])
                 target.parent.mkdir(parents=True, exist_ok=True)
                 digest, size = hashlib.sha256(), 0
-                flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
-                with os.fdopen(os.open(file['path'], flags), 'rb') as source, target.open('xb') as destination:
+                flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0)
+                with os.fdopen(nofollow.open(file['path'], flags), 'rb') as source, target.open('xb') as destination:
                     info = os.fstat(source.fileno())
                     if not stat.S_ISREG(info.st_mode) or info.st_size != file['size']:
                         raise ValueError('Essentials source changed before copying')

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <memory>
 #include <optional>
 
 #include "BLI_array.hh"
@@ -19,18 +20,48 @@
 
 namespace blender {
 
+struct ARegion;
 struct Curve;
 struct CurveCache;
 struct ID;
+struct Main;
 struct Mesh;
 struct PoseBackup;
 struct SculptSession;
+struct View3D;
 
 namespace bke {
 
 struct GeometrySet;
 
+/** Original object only. The private Main owns the mesh and can release it independently. */
+struct AngeloPreviewMesh {
+  std::weak_ptr<Mesh *> mesh;
+  const Main *document = nullptr;
+  const View3D *view = nullptr;
+  const ARegion *region = nullptr;
+  uint64_t layer_lifetime = 0;
+  unsigned int scene_uid = 0;
+  unsigned int source_uid = 0;
+  bool use_hide = false;
+};
+
+/**
+ * Angelo camera autofocus result of an evaluated camera object (camera_autofocus.cc): the focus
+ * distance this graph's last evaluation found. A function of that evaluation alone (no history),
+ * so every frame focuses the same however it was reached. Never written on original objects.
+ */
+struct CameraAutofocusRuntime {
+  /** Whether #distance holds an evaluated focus distance that readers use. */
+  bool has_distance = false;
+  /** Whether the frame point's ray found no surface (the camera's own distance is then used). */
+  bool missed = false;
+  /** The focus distance along the camera's view axis. */
+  float distance = 0.0f;
+};
+
 struct ObjectRuntime {
+  AngeloPreviewMesh angelo_preview;
   /** Final transformation matrices with constraints & animsys applied. */
   float4x4 object_to_world = float4x4::identity();
   float4x4 world_to_object = float4x4::identity();
@@ -145,6 +176,9 @@ struct ObjectRuntime {
   /* Runtime data used by mesh painting modes (Sculpt, Vertex, Weight). */
   /* TODO: Rename the struct and the variable to better indicate its wider usage */
   SculptSession *sculpt_session = nullptr;
+
+  /** Camera objects only: the Angelo autofocus pass's result (see #CameraAutofocusRuntime). */
+  CameraAutofocusRuntime camera_autofocus;
 };
 
 }  // namespace bke

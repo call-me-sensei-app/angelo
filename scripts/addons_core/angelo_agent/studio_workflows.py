@@ -281,8 +281,13 @@ def _progress(state, shown, px, top, cw, running):
                               "{count} parts failed; retry makes them again (paid)"), px, top, 11, s.ERROR)
         top -= 20
     if running:
-        top -= s.paragraph(iface_("Stop ends monitoring here. A job the provider already accepted may still finish and bill."),
-                           px, top, cw, 11, s.MUTED, 3)
+        from .flow_approvals import STOP   # Its Stop is the person's Flow Stop (flow_host.stop_run).
+        top -= s.paragraph(iface_(STOP), px, top, cw, 11, s.MUTED, 3)
+    tree_name = workflow(state)["tree"]
+    refused = flow_host.refusal(tree_name) if tree_name and not running else ""
+    if refused:   # Its latest run stopped itself (another key or account than approved): why, and what was billed.
+        from .flow_approvals import step_error
+        top -= s.paragraph(step_error(refused), px, top, cw, 11, s.ERROR, 6)
     return top
 
 

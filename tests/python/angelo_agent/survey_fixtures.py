@@ -164,14 +164,73 @@ def _orphan_material(bpy, scene, fixture):
     return ["fixture:orphan_material"], None
 
 
+def _detail_scene(bpy, scene, fixture):
+    import eval_detail_tasks   # The detail set's hull, tank, junction boxes and poles.
+    return eval_detail_tasks.make_scene(bpy, scene, fixture)
+
+
+def _face_scene(bpy, scene, fixture):
+    import eval_face_tasks   # The face set's heads (face_rig_heads, numpy).
+    return eval_face_tasks.make_scene(bpy, scene, fixture)
+
+
+def _anim_scene(bpy, scene, fixture):
+    import eval_anim_layer_tasks   # The animation-layer set's swaying rig or bouncing ball.
+    return eval_anim_layer_tasks.make_anim_scene(bpy, scene, fixture)
+
+
 def _hand_rig(bpy, scene, fixture):
     import eval_rig_tasks   # The rig set's skinned hand (it imports Blender's metaball builder on use).
     return eval_rig_tasks.make_hand(bpy, scene, fixture)
 
 
+def _motion_walk_gap(bpy, scene, fixture):
+    import eval_motion_tasks   # The motion set's walking character with a gap in its keys.
+    return eval_motion_tasks.make_walk_gap(bpy, scene, fixture)
+
+
+def _motion_rig(bpy, scene, fixture):
+    import eval_motion_words_tasks   # The motion-words set's standing character (and its target).
+    return eval_motion_words_tasks.make_rig(bpy, scene, fixture)
+
+
+def _autorig_character(bpy, scene, fixture):
+    import eval_autorig_tasks   # The autorig set's held-out character and the walk on an unlike rig.
+    return eval_autorig_tasks.make_character(bpy, scene, fixture)
+
+
+def _autorig_person_builds(bpy, scene, fixture):
+    import eval_autorig_tasks   # The person checks every marker and builds (harness code, never the agent's).
+    return eval_autorig_tasks.person_builds(bpy, scene, fixture)
+
+
+def _engine_scene(bpy, scene, fixture):
+    import eval_engine_export_tasks   # The engine export set's scenes.
+    return eval_engine_export_tasks.make_scene(bpy, scene, fixture)
+
+
+def _helpers_scene(bpy, scene, fixture):
+    import eval_helper_tasks   # The helpers set's scenes (doc/angelo/helpers.rst).
+    return eval_helper_tasks.make_scene(bpy, scene, fixture)
+
+
+def _pixel_prop(bpy, scene, fixture):
+    import eval_pixel_art_tasks   # The pixel-art set's textured prop.
+    return eval_pixel_art_tasks.make_pixel_prop(bpy, scene, fixture)
+
+
+def _flesh_scene(bpy, scene, fixture):
+    import eval_flesh_tasks   # The flesh set's rigged, posed body and the object pressing into it.
+    return eval_flesh_tasks.make_flesh_scene(bpy, scene, fixture)
+
+
 FIXTURES = {"probe_object": _probe_object, "object_offset": _object_offset, "scene_values": _scene_values,
             "camera_frame": _camera_frame, "world_color": _world_color, "orphan_material": _orphan_material,
-            "hand_rig": _hand_rig}
+            "hand_rig": _hand_rig, "motion_walk_gap": _motion_walk_gap,
+            "motion_rig": _motion_rig, "autorig_character": _autorig_character,
+            "autorig_person_builds": _autorig_person_builds, "face_scene": _face_scene,
+            "detail_scene": _detail_scene, "engine_scene": _engine_scene, "helpers_scene": _helpers_scene,
+            "pixel_prop": _pixel_prop, "flesh_scene": _flesh_scene, "anim_scene": _anim_scene}
 TRANSIENT = frozenset({"probe_object", "object_offset", "scene_values", "camera_frame"})
 
 

@@ -134,7 +134,7 @@ class IdentifierTests(unittest.TestCase):
 
 class GridTests(unittest.TestCase):
     def area(self):
-        return SimpleNamespace(as_pointer=lambda: 7)
+        return SimpleNamespace(as_pointer=lambda: 7, session_uid=7)
 
     def event(self, **keys):
         return SimpleNamespace(shift=keys.get("shift", False), ctrl=keys.get("ctrl", False), oskey=keys.get("oskey", False))
@@ -189,7 +189,7 @@ class GridTests(unittest.TestCase):
 
 
     def test_only_the_grids_own_drag_dropped_back_on_it_is_ignored_and_only_once(self):
-        area, other = SimpleNamespace(as_pointer=lambda: 7), SimpleNamespace(as_pointer=lambda: 9)
+        area, other = SimpleNamespace(as_pointer=lambda: 7, session_uid=7), SimpleNamespace(as_pointer=lambda: 9, session_uid=9)
         studio_drag._source.update(area=7, items=frozenset({"a"}))
         self.assertFalse(studio_drag.came_back(area, ["b"]), "other items: a drop from elsewhere")
         studio_drag._source.update(area=7, items=frozenset({"a"}))

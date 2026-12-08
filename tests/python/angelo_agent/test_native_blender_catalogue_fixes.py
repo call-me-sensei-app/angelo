@@ -11,6 +11,8 @@ catalogue refresh must keep the corrections, so the corrected entries are pinned
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
+import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -44,6 +46,33 @@ class BlenderCatalogueApiNameTests(unittest.TestCase):
             with self.subTest(language=language):
                 backend = [entry.str for entry in entries(language) if entry.ctxt == "" and entry.id == "OpenGL"]
                 self.assertEqual(["OpenGL"], backend)
+
+
+class BlenderArabicTooltipTests(unittest.TestCase):
+    def test_the_object_font_tooltip_names_the_prefix_blender_matches(self):
+        """2.2.0 review (d615f87b0be) MUST 3: the Arabic tooltip told people to enter "-family", and Blender matches
+        the literal prefix the English names. Read from the RNA definition itself, the drawn Arabic shows that literal
+        exactly, in its quotes, read left to right."""
+        sys.path.insert(0, str(ROOT / "scripts/addons_core"))
+        from angelo_agent import rtl_text
+        rna = (ROOT / "source/blender/makesrna/intern/rna_curve.cc").read_text(encoding="utf-8")
+        literal = re.search(r"set this setting to '([^']+)'", rna).group(1)
+        entry = next(entry for entry in entries("ar") if "set this setting to '%s'" % literal in entry.id)
+        shown = entry.str.replace("\ufeff", "")
+        self.assertEqual(1, shown.count("'%s'" % literal), shown)
+        self.assertIn("'%s'" % literal, rtl_text.to_logical(shown))
+
+
+class BlenderGermanFormOfAddressTests(unittest.TestCase):
+    def test_the_german_rewording_stays(self):
+        """Blender's German in the form Angelo's German uses (``blender_catalogue_de_sie.json``, 110 entries): an
+        upstream catalogue refresh that brings a "du" form back also fails test_native_translation_register, but a
+        reverted typo or wrong word would not, so every entry is pinned."""
+        data = json.loads((Path(__file__).with_name("blender_catalogue_de_sie.json")).read_text(encoding="utf-8"))
+        shipped = {(entry.ctxt, entry.id): entry.str for entry in entries("de")}
+        changed = [f"{row['context']!r} {row['message']!r}: {shipped.get((row['context'], row['message']))!r}"
+                   for row in data["entries"] if shipped.get((row["context"], row["message"])) != row["now"]]
+        self.assertEqual([], changed[:10], f"{len(changed)} pinned German entr(ies) changed: put the 'now' text back")
 
 
 if __name__ == "__main__":

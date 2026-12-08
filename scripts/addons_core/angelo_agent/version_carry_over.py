@@ -95,14 +95,31 @@ def holds_state(folder):
                for name in moves.entries(folder))
 
 
+def reachable(folder):
+    """The path that reaches an earlier state folder now, renaming nothing: the folder, or the twin a stopped relink
+    left where its link is gone (``links.finish_relink`` gives it the link's name back, ``_relinked``). A twin beside
+    something else at the link's name raises (``links.stopped_relink``): it is never skipped for an empty folder."""
+    return links.twin_of(folder) if links.stopped_relink(folder) == "lone" else folder
+
+
 def find_source(current):
     """``(state folder, version name)`` of the newest earlier version holding state, or ``(None, None)``.
-    Raises ``OSError`` when a version folder or a candidate cannot be read."""
+    Read only: a lone twin a stopped relink left is looked through, never renamed here, because another Angelo
+    still running may reach the state through it (``session_redirect``); ``_relinked`` finishes the relink once no
+    other Angelo runs. Raises ``OSError`` when a version folder or a candidate cannot be read."""
     for folder in state_paths.earlier_version_folders(current, strict=True):
-        links.finish_relink(folder)   # A lone twin a stopped relink left is the folder's link again.
-        if holds_state(folder):
+        if holds_state(reachable(folder)):
             return folder, folder.parent.parent.name
     return None, None
+
+
+def _relinked(source, before_rename=None):
+    """With no other Angelo running (asked just before): a twin a stopped relink left takes its link's name again,
+    or goes when it is a leftover (``links.finish_relink``); ``source`` then reaches the state as before."""
+    if before_rename is not None and links.stopped_relink(source) is not None:
+        before_rename()
+    links.finish_relink(source)
+    return source
 
 
 def read_record(config):
@@ -201,6 +218,15 @@ def _carry_locked(config, current, others_running, given):
         return MigrationResult(MOVED_ON, "This version's chats and snapshots moved to a newer Angelo")
     mine = record is not None and state_paths.same_place(record["into"], current)
     resumed = mine and record["status"] == MOVING
+    cleaned = False
+
+    def _prepare_rename():
+        nonlocal cleaned
+        if not cleaned:
+            cleaned = True
+            from . import session_lease
+            session_lease.release_for_migration()
+
     back, unit, began, returned, touched, moved_at = [], None, time.time(), {}, False, None
     if mine and record["status"] == DONE:
         busy = None   # Asked at most once, and only when there is work: another Angelo may write the same files.
@@ -216,6 +242,7 @@ def _carry_locked(config, current, others_running, given):
         source, back = _with_fresh_chats(current)
         if not back or (busy if busy is not None else others_running()):
             return MigrationResult("nothing", "The earlier version's state was brought over before")
+        _relinked(source, _prepare_rename)
         version, attempts, chats, others = source.parent.parent.name, 0, record.get("chats", []), False
         unit, returned, moved_at = "target", dict(record.get("returned") or {}), record.get("at")
     elif mine and record["status"] == MOVING:   # Finished whoever else runs: both folders are part-moved.
@@ -229,16 +256,19 @@ def _carry_locked(config, current, others_running, given):
     else:
         (source, version), attempts = find_source(current), 0
         if source is not None and others_running():
-            deferred_source = source
+            deferred_source = reachable(source)   # The path that reaches it now: the twin stays as it is.
             return MigrationResult(DEFERRED, (
                 f"Your chats and snapshots from Angelo's {version} folder were not moved yet because another Angelo "
                 "is open; this session uses them where they are. Quit every Angelo, then open Angelo again to "
                 "finish."))
+        if source is not None:
+            _relinked(source, _prepare_rename)
         chats, others = (_chat_ids(source) if source is not None else []), False
     if source is None:
         return MigrationResult("nothing", "No earlier version's state to bring over")
     if _one_folder(source, current):
         return MigrationResult("nothing", "This version's state folder is the earlier version's, through a link")
+    _prepare_rename()
     _drop_own_cache(current)
     if unit is None:
         unit = moves.unit_plan(source, current, moves.entries(source)) if moves.info(source) is not None else "move"
@@ -321,7 +351,7 @@ def _one_folder(source, current):
 def _with_fresh_chats(current):
     """``(earlier state folder, its chats made since the move)``, newest version first, or ``(None, [])``."""
     for folder in state_paths.earlier_version_folders(current):
-        chats = _fresh_chats(folder, current)
+        chats = _fresh_chats(reachable(folder), current)   # Read only, as in ``find_source``.
         if chats:
             return folder, chats
     return None, []
@@ -367,6 +397,14 @@ def _chat_ids(source):
 
 def _move(source, current, mover):
     """Every rename of one carry-over (resumable); returns the native profile folders left in place."""
+    from .session_lease import moving
+    # No chat file of this process open there: on Windows an open one refuses. The relink twin too: a resumed move
+    # restores it and merges from its target (``links.finish_relink``); each root counts as it resolves.
+    with moving(source, current, links.twin_of(source)):
+        return _renames(source, current, mover)
+
+
+def _renames(source, current, mover):
     links.finish_relink(source)   # A relink of the state folder's own link that a crash stopped (carry_over_links).
     found = moves.info(source)
     if found is None:
@@ -435,7 +473,9 @@ def carry_over_on_startup(config_directory):
     if not (result.status in QUIET and last_result is not None and last_result.status not in QUIET):
         last_result = result
     if result.status in {"failed", DEFERRED} and deferred_source is not None:
-        state_paths.session_redirect = deferred_source   # This session (only) works on it in place.
+        # This session (only) works on it in place, through the folder itself: a link to it (a relink's twin, a
+        # linked state folder) is resolved, as snapshot storage refuses a link for its root (``CheckpointStore``).
+        state_paths.session_redirect = Path(os.path.realpath(deferred_source))
     if result.status in {"migrated", "failed", DEFERRED, RETURNED, finish.RECORDS}:
         print(f"Angelo version carry-over: {result.message}")
     return last_result

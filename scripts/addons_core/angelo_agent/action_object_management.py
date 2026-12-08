@@ -32,7 +32,7 @@ from mathutils import Matrix, Vector
 from . import transform_bake
 from .refusal_codes import RefusalError
 from .action_context import _mesh, _readback, _set_initial_transform
-from .program_names import current_name, live_rename_taken, name_created, rename_new_object
+from .program_names import committed_name, current_name, live_rename_taken, name_created, rename_new_object
 
 MASTER_COLLECTION = "Scene Collection"
 DUPLICABLE = frozenset({'MESH', 'CURVE', 'FONT', 'EMPTY', 'CAMERA', 'LIGHT'})
@@ -71,9 +71,11 @@ def require_deletable(context, obj, kind):
 
 def delete(context, obj, operation):
     reference = operation['target']
-    if reference.startswith('$'):
-        raise RefusalError('object_delete removes existing objects; do not create an object in the program you delete it in',
-                           code='VALIDATION')
+    if reference.startswith('$'):  # Made by this program: used up on the stage now (program_temporaries).
+        from .program_temporaries import consume
+        readback = _readback(obj, operation, deleted=True, object=committed_name(context.extras, obj))  # Never a placeholder.
+        consume(context, reference, 'object_delete')
+        return readback
     require_deletable(context, obj, 'object_delete')
     deleted = _extras(context, 'deleted', [])
     if reference not in deleted:
@@ -89,7 +91,8 @@ def duplicate(context, operation):
     animation = source.animation_data
     if animation is not None and (animation.action is not None or len(animation.drivers) or len(animation.nla_tracks)):
         raise RefusalError('object_duplicate ANIMATED_SOURCE: duplicating animation is reviewed Python', code='UNSUPPORTED')
-    copy = context.track_id(source.copy())
+    from . import stage_copy
+    copy = stage_copy.copy_isolated(source, context.track_id)
     if source.data is not None:
         # Staged data stays private even for a linked duplicate (stage meshes are
         # single-user); commit points a linked duplicate at the live source data.
@@ -179,13 +182,8 @@ def set_origin(context, obj, operation):
 
 
 def _membership(context, reference):
-    memberships = context.extras.get('memberships', {})
-    if reference in memberships:
-        return list(memberships[reference])
-    if reference.startswith('$'):
-        source = context.extras.get('duplicate_sources', {}).get(reference)
-        return _membership(context, source) if source else [MASTER_COLLECTION]
-    return list(context.extras.get('live_memberships', {}).get(reference, [MASTER_COLLECTION]))
+    from .program_collection_guard import staged_alias_membership
+    return staged_alias_membership(context.extras, reference)
 
 
 def link_collection(context, obj, operation):
@@ -194,14 +192,24 @@ def link_collection(context, obj, operation):
     known = set(context.extras.get('scene_collections', [])) | {MASTER_COLLECTION}
     created = _extras(context, 'created_collections', [])
     if params['create']:
+        master_reason = context.extras.get('uneditable_collections', {}).get(MASTER_COLLECTION)
+        if master_reason is not None:
+            raise RefusalError('collection_link UNEDITABLE: cannot create collection %r under %r because it %s; '
+                               'make the scene local first' % (name[:64], MASTER_COLLECTION, master_reason),
+                               code='UNSUPPORTED')
         # Local names only: a library collection of the same name is another ID.
+        from .program_collection_guard import local_collection_name_taken
         local = known - set(context.extras.get('linked_collections', ()))
-        if name in local or name in created or bpy.data.collections.get((name, None)) is not None:
+        if name in local or name in created or local_collection_name_taken(name, collections=bpy.data.collections):
             raise RefusalError('collection_link NAME_TAKEN: a collection is already named ' + repr(name[:64]), code='VALIDATION')
         created.append(name)
     elif params['mode'] != 'UNLINK' and name in context.extras.get('linked_collections', ()):
         raise RefusalError('collection_link LINKED: %r comes from a library and cannot hold objects of this file; '
                            'link into a local collection' % name[:64], code='VALIDATION')
+    elif params['mode'] != 'UNLINK' and name in context.extras.get('uneditable_collections', {}):
+        reason = context.extras['uneditable_collections'][name]
+        raise RefusalError('collection_link UNEDITABLE: %r %s and cannot hold new links; choose a local editable '
+                           'collection, or make the collection local first' % (name[:64], reason), code='UNSUPPORTED')
     elif name not in known and name not in created:
         raise RefusalError('collection_link COLLECTION_NOT_FOUND: no collection of the bound scene is named ' + repr(name[:64]),
                            code='VALIDATION')

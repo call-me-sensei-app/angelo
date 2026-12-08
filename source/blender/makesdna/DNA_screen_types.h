@@ -603,6 +603,13 @@ ENUM_OPERATORS(eScrArea_Flag)
 
 struct ScrArea_Runtime {
   struct bToolRef *tool = nullptr;
+  /**
+   * Angelo: this area's number for the session, and the address it was assigned at as two 32-bit halves
+   * (BKE_angelo_ui_session_uid.hh; read through #Area.session_uid). 32-bit fields keep this struct's alignment and
+   * pointer count, so ScrArea lays out alike for 32 and 64 bit (makesdna). Runtime only, like the rest of it.
+   */
+  unsigned int session_uid = 0;
+  unsigned int session_uid_owner[2] = {};
   char is_tool_set = 0;
   /**
    * Angelo: an editor Angelo shows full-area with its own chrome (a Generation Flow's window or tab, Media Studio's
@@ -611,7 +618,7 @@ struct ScrArea_Runtime {
    * collide with a later Blender's.
    */
   char angelo_owned = 0;
-  char _pad0[6] = {};
+  char _pad0[2] = {};
 };
 
 struct ScrArea {

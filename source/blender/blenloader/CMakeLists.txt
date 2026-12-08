@@ -146,18 +146,24 @@ if(WITH_GTESTS)
   set(TEST_SRC
     intern/asset_source_paths_test.cc
     tests/blendfile_load_test.cc
+    tests/readfile_instancing_cycle_test.cc
     tests/metadata_scan_dna_test.cc
     tests/metadata_scan_test.cc
+    tests/readfile_collection_duplicates_test.cc
     tests/readfile_checkpoint_tokens_test.cc
+    tests/readfile_expected_identity_test.cc
     tests/readfile_undo_library_names_test.cc
+    tests/undofile_slab_test.cc
     tests/versioning_angelo_gpu_backend_test.cc
     tests/writefile_compression_test.cc
+    tests/writefile_copybuffer_linked_embedded_test.cc
     tests/writefile_descriptor_test.cc
     tests/writefile_checkpoint_binding_test.cc
     tests/writefile_checkpoint_context_test.cc
     tests/writefile_durable_test.cc
     tests/writefile_identity_test.cc
     tests/writefile_mem_budget_test.cc
+    tests/writefile_undo_window_test.cc
     tests/writefile_temporary_link_test.cc
   )
   set(TEST_LIB

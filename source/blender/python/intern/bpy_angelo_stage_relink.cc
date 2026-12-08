@@ -12,17 +12,33 @@
 
 #include <Python.h>
 
+#include <cstring>
+#include <string>
+
 #include "MEM_guardedalloc.h"
 
+#include "BLI_listbase.hh"
 #include "BLI_threads.hh"
 #include "BLI_vector.hh"
 
+#include "DNA_ID.h"
+
 #include "BKE_angelo_stage_links.hh"
+#include "BKE_colortools.hh"
 #include "BKE_global.hh"
+#include "BKE_idprop.hh"
+#include "BKE_image_format.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_lib_query.hh"
+#include "BKE_scene.hh"
 #include "BKE_undo_system.hh"
 
+#include "DNA_scene_types.h"
+
+#include "RNA_access.hh"
+#include "RNA_enum_types.hh"
+
+#include "bpy_angelo_stage.hh"
 #include "bpy_angelo_stage_relink.hh"
 #include "bpy_rna.hh"
 
@@ -60,6 +76,96 @@ static bool id_from_python(PyObject *object, ID **id)
   return false;
 }
 
+PyObject *BPY_angelo_stage_seed_scene_settings(PyObject * /*self*/, PyObject *args)
+{
+  if (!allowed()) {
+    return nullptr;
+  }
+  if (BKE_undosys_restore_protects_main()) {
+    PyErr_SetString(PyExc_RuntimeError, BKE_undosys_restore_refusal_message());
+    return nullptr;
+  }
+  PyObject *py_source, *py_stage, *py_camera, *py_cage;
+  int copy_custom_properties = 0;
+  if (!PyArg_ParseTuple(args, "OOOO|p:seed_scene_settings", &py_source, &py_stage, &py_camera,
+                        &py_cage, &copy_custom_properties)) {
+    return nullptr;
+  }
+  ID *source_id, *stage_id, *camera_id = nullptr, *cage_id = nullptr;
+  if (!id_from_python(py_source, &source_id) || !id_from_python(py_stage, &stage_id) ||
+      (py_camera != Py_None && !id_from_python(py_camera, &camera_id)) ||
+      (py_cage != Py_None && !id_from_python(py_cage, &cage_id)))
+  {
+    return nullptr;
+  }
+  if (GS(source_id->name) != ID_SCE || GS(stage_id->name) != ID_SCE || stage_id->lib ||
+      !BKE_angelo_stage_in_main(*G_MAIN, {source_id, stage_id}) ||
+      (camera_id && GS(camera_id->name) != ID_OB) || (cage_id && GS(cage_id->name) != ID_OB))
+  {
+    PyErr_SetString(PyExc_ValueError, "Expected an artist Scene and a private stage in Main");
+    return nullptr;
+  }
+  const Scene &source = *reinterpret_cast<const Scene *>(source_id);
+  Scene &stage = *reinterpret_cast<Scene *>(stage_id);
+  auto *camera = reinterpret_cast<Object *>(camera_id);
+  auto *cage = reinterpret_cast<Object *>(cage_id);
+  if (BKE_angelo_is_stage_scene(source) || !BKE_angelo_stage_held(stage) ||
+      (camera && !BKE_scene_object_find(*G_MAIN, &stage, camera)) ||
+      (cage && !BKE_scene_object_find(*G_MAIN, &stage, cage)))
+  {
+    PyErr_SetString(PyExc_ValueError, "Expected a held stage with its own camera and bake cage");
+    return nullptr;
+  }
+  /* Follow the Scene ID copy's ownership rules for RenderData, including
+   * backing storage that has no writable RNA declaration. The graph, view
+   * layer and tool settings belong to the already isolated destination. */
+  stage.r.views.free_no_destruct();
+  BKE_image_format_free(&stage.r.im_format);
+  BKE_image_format_free(&stage.r.bake.im_format);
+  BKE_curvemapping_free_data(&stage.r.mblur_shutter_curve);
+  stage.r = dna::shallow_copy(source.r);
+  stage.r.layers.clear_no_delete();
+  BLI_duplicatelist(&stage.r.views, &source.r.views);
+  BKE_image_format_copy(&stage.r.im_format, &source.r.im_format);
+  BKE_image_format_copy(&stage.r.bake.im_format, &source.r.bake.im_format);
+  BKE_curvemapping_copy_data(&stage.r.mblur_shutter_curve, &source.r.mblur_shutter_curve);
+  stage.r.bake.cage_object = cage;
+
+  stage.camera = camera;
+  stage.flag = source.flag;
+  stage.safe_areas = source.safe_areas;
+  stage.audio = source.audio;
+  stage.playback_loop_mode = source.playback_loop_mode;
+  stage.unit = source.unit;
+  stage.physics_settings = source.physics_settings;
+  stage.simulation_frame_start = source.simulation_frame_start;
+  stage.simulation_frame_end = source.simulation_frame_end;
+  stage.grease_pencil_settings = source.grease_pencil_settings;
+  stage.hydra = source.hydra;
+  BKE_scene_copy_data_eevee(&stage, &source);
+  /* Byte copies, as for the settings above: the seal compares stored bytes, and the BKE copies
+   * reproduce only the fields they name (never a string's bytes after its terminator), so a stage
+   * seeded through them differed from the Scene it copies before any edit. The view's curve
+   * mapping is the one owned pointer. */
+  BKE_color_managed_view_settings_free(&stage.view_settings);
+  std::memcpy(&stage.view_settings, &source.view_settings, sizeof(stage.view_settings));
+  stage.view_settings.curve_mapping = source.view_settings.curve_mapping ?
+                                          BKE_curvemapping_copy(source.view_settings.curve_mapping) :
+                                          nullptr;
+  std::memcpy(&stage.display_settings, &source.display_settings, sizeof(stage.display_settings));
+  std::memcpy(&stage.sequencer_colorspace_settings, &source.sequencer_colorspace_settings,
+              sizeof(stage.sequencer_colorspace_settings));
+  if (stage.id.system_properties) {
+    IDP_FreeProperty(stage.id.system_properties);
+  }
+  stage.id.system_properties = source.id.system_properties ?
+                                   IDP_CopyProperty(source.id.system_properties) : nullptr;
+  if (copy_custom_properties && source.id.properties) {
+    IDP_MergeGroup(IDP_EnsureProperties(&stage.id), source.id.properties, false);
+  }
+  Py_RETURN_NONE;
+}
+
 /** Sequence items as live IDs; false with a Python error set. */
 static bool ids_from_sequence(PyObject *py_sequence, const char *message, Vector<ID *> &r_ids)
 {
@@ -88,8 +194,16 @@ static bool ids_from_sequence(PyObject *py_sequence, const char *message, Vector
 static PyObject *id_list(const Span<ID *> ids)
 {
   PyObject *result = PyList_New(ids.size());
+  if (result == nullptr) {
+    return nullptr;
+  }
   for (const int64_t i : ids.index_range()) {
-    PyList_SET_ITEM(result, i, pyrna_id_CreatePyObject(ids[i]));
+    PyObject *item = pyrna_id_CreatePyObject(ids[i]);
+    if (item == nullptr) {
+      Py_DECREF(result);
+      return nullptr;
+    }
+    PyList_SET_ITEM(result, i, item);
   }
   return result;
 }
@@ -207,6 +321,107 @@ PyObject *BPY_angelo_stage_links(PyObject * /*self*/, PyObject *py_ids)
   return result;
 }
 
+static const char *id_type_name(const short idcode)
+{
+  const char *name = nullptr;
+  if (RNA_enum_identifier(rna_enum_id_type_items, int(idcode), &name) && name != nullptr) {
+    return name;
+  }
+  return "UNKNOWN";
+}
+
+PyObject *BPY_angelo_stage_persisted_link_counts(PyObject * /*self*/, PyObject *args)
+{
+  if (!allowed()) {
+    return nullptr;
+  }
+  PyObject *py_root, *py_ids;
+  if (!PyArg_ParseTuple(args, "OO:persisted_link_counts", &py_root, &py_ids)) {
+    return nullptr;
+  }
+  ID *root = nullptr;
+  if (!id_from_python(py_root, &root)) {
+    return nullptr;
+  }
+  Vector<ID *> ids;
+  if (!ids_from_sequence(py_ids, "Expected owned stage IDs", ids)) {
+    return nullptr;
+  }
+  if (BPY_angelo_stage_is_detached(root)) {
+    PyErr_SetString(PyExc_ValueError, "stage root is detached from Main");
+    return nullptr;
+  }
+  for (const ID *id : ids) {
+    if (BPY_angelo_stage_is_detached(id)) {
+      PyErr_SetString(PyExc_ValueError, "an ID to count is detached from Main");
+      return nullptr;
+    }
+  }
+  Vector<AngeloStageLinkTotal> totals;
+  Vector<AngeloStageIdLinkCount> per_id;
+  std::string error;
+  if (!BKE_angelo_stage_persisted_link_counts(*G_MAIN, root, ids, totals, per_id, error)) {
+    PyErr_SetString(PyExc_ValueError, error.c_str());
+    return nullptr;
+  }
+  PyObject *py_totals = PyDict_New();
+  PyObject *py_per_id = PyDict_New();
+  if (py_totals == nullptr || py_per_id == nullptr) {
+    Py_XDECREF(py_totals);
+    Py_XDECREF(py_per_id);
+    return nullptr;
+  }
+  for (const AngeloStageLinkTotal &row : totals) {
+    const std::string key = std::string(id_type_name(row.owner_type)) + ":" +
+                            id_type_name(row.target_type);
+    PyObject *val = PyLong_FromLongLong(static_cast<long long>(row.count));
+    if (val == nullptr || PyDict_SetItemString(py_totals, key.c_str(), val) != 0) {
+      Py_XDECREF(val);
+      Py_DECREF(py_totals);
+      Py_DECREF(py_per_id);
+      return nullptr;
+    }
+    Py_DECREF(val);
+  }
+  for (const AngeloStageIdLinkCount &row : per_id) {
+    PyObject *ptr_key = PyLong_FromVoidPtr(const_cast<ID *>(row.owner));
+    if (ptr_key == nullptr) {
+      Py_DECREF(py_totals);
+      Py_DECREF(py_per_id);
+      return nullptr;
+    }
+    PyObject *bucket = PyDict_GetItemWithError(py_per_id, ptr_key);
+    if (bucket == nullptr) {
+      if (PyErr_Occurred()) {
+        Py_DECREF(ptr_key);
+        Py_DECREF(py_totals);
+        Py_DECREF(py_per_id);
+        return nullptr;
+      }
+      PyObject *created = PyDict_New();
+      if (created == nullptr || PyDict_SetItem(py_per_id, ptr_key, created) != 0) {
+        Py_XDECREF(created);
+        Py_DECREF(ptr_key);
+        Py_DECREF(py_totals);
+        Py_DECREF(py_per_id);
+        return nullptr;
+      }
+      bucket = created;
+      Py_DECREF(created);
+    }
+    Py_DECREF(ptr_key);
+    PyObject *val = PyLong_FromLongLong(static_cast<long long>(row.count));
+    if (val == nullptr || PyDict_SetItemString(bucket, id_type_name(row.target_type), val) != 0) {
+      Py_XDECREF(val);
+      Py_DECREF(py_totals);
+      Py_DECREF(py_per_id);
+      return nullptr;
+    }
+    Py_DECREF(val);
+  }
+  return Py_BuildValue("(NN)", py_totals, py_per_id);
+}
+
 PyObject *BPY_angelo_stage_reach(PyObject * /*self*/, PyObject *args)
 {
   if (!allowed()) {
@@ -214,7 +429,8 @@ PyObject *BPY_angelo_stage_reach(PyObject * /*self*/, PyObject *args)
   }
   PyObject *py_roots, *py_exclude;
   Py_ssize_t limit;
-  if (!PyArg_ParseTuple(args, "OOn:reach", &py_roots, &py_exclude, &limit)) {
+  int provenance = 1;
+  if (!PyArg_ParseTuple(args, "OOn|p:reach", &py_roots, &py_exclude, &limit, &provenance)) {
     return nullptr;
   }
   Vector<ID *> roots, exclude;
@@ -225,7 +441,9 @@ PyObject *BPY_angelo_stage_reach(PyObject * /*self*/, PyObject *args)
   }
   Vector<ID *> reached, animated;
   std::string error;
-  if (!BKE_angelo_stage_reach(*G_MAIN, roots, exclude, limit, reached, animated, error)) {
+  if (!BKE_angelo_stage_reach(
+          *G_MAIN, roots, exclude, limit, reached, animated, error, provenance != 0))
+  {
     if (!error.empty()) {
       PyErr_SetString(PyExc_ValueError, error.c_str());
       return nullptr;
@@ -244,6 +462,10 @@ bool BPY_angelo_stage_add_link_flags(PyObject *module)
       {"LINK_LOOPBACK", IDWALK_CB_LOOPBACK},
       {"LINK_EMBEDDED", IDWALK_CB_EMBEDDED},
       {"LINK_EMBEDDED_NOT_OWNING", IDWALK_CB_EMBEDDED_NOT_OWNING},
+      {"LINK_INTERNAL", IDWALK_CB_INTERNAL},
+      {"LINK_READFILE_IGNORE", IDWALK_CB_READFILE_IGNORE},
+      {"LINK_WRITEFILE_IGNORE", IDWALK_CB_WRITEFILE_IGNORE},
+      {"LINK_HASH_IGNORE", IDWALK_CB_HASH_IGNORE},
       {"LINK_DIRECT_WEAK", IDWALK_CB_DIRECT_WEAK_LINK},
       {"LINK_OVERRIDE_LIBRARY_REFERENCE", IDWALK_CB_OVERRIDE_LIBRARY_REFERENCE},
   };
@@ -284,6 +506,80 @@ PyObject *BPY_angelo_stage_copy_plain(PyObject * /*self*/, PyObject *py_id)
     return nullptr;
   }
   return new_id(BKE_angelo_stage_copy_plain(*G_MAIN, *id));
+}
+
+PyObject *BPY_angelo_stage_copy_isolated(PyObject * /*self*/, PyObject *py_id)
+{
+  ID *id;
+  if (!allowed() || !id_from_python(py_id, &id)) {
+    return nullptr;
+  }
+  /* Precondition: source ID must be owned by the current document Main (G_MAIN), never a
+   * bpy.data.temp_data() temporary Main, evaluated copy, or out-of-Main datablock. Checked once
+   * inside BKE_angelo_stage_copy_plain_checked without duplicating the Main scan. */
+  bool in_main = false;
+  ID *copy = BKE_angelo_stage_copy_plain_checked(*G_MAIN, *id, in_main);
+  if (!in_main) {
+    PyErr_SetString(PyExc_ValueError, "Expected an original ID in the current document Main");
+    return nullptr;
+  }
+  PyObject *result = new_id(copy);
+  if (result == nullptr && copy != nullptr) {
+    /* Known limit: error rollback assumes Python/RNA wrapper construction preserves the newly
+     * copied ID and G_MAIN until cleanup (rather than a custom RNA callback deleting the copied ID
+     * from Main before raising). */
+    BKE_id_delete(G_MAIN, copy);
+  }
+  return result;
+}
+
+PyObject *BPY_angelo_stage_copy_isolated_batch(PyObject * /*self*/, PyObject *args)
+{
+  if (!allowed()) {
+    return nullptr;
+  }
+  PyObject *py_sources;
+  Py_ssize_t count = 1;
+  if (!PyArg_ParseTuple(args, "O|n:copy_isolated_batch", &py_sources, &count)) {
+    return nullptr;
+  }
+  if (count < 0 || count > max_ids) {
+    PyErr_SetString(PyExc_ValueError, "Invalid copy count");
+    return nullptr;
+  }
+  Vector<ID *> raw_sources;
+  if (!ids_from_sequence(py_sources, "Expected source IDs", raw_sources)) {
+    return nullptr;
+  }
+  if (!raw_sources.is_empty() && count > max_ids / raw_sources.size()) {
+    PyErr_SetString(PyExc_ValueError, "Too many copies requested in one batch");
+    return nullptr;
+  }
+  Vector<const ID *> sources;
+  sources.reserve(raw_sources.size());
+  for (ID *id : raw_sources) {
+    sources.append(id);
+  }
+  Vector<ID *> copies;
+  bool in_main = false;
+  if (!BKE_angelo_stage_copy_plain_batch(*G_MAIN, sources, count, copies, in_main)) {
+    if (!in_main) {
+      PyErr_SetString(PyExc_ValueError, "Expected an original ID in the current document Main");
+      return nullptr;
+    }
+    Py_RETURN_NONE;
+  }
+  PyObject *result = id_list(copies);
+  if (result == nullptr) {
+    /* Known limit: error rollback assumes Python/RNA wrapper construction preserves the newly
+     * copied IDs and G_MAIN until cleanup (rather than a custom RNA callback deleting a copied ID
+     * from Main before raising). */
+    for (ID *made : copies) {
+      BKE_id_delete(G_MAIN, made);
+    }
+    return nullptr;
+  }
+  return result;
 }
 
 }  // namespace blender

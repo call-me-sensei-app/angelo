@@ -6,14 +6,17 @@
 
 #include "device/cpu/device.h"
 #include "device/device.h"
+#include "integrator/denoise_early_stop.h"
 #include "integrator/path_trace.h"
 #include "scene/background.h"
+#include "scene/bake.h"
 #include "scene/camera.h"
 #include "scene/image.h"
 #include "scene/integrator.h"
 #include "scene/light.h"
 #include "scene/mesh.h"
 #include "scene/object.h"
+#include "scene/pass.h"
 #include "scene/scene.h"
 #include "scene/shader_graph.h"
 #include "session/buffers.h"
@@ -308,6 +311,29 @@ bool Session::is_session_thread_rendering()
   return (session_thread_state_ == SESSION_THREAD_RENDER);
 }
 
+/* Opt-in "Stop Sooner When Denoising": the policy is integrator/denoise_early_stop.h; this reads what
+ * it needs from the scene, the settings first and the passes only when the settings allow it, as R2's
+ * inline version did. */
+void Session::apply_denoise_early_stop(AdaptiveSampling &adaptive_sampling,
+                                       const DenoiseParams &denoise_params) const
+{
+  DenoiseEarlyStopRender render;
+  render.final_render = params.background;
+  render.baking = scene->bake_manager->get_baking();
+  render.samples = params.samples;
+  render.min_samples = scene->integrator->get_adaptive_min_samples();
+  render.threshold = scene->integrator->get_adaptive_threshold();
+  if (!denoise_early_stop_settings_allow(adaptive_sampling, denoise_params, render)) {
+    return;
+  }
+  for (const Pass *pass : scene->passes) {
+    if (denoise_early_stop_pass_reads_undenoised(*pass, scene->passes)) {
+      return;
+    }
+  }
+  denoise_early_stop_adjust(adaptive_sampling);
+}
+
 RenderWork Session::run_update_for_next_iteration()
 {
   RenderWork render_work;
@@ -335,14 +361,15 @@ RenderWork Session::run_update_for_next_iteration()
   }
 
   /* Update denoiser settings. */
-  {
-    const DenoiseParams denoise_params = scene->integrator->get_denoise_params();
-    path_trace_->set_denoiser_params(denoise_params);
-  }
+  const DenoiseParams denoise_params = scene->integrator->get_denoise_params();
+  path_trace_->set_denoiser_params(denoise_params);
 
   /* Update adaptive sampling. */
   {
-    const AdaptiveSampling adaptive_sampling = scene->integrator->get_adaptive_sampling();
+    AdaptiveSampling adaptive_sampling = scene->integrator->get_adaptive_sampling();
+    if (scene->integrator->get_use_denoise_early_stop()) {
+      apply_denoise_early_stop(adaptive_sampling, denoise_params);
+    }
     path_trace_->set_adaptive_sampling(adaptive_sampling);
   }
 
@@ -351,6 +378,8 @@ RenderWork Session::run_update_for_next_iteration()
     const GuidingParams guiding_params = scene->integrator->get_guiding_params(device.get());
     const bool guiding_reset = (guiding_params.use) ? reset_scene : false;
     path_trace_->set_guiding_params(guiding_params, guiding_reset);
+    render_scheduler_.set_need_single_initial_sample(
+        guiding_params.use || scene->dscene.data.integrator.use_volumes);
   }
 
   render_scheduler_.set_sample_params(params.samples,
@@ -358,6 +387,11 @@ RenderWork Session::run_update_for_next_iteration()
                                       params.sample_subset_offset,
                                       params.sample_subset_length);
   render_scheduler_.set_time_limit(params.time_limit);
+
+  /* From the scene just updated, before any work is scheduled: the first work after a change of
+   * passes (a bake after a Persistent Data render with Cryptomatte, or a render that turns it on)
+   * must follow the new passes, not the previous render's. */
+  render_scheduler_.set_need_schedule_cryptomatte(scene->dscene.data.film.cryptomatte_passes != 0);
 
   while (have_tiles) {
     render_work = render_scheduler_.get_render_work();
@@ -428,7 +462,7 @@ RenderWork Session::run_update_for_next_iteration()
       if (progress.get_cancel()) {
         break;
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      device->wait_ready(50);
     }
 
     progress.add_skip_time(update_timer, params.background);

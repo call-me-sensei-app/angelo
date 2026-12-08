@@ -107,6 +107,15 @@ class GHOST_ContextEGL : public GHOST_Context {
 
   EGLContext getContext() const;
 
+  /**
+   * The size of the window surface's current back buffer (`EGL_WIDTH` and `EGL_HEIGHT`): the
+   * size of the buffer the next #swapBufferRelease presents once the frame has drawn to it. On
+   * Wayland a resize of the native window takes effect when the next frame fetches its back buffer,
+   * so a frame begun before the resize still presents at the old size.
+   * \return false when the surface cannot be queried.
+   */
+  bool surfaceSizeGet(int32_t r_size[2]) const;
+
  private:
   bool bindAPI(EGLenum api);
 

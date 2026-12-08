@@ -9,16 +9,17 @@ the way"). Minimized and restored are the person's, kept with the preferences (`
 MOVES = frozenset({'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE'})
 
 
-def along(event, plan):
+def along(event, plan, mirrored=False):
     """``(travel, unit)`` of a wheel notch or a trackpad swipe over a strip, towards later sessions, interface pixels:
-    the wheel turned down, or a swipe on its larger axis whose content moves left (as Blender's horizontal views pan:
+    the wheel turned down, or a swipe on its larger axis whose content moves left (right in a ``mirrored`` strip,
+    a right-to-left language; as Blender's horizontal views pan:
     view2d moves by ``prev_x - x``) or up (as the column's). A session per ``plan.step``, a tile and its gap, so tiles
     follow the finger. The deltas are ``scroll_input``'s, as on every surface."""
     from . import scroll_input
     travel = scroll_input.content_travel(event, plan.scale)
     if travel is not None:
-        dx, dy = travel
-        return (-dx if abs(dx) >= abs(dy) else dy), plan.step
+        dx, dy = travel   # Mirrored (right to left): later sessions lie toward the screen's left.
+        return ((dx if mirrored else -dx) if abs(dx) >= abs(dy) else dy), plan.step
     return -(scroll_input.view_up(event, plan.step, plan.scale) or 0.0), plan.step
 
 
@@ -45,7 +46,7 @@ def restore_event(window, event):
     no tiles while minimized). The modal's answer, or None for an event that is not the circle's (always None while
     the panel shows)."""
     from . import rail_minimized as module
-    if not module.shown(window.as_pointer()):   # Minimized, or no room for a readable panel (``session_rail_place``).
+    if not module.shown(window.session_uid):   # Minimized, or no room for a readable panel (``session_rail_place``).
         module.leave(window)   # Also clears a hover when the preference or layout changed before this event.
         return None
     taken = module.handle(window, event)

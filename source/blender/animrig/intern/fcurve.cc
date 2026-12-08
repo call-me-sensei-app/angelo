@@ -433,6 +433,12 @@ SingleKeyingResult insert_vert_fcurve(FCurve *fcu,
 {
   BLI_assert(fcu != nullptr);
 
+  /* Angelo: a curve baked to samples (Keys to Samples) has no keyframe array; a key added beside its
+   * samples would leave both arrays under one shared point count. Convert it back to keys first. */
+  if (fcu->fpt != nullptr) {
+    return SingleKeyingResult::FCURVE_NOT_KEYFRAMEABLE;
+  }
+
   float2 remapped_position = position;
   /* Adjust coordinates for cycle aware insertion. */
   if (flag & INSERTKEY_CYCLE_AWARE) {
@@ -457,14 +463,15 @@ SingleKeyingResult insert_vert_fcurve(FCurve *fcu,
 
   /* Add temp beztriple to keyframes. */
   a = insert_bezt_fcurve(fcu, &beztr, flag);
-  BKE_fcurve_active_keyframe_set(fcu, &fcu->bezt[a]);
 
-  /* Key insertion failed. */
+  /* Key insertion failed. Check before indexing `fcu->bezt[a]` to avoid out-of-bounds access. */
   if (a < 0) {
     /* TODO: we need more info from `insert_bezt_fcurve()` called above to
      * return a more specific failure. */
     return SingleKeyingResult::UNKNOWN_FAILURE;
   }
+
+  BKE_fcurve_active_keyframe_set(fcu, &fcu->bezt[a]);
 
   /* Set handle-type and interpolation. */
   if ((fcu->totvert > 2) && (flag & INSERTKEY_REPLACE) == 0) {

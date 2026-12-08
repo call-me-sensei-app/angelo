@@ -84,18 +84,34 @@ ONESHOT_MINIS = ("mini-footbridge", "mini-footbridge-arched", "mini-cube", "mini
 ONESHOT_FACE_HAIR = ("head-stylised", "head-portrait", "hair-short", "hair-long", "head-anime")
 # The parallel-agents benchmark (chess) and its held-out cases: jobs a person splits by unique design.
 ONESHOT_PARALLEL = ("chess", "parlour", "roadster", "outfit")
+ONESHOT_BEVELS = ("bevel-widen", "bevel-remove", "detail-set")   # Edit Bevels and Insert Detail (doc/angelo/
+#                                    bevel_edit.rst): a development case and two held out, each from a start file.
+ONESHOT_DECALS = ("decals", "decals-tank")   # Decals (doc/angelo/decals.rst): a request on the factory cube, and
+#                                              a held-out one on a tank the agent makes.
 # Long one-shot candidates (LONG-TEST-SELECTION): large multi-part scenes meant to take one chat 20+ minutes. Apart from
 # the registered parallel set and from every group: each is run on its own, as --task-set oneshot-<id>.
 ONESHOT_LONG = ("apartment", "high-street", "town-centre", "grand-apartment", "tempest")
+# The build-accuracy tests (oneshot_accuracy): named things at stated sizes, counts and places; a develop set and a
+# held-out set that is never developed on.
+ONESHOT_ACCURACY_DEVELOP = ("acc-desk", "acc-dining", "acc-room", "acc-shelf", "acc-lamps", "acc-counter",
+                            "acc-planter", "acc-stage", "acc-bench", "acc-crates")
+ONESHOT_ACCURACY_HELD_OUT = ("acc-bedroom", "acc-classroom", "acc-fence", "acc-rug", "acc-parking", "acc-vase",
+                             "acc-tv", "acc-stairs", "acc-market", "acc-lighthouse")
+ONESHOT_ACCURACY = ONESHOT_ACCURACY_DEVELOP + ONESHOT_ACCURACY_HELD_OUT
 ONESHOT_IDS = (("bridge", "footbridge", "tree", "cottage", "castle") + ONESHOT_MINIS
-               + ("footbridge-conflict", "bridge-conflict") + ONESHOT_FACE_HAIR + ONESHOT_PARALLEL + ONESHOT_LONG)
+               + ("footbridge-conflict", "bridge-conflict") + ONESHOT_FACE_HAIR + ONESHOT_PARALLEL + ONESHOT_BEVELS
+               + ONESHOT_DECALS + ONESHOT_LONG + ONESHOT_ACCURACY)
 ONESHOT_PREFIX = "oneshot-"
 ONESHOT_TASK_SETS = tuple(ONESHOT_PREFIX + name for name in ONESHOT_IDS)
 ONESHOT_NAMES = tuple("oneshot_" + name.replace("-", "_") for name in ONESHOT_IDS)
 # Sets of one-shot tests that one command runs in sequence, each as its own one-message run (oneshot_group).
 ONESHOT_GROUPS = {"oneshot-minis": tuple(ONESHOT_PREFIX + name for name in ONESHOT_MINIS),
                   "oneshot-face-hair": tuple(ONESHOT_PREFIX + name for name in ONESHOT_FACE_HAIR),
-                  "oneshot-parallel": tuple(ONESHOT_PREFIX + name for name in ONESHOT_PARALLEL)}
+                  "oneshot-parallel": tuple(ONESHOT_PREFIX + name for name in ONESHOT_PARALLEL),
+                  "oneshot-bevel-tests": tuple(ONESHOT_PREFIX + name for name in ONESHOT_BEVELS),
+                  "oneshot-decal-tests": tuple(ONESHOT_PREFIX + name for name in ONESHOT_DECALS),
+                  "oneshot-accuracy-develop": tuple(ONESHOT_PREFIX + name for name in ONESHOT_ACCURACY_DEVELOP),
+                  "oneshot-accuracy-held-out": tuple(ONESHOT_PREFIX + name for name in ONESHOT_ACCURACY_HELD_OUT)}
 # What also decides a one-shot test's references: its own job and image code, and the files its ground truth reads.
 ONESHOT_SHARED = ("oneshot_job.py", "oneshot_images.py")
 # The face and hair tests' ground truths: the heads' designs and mesher, the hairstyles, the shared scene.
@@ -114,7 +130,14 @@ ONESHOT_SOURCES = {**{"oneshot_" + name.replace("-", "_"): FACE_HAIR_SOURCES for
                                                "long_probe_margins.py", "long_probe_check.py"),
                    "oneshot_tempest": ("long_kits.py", "long_kit_tempest.py", "long_kit_tempest_ship.py", "long_kit_tempest_values.py",
                                        "long_kit_tempest_brief.py", "long_probe_margins.py", "long_probe_scaled.py"),
-                   **{"oneshot_" + name.replace("-", "_"): ("oneshot_minis.py",) for name in ONESHOT_MINIS}}
+                   **{"oneshot_" + name.replace("-", "_"): ("oneshot_minis.py",) for name in ONESHOT_MINIS},
+                   **{"oneshot_" + name.replace("-", "_"): ("oneshot_minis.py", "bevel_scenes.py")
+                      for name in ONESHOT_BEVELS},
+                   "oneshot_decals": ("oneshot_minis.py",),
+                   "oneshot_decals_tank": ("oneshot_minis.py", "scenario_oneshot_decals.py"),
+                   **{"oneshot_" + name.replace("-", "_"): ("oneshot_minis.py", "oneshot_accuracy.py",
+                                                            "oneshot_accuracy_held_out.py")
+                      for name in ONESHOT_ACCURACY}}
 # What else decides a scenario's references: the files its start scene and ground truth are made from.
 SCENARIO_SOURCES = {"heavy": ("heavy_scene.py", "heavy_plan.py", "heavy_scene_blend.py", "castle_kit.py"),
                     "shop": ("many_object_scenes.py",), "workshop": ("many_object_scenes.py",)}

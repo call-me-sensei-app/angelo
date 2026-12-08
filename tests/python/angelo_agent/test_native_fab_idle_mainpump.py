@@ -39,7 +39,7 @@ class IdleMainPumpTests(unittest.TestCase):
                 trace.append(('close', threading.get_ident()))
         connection = Connection()
         transport = SimpleNamespace(revoke=lambda: revoked.append(threading.get_ident()))
-        session = SimpleNamespace(disconnect=lambda: disconnected.append(threading.get_ident()))
+        session = SimpleNamespace(active=True, disconnect=lambda: disconnected.append(threading.get_ident()))
         host = fab_host.Host(lambda **kwargs: connection, observe=lambda owner, stop: transport,
                              session_factory=lambda observed: session)
         def scenario(redraws):
@@ -95,10 +95,11 @@ class IdleMainPumpTests(unittest.TestCase):
                 connection = Connection()
                 host = fab_host.Host(lambda **kwargs: connection,
                     observe=lambda owner, stop: SimpleNamespace(revoke=lambda: None),
-                    session_factory=lambda value: SimpleNamespace(disconnect=lambda: None))
+                    session_factory=lambda value: SimpleNamespace(active=True, disconnect=lambda: None))
                 def scenario(redraws):
                     try:
                         host.connect(); self.assertTrue(host.job.done.wait(CAP_S)); library_host._tick()
+                        self.assertEqual(host.view['status'], 'connected')
                         host.disconnect(); self.assertTrue(entered.wait(CAP_S))
                         close_job = host.job
                         original_pump = fab_host.pump

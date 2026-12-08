@@ -132,10 +132,17 @@ static Mesh *modify_mesh(ModifierData *md, const ModifierEvalContext *ctx, Mesh 
 
   /* Angelo: an error passes the mesh through. Since Blender 5.3 (1422f044cbf) the modifier stack
    * replaces the mesh with the result, so a null one would empty the object. */
+  /* Angelo: nothing to remesh (a Build before its start frame, a Mask hiding everything) stays
+   * empty in every mode, after each mode's settings are validated. Dualcon reads the input's bounds,
+   * which an empty mesh has none of (upstream main dereferences the empty optional). */
+  const bool empty = mesh->verts_num == 0;
   if (rmd->mode == MOD_REMESH_VOXEL) {
     /* OpenVDB modes. */
     if (rmd->voxel_size == 0.0f) {
       BKE_modifier_set_error(ctx->object, md, "Zero voxel size cannot be solved");
+      return mesh;
+    }
+    if (empty) {
       return mesh;
     }
     result = BKE_mesh_remesh_voxel(mesh, rmd->voxel_size, rmd->adaptivity, 0.0f, ctx->object, md);
@@ -146,6 +153,9 @@ static Mesh *modify_mesh(ModifierData *md, const ModifierEvalContext *ctx, Mesh 
   else {
     if (rmd->scale == 0.0f) {
       BKE_modifier_set_error(ctx->object, md, "Zero scale cannot be solved");
+      return mesh;
+    }
+    if (empty) {
       return mesh;
     }
 

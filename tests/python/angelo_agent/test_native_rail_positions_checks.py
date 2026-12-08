@@ -173,6 +173,75 @@ class PlanTests(unittest.TestCase):
             t.rect = (t.rect[0] + 100, *t.rect[1:])
         self.assertIn("panel_is_centred", failing(rules.plan_rules(plan, (1280, 640), [], "BOTTOM", order)))
 
+    def test_right_to_left_a_strip_runs_from_the_right_and_its_back_arrow_stands_there(self):
+        """2.2.0 RTL rail: drawn right to left (``session_rail_place.on_screen``), the rail order and the paging arrows
+        read from the right; the left-to-right expectations would fail a correctly mirrored strip."""
+        def mirrored(rect, width=1280):
+            return rect if rect is None else (width - rect[0] - rect[2], *rect[1:])
+        plan, order = strip(first=3, shown=5)
+        flipped, _order = strip(first=3, shown=5)
+        flipped.panel = mirrored(plan.panel)
+        flipped.arrows = tuple(mirrored(a) for a in plan.arrows)
+        flipped.more = tuple(mirrored(m) for m in plan.more)
+        flipped.minimize = mirrored(plan.minimize)
+        for t in flipped.tiles:
+            t.rect = mirrored(t.rect)
+        flipped.hits = [(mirrored(rect), action, value) for rect, action, value in plan.hits]   # Hit where drawn.
+        self.assertEqual(failing(rules.plan_rules(flipped, (1280, 640), [], "TOP", order, rtl=True)), [])
+        self.assertEqual(failing(rules.plan_rules(flipped, (1280, 640), [], "TOP", order)),
+                         ["arrows_point_left_then_right", "tiles_stand_in_rail_order"])
+        self.assertEqual(failing(rules.plan_rules(plan, (1280, 640), [], "TOP", order, rtl=True)),
+                         ["arrows_point_right_then_left", "tiles_stand_in_rail_order"])
+
+    def test_right_to_left_the_column_place_left_is_the_right_edge(self):
+        plan, order = strip(shown=4)
+        plan.panel = (1000, *plan.panel[1:])
+        names = [name for name, _passed, _detail in rules.plan_rules(plan, (1280, 640), [], "LEFT", order, rtl=True)]
+        self.assertIn("panel_stands_at_the_right", names)
+        self.assertNotIn("panel_stands_at_the_left", names)
+        self.assertNotIn("panel_stands_at_the_right", failing(rules.plan_rules(plan, (1280, 640), [], "LEFT", order,
+                                                                               rtl=True)))
+        self.assertIn("panel_stands_at_the_left", failing(rules.plan_rules(plan, (1280, 640), [], "LEFT", order)))
+
+    def test_the_reading_start_is_judged_in_the_room_a_wide_sidebar_leaves(self):
+        # macOS 2x, Arabic (2026-11-27): the sidebar covered the right 40% of the view, the panel stood against it,
+        # left of the view's middle yet at the right of the clear room: in place, as its mirror is in English.
+        plan, order = strip(scale=2.0, width=1282, shown=1)
+        plan.orientation = "VERTICAL"   # A LEFT column of one tile.
+        width, w = 1282, plan.panel[2]
+        stands = lambda obstacles, rtl: [n for n in failing(rules.plan_rules(plan, (width, 640), obstacles, "LEFT",
+                                                                             order, rtl=rtl))
+                                         if n.startswith("panel_stands")]
+        drawn = [('tools', (0, 0, 100, 600)), ('ui', (740, 0, 542, 640))]   # Blender's regions are never mirrored.
+        plan.panel = (305, *plan.panel[1:])
+        self.assertEqual(stands(drawn, True), [])
+        plan.panel = (110, *plan.panel[1:])   # At the room's left edge: not the reading start in Arabic.
+        self.assertEqual(stands(drawn, True), ["panel_stands_at_the_right"])
+        mirror = [('tools', (0, 0, 542, 640)), ('ui', (1182, 0, 100, 640))]   # The same room, its mirror in English.
+        plan.panel = (width - 305 - w, *plan.panel[1:])   # Against the wide toolbar.
+        self.assertEqual(stands(mirror, False), [])
+        plan.panel = (width - 110 - w, *plan.panel[1:])
+        self.assertEqual(stands(mirror, False), ["panel_stands_at_the_left"])
+
+    def test_a_panel_wider_than_its_room_still_stands_at_the_reading_start(self):
+        # A narrow window at 2x with the sidebar open: a panel that fills or overfills its room (here 460 in 90..500).
+        # Against the room's start edge it stands there; centred on the view it does not.
+        plan, order = strip(scale=2.0, width=1000, shown=1)
+        plan.orientation = "VERTICAL"   # A LEFT column of one tile.
+        plan.panel = (500 - 460, plan.panel[1], 460, plan.panel[3])
+        drawn = [('tools', (0, 0, 90, 600)), ('ui', (500, 0, 500, 640))]
+        stands = lambda obstacles, rtl: [n for n in failing(rules.plan_rules(plan, (1000, 640), obstacles, "LEFT",
+                                                                             order, rtl=rtl))
+                                         if n.startswith("panel_stands")]
+        self.assertEqual(stands(drawn, True), [])
+        plan.panel = (90, *plan.panel[1:])   # Against the room's left edge: the reading end in Arabic.
+        self.assertEqual(stands(drawn, True), ["panel_stands_at_the_right"])
+        mirror = [('tools', (0, 0, 500, 640)), ('ui', (910, 0, 90, 600))]   # The same room, its mirror in English.
+        plan.panel = (500, *plan.panel[1:])
+        self.assertEqual(stands(mirror, False), [])
+        plan.panel = (910 - 460, *plan.panel[1:])
+        self.assertEqual(stands(mirror, False), ["panel_stands_at_the_left"])
+
     def test_centred_in_the_room_a_toolbar_leaves_counts(self):
         plan, order = strip(shown=4)
         shift = 30

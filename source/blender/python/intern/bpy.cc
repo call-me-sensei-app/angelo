@@ -20,6 +20,7 @@
 #include "BLI_string_utils.hh"
 #include "BLI_utildefines.hh"
 
+#include "BKE_angelo_document_replacement.hh"
 #include "BKE_appdir.hh"
 #include "BKE_blender_version.h"
 #include "BKE_bpath.hh"
@@ -38,19 +39,29 @@
 #include "bpy_angelo_clipboard.hh"
 #include "bpy_angelo_jobs.hh"
 #include "bpy_angelo_reduce.hh"
+#include "bpy_angelo_scatter_paint.hh"
+#include "bpy_angelo_uv_inspect.hh"
 #include "bpy_angelo_live.hh"
+#include "bpy_angelo_updates.hh"
 #include "bpy_angelo_digest.hh"
+#include "bpy_angelo_driver_scan.hh"
+#include "bpy_angelo_fingerprint.hh"
+#include "bpy_angelo_listen.hh"
 #include "bpy_angelo_picture.hh"
 #include "bpy_angelo_read.hh"
 #include "bpy_angelo_stage.hh"
+#include "bpy_angelo_texels.hh"
 #include "bpy_angelo_saved.hh"
 #include "bpy_angelo_guard.hh"
 #include "bpy_angelo_undo.hh"
+#include "bpy_angelo_wake.hh"
+#include "bpy_angelo_id_ownership.hh"
 #include "bpy_angelo_checkpoint.hh"
 #include "bpy_app.hh"
 #include "bpy_cli_command.hh"
 #include "bpy_driver.hh"
 #include "bpy_geometry_set.hh"
+#include "bpy_gltf_fast.hh"
 #include "bpy_inline_shader_nodes.hh"
 #include "bpy_library.hh"
 #include "bpy_operator.hh"
@@ -700,6 +711,16 @@ static PyObject *bpy_rna_declaration_generation(PyObject * /*self*/, PyObject * 
   return PyLong_FromUnsignedLongLong(generation);
 }
 
+/** Angelo: why the open document cannot be replaced now (the one gate, BKE_angelo_document_replacement.hh), or None.
+ * Read-only: a Python path that tears down live state before it replaces the document asks it first. */
+static PyObject *bpy_angelo_document_replacement_refusal(PyObject * /*self*/, PyObject * /*args*/)
+{
+  if (const char *reason = blender::bke::document_replacement_refusal()) {
+    return PyUnicode_FromString(reason);
+  }
+  Py_RETURN_NONE;
+}
+
 static PyMethodDef bpy_methods[] = {
     {"_rna_declaration_generation",
      bpy_rna_declaration_generation,
@@ -759,6 +780,34 @@ static PyMethodDef bpy_methods[] = {
      reinterpret_cast<PyCFunction>(bpy_wm_capabilities),
      METH_NOARGS,
      bpy_wm_capabilities_doc},
+    {"_angelo_wake_main",
+     reinterpret_cast<PyCFunction>(BPY_angelo_wake_main),
+     METH_NOARGS,
+     BPY_angelo_wake_main_doc},
+    {"_angelo_document_replacement_refusal",
+     static_cast<PyCFunction>(bpy_angelo_document_replacement_refusal),
+     METH_NOARGS,
+     nullptr},
+    {"_angelo_wake_set_timer",
+     static_cast<PyCFunction>(BPY_angelo_wake_set_timer),
+     METH_O,
+     BPY_angelo_wake_set_timer_doc},
+    {"_angelo_id_ownership_begin",
+     reinterpret_cast<PyCFunction>(BPY_angelo_id_ownership_begin),
+     METH_NOARGS,
+     BPY_angelo_id_ownership_begin_doc},
+    {"_angelo_id_ownership_read",
+     reinterpret_cast<PyCFunction>(BPY_angelo_id_ownership_read),
+     METH_VARARGS,
+     BPY_angelo_id_ownership_read_doc},
+    {"_angelo_id_ownership_end",
+     reinterpret_cast<PyCFunction>(BPY_angelo_id_ownership_end),
+     METH_O,
+     BPY_angelo_id_ownership_end_doc},
+    {"_angelo_id_ownership_sizes",
+     reinterpret_cast<PyCFunction>(BPY_angelo_id_ownership_sizes),
+     METH_O,
+     BPY_angelo_id_ownership_sizes_doc},
 
     {nullptr, nullptr, 0, nullptr},
 };
@@ -853,9 +902,20 @@ void BPy_init_modules(bContext *C)
   PyModule_AddObject(mod, "_angelo_stage", BPY_angelo_stage_module());
   PyModule_AddObject(mod, "_angelo_jobs", BPY_angelo_jobs_module());
   PyModule_AddObject(mod, "_angelo_reduce", BPY_angelo_reduce_module());
+  PyModule_AddObject(mod, "_angelo_scatter_paint", BPY_angelo_scatter_paint_module());
+  PyModule_AddObject(mod, "_angelo_uv_inspect", BPY_angelo_uv_inspect_module());
   PyModule_AddObject(mod, "_angelo_live", BPY_angelo_live_module());
+  PyModule_AddObject(mod, "_angelo_updates", BPY_angelo_updates_module());
   PyModule_AddObject(mod, "_angelo_picture", BPY_angelo_picture_module());
+  PyModule_AddObject(mod, "_angelo_texels", BPY_angelo_texels_module());
   PyModule_AddObject(mod, "_angelo_digest", BPY_angelo_digest_module());
+  /* PyModule_Add always takes the reference (a null module included); a failure leaves the
+   * attribute out and Camera Look uses its Python scan (look_scan.py). */
+  if (PyModule_Add(mod, "_angelo_driver_scan", BPY_angelo_driver_scan_module()) < 0) {
+    PyErr_Print();
+  }
+  PyModule_AddObject(mod, "_angelo_fingerprint", BPY_angelo_fingerprint_module());
+  PyModule_AddObject(mod, "_angelo_listen", BPY_angelo_listen_module());
   PyModule_AddObject(mod, "_angelo_clipboard", BPY_angelo_clipboard_module());
   PyModule_AddObject(mod, "_angelo_read", BPY_angelo_read_module());
   PyModule_AddObject(mod, "_angelo_undo", BPY_angelo_undo_module());
@@ -869,6 +929,15 @@ void BPy_init_modules(bContext *C)
     PyModule_AddObject(mod, name.c_str(), PyObject_GetAttrString(checkpoint_module, method));
   }
   PyModule_AddObject(mod, "_utils_previews", BPY_utils_previews_module());
+  if (PyObject *gltf_fast_mod = BPY_gltf_fast_module()) {
+    if (PyModule_AddObjectRef(mod, "_gltf_fast", gltf_fast_mod) < 0) {
+      PyErr_Clear();
+    }
+    Py_DECREF(gltf_fast_mod);
+  }
+  else {
+    PyErr_Clear();
+  }
   PyModule_AddObject(mod, "msgbus", BPY_msgbus_module());
 
   PointerRNA ctx_ptr = RNA_pointer_create_discrete(nullptr, RNA_Context, C);

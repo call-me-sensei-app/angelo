@@ -129,7 +129,7 @@ def import_glb(window, path):
     window, area = scene_view(window)
     if not area:
         raise ValueError("Keep a scene preview available before importing a model")
-    before = {o.as_pointer() for o in window.scene.objects}
+    before = {int(o.session_uid) for o in window.scene.objects}
     from . import material_display_sync as display
     materials = display.known()
     region = next(r for r in area.regions if r.type == 'WINDOW')
@@ -140,7 +140,7 @@ def import_glb(window, path):
             result = bpy.ops.import_scene.gltf(filepath=str(path), **import_options(path))
         except RuntimeError:
             result = {'CANCELLED'}
-    added = [o.name for o in window.scene.objects if o.as_pointer() not in before]
+    added = [o.name for o in window.scene.objects if int(o.session_uid) not in before]
     if result != {'FINISHED'}:
         for name in added:   # What a failed import left half-made is removed, never kept unrecorded.
             bpy.data.objects.remove(bpy.data.objects[name])

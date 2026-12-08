@@ -28,6 +28,7 @@ PASS = SimpleNamespace(bl_idname="NodeGroupOutput", bl_label="Group Output", nam
 def group(name, *nodes):
     found = SimpleNamespace(name=name, nodes=list(nodes))
     found.as_pointer = lambda: id(found)   # A data-block's identity, as bpy gives it.
+    found.session_uid = suite_isolation.next_session_uid()
     return found
 
 

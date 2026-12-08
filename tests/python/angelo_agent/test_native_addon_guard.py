@@ -15,6 +15,7 @@ from pathlib import Path
 import stat
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
@@ -87,6 +88,33 @@ class CheckTests(Fixture):
             result = guard.check(self.app(layout), self.source)
             self.assertTrue(result["matches"], result["differing"])
             self.assertEqual(result["source"]["digest"], result["app"]["digest"])
+
+    def test_clipboard_witness_requires_the_prepared_chat_and_startup_paths(self):
+        from chat_clipboard_desktop import verified_sources
+
+        addon = dict(ADDON, **{"chat_view.py": "CHAT = 1\n"})
+        write(self.source / guard.ADDON, addon)
+        binary = self.app("install", addon=addon)
+        sibling = guard.bundled_scripts(binary)
+        prepared = binary.parent / "5.3/scripts"
+        chat_file, startup_file = "addons_core/angelo_agent/chat_view.py", "startup/angelo_default_layout.py"
+        write(prepared / "addons_core/angelo_agent", addon)
+        write(prepared / "startup", STARTUP)
+        bundle = guard.check(binary, self.source)
+        self.assertTrue(bundle["matches"], bundle["differing"])
+        self.assertEqual(Path(bundle["app"]["folder"]), prepared)
+
+        chat = SimpleNamespace(__file__=str(prepared / chat_file))
+        startup = SimpleNamespace(__file__=str(prepared / startup_file))
+        self.assertEqual(verified_sources(bundle, chat, startup),
+                         {"chat_view": str((prepared / chat_file).resolve()),
+                          "angelo_default_layout": str((prepared / startup_file).resolve())})
+        with self.assertRaisesRegex(RuntimeError, "preparation verified"):
+            verified_sources(bundle, SimpleNamespace(__file__=str(sibling / chat_file)), startup)
+        with self.assertRaisesRegex(RuntimeError, "preparation verified"):
+            verified_sources(bundle, chat, SimpleNamespace(__file__=str(sibling / startup_file)))
+        with self.assertRaisesRegex(RuntimeError, "requires a loaded source file"):
+            verified_sources(bundle, chat, None)
 
     def test_bytecode_caches_and_finder_files_are_ignored(self):
         binary = self.app()
@@ -201,6 +229,8 @@ class RunnerTests(Fixture):
             self.assertIn("addon/assets/banner.png", text)
             self.assertIn("addon/assets/thumbs/head.png", text)
             self.assertIn(guard.FETCH, text)
+            self.assertLess(text.index(guard.LOCAL), text.index(guard.FETCH), "the local store first, then a fetch")
+        self.assertEqual(guard.LOCAL, "git lfs checkout scripts/addons_core/angelo_agent")
         self.assertEqual(guard.FETCH, 'git lfs pull --include "scripts/addons_core/angelo_agent/**"')
 
     def test_the_override_runs_with_a_warning_line(self):
@@ -219,7 +249,7 @@ class RunnerTests(Fixture):
     def test_the_runner_checks_by_default_and_records_the_comparison(self):
         import inspect
         self.assertIs(inspect.signature(runner.main).parameters["addon_check"].default, guard.check)
-        self.assertIn('"bundled_addon": bundled', inspect.getsource(runner.main))
+        self.assertIn('"bundled_addon": dict(bundled, imports=imports)', inspect.getsource(runner.main))
 
 
 if __name__ == "__main__":

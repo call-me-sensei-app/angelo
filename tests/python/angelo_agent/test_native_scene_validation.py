@@ -141,7 +141,7 @@ class VerificationTests(unittest.TestCase):
     def test_missing_target_fails_and_names_are_not_resolved(self):
         result = verify(self.context, [{"kind": "object_type", "target": "Bound cube", "expected": "MESH"}])
         self.assertEqual(result["status"], "fail")
-        self.assertEqual(result["checks"][0]["observed"], {"exists": False})
+        self.assertEqual(result["checks"][0]["observed"], {"exists": False, "target_exists": False})
 
     def test_unsupported_geometry_is_inconclusive_not_pass(self):
         self.object.type = "CURVE"
@@ -483,7 +483,10 @@ class BevelApplyScaleTests(unittest.TestCase):
         (bevel,) = [recipe for recipe in recipe_capabilities()["recipes"] if recipe["name"] == "bevel-and-shade"]
         self.assertIn(APPLY_SCALE_NOTE, bevel["description"])
         self.assertIn("transform_apply", bevel["expanded_kinds"])
-        self.assertEqual(json.dumps(native_plan_schema()).count(json.dumps(APPLY_SCALE_NOTE)), 1, "once in Claude's plan")
+        from angelo_agent import claude_plan_guidance
+        self.assertEqual(claude_plan_guidance.for_tools(None).count(APPLY_SCALE_NOTE), 1, "once in Claude's lean plan")
+        self.assertEqual(json.dumps(native_plan_schema(lean=False)).count(json.dumps(APPLY_SCALE_NOTE)), 1,
+                         "once in Claude's legacy plan")
         sent = [tool for tool in codex_tools(short_identifiers=True, defer=True) if tool.get("name") == "angelo_apply_recipe"]
         self.assertEqual(json.dumps(sent).count(json.dumps(APPLY_SCALE_NOTE)), 1, "once in the Codex recipe tool")
 

@@ -2,45 +2,37 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Strict structured-output variants of Angelo's JSON Schemas, and the way back.
 
-OpenAI's strict ``json_schema`` response format (what Codex's ``turn/start``
-``outputSchema`` becomes) accepts a subset of JSON Schema
-(https://developers.openai.com/api/docs/guides/structured-outputs, "Supported
-schemas", read 2026-10-09): every object lists all its properties as
-``required`` and sets ``additionalProperties: false``; unions are ``anyOf``
-(no ``oneOf``, ``allOf`` or ``not``); the root is an object; at most 5,000
-object properties, 10 levels of nesting, 1,000 enum values and 120,000
-characters of property names, definition names, enum and const values.
+OpenAI's strict ``json_schema`` response format (what Codex's ``turn/start`` ``outputSchema`` becomes) accepts a
+subset of JSON Schema (https://developers.openai.com/api/docs/guides/structured-outputs, "Supported schemas", read
+2026-10-09): every object lists all its properties as ``required`` and sets ``additionalProperties: false``; unions
+are ``anyOf`` (no ``oneOf``, ``allOf`` or ``not``); the root is an object; at most 5,000 object properties, 10 levels
+of nesting, 1,000 enum values and 120,000 characters of property names, definition names, enum and const values.
 
 ``strict_schema`` derives that variant from an ordinary schema, mechanically:
 
-* an optional property becomes required and nullable (``null`` = omitted);
-* ``oneOf`` becomes ``anyOf``; ``not`` is dropped;
-* an object the subset cannot express (open, a map, or deeper than
-  ``max_depth``) becomes a string holding the object as JSON text
-  (``JSON_TEXT``);
-* properties keep the document's order, with each object's ``const``
-  discriminators first: the model writes them in schema order, so the
-  member it means is fixed before its other fields (compact the result with
-  ``preserve_order``);
-* a property that only ``null`` fits (a creating operation's ``target``) is
-  left out: the host knows it;
-* an object with a shape (``strict_shapes``) is a union of prefixes of one
-  property order, so its trailing fields may be left out instead of written
-  as ``null``;
-* only ``STRICT_KEYWORDS`` survive: bounds on strings (pattern, length),
-  ``format``, ``uniqueItems``, array bounds above ``MAX_ITEMS_BOUND`` and
-  defaults are left to the host's validator.
+* an optional property becomes required and nullable (``null`` = omitted); ``oneOf`` becomes ``anyOf``; ``not`` is
+  dropped;
+* an object the subset cannot express (open, a map, or deeper than ``max_depth``) becomes a string holding the object
+  as JSON text (``JSON_TEXT``);
+* properties keep the document's order, with each object's ``const`` discriminators first: the model writes them in
+  schema order, so the member it means is fixed before its other fields (compact the result with ``preserve_order``);
+* a property that only ``null`` fits (a creating operation's ``target``) is left out: the host knows it;
+* an object with a shape (``strict_shapes``) is a union of prefixes of one property order, so its trailing fields may
+  be left out instead of written as ``null``;
+* only ``STRICT_KEYWORDS`` survive: bounds on strings (pattern, length), ``format``, ``uniqueItems``, array bounds
+  above ``MAX_ITEMS_BOUND`` and defaults are left to the host's validator.
 
-The variant only shapes what the model writes. ``decode`` turns a strict
-value back into the ordinary form (drops the ``null`` of an omitted optional
-property, restores a null-only one, parses JSON text), guided by the ORIGINAL
-schema, and the host then validates the result exactly as before. Dropped keywords and anyOf overlaps
-can therefore never let anything through that the original schema's validator
-rejects. ``strict_problems`` checks a variant against the subset and limits.
+The variant only shapes what the model writes. ``decode`` turns a strict value back into the ordinary form (drops the
+``null`` of an omitted optional property, restores a null-only one, parses JSON text), guided by the ORIGINAL schema,
+and the host then validates the result exactly as before. Dropped keywords and anyOf overlaps can therefore never let
+anything through that the original schema's validator rejects. ``strict_problems`` checks a variant against the subset
+and limits.
 """
 
 import copy
 import json
+import re
+import uuid
 
 from .strict_shapes import SHAPE, forms
 
@@ -125,12 +117,9 @@ def _json_type(value):
     """The JSON type a ``const``/``enum`` value needs beside it (OpenAI's platform API requires ``type``)."""
     if value is None:
         return "null"
-    if isinstance(value, bool):
-        return "boolean"
-    if isinstance(value, (int, float)):
-        return "number" if isinstance(value, float) else "integer"
-    if isinstance(value, str):
-        return "string"
+    for kind, check in (("boolean", bool), ("number", float), ("integer", int), ("string", str)):
+        if isinstance(value, check):
+            return kind
     raise ValueError("A const or enum value must be a JSON scalar")
 
 
@@ -200,13 +189,11 @@ def _strict(node, depth, max_depth):
 def _discriminators_first(properties):
     """The ``const`` properties (a union member's tool, kind, recipe, primitive or type), which are written first.
 
-    The model writes a strict output's properties in schema order and a union
-    member is fixed by the first properties it writes. With the discriminator
-    behind other fields, those fields chose the member and decoding then
-    forced its name: with properties in alphabetical order (
-    ``arguments`` before ``tool``, ``parameters`` before ``recipe``) a program
-    the model began with ``"mode"`` could only continue as a recipe, and
-    "create a cube" ran fit-dimensions on the default cube.
+    The model writes a strict output's properties in schema order and a union member is fixed by the first properties
+    it writes. With the discriminator behind other fields, those fields chose the member and decoding then forced its
+    name: with properties in alphabetical order (``arguments`` before ``tool``, ``parameters`` before ``recipe``) a
+    program the model began with ``"mode"`` could only continue as a recipe, and "create a cube" ran fit-dimensions on
+    the default cube.
     """
     return [name for name, child in properties.items() if "const" in child]
 
@@ -255,22 +242,16 @@ def _matches(value, node):
     return not kinds or any(_type_matches(value, item) for item in kinds)
 
 
+_SCALAR_TYPES = {"boolean": (bool,), "integer": (int,), "number": (int, float)}
+_INSTANCE_TYPES = {"string": str, "array": list, "object": dict}
+
+
 def _type_matches(value, kind):
     if kind == "null":
         return value is None
-    if kind == "boolean":
-        return type(value) is bool
-    if kind == "integer":
-        return type(value) is int
-    if kind == "number":
-        return type(value) in (int, float)
-    if kind == "string":
-        return isinstance(value, str)
-    if kind == "array":
-        return isinstance(value, list)
-    if kind == "object":
-        return isinstance(value, dict)
-    return False
+    if kind in _SCALAR_TYPES:
+        return type(value) in _SCALAR_TYPES[kind]
+    return kind in _INSTANCE_TYPES and isinstance(value, _INSTANCE_TYPES[kind])
 
 
 class StrictDecodeError(ValueError):
@@ -279,6 +260,25 @@ class StrictDecodeError(ValueError):
     def __init__(self, path, message):
         super().__init__("%s: %s" % (path or "output", message))
         self.path = path
+
+
+_MAX_JSON_TEXT_DEPTH = 64
+_JSON_BRACKET = re.compile(r'"(?:\\.|[^"\\])*"|[\[\]{}]')
+
+
+def _loads_bounded(text):
+    """``json.loads`` with an explicit nesting cap (Python 3.14's iterative parser no longer raises RecursionError)."""
+    if text.count("[") + text.count("{") > _MAX_JSON_TEXT_DEPTH:
+        depth = 0
+        for match in _JSON_BRACKET.finditer(text):
+            token = match.group(0)
+            if token in ("[", "{"):
+                depth += 1
+                if depth > _MAX_JSON_TEXT_DEPTH:
+                    raise ValueError("nesting too deep")
+            elif token in ("]", "}"):
+                depth = max(0, depth - 1)
+    return json.loads(text)
 
 
 def decode(value, schema, path=""):
@@ -292,6 +292,11 @@ def decode(value, schema, path=""):
     """
     members = _union(schema)
     if members is not None:
+        texts = [member for member in members if _is_object(member)] if isinstance(value, str) else []
+        if len(texts) == 1 and value.lstrip().startswith("{") and not any(_matches(value, m) and re.search(m.get(
+                "pattern", ""), value) and (m.get("format") != "uuid" or _is_uuid(value)) for m in members
+                if m is not texts[0]):
+            return decode(value, texts[0], path)
         for member in members:
             if _matches(value, member):
                 return decode(value, member, path)
@@ -299,9 +304,9 @@ def decode(value, schema, path=""):
     if _is_object(schema):
         if isinstance(value, str):
             try:
-                parsed = json.loads(value)
-            except ValueError as error:
-                raise StrictDecodeError(path, "invalid JSON text (%s)" % error.msg) from None
+                parsed = _loads_bounded(value)
+            except (ValueError, RecursionError) as error:   # Also an integer past the digit limit, or nesting too deep.
+                raise StrictDecodeError(path, "invalid JSON text (%s)" % getattr(error, "msg", error)) from None
             if not isinstance(parsed, dict):
                 raise StrictDecodeError(path, "the JSON text must hold an object")
             return parsed
@@ -319,6 +324,13 @@ def decode(value, schema, path=""):
     if schema.get("type") == "array" and isinstance(value, list) and isinstance(schema.get("items"), dict):
         return [decode(item, schema["items"], "%s[%d]" % (path, index)) for index, item in enumerate(value)]
     return value
+
+
+def _is_uuid(text):   # As the host reads a view_id (uuid.UUID): text no string member takes is an object's (W-25).
+    try:
+        return bool(uuid.UUID(text))
+    except ValueError:
+        return False
 
 
 def encode(value, schema):
@@ -422,14 +434,11 @@ def _node_problems(node, path, definitions):
 def strict_problems(schema):
     """Where ``schema`` leaves OpenAI's strict subset or its documented limits (an empty list when it fits).
 
-    The rules are those of the platform API's validator, the stricter of the two
-    OpenAI endpoints Codex reaches (ChatGPT sign-in accepted a ``const`` without
-    ``type``; an API key did not, 2026-10-09): every node is a bare ``$ref``, an
-    ``anyOf`` or a typed node whose keywords fit its type; every object closed
-    with every property required; the root an object; ``$defs`` only at the
-    root; at most 10 levels (objects and arrays both counted, the stricter
-    reading), 5,000 properties, 1,000 enum values and 120,000 characters of
-    names and values.
+    The rules are those of the platform API's validator, the stricter of the two OpenAI endpoints Codex reaches
+    (ChatGPT sign-in accepted a ``const`` without ``type``; an API key did not, 2026-10-09): every node is a bare
+    ``$ref``, an ``anyOf`` or a typed node whose keywords fit its type; every object closed with every property
+    required; the root an object; ``$defs`` only at the root; at most 10 levels (objects and arrays both counted, the
+    stricter reading), 5,000 properties, 1,000 enum values and 120,000 characters of names and values.
     """
     problems, totals = [], {"properties": 0, "chars": 0, "enum": 0}
     definitions = schema.get("$defs", {})

@@ -37,9 +37,11 @@ float3 get_matcap_lighting([[resource_table]] const workbench::World &world,
   float2 uv = matcap_uv_compute(I, N, flipped);
 
   float3 diffuse = textureLod(diffuse_matcap, uv, 0.0f).rgb;
-  float3 specular = textureLod(specular_matcap, uv, 0.0f).rgb;
-
-  return diffuse * base_color + specular * float(world_data.use_specular);
+  if (world_data.use_specular) {
+    float3 specular = textureLod(specular_matcap, uv, 0.0f).rgb;
+    return diffuse * base_color + specular;
+  }
+  return diffuse * base_color;
 }
 
 float3 get_matcap_lighting([[resource_table]] const workbench::World &world,
@@ -54,9 +56,11 @@ float3 get_matcap_lighting([[resource_table]] const workbench::World &world,
   float2 uv = matcap_uv_compute(I, N, flipped);
 
   float3 diffuse = textureLod(matcap, float3(uv, 0.0f), 0.0f).rgb;
-  float3 specular = textureLod(matcap, float3(uv, 1.0f), 0.0f).rgb;
-
-  return diffuse * base_color + specular * float(world_data.use_specular);
+  if (world_data.use_specular) {
+    float3 specular = textureLod(matcap, float3(uv, 1.0f), 0.0f).rgb;
+    return diffuse * base_color + specular;
+  }
+  return diffuse * base_color;
 }
 
 }  // namespace workbench

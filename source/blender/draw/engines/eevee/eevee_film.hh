@@ -118,9 +118,29 @@ class Film {
   /** Cached value for `render_extent_get`, to avoid computing on every call. */
   int2 render_extent_shading_view_ = int2(-1);
 
+  /** Stage 2A: Adaptive per-tile TAA stopping state (static F12 renders). */
+  static constexpr int adaptive_ring_size_ = 4;
+  bool adaptive_enabled_ = false;
+  bool32_t adaptive_skip_active_ = 0;
+  int adaptive_tile_idx_ = 0;
+  int adaptive_write_slot_ = 0;
+  int adaptive_last_active_tiles_ = 0;
+  int adaptive_gbuf_halo_tiles_ = 1;
+  float adaptive_tail_fraction_ = 0.02f;
+  int2 adaptive_alloc_extent_ = int2(0);
+  int2 adaptive_alloc_tile_extent_ = int2(0);
+  gpu::StorageBuf *adaptive_stats_ssbo_ = nullptr;
+  gpu::StorageBuf *adaptive_tile_ssbos_[2] = {nullptr, nullptr};
+  gpu::StorageBuf *adaptive_tile_in_ssbo_ = nullptr;
+  gpu::StorageBuf *adaptive_tile_out_ssbo_ = nullptr;
+  gpu::StorageBuf *adaptive_tile_sss_ssbo_ = nullptr;
+  gpu::StorageBuf *adaptive_active_ssbos_[adaptive_ring_size_] = {nullptr};
+  gpu::StorageBuf *adaptive_active_ssbo_ = nullptr;
+  int adaptive_slot_sample_[adaptive_ring_size_] = {0};
+
  public:
   Film(Instance &inst, FilmData &data) : inst_(inst), data_(data) {};
-  ~Film() {};
+  ~Film();
 
   void init(const int2 &full_extent, const rcti *output_rect);
 
@@ -400,7 +420,57 @@ class Film {
    */
   void update_sample_table();
 
+  /** Adaptive TAA accessors for shading passes and render_frame() early exit. */
+  bool adaptive_enabled() const
+  {
+    return adaptive_enabled_;
+  }
+  bool adaptive_skip_active() const
+  {
+    return adaptive_skip_active_ != 0;
+  }
+  gpu::StorageBuf *&adaptive_tile_read_ssbo_ptr()
+  {
+    return adaptive_tile_in_ssbo_;
+  }
+  gpu::StorageBuf *&adaptive_tile_sss_ssbo_ptr()
+  {
+    return adaptive_tile_sss_ssbo_;
+  }
+  const int2 &adaptive_tile_extent_ref() const
+  {
+    return data_.adaptive_tile_extent;
+  }
+  const int2 &adaptive_film_extent_ref() const
+  {
+    return data_.extent;
+  }
+  const int &adaptive_overscan_ref() const
+  {
+    return data_.overscan;
+  }
+  const int &adaptive_gbuf_halo_tiles_ref() const
+  {
+    return adaptive_gbuf_halo_tiles_;
+  }
+  const bool32_t &adaptive_skip_active_ref() const
+  {
+    return adaptive_skip_active_;
+  }
+  /** Zero-stall pipelined check: returns true once all (or tail-capped) 16x16 tiles converge. */
+  bool adaptive_check_converged();
+  int adaptive_last_active_tiles() const
+  {
+    return adaptive_last_active_tiles_;
+  }
+  int adaptive_total_tiles() const
+  {
+    return data_.adaptive_tile_extent.x * data_.adaptive_tile_extent.y;
+  }
+
  private:
+  void ensure_adaptive_buffers();
+  void free_adaptive_buffers();
   void init_aovs(const Set<std::string> &passes_used_by_viewport_compositor);
   void sync_mist();
 

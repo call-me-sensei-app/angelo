@@ -5699,6 +5699,24 @@ static void def_sh_tex_sky(BlenderRNA *brna, StructRNA *srna)
   RNA_def_property_float_default(prop, 1.0f);
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
 
+  /* Angelo: the star the sky is lit by (intern/sky sky_nishita.h). */
+  prop = RNA_def_property(srna, "sun_temperature", PROP_FLOAT, PROP_COLOR_TEMPERATURE);
+  RNA_def_property_ui_text(prop,
+                           "Sun Temperature",
+                           "Colour temperature of the star lighting the sky; 5772 K is the Sun. The sky and "
+                           "the disc take its spectrum at the Sun's brightness");
+  RNA_def_property_range(prop, 800.0f, 40000.0f);
+  RNA_def_property_ui_range(prop, 1500.0f, 12000.0f, 100, 0);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+
+  prop = RNA_def_property(srna, "limb_darkening", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_ui_text(prop,
+                           "Limb Darkening",
+                           "How much darker the disc's edge is than its centre (linear law; the Sun's is "
+                           "0.6), at the same light from the disc");
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+
   /* Legacy parameters. */
   prop = RNA_def_property(srna, "sun_direction", PROP_FLOAT, PROP_DIRECTION);
   RNA_def_property_ui_text(prop, "Sun Direction", "Direction from where the sun is shining");
@@ -9898,6 +9916,14 @@ static void rna_def_node(BlenderRNA *brna)
   RNA_def_property_clear_flag(prop, PROP_EDITABLE);
   RNA_def_property_ui_text(
       prop, "Type", "Legacy unique node type identifier, redundant with bl_idname property");
+
+  /* Angelo: the node's identifier in its tree, unique and never moved to another node: a node deleted and replaced
+   * by one of the same name and type is told apart (a bake's approved node map binds it), where its address may be
+   * reused. */
+  prop = RNA_def_property(srna, "angelo_identifier", PROP_INT, PROP_NONE);
+  RNA_def_property_int_sdna(prop, nullptr, "identifier");
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
+  RNA_def_property_ui_text(prop, "Identifier", "The node's unique identifier in its node tree");
 
   prop = RNA_def_property(srna, "location", PROP_FLOAT, PROP_XYZ);
   RNA_def_property_array(prop, 2);

@@ -8,7 +8,7 @@ never holds a turn longer than a job may.
 
 Each declaration names ``input_bound``, the measure of its input that its time grows with (``{"triangles": N}``).
 ``bound_from_timings`` sets it from timed runs. The bound is the largest measured size whose nearest-rank p95 (stage
-plus run) fits the budget on Mac 1 and on the Windows VM. A size above a failing one never counts, and nothing is
+plus run) times ``wrapped_op_cost.MIN_MARGIN`` fits the budget on Mac 1 and on the Windows VM. A size above a failing one never counts, and nothing is
 extrapolated. A constant-cost operation declares ``input_bound=None``; its measured p95 must still fit the budget.
 
 ``admit`` refuses an input over the bound before anything is staged. The refusal is the correctable
@@ -37,9 +37,13 @@ def p95(samples):
     return ordered[max(0, math.ceil(0.95 * len(ordered)) - 1)]
 
 
-def bound_from_timings(timings, budget_s=TURN_BUDGET_S):
+def bound_from_timings(timings, budget_s=TURN_BUDGET_S, margin=None):
     """``timings``: ``{platform: {size: [seconds, ...]}}`` (stage plus run per trial). Returns ``{"bound", "first_over",
-    "budget_s", "p95": {size: {platform: seconds}}}``. ``bound`` is None when no measured size fits."""
+    "budget_s", "margin", "p95": {size: {platform: seconds}}}``. A size fits when its p95 times ``margin``
+    (``wrapped_op_cost.MIN_MARGIN``, break-it N2) is within the budget on both machines; ``bound`` is None when none
+    does."""
+    from .wrapped_op_cost import MIN_MARGIN
+    margin = MIN_MARGIN if margin is None else margin
     missing = [name for name in PLATFORMS if name not in timings]
     if missing:
         raise ValueError("timings need %s" % ", ".join(missing))
@@ -56,11 +60,11 @@ def bound_from_timings(timings, budget_s=TURN_BUDGET_S):
             table.setdefault(size, {})[name] = p95(samples)
     bound = first_over = None
     for size in sorted(table):
-        if max(table[size].values()) > budget_s:
+        if max(table[size].values()) * margin > budget_s:
             first_over = size
             break
         bound = size
-    return {"bound": bound, "first_over": first_over, "budget_s": budget_s, "p95": table}
+    return {"bound": bound, "first_over": first_over, "budget_s": budget_s, "margin": margin, "p95": table}
 
 
 def check_declaration(declaration, job_kinds):

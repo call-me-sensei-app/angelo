@@ -24,6 +24,8 @@
 #include "UI_interface_c.hh"
 
 #include "interface_intern.hh"
+#include "interface_label.hh"
+#include "interface_label_markdown.hh"
 #include "interface_textbox.hh"
 
 namespace blender::ui {
@@ -35,14 +37,25 @@ void invalidate_text_wrap_cache(const ARegion &region)
     block.markdown_layout_cache.clear();
     for (Button &button : block.buttons()) {
       if (button.type == ButtonType::TextBox) {
+        /* Text boxes wrap lazily when their cache is empty (#textbox_wrap_lines). */
         auto &textbox = static_cast<ButtonTextBox &>(button);
         textbox.wrap_cache.reset();
         textbox.placeholder_wrap_cache.reset();
       }
       if (button.type == ButtonType::Label) {
+        /* Angelo: label painters read their caches without rebuilding them, and a block whose
+         * layout is retained (a popup that does not refresh) is never resolved again. Wrap again
+         * in place with the current font instead of dropping the caches, and keep them listed so a
+         * rebuilt layout reuses the new rows. */
         auto &label = static_cast<ButtonLabel &>(button);
-        label.wrap_cache.reset();
-        label.markdown_cache.reset();
+        if (label.wrap_cache) {
+          label_multiline_rewrap(label);
+          block.text_wrap_cache.append(label.wrap_cache);
+        }
+        if (label.markdown_cache) {
+          label_markdown_relayout(label);
+          block.markdown_layout_cache.append(label.markdown_cache);
+        }
       }
     }
   }

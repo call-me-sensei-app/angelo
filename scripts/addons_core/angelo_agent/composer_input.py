@@ -33,7 +33,7 @@ CLICK_SLOP = 4   # Layout units a second click may land from the first and still
 KEPT_CHATS = 64   # Chats' scrolls, and (line, chat) draft Undos, kept at once (the least recent goes first).
 SWEEP_S = 0.25   # How often ``sweep`` looks for areas no chat shows now.
 _SWEPT = [float("-inf")]   # When it last looked.
-_HISTORIES = OrderedDict()   # (draft line pointer, chat id) -> that draft's History: it moves with the line.
+_HISTORIES = OrderedDict()   # (Console space session number, chat id) -> (live draft line, History).
 _SCROLLS = OrderedDict()   # Chat id -> its composer's scroll keys as last drawn (``adopt``).
 SCROLL_KEYS = ("composer_first", "composer_top", "composer_layout", "composer_seen", "composer_caret_shown")
 # What belongs to one chat's editing only: dropped when another chat shows in the area.
@@ -77,11 +77,6 @@ def _kept(table, key, make):
     return table[key]
 
 
-def _line(line):
-    pointer = getattr(line, "as_pointer", None)
-    return pointer() if pointer else id(line)
-
-
 def _drafts():
     """The chat draft line of every Console of every screen, shown or not (``drafts.chat_draft_line``: the native
     agent input, one lookup per space, also while the space shows Python; a stock binary's last chat line, R12-1)."""
@@ -90,10 +85,21 @@ def _drafts():
     from .drafts import chat_draft_line
     spaces = (space for screen in bpy.data.screens for area in live_windows.screen_areas(screen)
               for space in area.spaces if space.type == 'CONSOLE')
-    return {_line(line) for line in map(chat_draft_line, spaces) if line is not None}
+    return {space.session_uid: line for space in spaces if (line := chat_draft_line(space)) is not None}
 
 
-def _history(line, value, session):
+def _same_line(previous, line):
+    if previous is line:
+        return True
+    try:
+        # RNA equality alone compares addresses. An RNA read first checks the allocation's lifetime.
+        previous.current_character
+    except ReferenceError:
+        return False
+    return previous == line
+
+
+def _history(state, line, value, session):
     """The draft's Undo history: its Console line's in chat ``session``, so it moves with the line (break-it R9-1:
     an area's history was left behind when maximize moved the line, and Cmd/Ctrl+Z then undid the scene) and a
     split's two lines keep their own (R7-2). A line has only its own: a draft copied to a new line, or written over
@@ -101,11 +107,15 @@ def _history(line, value, session):
     until it is edited. Rounds 8-10 handed a history on to an equal draft on another line, and every rule for which
     one (the last edited, one out of view, the newest equal one) gave some draft the text of another (R8-3, R9-L1,
     R10-M1) or lost it to a prune (R11-H1)."""
-    key = (_line(line), session)
-    history = _HISTORIES.get(key)
-    if history is None:
-        history = _HISTORIES[key] = composer_edit.History()
-    _kept(_HISTORIES, key, composer_edit.History)
+    from .rules_sheet import RulesLine
+    if isinstance(line, RulesLine):
+        history = line.undo_history
+    else:
+        key = (state["composer_space_uid"], session)
+        previous, history = _kept(_HISTORIES, key, lambda: (line, composer_edit.History()))
+        if not _same_line(previous, line):
+            history = composer_edit.History()
+            _HISTORIES[key] = (line, history)
     history.sync(value)   # A draft written elsewhere (sent, a voice transcript, restored) starts a new history.
     return history
 
@@ -134,6 +144,8 @@ def rejoin(state):
     """The area stopped showing a chat, or shows one again (``editor_types.select_console``, ``sweep``): whatever it
     shows next is adopted afresh, its scroll the chat's as last drawn anywhere."""
     if state is not None:
+        from . import chat_selection
+        chat_selection.blur(state)
         state.pop("composer_session", None)
 
 
@@ -149,15 +161,16 @@ def sweep(views, window_manager, now=None):
     if now - _SWEPT[0] < SWEEP_S or not live_windows.settled(window_manager):
         return
     _SWEPT[0] = now
-    shown = {area.as_pointer() for window in live_windows.every_window(window_manager)
+    shown = {area.session_uid for window in live_windows.every_window(window_manager)
              for area in live_windows.screen_areas(window.screen) if console.is_chat(area)}
     for pointer, state in views.items():
         if pointer not in shown and state.get("composer_session") is not None:
             rejoin(state)
             state.pop("popover", None)
-    if _HISTORIES:   # Only drafts' histories stay (R10-2: a freed line's address came back with its old Undo).
+    if _HISTORIES:
         drafts = _drafts()
-        for key in [key for key in _HISTORIES if key[0] not in drafts]:
+        for key in [key for key, (line, _undo) in _HISTORIES.items()
+                    if key[0] not in drafts or not _same_line(line, drafts[key[0]])]:
             del _HISTORIES[key]
 
 
@@ -217,10 +230,19 @@ def _insert_edit(state, draft, text, kind=None, controller=None):
     return edit(controller, state, draft, text, kind)
 
 
+def fresh(event, window=None):
+    """Whether ``event`` is a key's own press, not its auto-repeat. The chat acts on Return's own press only
+    (``chat_cover_input.mention_first``, the first to see a key; its popovers: ``popover_event``): a held Return's
+    repeats never send, add a line or pick a row, so no key held through a handoff (a click into the draft, another
+    chat pane, a popover that closed, a control that vanished under it) can act (vanished-control reviews 1-4)."""
+    from .canvas_focus import own_press
+    return own_press(event, window)
+
+
 def insert(state, line, text, kind=None, session=None, controller=None):
     """``text`` over the selection or at the caret, as one Undo step (a typed character joins its run)."""
     draft = _draft(state, line)
-    history = _history(line, draft.value, session)
+    history = _history(state, line, draft.value, session)
     return _commit(state, line, history, draft, _insert_edit(state, draft, text, kind, controller))
 
 
@@ -253,7 +275,7 @@ def key(event, state, line, window_manager, scale=1.0, platform=None, session=No
     if any(_run_external(name, line, session) for name in composer_keys.external(event, draft)):
         return True   # Another module's entry took the key (composer_keys.EXTERNAL).
     found = composer_keys.lookup(event, platform)
-    history = _history(line, draft.value, session)
+    history = _history(state, line, draft.value, session)
     if found is None:
         if typed(event, platform):
             return _commit(state, line, history, draft, _insert_edit(state, draft, event.unicode, controller=controller))
@@ -409,20 +431,20 @@ def drag(state, line, x, y, area_pointer=None):
     _extend(state, line, x, y)
 
 
-def end_drag(views):
+def end_drag(views, commit=True):
     """The button went up, wherever it is: every drag in the chat's views ends (a drag-select, the composer's bar,
-    the transcript's bar), so none sticks when the release lands outside the chat. True when a bar drag ended."""
-    import time
+    the transcript's bar), so none sticks when the release lands outside the chat. True when a bar drag ended.
+    ``commit`` False (a cancel: the window lost focus, a tool took the input), or the set of the views' keys that page
+    (the chat the release landed in): elsewhere the transcript bar's drag ends without its release's page step."""
+    from . import chat_scrollbar
     ended = False
-    for state in views.values():
+    for key, state in views.items():
         state.pop("composer_drag", None)
         bar = state.pop("composer_bar_drag", None) is not None
         if bar:
             composer_scroll.shown(state)
-        if state.pop("scroll_drag", None) is not None:
-            from . import chat_scrollbar
-            state["scroll_time"] = time.monotonic()
-            chat_scrollbar._fade_later()
+        pages = commit if isinstance(commit, bool) else key in commit   # Its release's page step (2.2.0).
+        if chat_scrollbar.end_bar_drag(state, pages, key):
             bar = True
         if bar:   # The bar's look changes: a kept frame (marble_frames) may not be reused.
             state["input_serial"] = state.get("input_serial", 0) + 1
@@ -439,7 +461,7 @@ def _start_autoscroll(area_pointer, drag_info):
         state = chat_view._views.get(area_pointer, {})
         info = state.get("composer_drag")
         area = next((a for _, a in live_windows.window_areas(bpy.context.window_manager)
-                     if a.as_pointer() == area_pointer and console.is_chat(a)), None)
+                     if a.session_uid == area_pointer and console.is_chat(a)), None)
         edge = composer_scroll.drag_edge(state, info["pointer"][1]) if info is drag_info and "pointer" in info else 0
         if not edge or area is None or not area.spaces.active.history:
             drag_info["scrolling"] = False

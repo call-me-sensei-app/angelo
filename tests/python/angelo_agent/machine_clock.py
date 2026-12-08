@@ -16,7 +16,10 @@ the machine is well; the limit only grows for what the machine itself took away,
 ``assert_cost``: "this work stays this cheap". The work is timed beside a reference pass in the same process, and the
 budget, stated in seconds on the nominal machine, scales with that pass both ways: tighter on a fast machine, looser on
 a slow one. A round pairs a reference with the work; up to three rounds, so one stall in either half is not a failure,
-and a round far past the bound ends at once. The work must be safe to run again.
+and a round far past the bound ends at once. The work must be safe to run again. Each round runs with the objects the
+process held before it frozen (``gc.freeze``), both halves alike: a collection during the round reads what the round made,
+never a long test process's whole heap, whose full collection is the process's cost, not the work's (VM CI, Windows
+win-1 at W-24 f5ee8781c0f and b5fef10f041: one 0.07 s search read 5.7 s, past twice its bound, so no round retried it).
 
 A bound on how much work code does (it must not grow with its input) needs no clock: ``thread_work`` counts the
 instructions and calls, the same on every machine.
@@ -25,6 +28,7 @@ The same idea as the script kit's sweep bound in test_blender_script_kit_reviews
 the same scene. These tests have no common scene, so they share one reference pass.
 """
 
+import gc
 import json
 import os
 import threading
@@ -106,9 +110,10 @@ class Window:
             self._thread.join()
         return Elapsed(self._ended - self._started, self._stolen)
 
-    def assert_within(self, limit, message=None):
-        """Ends the window and asserts it took no longer than ``limit`` allows on this machine."""
-        assert_within(self._test, self.stop(), limit, message)
+    def assert_within(self, limit, message=None, scale=True):
+        """Ends the window (if not already ended) and asserts it took no longer than ``limit`` allows on this machine.
+        ``scale=False``: only what the bystander saw stolen widens ``limit`` (``assert_within``)."""
+        assert_within(self._test, self.stop(), limit, message, scale)
 
 
 def start(test):
@@ -122,14 +127,16 @@ def allowance(limit, stolen=0.0, reference=None):
     return limit * max(1.0, reference / NOMINAL_REFERENCE_SECONDS) + stolen
 
 
-def assert_within(test, elapsed, limit, message=None):
+def assert_within(test, elapsed, limit, message=None, scale=True):
     """Asserts ``elapsed`` (a Window's ``Elapsed`` carries what was stolen) is within ``limit`` on this machine.
 
-    Nothing extra runs while the fixed limit holds. A miss states every number it weighed."""
+    Nothing extra runs while the fixed limit holds. A miss states every number it weighed. ``scale=False`` keeps the
+    reference pass out: for a limit that sits below a real wait it must catch (a 2 s window against a 5 s timeout), so
+    only time the bystander measured as stolen widens it, never a slow machine's factor."""
     if elapsed < limit:
         return
     stolen = getattr(elapsed, "stolen", 0.0)
-    reference = reference_seconds()
+    reference = reference_seconds() if scale else NOMINAL_REFERENCE_SECONDS
     allowed = allowance(limit, stolen, reference)
     if elapsed < allowed:
         return
@@ -138,16 +145,65 @@ def assert_within(test, elapsed, limit, message=None):
         f"(reference pass {reference:.5f} s against nominal {NOMINAL_REFERENCE_SECONDS} s, {stolen:.4f} s stolen)")))
 
 
+_TICKS = {}
+
+
+def observed_step(clock="process_time", samples=3, cap=0.05):
+    """The smallest change of ``clock`` seen across ``samples`` short busy-waits (each at most ``cap`` seconds of wall
+    time), or 0.0 when none moved it: what the clock really shows, whatever it reports."""
+    read, steps = getattr(time, clock), []
+    for _ in range(samples):
+        start = now = read()
+        deadline = time.perf_counter() + cap
+        while now == start and time.perf_counter() < deadline:
+            now = read()
+        if now > start:
+            steps.append(now - start)
+    return min(steps, default=0.0)
+
+
+def cpu_tick(clock="process_time"):
+    """The smallest step ``clock`` can show, measured once a process: the larger of its reported resolution and its
+    observed step. Windows reports process time's 100 ns unit (GetProcessTimes) but moves it in 15.625 ms steps
+    (coordinator review 12-02), so the reported resolution alone would forgive nothing there."""
+    if clock not in _TICKS:
+        _TICKS[clock] = max(time.get_clock_info(clock).resolution, observed_step(clock))
+    return _TICKS[clock]
+
+
+def assert_cpu_rate(test, cpu, wall, limit, message=None, tick=None):
+    """Asserts ``cpu`` seconds of process time over ``wall`` seconds stays within ``limit`` (seconds a second).
+
+    A process-time reading is only known to one tick of its clock, so one tick is never a failure: the bound is checked
+    on ``cpu`` less one tick (12-02: Windows counts process time in 15.625 ms steps, and one tick in a 1 s window read as
+    0.0156 against a 0.002 bound). More than a tick past the bound still fails, through ``assert_within``."""
+    tick = cpu_tick() if tick is None else tick
+    assert_within(test, max(0.0, cpu - tick) / wall, limit, message)
+
+
+def _round(work):
+    """One ``assert_cost`` round: the reference's seconds, then ``work``'s seconds and its value, both timed with the
+    objects the process held before the round frozen. Frozen objects stay where a test that froze them put them: the
+    round thaws only when nothing was frozen before it."""
+    thaw = not gc.get_freeze_count()
+    gc.freeze()
+    try:
+        reference = reference_seconds()
+        started = _clock()
+        value = work()
+        return reference, _clock() - started, value
+    finally:
+        if thaw:
+            gc.unfreeze()
+
+
 def assert_cost(test, work, budget, message=None, rounds=3):
     """Asserts ``work()`` costs no more than ``budget`` seconds on the nominal machine, scaled by a reference pass here.
 
     Returns the last value ``work`` returned, so a test can check it too."""
     readings = []
     for _ in range(rounds):
-        reference = reference_seconds()
-        started = _clock()
-        value = work()
-        seconds = _clock() - started
+        reference, seconds, value = _round(work)
         bound = budget * reference / NOMINAL_REFERENCE_SECONDS
         readings.append((round(seconds, 5), round(reference, 5)))
         if seconds < bound:

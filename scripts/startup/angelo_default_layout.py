@@ -92,6 +92,10 @@ def schedule():
             return None
         if not addon_utils.check("angelo_agent")[1]:
             addon_utils.enable("angelo_agent", default_set=False, persistent=False)
+        busy = sys.modules.get("angelo_agent.headless_window_busy")
+        if busy is not None and busy.waiting():   # The person chooses about a hidden session first: no layout.
+            _timer = None
+            return None
         from angelo_agent import ui, console, director
         _booted = True
         window = windows[0]

@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "BLI_session_uid.hh"
+
 /** \file
  * \ingroup bke
  */
@@ -43,6 +45,8 @@ enum eViewLayerCopyMethod {
 };
 
 struct ViewLayerRuntime {
+  /* Each allocation, copy and decoded layer has its own identity, even in the same Scene. */
+  const SessionUID lifetime = BLI_session_uid_generate();
   Vector<Base *> object_bases_array;
   CacheMutex object_bases_array_mutex;
 

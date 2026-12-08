@@ -18,6 +18,7 @@ from .program_material_provenance import (  # noqa: F401 (native/kernel compatib
     begin_operation, finish_operation, snapshot_provenance, restore_provenance, guard_material,
     selected_material_report, strip_provenance, record_clone, initialize_clones,
 )
+from .rna_fields import property_declarations
 
 
 def _charge(budget, count=1):
@@ -69,7 +70,7 @@ def _principled(tree, budget):
 
 
 def _material_holder(block):
-    prop = block.bl_rna.properties.get("materials")
+    prop = property_declarations(block.bl_rna).get("materials")
     return prop is not None and prop.type == "COLLECTION" and not prop.is_runtime
 
 
@@ -165,7 +166,7 @@ def _socket_fact(tree, node_name, socket_name, budget, *, output=False):
         return None
     if output:
         return found.identifier, found.name
-    prop = found.bl_rna.properties.get("is_multi_input")
+    prop = property_declarations(found.bl_rna).get("is_multi_input")
     if prop is None or prop.type != "BOOLEAN" or prop.is_runtime:
         raise ProgramError("Node binding requires the built-in stored socket multiplicity flag", code="UNSUPPORTED")
     # rna_node_socket.cc defines this as SOCK_MULTI_INPUT, not a getter;
@@ -332,7 +333,7 @@ def collect_material_facts(backend, binding, budget=None):
     operations = binding["program"]["operations"]
     diagnostics, diagnostic_size = _diagnostic_sources(operations, binding["handles"]), [0, 0]
     names = {op["parameters"].get("material", op["parameters"].get("name")) for op in operations
-             if op["kind"] in {"material_principled", "shader_nodes", "material_assign", "node_edit"}}
+             if op["kind"] in {"material_principled", "shader_nodes", "material_assign", "material_pbr_preset", "node_edit"}}
     names.discard(None)
     groups = {}
     copies = {op["parameters"]["copy_as"]: op["parameters"]["material"] for op in operations

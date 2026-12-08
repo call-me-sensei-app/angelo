@@ -232,6 +232,7 @@ set(SRC_KERNEL_LIGHT_HEADERS
 )
 
 set(SRC_KERNEL_SAMPLE_HEADERS
+  sample/branched_index.h
   sample/lcg.h
   sample/mapping.h
   sample/mis.h

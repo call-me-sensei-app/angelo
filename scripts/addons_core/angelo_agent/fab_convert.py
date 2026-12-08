@@ -29,10 +29,12 @@ import sys
 import time
 import uuid
 
-from . import essential_environment, fab_archive, fab_formats, owned_paths, shared_replace
+from . import app_launch, essential_environment, fab_archive, fab_formats, fbx_binary_scan, fbx_file, owned_paths
+from . import shared_replace
 from .fab_catalog import FabError
 
-VERSION = 2                       # Bump when the child's output changes: older cached conversions are redone.
+VERSION = 6                       # Bump when the child's output changes: older cached conversions are redone.
+# 6: on macOS the FBX importers hold the download folder again (fbx_textures), so an FBX's own textures are used.
 TIMEOUT, SECONDS_PER_MIB = 120, 1.0
 MAX_TIMEOUT = 900
 MAX_RESULT = 64 * 1024
@@ -160,15 +162,26 @@ _MTL_PATHS = (b'map_', b'bump', b'disp', b'decal', b'refl', b'norm')
 
 
 def prescan(folder, members):
-    """Refuse a download whose FBX texture paths or OBJ/MTL library and map paths name another computer or a device:
-    on Windows merely opening one tries SMB sign-in, sending the person's NTLM hash to that host (re-review r2).
+    """Check the path forms of FBX textures and OBJ/MTL libraries and maps before conversion.
+
+    Both FBX scans check explicit filenames. The binary walk also checks media labels on the Python importer route.
     The child scans USD's raw asset paths itself, and glTF URIs must stay in their folder (``gltf_checks``)."""
-    from . import fab_convert_guard as guard, team_library_files
+    from . import fab_convert_guard as guard
     for relative, kind in members:
         path = Path(folder) / relative
         try:
             if kind == 'fbx':
-                team_library_files.fbx_paths_checked(path)
+                with shared_replace.open_file(path) as handle:
+                    header = fbx_file.read_header(handle)
+                    if header.kind == 'ascii':
+                        handle.seek(0)
+                        if any(guard.network_or_device(value.decode('utf-8'))
+                               for value in fbx_file.ascii_paths(handle.read())):
+                            raise ConvertRefused(NETWORK)
+                    elif header.kind == 'binary':
+                        fbx_binary_scan.scan_binary(handle, header)
+                    else:
+                        raise ConvertRefused(MESSAGES['UNREADABLE'])
             elif kind in ('obj', 'mtl'):
                 statements = (b'mtllib',) if kind == 'obj' else _MTL_PATHS
                 with shared_replace.open_file(path) as handle:
@@ -177,9 +190,11 @@ def prescan(folder, members):
                         if line[:6].lower().startswith(statements) and any(
                                 guard.network_or_device(token.decode('utf-8', 'replace')) for token in line.split()[1:]):
                             raise ConvertRefused(NETWORK)
-        except team_library_files.Refused as refusal:
+        except fbx_binary_scan.Refused as refusal:
             # The FBX reader's own fixed sentences: another computer or device, or a malformed or unsupported file.
             raise ConvertRefused(NETWORK if 'another computer' in str(refusal) else str(refusal)) from None
+        except ValueError:
+            raise ConvertRefused(MESSAGES['UNREADABLE']) from None
 
 
 _BLANK = bytes(range(0x21))   # Bytes <= 0x20, which Blender's OBJ reader skips after a continuation backslash.
@@ -276,8 +291,9 @@ def sandbox_profile():
 
 
 def command(binary, job_path, result_path, work, platform=sys.platform):
-    base = [binary, '--background', '--factory-startup', '--disable-autoexec', '--offline-mode', '-noaudio',
-            '--python-exit-code', '1', '--python', str(CHILD), '--', str(job_path), str(result_path)]
+    base = [str(binary), '--background', '--factory-startup', '--disable-autoexec',
+            '--offline-mode', '-noaudio', '--python-exit-code', '1', '--python', str(CHILD), '--', str(job_path),
+            str(result_path)]
     if platform != 'darwin' or not Path('/usr/bin/sandbox-exec').exists():
         return base
     app = Path(binary).resolve()
@@ -306,7 +322,8 @@ def run(job, work, check, *, timeout):
     job_path, result_path = Path(work) / 'job.json', Path(work) / 'result.json'
     # The child keeps the same deadline itself and ends when this process is gone (fab_convert_guard.watchdog).
     _write_new(job_path, json.dumps(dict(job, deadline_seconds=timeout, parent_pid=os.getpid())))
-    options = {'stdin': subprocess.DEVNULL, 'cwd': str(work), 'env': environment(work)}
+    # Linux: the package's library folder and the launcher's preload, which this cleaned environment lacks.
+    options = {'stdin': subprocess.DEVNULL, 'cwd': str(work), 'env': app_launch.child_environment(environment(work), _binary)}
     log = open(Path(work) / 'child.log', 'wb')
     options.update(stdout=log, stderr=subprocess.STDOUT)
     if sys.platform == 'win32':

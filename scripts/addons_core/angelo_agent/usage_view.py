@@ -31,7 +31,7 @@ SEGMENTS = (("cache_read", n_("Cache reads")), ("cache_write", n_("Cache writes"
             ("input", n_("Uncached input")), ("output", n_("Output")))
 WINDOW_NAMES = {"five_hour": n_("Current 5-hour window"), "seven_day": n_("This week"),
                 "seven_day_opus": n_("This week (Opus)"), "seven_day_sonnet": n_("This week (Sonnet)")}
-PLAN_NAMES = {"ANTHROPIC": "Claude", "OPENAI": "ChatGPT"}
+PLAN_NAMES = {"ANTHROPIC": "Claude", "OPENAI": "ChatGPT", "MINIMAX": "MiniMax M", "KIMI": "Kimi Code"}  # i18n: provider plan proper names
 SHORT_WINDOWS = {"five_hour": n_("5-hour limit"), "seven_day": n_("Weekly limit"),
                  "seven_day_opus": n_("Weekly Opus limit"), "seven_day_sonnet": n_("Weekly Sonnet limit")}
 

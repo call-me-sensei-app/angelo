@@ -34,6 +34,7 @@ MODELS = {
     "dreamina-seedance-2-0-fast-260128": _seedance("Seedance 2.0 Fast", ("480p", "720p"), 15, 9),
     "dreamina-seedance-2-0-260128": _seedance("Seedance 2.0", ("480p", "720p", "1080p", "4k"), 15, 9),
     "dreamina-seedance-2-5-260628": _seedance("Seedance 2.5", ("480p", "720p", "1080p"), 30, 30),
+    "dreamina-seedance-2-5-flash-261115": _seedance("Seedance 2.5 Flash", ("480p", "720p"), 30, 30),
 }
 DEFAULT_MODEL = "dreamina-seedance-2-0-fast-260128"
 

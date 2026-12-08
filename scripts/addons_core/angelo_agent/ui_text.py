@@ -41,6 +41,8 @@ or anything a model sees. No ``bpy`` at import, so the rules stay host-testable
 import json
 import math
 import re
+from string import Formatter
+from typing import NamedTuple
 
 DOMAIN_CONTEXT = None
 RTL_LANGUAGES = frozenset({"ar", "fa", "he", "ur"})
@@ -58,6 +60,8 @@ def _gettext(kind, message, context=None):
             function = _identity
         _pgettext[kind] = function
     if context is None:
+        # Implicit lookup treats translated == message as a miss; callers whose valid "Angelo" translation may
+        # equal the English source (e.g. key names like "Option") must pass ANGELO explicitly.
         translated = function(message, ANGELO)  # A message whose Blender meaning differs (see the module notes).
         return translated if translated != message else function(message)
     return function(message, context)
@@ -77,14 +81,17 @@ def n_(message, msgctxt=None):
 def _fill(translated, message, fields):
     if not fields:
         return translated
+    visual = _visual_rtl(translated)
     try:
-        if _visual_rtl(translated):
+        if visual:
             return _fill_visual(translated, fields)
-        return translated.format(**fields)
+        return _fill_plain(translated, fields)
     except (KeyError, IndexError, ValueError):
+        if not visual and translated == message:
+            raise
         # A catalogue entry with a wrong placeholder must never break a draw callback:
         # show the English template instead (the catalogue validator rejects such entries).
-        return message.format(**fields)
+        return _fill_plain(message, fields)
 
 
 _PRESENTATION = re.compile("[\ufb50-\ufdff\ufe70-\ufefc]")   # Arabic Presentation Forms-A and -B (``rtl_text``).
@@ -95,30 +102,13 @@ def _visual_rtl(text):
 
 
 def _fill_visual(translated, fields):
-    """Fill a right-to-left template in reading order, then put the whole sentence in visual order.
-
-    The shipped Arabic is pre-shaped and in visual order, where a run of placeholders joined by
-    neutral characters ("{job} · {title}: {state}") reads left to right; filling Arabic into it there
-    would put the fields in the wrong order. Reading order is exact both ways (``rtl_text``).
-
-    A filled-in string (a path, a share, a file or model name, text from a person or a model) is one unit
-    (``rtl_text.isolate``): its neutral characters ("\\\\", "/", ".", brackets, quotes) take its own first strong
-    direction, never the sentence's, so "\\\\server\\share" or "/srv/a/b.blend" is drawn whole. A value that is
-    itself a translated sentence (visual Arabic) is text of the paragraph's own direction and flows into it as before,
-    keeping any unit inside it.
-    """
-    from . import rtl_text
-    logical = {name: _unit(rtl_text, value) for name, value in fields.items()}
-    return rtl_text.to_visual(rtl_text.to_logical(translated).format(**logical))
+    from .rtl_format import fill
+    return fill(translated, fields, arabic=True)
 
 
-def _unit(rtl_text, value):
-    """A field value for ``_fill_visual``: a translated sentence in reading order, any other string isolated."""
-    if not isinstance(value, str):
-        return value   # Numbers and the like: digits keep their layout (an isolate with no letter is not one).
-    if _visual_rtl(value):
-        return rtl_text.to_logical(value, isolates=True)
-    return rtl_text.isolate(value)
+def _fill_plain(template, fields):
+    from .rtl_format import fill
+    return fill(template, fields)
 
 
 def join(parts, separator=" · "):
@@ -129,15 +119,87 @@ def join(parts, separator=" · "):
     visual order as a whole; a piece that is not translated Arabic (a name, a shortcut, a person's text) is one
     unit, as a filled-in field is (``_fill_visual``). Other languages get the plain join.
     """
-    parts = [str(part) for part in parts]
-    if not any(_visual_rtl(part) for part in parts):
-        return separator.join(parts)
     from . import rtl_text
-    return rtl_text.to_visual(separator.join(_unit(rtl_text, part) for part in parts))
+    parts = [part if isinstance(part, str) else str(part) for part in parts]
+    if not any(_visual_rtl(part) or rtl_text.source_record(part) is not None for part in parts):
+        return separator.join(parts)
+    from .rtl_format import unit
+    source = rtl_text.join_sources(map(unit, parts), separator)
+    return (rtl_text.display_visual(*source, own=True) if source.fragments or source.controls
+            else rtl_text.to_visual(source.text))
+
+
+LIST_SEPARATORS = {"ar": "، ", "ja": "、", "zh": "、", "zh_HANS": "、", "zh_HANT": "、"}
+
+
+def list_join(parts):
+    """Names in a sentence ("Left brow, Right brow, Jaw hinge") in reading order with the language's own list
+    separator (Arabic "، ", Chinese and Japanese "、", else ", "). ``", ".join`` laid an Arabic list out
+    last-first with the comma on the wrong side (2.2.0 UI audit, FR-13): ``join`` puts it in visual order whole."""
+    return join(parts, LIST_SEPARATORS.get(language(), ", "))
 
 
 def iface_(message, msgctxt=None, /, **fields):
     return _fill(_gettext("iface", message, msgctxt), message, fields)
+
+
+QUOTE_PAIRS = (("“", "”"), ("„", "“"), ("„", "”"), ("”", "”"), ("«", "»"), ("»", "«"), ("‹", "›"), ("「", "」"),
+               ("『", "』"), ("‘", "’"), ('"', '"'))
+_FILENAME_ISOLATES = re.compile(r"\\+(?=u206[6-9])|[\u2066-\u2069]")
+
+
+class FilenameSpan(NamedTuple):
+    """Logical source offsets, including the template affixes and the field's own text."""
+    opening: int
+    start: int
+    end: int
+    closing: int
+
+    def contains_cut(self, position):
+        return self.opening < position < self.closing
+
+
+def filename_title(message, name, *, path=False):
+    """Translate a single {name} title and give its review the interpolation's boundaries."""
+    from . import rtl_isolate, rtl_text
+
+    translated = _gettext("iface", message)
+    rtl = _visual_rtl(translated)
+    template = rtl_text.to_logical(translated) if rtl else translated
+    try:
+        parts = list(Formatter().parse(template))
+        [slot] = [index for index, (_, field, _, _) in enumerate(parts) if field is not None]
+        if parts[slot][1:] != ("name", "", None):
+            raise ValueError("Expected one filename field")
+        lead = "".join(part[0] for part in parts[:slot + 1])
+        tail = "".join(part[0] for part in parts[slot + 1:])
+    except ValueError:
+        lead, _, tail = message.partition("{name}")
+        rtl = False
+
+    # Read affixes only from the catalogue literals adjoining the field. The name can contain any of these quotes.
+    left, right = lead.rstrip(), tail.lstrip()
+    edges = (left[-1:], right[:1])
+    quoted = edges in QUOTE_PAIRS or edges == ("'", "'")
+    before = lead[len(left) - 1:] if quoted else ""
+    after = tail[:len(tail) - len(right) + 1] if quoted else ""
+    lead, tail = lead[:len(lead) - len(before)], tail[len(after):]
+    # A literal isolate is file data. Spell it visibly and disambiguate that spelling from a literal backslash.
+    name = _FILENAME_ISOLATES.sub(lambda match: "\\" + match[0] if match[0].startswith("\\")
+                                  else "\\u%04x" % ord(match[0]), name)
+    if rtl or rtl_text.has_rtl(name):
+        # Outer LTR unit keeps the template affixes around the independently directed filename.
+        # Explicit isolates keep the offsets stable even when only punctuation survives an elision.
+        direction = rtl_isolate._first_strong(name)
+        before = rtl_text._LRI + before + (rtl_text._RLI if direction == "R" and not path else rtl_text._LRI)
+        after = rtl_text._PDI + after + rtl_text._PDI
+        if not rtl:
+            lead, tail = rtl_text._LRI + lead, tail + rtl_text._PDI
+    start = len(lead) + len(before)
+    end = start + len(name)
+    span = FilenameSpan(len(lead), start, end, end + len(after))
+    logical = lead + before + name + after + tail
+    return rtl_isolate._capture(rtl_text._to_visual(logical, True), logical, span)
 
 
 def file_text(message, msgctxt=None, /, **fields):
@@ -175,6 +237,28 @@ def language():
         if locale.startswith(tagged):
             return tagged
     return locale.split("_")[0]
+
+
+# The digit-group separator of each interface language that doesn't use a comma (CLDR's, for whole numbers).
+_GROUP = {"de": ".", "es": ".", "it": ".", "nl": ".", "pt": ".", "pt_BR": ".", "id": ".", "tr": ".", "vi": ".",
+          "fr": "\u202f", "sv": "\u00a0", "ru": "\u00a0", "pl": "\u00a0"}
+
+
+def grouped(count, code=None):
+    """A whole number with the interface language's digit groups: 65,536 / 65.536 / 65 536; Hindi groups in
+    lakhs (1,31,072). Spanish and Polish leave four digits ungrouped, as CLDR does."""
+    code = code or language()
+    digits, sign = str(abs(int(count))), "-" if count < 0 else ""
+    if len(digits) <= 3 or (len(digits) == 4 and code in ("es", "pl")):
+        return sign + digits
+    head, tail = digits[:-3], digits[-3:]
+    size = 2 if code == "hi" else 3
+    parts = []
+    while len(head) > size:
+        parts.insert(0, head[-size:])
+        head = head[:-size]
+    separator = _GROUP.get(code, ",")
+    return sign + separator.join([head] + parts + [tail])
 
 
 def is_rtl():

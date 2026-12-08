@@ -141,6 +141,7 @@ NODE_DEFINE(Integrator)
   SOCKET_BOOLEAN(use_adaptive_sampling, "Use Adaptive Sampling", true);
   SOCKET_FLOAT(adaptive_threshold, "Adaptive Threshold", 0.01f);
   SOCKET_INT(adaptive_min_samples, "Adaptive Min Samples", 0);
+  SOCKET_BOOLEAN(use_denoise_early_stop, "Use Denoise Early Stop", false);
 
   SOCKET_BOOLEAN(use_light_tree, "Use light tree to optimize many light sampling", true);
   SOCKET_FLOAT(light_sampling_threshold, "Light Sampling Threshold", 0.0f);

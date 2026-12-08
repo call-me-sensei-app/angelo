@@ -36,11 +36,12 @@ import shutil
 import threading
 from pathlib import Path
 
-from . import private_roots, thread_start
+from . import one_file_feedback, private_roots, thread_start
 from . import live_target, live_windows, team_library_access, team_library_results as results
+from .team_view import AGENT_ORG_FALLBACK
 from .studio_agent import StudioPending
 from .team_errors import TeamError
-from .refusal_codes import RefusalError, refusal_code, coded
+from .refusal_codes import RefusalError, refusal_code, refusal_details, coded
 from .team_library_client import TeamLibraryClient, TeamLibraryError
 from .team_library_files import (IMAGE_FORMATS, MAX_BYTES, ImportFailed, NotImported, Refused, check_image, extension,
                                  inspect, sniff)
@@ -72,18 +73,21 @@ def _closed_code(error):
     Only host-authored refusals count; a console or gateway code never becomes one.
     """
     if isinstance(error, (Refused, NotImported)):
-        return "UNSUPPORTED"
+        code = refusal_code(error)
+        return "UNSUPPORTED" if code == "UNKNOWN" else code
     if isinstance(error, (TransferError, RefusalError, TeamBusyError)):
         code = refusal_code(error)
         return None if code in {"UNKNOWN", "INTERNAL_ERROR"} else code
     return None
 
 
-def _failure(message, code):
+def _failure(message, code, details=None):
     """A failure that left the scene unchanged."""
     result = {"error": message, "scene_changed": False}
     if code:
         result["error_code"] = code
+    if details:
+        result["refusal_details"] = details
     return result
 
 
@@ -96,12 +100,15 @@ def _finish_failure(error, changes_scene):
     """
     unchanged = (not changes_scene or isinstance(error, (Refused, NotImported))
                  or getattr(error, "scene_unchanged", False) is True)
+    facts = {"native_import": error.native_import} if isinstance(error, ImportFailed) and error.native_import else {}
     if unchanged:
-        return _failure(_message(error) if not isinstance(error, RuntimeError) else str(error)[:400], _closed_code(error))
+        code = "UNSUPPORTED" if isinstance(error, ImportFailed) else _closed_code(error)
+        return dict(_failure(_message(error) if not isinstance(error, RuntimeError) else str(error)[:400], code,
+                             refusal_details(error)), **facts)
     message = (str(error)[:400] if isinstance(error, ImportFailed) else
                "The import failed after Blender began changing the scene; part of it may remain. "
                "Check the scene before continuing.")
-    return {"error": message, "partial_changes_possible": True}
+    return {"error": message, "partial_changes_possible": True, **facts}
 
 
 class TeamBusyError(RuntimeError):
@@ -117,6 +124,7 @@ class Job:
         self.cancel, self.done = threading.Event(), threading.Event()
         self.value, self.error, self.folder = None, None, folder
         self.error_code = None  # A closed refusal code for ``error``, or None when unclassified.
+        self.error_details = {}
         self._lock, self._released = threading.Lock(), False
         with _active_lock:
             if len(_active) >= MAX_ACTIVE:
@@ -137,6 +145,7 @@ class Job:
         except Exception as error:  # noqa: BLE001 - every failure becomes a fixed, secret-free message.
             # The worker has no Blender data access: whatever failed, no scene changed.
             self.error, self.error_code = _message(error), _closed_code(error)
+            self.error_details = refusal_details(error)
         finally:
             with _active_lock:
                 _active.discard(self)
@@ -157,7 +166,8 @@ class Job:
 
     def _remove_folder(self):
         if self.folder is not None:
-            owned_paths.remove_tree(self.folder)   # Only the folder Angelo made (owned_paths).
+            from .one_file_cleanup import remove_team_folder
+            remove_team_folder(self.folder)
 
 
 class TeamPending(StudioPending):
@@ -167,12 +177,29 @@ class TeamPending(StudioPending):
         super().__init__(self._poll_job, job.cancel.set, cleanup=job.release)
         self.job, self._finish, self.changes_scene = job, finish, changes_scene
         self.status_text, self.activity_note, self.timeout = status_text, activity_note, timeout
+        self.import_delivery = None
+
+    def poll(self):
+        if self.import_delivery is None:
+            return super().poll()
+        # The poll that entered the writer owns its result until host settlement.
+        # A nested pump must not re-enter finish and settle a second refusal first.
+        if self.import_delivery.call.mutation_started:
+            return None
+        return self._poll_job()
+
+    def settle(self, *, cancelled):
+        if cancelled:
+            self.cancel()
+        elif not self.closed:
+            self.closed = True
+            self._cleanup()
 
     def _poll_job(self):
-        if not self.job.done.is_set():
+        if self.closed or not self.job.done.is_set():
             return None
         if self.job.error is not None:
-            return _failure(self.job.error, self.job.error_code)
+            return _failure(self.job.error, self.job.error_code, self.job.error_details)
         try:
             return self._finish(self.job.value)
         except Exception as error:  # noqa: BLE001 - an import rolls itself back before raising.
@@ -190,19 +217,6 @@ def _sha256(path):
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def _window_for(scene):
-    """A window showing ``scene`` with a 3D Viewport, or None (the scene or every such window closed)."""
-    import bpy
-    try:
-        scene.name
-    except ReferenceError:
-        return None
-    for window in live_windows.windows(bpy.context.window_manager):
-        if window.scene == scene and any(a.type == 'VIEW_3D' for a in live_windows.areas(window)):
-            return window
-    return None
 
 
 class TeamLibraryService:
@@ -240,6 +254,8 @@ class TeamLibraryService:
                                                "fileName": facts.get("fileName")})
             into = args.get("into", "SCENE")
             if places is None:
+                if facts.get("kind") == "model" and results.is_usdz(facts):
+                    raise one_file_feedback.refuse(Refused, one_file_feedback.USDZ)
                 raise RefusalError(note, code="UNSUPPORTED")
             if into not in places:
                 raise RefusalError("Only images can be imported into STUDIO; import this model into SCENE.", code="VALIDATION")
@@ -266,7 +282,7 @@ class TeamLibraryService:
                                           limit=args.get("limit", 10))
             for item in items:
                 results.remember(client.org_id, item)
-            return {"organization": client.org_name, "space": args.get("space", "team"),
+            return {"organization": client.org_name or AGENT_ORG_FALLBACK, "space": args.get("space", "team"),
                     "items": [results.item(i, client.user_id) for i in items], "next_cursor": cursor}
         return self._pending(work, None, "Searching the team library", READ_SECONDS)
 
@@ -311,7 +327,7 @@ class TeamLibraryService:
         def work(_cancel):
             ips, cursor = client.ips_page(space=args.get("space", "team"), archived=args.get("archived", False),
                                           limit=args.get("limit", 20), cursor=args.get("cursor"))
-            return {"organization": client.org_name, "ips": [results.ip(value) for value in ips], "next_cursor": cursor}
+            return {"organization": client.org_name or AGENT_ORG_FALLBACK, "ips": [results.ip(value) for value in ips], "next_cursor": cursor}
         return self._pending(work, None, "Reading your team's IPs", READ_SECONDS)
 
     def _ip_get(self, client, args):
@@ -353,8 +369,17 @@ class TeamLibraryService:
         return self._pending(work, None, "Resolving IP entities", READ_SECONDS)
 
     def _library_import(self, client, args):
+        from .one_file_target import TeamImportDelivery
+
         item_id, into = args["item_id"], args.get("into", "SCENE")
-        held_scene = live_target.scene_ref(self.window.scene)   # Read when the download ends: deleted meanwhile, None.
+        call = self.controller.executing_call
+        if call is None or call.name != PREFIX + "library_import" or not call.approved:
+            raise coded(NotImported("A team library import requires its approved call."), "OWNERSHIP")
+        delivery = TeamImportDelivery(self.controller, call)
+        if into == "SCENE":
+            if delivery.target is None:
+                raise one_file_feedback.refuse(NotImported, one_file_feedback.TARGET, code="STALE_CONTEXT")
+            delivery.target.require_window()
         folder = private_roots.allocate("angelo-team-")
 
         def work(cancel):
@@ -362,6 +387,8 @@ class TeamLibraryService:
             results.remember(client.org_id, item)
             places, note = results.importable(item)
             if places is None:  # The item changed since its card: the precondition's own refusals.
+                if item.get("kind") == "model" and results.is_usdz(item):
+                    raise one_file_feedback.refuse(Refused, one_file_feedback.USDZ)
                 raise RefusalError(note, code="UNSUPPORTED")
             if into not in places:
                 raise RefusalError("Only images can be imported into STUDIO; import this model into SCENE.", code="VALIDATION")
@@ -379,16 +406,19 @@ class TeamLibraryService:
             from . import team_library_import
             facts = value["facts"]
             if into == "STUDIO":
+                delivery.begin()
                 result = team_library_import.import_into_studio(value["path"], value["item"])
             else:
-                window = _window_for(held_scene()) if held_scene() is not None else None
-                if window is None:
-                    raise NotImported("The scene's window closed (or another file was opened); nothing was imported.")
-                result = team_library_import.import_into_scene(window, value["path"], facts, value["item"])
+                result = team_library_import.import_into_scene(delivery.target, value["path"], facts,
+                                                              value["item"], handoff=delivery.begin)
             return dict(result, format=facts["format"].upper(), bytes=facts["bytes"])
-        return self._pending(work, finish, "Importing from the team library", IMPORT_SECONDS, folder,
-                             note="Downloading from your team's library; the file is checked before Blender reads it.",
-                             changes_scene=into == "SCENE")
+        delivery.job = self._pending(
+            work, finish, "Importing from the team library", IMPORT_SECONDS, folder,
+            note="Downloading from your team's library; the file is checked before Blender reads it.",
+            changes_scene=into == "SCENE")
+        delivery.job.import_delivery = delivery
+        delivery.job.stopped_result = _failure("The team library download stopped before import.", "CANCELLED")
+        return delivery.job
 
     def _library_save(self, client, args):
         from .team_library_save import prepare
@@ -427,7 +457,7 @@ class TeamLibraryService:
                     pass  # The console never lists an incomplete upload; best effort to free its quota.
                 raise
             results.remember(client.org_id, item)
-            shared = ("everyone in %s" % client.org_name) if args["space"] == "team" else "only you"
+            shared = ("everyone in %s" % (client.org_name or "your team")) if args["space"] == "team" else "only you"
             return {"saved": results.item(item, client.user_id, full=True), "item_id": item.get("id"),
                     "visible_to": shared, "blender_undoable": False, "scene_changed": False}
         return self._pending(work, None, "Saving to the team library", SAVE_SECONDS, folder,

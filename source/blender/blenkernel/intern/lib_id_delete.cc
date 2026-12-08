@@ -20,6 +20,8 @@
 #include "BLI_set.hh"
 #include "BLI_vector.hh"
 
+#include "BKE_angelo_free_watch.hh"
+#include "BKE_angelo_id_ownership.hh"
 #include "BKE_anim_data.hh"
 #include "BKE_asset.hh"
 #include "BKE_idprop.hh"
@@ -84,6 +86,9 @@ void BKE_libblock_free_data(ID *id, const bool do_id_user)
 
 void BKE_libblock_free_datablock(ID *id, const int /*flag*/)
 {
+  /* Angelo: a caller watching this ID across handlers stops instead of resuming in it
+   * (BKE_angelo_free_watch.hh). */
+  bke::angelo::free_watch_notify(id);
   const IDTypeInfo *idtype_info = BKE_idtype_get_info_from_id(id);
 
   if (idtype_info != nullptr) {
@@ -160,6 +165,10 @@ static int id_free(Main *bmain, void *idv, int flag, const bool use_flag_from_id
     id_free(bmain, &key->id, flag, use_flag_from_idtag);
   }
 
+  /* Angelo: an ID leaves this Main: pointers a batch holds into it may be gone (#Main). */
+  if ((flag & LIB_ID_FREE_NO_MAIN) == 0) {
+    bmain->angelo_id_free_generation.fetch_add(1, std::memory_order_relaxed);
+  }
   BKE_libblock_free_datablock(id, flag);
 
   /* avoid notifying on removed data */
@@ -180,8 +189,11 @@ static int id_free(Main *bmain, void *idv, int flag, const bool use_flag_from_id
   }
 
   if ((flag & LIB_ID_FREE_NO_MAIN) == 0) {
+    /* Angelo: a Main ID leaving Main, for an open ownership span (BKE_angelo_id_ownership.hh). */
+    blender::bke::angelo::id_ownership_note_freed(bmain, id->session_uid);
     ListBaseT<ID> *lb = which_libbase(bmain, type);
     BLI_remlink(lb, id);
+    bmain->angelo_undo_relations_unchanged = false;
     if ((flag & LIB_ID_FREE_NO_NAMEMAP_REMOVE) == 0) {
       BKE_main_namemap_remove_id(*bmain, *id);
     }
@@ -202,6 +214,7 @@ static int id_free(Main *bmain, void *idv, int flag, const bool use_flag_from_id
 
 void BKE_id_free_ex(Main *bmain, void *idv, const int flag_orig, const bool use_flag_from_idtag)
 {
+  bake_before_id_edit(bmain, *static_cast<ID *>(idv), BakeInputEdit::Remove);
   /* ViewLayer resync needs to be delayed during Scene freeing, since internal relationships
    * between the Scene's master collection and its view_layers become invalid
    * (due to remapping). */
@@ -264,6 +277,14 @@ void BKE_id_free_us(Main *bmain, void *idv) /* test users */
 
 static size_t id_delete(Main *bmain, Set<ID *> &ids_to_delete, const BKEIDDeleteOptions &options)
 {
+  /* A batch removes IDs from Main before it remaps any users. Drain before either change, and
+   * before locking Main: a worker can still need it on the way out. The held dependency walk
+   * includes libraries and IDs that never-null users depend on. */
+  if (bake_input_hooks.load(std::memory_order_relaxed)) {
+    for (ID *id : ids_to_delete) {
+      bake_before_id_edit(bmain, *id, BakeInputEdit::Remove);
+    }
+  }
   const int extra_remapping_flags = options.extra_remapping_flags;
   bool has_deleted_library = false;
   bool has_deleted_linked_or_liboverride_id = false;
@@ -280,6 +301,7 @@ static size_t id_delete(Main *bmain, Set<ID *> &ids_to_delete, const BKEIDDelete
   const int base_count = lbarray.size();
 
   BKE_main_lock(bmain);
+  bmain->angelo_undo_relations_unchanged = false;
   BKE_layer_collection_resync_forbid(*bmain);
   IDRemapper id_remapper;
 
@@ -289,7 +311,11 @@ static size_t id_delete(Main *bmain, Set<ID *> &ids_to_delete, const BKEIDDelete
     /* Do not tag as no_main now, we want to unlink it first (lower-level ID management
      * code has some specific handling of 'no main' IDs that would be a problem in that
      * case). */
+    /* Angelo: a Main ID leaving Main, for an open ownership span (BKE_angelo_id_ownership.hh). */
+    blender::bke::angelo::id_ownership_note_freed(bmain, id_iter->session_uid);
     BLI_remlink(lb, id_iter);
+    /* Angelo: an ID leaves this Main (it is freed below as no-main): see #Main. */
+    bmain->angelo_id_free_generation.fetch_add(1, std::memory_order_relaxed);
     BKE_main_namemap_remove_id(*bmain, *id_iter);
     ids_to_delete.add(id_iter);
     id_remapper.add(id_iter, nullptr);

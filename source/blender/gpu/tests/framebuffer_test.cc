@@ -4,10 +4,15 @@
 
 #include "testing/testing.h"
 
+#include <chrono>
+#include <cstdio>
+
 #include "GPU_batch.hh"
+#include "GPU_batch_presets.hh"
 #include "GPU_capabilities.hh"
 #include "GPU_context.hh"
 #include "GPU_framebuffer.hh"
+#include "GPU_state_snapshot.hh"
 #include "GPU_shader.hh"
 #include "GPU_state.hh"
 #include "GPU_vertex_buffer.hh"
@@ -149,6 +154,150 @@ static void test_framebuffer_clear_depth()
   GPU_texture_free(texture);
 }
 GPU_TEST(framebuffer_clear_depth);
+
+static void test_framebuffer_scissor_state_get()
+{
+  /* The scissor test and the color write mask read back as set, an empty rectangle included (the request is
+   * reported: Metal disables an empty scissor internally). `gpu.state.scissor_test_get` and `color_mask_get`. */
+  const int2 size(2, 2);
+  eGPUTextureUsage usage = GPU_TEXTURE_USAGE_ATTACHMENT | GPU_TEXTURE_USAGE_HOST_READ;
+  gpu::Texture *texture = GPU_texture_create_2d(
+      __func__, UNPACK2(size), 1, TextureFormat::SFLOAT_32_32_32_32, usage, nullptr);
+  gpu::FrameBuffer *framebuffer = GPU_framebuffer_create(__func__);
+  GPU_framebuffer_ensure_config(&framebuffer,
+                                {GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(texture)});
+  GPU_framebuffer_bind(framebuffer);
+
+  GPU_scissor_test(true);
+  EXPECT_TRUE(GPU_scissor_test_get());
+  GPU_scissor(1, 1, 0, 0);
+  EXPECT_TRUE(GPU_scissor_test_get());
+  GPU_scissor_test(false);
+  EXPECT_FALSE(GPU_scissor_test_get());
+
+  const GPUWriteMask previous = GPU_write_mask_get();
+  GPU_color_mask(true, false, true, false);
+  EXPECT_EQ(GPU_write_mask_get() & GPU_WRITE_COLOR, GPU_WRITE_RED | GPU_WRITE_BLUE);
+  GPU_write_mask(previous);
+  EXPECT_EQ(GPU_write_mask_get(), previous);
+
+  GPU_framebuffer_free(framebuffer);
+  GPU_texture_free(texture);
+}
+GPU_TEST(framebuffer_scissor_state_get);
+
+static void test_framebuffer_draw_state_restore()
+{
+  /* What a Python draw callback leaves (bpy_rna_callback.cc cb_region_draw): restored exactly; the scissor and
+   * viewport only while the same frame-buffer is bound; the cost of a capture and restore. */
+  const int2 size(4, 4);
+  eGPUTextureUsage usage = GPU_TEXTURE_USAGE_ATTACHMENT | GPU_TEXTURE_USAGE_HOST_READ;
+  gpu::Texture *texture = GPU_texture_create_2d(
+      __func__, UNPACK2(size), 1, TextureFormat::SFLOAT_32_32_32_32, usage, nullptr);
+  gpu::FrameBuffer *framebuffer = GPU_framebuffer_create(__func__);
+  GPU_framebuffer_ensure_config(&framebuffer,
+                                {GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(texture)});
+  GPU_framebuffer_bind(framebuffer);
+  GPU_viewport(0, 0, 4, 4);
+  GPU_scissor(0, 0, 4, 4);
+  GPU_scissor_test(true);
+  GPU_write_mask(GPU_WRITE_COLOR);
+  GPU_blend(GPU_BLEND_ALPHA);
+  GPU_face_culling(GPU_CULL_NONE);
+  GPU_depth_test(GPU_DEPTH_NONE);
+  GPU_stencil_test(GPU_STENCIL_NONE);
+  GPU_line_width(1.0f);
+
+  const GPUDrawState state = GPU_draw_state_capture();
+  EXPECT_TRUE(state.valid);
+  /* A leaking callback: a short scissor, no colour writes, its own blend and viewport, back faces culled (UI
+   * triangles of either winding dropped), a depth and a stencil test, a wide line. */
+  GPU_scissor(1, 1, 1, 1);
+  GPU_scissor_test(false);
+  GPU_viewport(1, 1, 2, 2);
+  GPU_write_mask(GPU_WRITE_NONE);
+  GPU_blend(GPU_BLEND_ADDITIVE);
+  GPU_face_culling(GPU_CULL_BACK);
+  GPU_depth_test(GPU_DEPTH_LESS);
+  GPU_stencil_test(GPU_STENCIL_EQUAL);
+  GPU_line_width(5.0f);
+  GPU_draw_state_restore(state);
+  int scissor[4], viewport[4];
+  GPU_scissor_get(scissor);
+  GPU_viewport_size_get_i(viewport);
+  EXPECT_EQ(int4(scissor), int4(0, 0, 4, 4));
+  EXPECT_EQ(int4(viewport), int4(0, 0, 4, 4));
+  EXPECT_TRUE(GPU_scissor_test_get());
+  EXPECT_EQ(GPU_write_mask_get(), GPU_WRITE_COLOR);
+  EXPECT_EQ(GPU_blend_get(), GPU_BLEND_ALPHA);
+  EXPECT_EQ(GPU_face_culling_get(), GPU_CULL_NONE);
+  EXPECT_EQ(GPU_depth_test_get(), GPU_DEPTH_NONE);
+  EXPECT_EQ(GPU_stencil_test_get(), GPU_STENCIL_NONE);
+  EXPECT_EQ(GPU_line_width_get(), 1.0f);
+
+  /* Honoured at the next draw (GL diffs against what it last set; Vulkan builds its pipeline from it): a leaked cull
+   * mode reaches the backend through a draw, and after the restore the quad draws again, whichever winding it has. */
+  GPU_scissor_test(false); /* Metal cannot clear with a scissor (framebuffer_scissor_test is not built there). */
+  Batch *batch = GPU_batch_preset_quad();
+  GPU_batch_program_set_builtin(batch, GPU_SHADER_3D_UNIFORM_COLOR);
+  const float4 white(1.0f);
+  const int covered = size.x * size.y - 1; /* The preset quad covers the top right pixel. */
+  int culled = 0;
+  for (const GPUFaceCullTest leaked : {GPU_CULL_FRONT, GPU_CULL_BACK}) {
+    const GPUDrawState clean = GPU_draw_state_capture();
+    GPU_framebuffer_clear_color(framebuffer, double4(0.0));
+    GPU_face_culling(leaked);
+    GPU_batch_uniform_4fv(batch, "color", white);
+    GPU_batch_draw(batch);
+    GPU_finish();
+    float4 *leaked_data = static_cast<float4 *>(GPU_texture_read(texture, GPU_DATA_FLOAT, 0));
+    culled += leaked_data[covered] != white; /* Negative control: one winding is culled under the leak. */
+    MEM_delete(leaked_data);
+    GPU_framebuffer_clear_color(framebuffer, double4(0.0));
+    GPU_draw_state_restore(clean);
+    GPU_batch_uniform_4fv(batch, "color", white);
+    GPU_batch_draw(batch);
+    GPU_finish();
+    float4 *read_data = static_cast<float4 *>(GPU_texture_read(texture, GPU_DATA_FLOAT, 0));
+    EXPECT_EQ(white, read_data[covered]);
+    MEM_delete(read_data);
+  }
+  EXPECT_EQ(culled, 1);
+
+  /* Another frame-buffer left bound: only the context state comes back; its own scissor is not touched. */
+  gpu::Texture *other_texture = GPU_texture_create_2d(
+      __func__, UNPACK2(size), 1, TextureFormat::SFLOAT_32_32_32_32, usage, nullptr);
+  gpu::FrameBuffer *other = GPU_framebuffer_create(__func__);
+  GPU_framebuffer_ensure_config(&other, {GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(other_texture)});
+  GPU_framebuffer_bind(other);
+  GPU_scissor(2, 2, 1, 1);
+  GPU_write_mask(GPU_WRITE_NONE);
+  GPU_draw_state_restore(state);
+  GPU_scissor_get(scissor);
+  EXPECT_EQ(int4(scissor), int4(2, 2, 1, 1));
+  EXPECT_EQ(GPU_write_mask_get(), GPU_WRITE_COLOR);
+  GPU_framebuffer_bind(framebuffer);
+
+  /* The cost per callback: one capture and one restore. */
+  const int runs = 100000;
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < runs; i++) {
+    GPU_draw_state_restore(GPU_draw_state_capture());
+  }
+  const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() /
+                    runs;
+  printf("GPU draw state capture + restore: %.1f ns per callback\n", ns);
+  EXPECT_LT(ns, 1000.0);
+
+  GPU_scissor_test(false);
+  GPU_write_mask(GPU_WRITE_COLOR | GPU_WRITE_DEPTH);
+  GPU_blend(GPU_BLEND_NONE);
+  GPU_framebuffer_free(other);
+  GPU_texture_free(other_texture);
+  GPU_framebuffer_free(framebuffer);
+  GPU_texture_free(texture);
+}
+GPU_TEST(framebuffer_draw_state_restore);
 
 #ifndef __APPLE__ /* Clearing with scissors is not supported on Metal. */
 

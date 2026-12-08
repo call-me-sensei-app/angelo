@@ -95,18 +95,28 @@ __device__
   const uint thread_offset = sycl::exclusive_scan_over_group(
       item_id.get_sub_group(), is_active, std::plus<>());
 #else
-  const uint thread_offset = popcount(ccl_gpu_ballot(is_active) &
-                                      ccl_gpu_thread_mask(thread_warp));
+  const uint64_t active_ballot = ccl_gpu_ballot(is_active);
+  const uint thread_offset = popcount(active_ballot & ccl_gpu_thread_mask(thread_warp));
 #endif
 
-  /* Last thread in warp stores number of active states for each warp. */
-#ifdef __KERNEL_ONEAPI__
+  /* Store number of active states for each warp. On Metal, dispatchThreads can produce trailing
+   * partial simdgroups lacking lane (ccl_gpu_warp_size - 1); lane 0 always executes in every
+   * active simdgroup and popcount(active_ballot) gives the exact active count across present
+   * lanes. */
+#ifdef __KERNEL_METAL__
+  const int active_warps = (int(blocksize) + ccl_gpu_warp_size - 1) / ccl_gpu_warp_size;
+  if (thread_warp == 0) {
+    warp_offset[warp_index] = popcount(active_ballot);
+  }
+#elif defined(__KERNEL_ONEAPI__)
   if (thread_warp == item_id.get_sub_group().get_local_range()[0] - 1) {
-#else
-  if (thread_warp == ccl_gpu_warp_size - 1) {
-#endif
     warp_offset[warp_index] = thread_offset + is_active;
   }
+#else
+  if (thread_warp == ccl_gpu_warp_size - 1) {
+    warp_offset[warp_index] = thread_offset + is_active;
+  }
+#endif
 
 #ifdef __KERNEL_ONEAPI__
   /* NOTE(@nsirgien): For us here only local memory writing (warp_offset) is important,
@@ -116,10 +126,120 @@ __device__
   ccl_gpu_syncthreads();
 #endif
 
-  /* Last thread in block converts per-warp sizes to offsets, increments global size of
-   * index array and gets offset to write to. */
+  /* Convert per-warp sizes to exclusive prefix offsets, increment global index count
+   * (skipping contended atomic when block has zero active states), and record block offset. */
+#ifdef __KERNEL_METAL__
+  if (warp_index == 0 && active_warps <= ccl_gpu_warp_size) {
+    const int warp_count = (thread_warp < active_warps) ? warp_offset[thread_warp] : 0;
+    const int prefix = metal::simd_prefix_exclusive_sum(warp_count);
+    if (thread_warp < active_warps) {
+      warp_offset[thread_warp] = prefix;
+    }
+    if (thread_warp == active_warps - 1) {
+      const uint block_num_active = uint(prefix + warp_count);
+      if (block_num_active > 0) {
+        warp_offset[active_warps] = atomic_fetch_and_add_uint32(num_indices, block_num_active);
+      }
+    }
+  }
+  else if (thread_index == int(blocksize) - 1 && active_warps > ccl_gpu_warp_size) {
+    int offset = 0;
+    for (int i = 0; i < active_warps; i++) {
+      int num_active = warp_offset[i];
+      warp_offset[i] = offset;
+      offset += num_active;
+    }
+    const uint block_num_active = uint(offset);
+    if (block_num_active > 0) {
+      warp_offset[active_warps] = atomic_fetch_and_add_uint32(num_indices, block_num_active);
+    }
+  }
+#elif defined(__KERNEL_CUDA__)
+  if (warp_index == 0 && num_warps <= ccl_gpu_warp_size) {
+    const int warp_count = (thread_warp < num_warps) ? warp_offset[thread_warp] : 0;
+    int incl = warp_count;
+    for (uint offset = 1; offset < ccl_gpu_warp_size; offset <<= 1) {
+      const int n = __shfl_up_sync(0xFFFFFFFFu, incl, offset);
+      if (thread_warp >= offset) {
+        incl += n;
+      }
+    }
+    const int prefix = incl - warp_count;
+    if (thread_warp < num_warps) {
+      warp_offset[thread_warp] = prefix;
+    }
+    if (thread_warp == num_warps - 1) {
+      const uint block_num_active = uint(incl);
+      if (block_num_active > 0) {
+        warp_offset[num_warps] = atomic_fetch_and_add_uint32(num_indices, block_num_active);
+      }
+    }
+  }
+  else if (thread_index == blocksize - 1 && num_warps > ccl_gpu_warp_size) {
+    int offset = 0;
+    for (uint i = 0; i < num_warps; i++) {
+      const int num_active = warp_offset[i];
+      warp_offset[i] = offset;
+      offset += num_active;
+    }
+    const uint block_num_active = uint(offset);
+    if (block_num_active > 0) {
+      warp_offset[num_warps] = atomic_fetch_and_add_uint32(num_indices, block_num_active);
+    }
+  }
+#elif defined(__KERNEL_HIP__)
+  if (warp_index == 0 && num_warps <= ccl_gpu_warp_size) {
+    const int warp_count = (thread_warp < num_warps) ? warp_offset[thread_warp] : 0;
+    int incl = warp_count;
+    for (uint offset = 1; offset < ccl_gpu_warp_size; offset <<= 1) {
+      const int n = __shfl_up(incl, offset);
+      if (thread_warp >= offset) {
+        incl += n;
+      }
+    }
+    const int prefix = incl - warp_count;
+    if (thread_warp < num_warps) {
+      warp_offset[thread_warp] = prefix;
+    }
+    if (thread_warp == num_warps - 1) {
+      const uint block_num_active = uint(incl);
+      if (block_num_active > 0) {
+        warp_offset[num_warps] = atomic_fetch_and_add_uint32(num_indices, block_num_active);
+      }
+    }
+  }
+  else if (thread_index == blocksize - 1 && num_warps > ccl_gpu_warp_size) {
+    int offset = 0;
+    for (uint i = 0; i < num_warps; i++) {
+      const int num_active = warp_offset[i];
+      warp_offset[i] = offset;
+      offset += num_active;
+    }
+    const uint block_num_active = uint(offset);
+    if (block_num_active > 0) {
+      warp_offset[num_warps] = atomic_fetch_and_add_uint32(num_indices, block_num_active);
+    }
+  }
+#elif defined(__KERNEL_ONEAPI__)
+  if (warp_index == 0) {
+    const auto sg = item_id.get_sub_group();
+    const uint sg_size = sg.get_local_range()[0];
+    int running_offset = 0;
+    for (uint base = 0; base < num_warps; base += sg_size) {
+      const uint idx = base + thread_warp;
+      const int warp_count = (idx < num_warps) ? warp_offset[idx] : 0;
+      const int prefix = sycl::exclusive_scan_over_group(sg, warp_count, std::plus<>());
+      if (idx < num_warps) {
+        warp_offset[idx] = running_offset + prefix;
+      }
+      running_offset += sycl::reduce_over_group(sg, warp_count, std::plus<>());
+    }
+    if (thread_warp == 0 && running_offset > 0) {
+      warp_offset[num_warps] = atomic_fetch_and_add_uint32(num_indices, uint(running_offset));
+    }
+  }
+#else
   if (thread_index == blocksize - 1) {
-    /* TODO: parallelize this. */
     int offset = 0;
     for (int i = 0; i < num_warps; i++) {
       int num_active = warp_offset[i];
@@ -128,8 +248,11 @@ __device__
     }
 
     const uint block_num_active = warp_offset[warp_index] + thread_offset + is_active;
-    warp_offset[num_warps] = atomic_fetch_and_add_uint32(num_indices, block_num_active);
+    if (block_num_active > 0) {
+      warp_offset[num_warps] = atomic_fetch_and_add_uint32(num_indices, block_num_active);
+    }
   }
+#endif
 
 #ifdef __KERNEL_ONEAPI__
   /* NOTE(@nsirgien): For us here only important local memory writing (warp_offset),
@@ -141,7 +264,11 @@ __device__
 
   /* Write to index array. */
   if (is_active) {
+#ifdef __KERNEL_METAL__
+    const uint block_offset = warp_offset[active_warps];
+#else
     const uint block_offset = warp_offset[num_warps];
+#endif
     indices[block_offset + warp_offset[warp_index] + thread_offset] = state_index;
   }
 }

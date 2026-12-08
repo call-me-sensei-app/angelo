@@ -151,7 +151,9 @@ template<typename T> class TreeBuilder {
    */
   static int node_batch_size(const int points_num, const int leaf_size)
   {
-    const int64_t leaves = std::max<int64_t>(1, points_num * 3 / (int64_t(leaf_size) * 2));
+    /* Angelo: in 64 bits, or more than 715,827,882 points overflow `points_num * 3`. Upstream
+     * candidate. */
+    const int64_t leaves = std::max<int64_t>(1, int64_t(points_num) * 3 / (int64_t(leaf_size) * 2));
     return int(std::min<int64_t>(2 * leaves + 1, NodeAllocator::BATCH_SIZE_MAX));
   }
 

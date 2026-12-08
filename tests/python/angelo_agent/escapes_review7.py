@@ -120,13 +120,17 @@ def temporaries_beside_a_named_file(run, check, plain):
 def folders_adopted_by_identity(run, check, plain):
     from angelo_agent import owned_paths
     run("result = 1")
-    # A folder that was there before this process (the runner made the suite's folder): what an earlier session of
-    # Angelo's left. Adopted, then let go again at once, so the later checks still find the folders inside it the
-    # person's.
-    earlier = os.path.dirname(str(plain))
-    adopted = owned_paths.adopt(earlier) and owned_paths.may_write(os.path.join(earlier, "brick.png"))
+    # A folder made before any script region (the suite's main made it): what an earlier session of Angelo's left.
+    # Never the suite's own folder, which holds the isolated profile's home when ANGELO_QA_DIR is set (too wide to
+    # adopt). Adopted, then let go again at once.
+    earlier = os.path.join(os.path.dirname(str(plain)), "earlier")
+    adopted = owned_paths.adopt(earlier)
+    writes = adopted and owned_paths.may_write(os.path.join(earlier, "brick.png"))
     owned_paths.disown(earlier)
-    check("an_earlier_folder_is_adopted", adopted and not owned_paths.may_write(os.path.join(earlier, "brick.png")))
+    after = owned_paths.may_write(os.path.join(earlier, "brick.png"))
+    check("an_earlier_folder_is_adopted", writes and not after, {"adopted": adopted, "writes": writes, "after": after,
+                                                                 "home_inside": os.path.realpath(os.path.expanduser("~"))
+                                                                 .startswith(os.path.realpath(earlier) + os.sep)})
     # A folder made since a script region began (here by a script, which C's change record does not hold for a
     # folder): never adopted, whoever made it.
     by_script = os.path.join(tempfile.mkdtemp(prefix="review7-later-", dir=str(plain)), "made-by-a-script")

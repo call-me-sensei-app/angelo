@@ -52,7 +52,7 @@ TOKENS = {value for module in (kit, tk) for name, value in vars(module).items()
 
 def region(kind, x, y, width, height, alignment="NONE"):
     return SimpleNamespace(type=kind, x=x, y=y, width=width, height=height, alignment=alignment,
-                           as_pointer=lambda: id((kind, x, y)))
+                           as_pointer=lambda: id((kind, x, y)), session_uid=hash((kind, x, y)))
 
 
 def view(**changes):
@@ -421,7 +421,7 @@ class InputTests(unittest.TestCase):
     def setUp(self):
         rm.release()
         self.cursor = []
-        self.window = SimpleNamespace(as_pointer=lambda: 7, screen=None,
+        self.window = SimpleNamespace(as_pointer=lambda: 7, session_uid=7, screen=None,
                                       cursor_modal_set=lambda kind: self.cursor.append(kind),
                                       cursor_modal_restore=lambda: self.cursor.append("restore"))
         rm._places[7] = (11, 500.0, 300.0, 38.0)
@@ -486,7 +486,7 @@ class InputTests(unittest.TestCase):
 
 class SourceTests(unittest.TestCase):
     def test_a_fully_covered_view_clears_its_old_hit_and_hover(self):
-        window = SimpleNamespace(as_pointer=lambda: 41)
+        window = SimpleNamespace(as_pointer=lambda: 41, session_uid=41)
         stubs = {'gpu': SimpleNamespace(), 'angelo_agent.canvas_controls': SimpleNamespace(),
                  'angelo_agent.chat_view': SimpleNamespace()}
         rm._places[41] = (42, 50, 60, 38)

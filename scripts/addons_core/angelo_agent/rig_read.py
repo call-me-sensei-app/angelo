@@ -10,7 +10,7 @@ armature showing its rest position. Main thread; reads only.
 import numpy as np
 
 from .refusal_codes import RefusalError
-from . import hand_rig as H, hand_skin as S
+from . import hand_rig as H, hand_skin as S, mesh_transform
 from .live_target import WindowAttribute
 
 MAX_VERTICES = 300_000      # skinned mesh vertices read per call
@@ -174,7 +174,11 @@ class Rig:
         data.loop_triangles.foreach_get("vertices", tris)
         edges = np.empty(len(data.edges) * 2, dtype=np.int64)
         data.edges.foreach_get("vertices", edges)
-        skin = S.Skin(rest, vertex, bone, weight, tris.reshape(-1, 3), edges.reshape(-1, 2))
+        # Wound as drawn in the armature's space: a mesh mirrored relative to it would put the palm's side the
+        # wrong way for contact.
+        flat = mesh_transform.collapsed(mesh_obj) or mesh_transform.collapsed(self.armature)
+        tris = mesh_transform.wound(tris.reshape(-1, 3), to_armature, flat=flat)
+        skin = S.Skin(rest, vertex, bone, weight, tris, edges.reshape(-1, 2))
         # Blender's own deformed positions now, for the skinning check.
         evaluated = mesh_obj.evaluated_get(self.window.view_layer.depsgraph)
         temporary = evaluated.to_mesh()
@@ -185,8 +189,9 @@ class Rig:
                 now = now.reshape(count, 3) @ to_armature[:3, :3].T + to_armature[:3, 3]
             else:
                 now = None
-                self.uncertainty.append({"code": "modifiers_change_topology", "detail": "Modifiers change the "
-                                         "mesh's vertex count; contact is judged on the Armature modifier's cage"})
+                self.uncertainty.append({"code": "modifiers_change_topology", "detail": (
+                    "Modifiers change the mesh's vertex count; the solve models the Armature modifier's cage, and "
+                    "the grab is checked on the displayed mesh, whose parts Blender carries through the modifiers")})
         finally:
             evaluated.to_mesh_clear()
         return skin, now
@@ -208,12 +213,14 @@ class Rig:
                 "drivers, shape keys or other modifiers)" % (hand_skin.hand.name[:64], error))})
         return check
 
-    def require_reproducible(self, hand_skin):
+    def require_reproducible(self, hand_skin, through_controls=False):
+        """Refuse a hand the pose tools cannot predict. ``through_controls``: the caller writes the controls that
+        drive the hand's bones (``hand_grab_drive``), so bones that follow constraints are not refused here."""
         reason = self.unreproducible.get(hand_skin.hand.name)
         if reason:
             raise RefusalError(reason, code="UNSUPPORTED")
         driven = self.driven.get(hand_skin.hand.name)
-        if driven:
+        if driven and not through_controls:
             raise RefusalError("Bones of hand %r follow constraints or drivers (%s), as in a control rig: "
                                "bone_set rotations on them would be overridden. Pose the bones that drive them."
                                % (hand_skin.hand.name[:64], ", ".join(b[:64] for b in driven[:6])),

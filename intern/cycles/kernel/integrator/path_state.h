@@ -388,10 +388,12 @@ ccl_device_inline float path_branched_rng_1D(KernelGlobals kg,
                                              const int num_branches,
                                              const int dimension)
 {
-  return path_rng_1D(kg,
-                     rng_state->rng_pixel,
-                     rng_state->sample * num_branches + branch,
-                     rng_state->rng_offset + dimension);
+  return path_rng_branched_1D(kg,
+                              rng_state->rng_pixel,
+                              rng_state->sample,
+                              branch,
+                              num_branches,
+                              rng_state->rng_offset + dimension);
 }
 
 ccl_device_inline float2 path_branched_rng_2D(KernelGlobals kg,
@@ -400,10 +402,12 @@ ccl_device_inline float2 path_branched_rng_2D(KernelGlobals kg,
                                               const int num_branches,
                                               const int dimension)
 {
-  return path_rng_2D(kg,
-                     rng_state->rng_pixel,
-                     rng_state->sample * num_branches + branch,
-                     rng_state->rng_offset + dimension);
+  return path_rng_branched_2D(kg,
+                              rng_state->rng_pixel,
+                              rng_state->sample,
+                              branch,
+                              num_branches,
+                              rng_state->rng_offset + dimension);
 }
 
 ccl_device_inline float3 path_branched_rng_3D(KernelGlobals kg,
@@ -412,10 +416,12 @@ ccl_device_inline float3 path_branched_rng_3D(KernelGlobals kg,
                                               const int num_branches,
                                               const int dimension)
 {
-  return path_rng_3D(kg,
-                     rng_state->rng_pixel,
-                     rng_state->sample * num_branches + branch,
-                     rng_state->rng_offset + dimension);
+  return path_rng_branched_3D(kg,
+                              rng_state->rng_pixel,
+                              rng_state->sample,
+                              branch,
+                              num_branches,
+                              rng_state->rng_offset + dimension);
 }
 
 /* Utility functions to get light termination value,

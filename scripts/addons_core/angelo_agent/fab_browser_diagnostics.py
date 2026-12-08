@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Private recovery observations, never a cleanup or authentication certificate.
 
-The random process marker stays inside the already-private profile. No caller should copy this record into
-logs or public receipts. Fresh identities and ownership checks are always required before recovery actions.
+The record's random nonce (``marker``) stays inside the already-private profile; since 2.2.0 it is never given to
+the browser and proves nothing (fab_browser_ownership). No caller should copy this record into logs or public
+receipts. Fresh identities and ownership checks are always required before recovery actions.
 """
 import json
 import os

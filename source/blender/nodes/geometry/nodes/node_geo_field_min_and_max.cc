@@ -2,10 +2,15 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <cmath>
+#include <limits>
+
 #include "BKE_attribute_math.hh"
 
 #include "BLI_array.hh"
+#include "BLI_array_utils.hh"
 #include "BLI_generic_virtual_array.hh"
+#include "BLI_task.hh"
 #include "BLI_virtual_array.hh"
 
 #include "NOD_rna_define.hh"
@@ -119,25 +124,241 @@ static void node_gather_link_searches(GatherLinkSearchOpParams &params)
   }
 }
 
-template<typename T> struct MinMaxInfo {
-  static inline const T min_initial_value = []() {
-    if constexpr (std::is_same_v<T, float3>) {
-      return float3(std::numeric_limits<float>::max());
-    }
-    else {
-      return std::numeric_limits<T>::max();
-    }
-  }();
+template<typename T, Operation Op> struct MinMaxAcc {
+  T value;
+  bool has_value = false;
 
-  static inline const T max_initial_value = []() {
-    if constexpr (std::is_same_v<T, float3>) {
-      return float3(std::numeric_limits<float>::lowest());
+  static MinMaxAcc identity()
+  {
+    if constexpr (std::is_same_v<T, int>) {
+      return {Op == Operation::Min ? std::numeric_limits<int>::max() :
+                                     std::numeric_limits<int>::lowest(),
+              false};
+    }
+    else if constexpr (std::is_same_v<T, float>) {
+      return {Op == Operation::Min ? std::numeric_limits<float>::infinity() :
+                                     -std::numeric_limits<float>::infinity(),
+              false};
+    }
+  }
+
+  static MinMaxAcc add_value(const MinMaxAcc &acc, const T &v)
+  {
+    if constexpr (std::is_same_v<T, int>) {
+      if (!acc.has_value) {
+        return {v, true};
+      }
+      if constexpr (Op == Operation::Min) {
+        return {v < acc.value ? v : acc.value, true};
+      }
+      else {
+        return {v > acc.value ? v : acc.value, true};
+      }
     }
     else {
-      return std::numeric_limits<T>::lowest();
+      if (std::isnan(v)) {
+        return acc;
+      }
+      if (!acc.has_value) {
+        return {v, true};
+      }
+      /* Strict `<` / `>` preserves the first-in-domain-order value on ties (e.g. +0.0 vs -0.0). */
+      if constexpr (Op == Operation::Min) {
+        return {v < acc.value ? v : acc.value, true};
+      }
+      else {
+        return {v > acc.value ? v : acc.value, true};
+      }
     }
-  }();
+  }
+
+  static MinMaxAcc combine(const MinMaxAcc &left, const MinMaxAcc &right)
+  {
+    if (!right.has_value) {
+      return left;
+    }
+    if (!left.has_value) {
+      return right;
+    }
+    if constexpr (Op == Operation::Min) {
+      return {right.value < left.value ? right.value : left.value, true};
+    }
+    else {
+      return {right.value > left.value ? right.value : left.value, true};
+    }
+  }
+
+  T finalize() const
+  {
+    if constexpr (std::is_same_v<T, float>) {
+      return this->has_value ? this->value : std::numeric_limits<float>::quiet_NaN();
+    }
+    else {
+      return this->value;
+    }
+  }
 };
+
+template<Operation Op> struct MinMaxAcc<float3, Op> {
+  float3 value;
+  bool has_value[3] = {false, false, false};
+
+  static MinMaxAcc identity()
+  {
+    const float init = Op == Operation::Min ? std::numeric_limits<float>::infinity() :
+                                              -std::numeric_limits<float>::infinity();
+    return {float3(init), {false, false, false}};
+  }
+
+  static MinMaxAcc add_value(MinMaxAcc acc, const float3 &v)
+  {
+    for (int axis = 0; axis < 3; axis++) {
+      const float c = v[axis];
+      if (std::isnan(c)) {
+        continue;
+      }
+      if (!acc.has_value[axis]) {
+        acc.value[axis] = c;
+        acc.has_value[axis] = true;
+      }
+      else if constexpr (Op == Operation::Min) {
+        if (c < acc.value[axis]) {
+          acc.value[axis] = c;
+        }
+      }
+      else {
+        if (c > acc.value[axis]) {
+          acc.value[axis] = c;
+        }
+      }
+    }
+    return acc;
+  }
+
+  static MinMaxAcc combine(const MinMaxAcc &left, const MinMaxAcc &right)
+  {
+    MinMaxAcc out = left;
+    for (int axis = 0; axis < 3; axis++) {
+      if (!right.has_value[axis]) {
+        continue;
+      }
+      if (!out.has_value[axis]) {
+        out.value[axis] = right.value[axis];
+        out.has_value[axis] = true;
+      }
+      else if constexpr (Op == Operation::Min) {
+        if (right.value[axis] < out.value[axis]) {
+          out.value[axis] = right.value[axis];
+        }
+      }
+      else {
+        if (right.value[axis] > out.value[axis]) {
+          out.value[axis] = right.value[axis];
+        }
+      }
+    }
+    return out;
+  }
+
+  float3 finalize() const
+  {
+    float3 out = this->value;
+    for (int axis = 0; axis < 3; axis++) {
+      if (!this->has_value[axis]) {
+        out[axis] = std::numeric_limits<float>::quiet_NaN();
+      }
+    }
+    return out;
+  }
+};
+
+/**
+ * One operation's evaluation for #FieldMinMaxInput, over one value type. A function template rather than a templated
+ * lambda nested in the type dispatch: MSVC 19.44 resolves #Acc inside the nested lambdas of the second instantiation
+ * of such a lambda to the first instantiation's type (C2664 for every #Operation::Max value type), so the Windows
+ * build with cl.exe failed. Same steps and results as before; only the shape changed.
+ */
+template<typename T, Operation Op>
+static GVArray evaluate_min_max(const VArray<T> &values_varray,
+                                const VArray<int> &group_indices,
+                                const int64_t domain_size)
+{
+  using Acc = MinMaxAcc<T, Op>;
+  /* Avoid materializing a domain-sized buffer for constant (Single) fields. */
+  if (values_varray.is_single()) {
+    const T single = values_varray.get_internal_single();
+    const T result = Acc::add_value(Acc::identity(), single).finalize();
+    return VArray<T>::from_single(result, domain_size);
+  }
+
+  const VArraySpan<T> values(values_varray);
+  if (group_indices.is_single()) {
+    const Acc reduced = threading::parallel_deterministic_reduce(
+        values.index_range(),
+        4096,
+        Acc::identity(),
+        [&](const IndexRange range, Acc acc) {
+          for (const int64_t i : range) {
+            acc = Acc::add_value(acc, values[i]);
+          }
+          return acc;
+        },
+        [](const Acc &a, const Acc &b) { return Acc::combine(a, b); });
+    return VArray<T>::from_single(reduced.finalize(), domain_size);
+  }
+
+  const VArraySpan<int> group_ids_span(group_indices);
+  Array<int> dense_groups(domain_size, NoInitialization());
+  const int groups_num = array_utils::group_ids_to_indices(
+      group_ids_span, IndexMask(domain_size), dense_groups);
+
+  Array<Acc> acc_results(groups_num, Acc::identity());
+  if (groups_num <= 1024 && domain_size >= 16384) {
+    /* Partition into fixed deterministic domain-order chunks so combining chunks in
+     * ascending index order preserves bit-exact signed zeros and NaN handling regardless
+     * of worker scheduling. */
+    const int64_t chunk_size = std::max<int64_t>(4096, (domain_size + 63) / 64);
+    const int64_t num_chunks = (domain_size + chunk_size - 1) / chunk_size;
+    Array<Array<Acc>> chunk_results(num_chunks);
+    threading::parallel_for(IndexRange(num_chunks), 1, [&](const IndexRange chunk_range) {
+      for (const int64_t c : chunk_range) {
+        Array<Acc> local(groups_num, Acc::identity());
+        const int64_t begin = c * chunk_size;
+        const int64_t end = std::min(domain_size, begin + chunk_size);
+        for (int64_t i = begin; i < end; i++) {
+          const int group = dense_groups[i];
+          local[group] = Acc::add_value(local[group], values[i]);
+        }
+        chunk_results[c] = std::move(local);
+      }
+    });
+    for (const int64_t c : IndexRange(num_chunks)) {
+      const Span<Acc> local = chunk_results[c];
+      for (const int64_t g : IndexRange(groups_num)) {
+        acc_results[g] = Acc::combine(acc_results[g], local[g]);
+      }
+    }
+  }
+  else {
+    for (const int64_t i : values.index_range()) {
+      const int group = dense_groups[i];
+      acc_results[group] = Acc::add_value(acc_results[group], values[i]);
+    }
+  }
+
+  Array<T> results(groups_num, NoInitialization());
+  for (const int64_t g : IndexRange(groups_num)) {
+    results[g] = acc_results[g].finalize();
+  }
+
+  Array<T> outputs(domain_size, NoInitialization());
+  threading::parallel_for(IndexRange(domain_size), 4096, [&](const IndexRange range) {
+    for (const int64_t i : range) {
+      outputs[i] = results[dense_groups[i]];
+    }
+  });
+  return VArray<T>::from_container(std::move(outputs));
+}
 
 class FieldMinMaxInput final : public bke::GeometryFieldInput {
  private:
@@ -179,50 +400,11 @@ class FieldMinMaxInput final : public bke::GeometryFieldInput {
     GVArray g_outputs;
 
     g_values.type().to_static_type<int, float, float3>([&]<typename T>() {
-      const VArray<T> values = g_values.typed<T>();
+      const VArray<T> values_varray = g_values.typed<T>();
 
-      if (operation_ == Operation::Min) {
-        if (group_indices.is_single()) {
-          T result = MinMaxInfo<T>::min_initial_value;
-          for (const int i : values.index_range()) {
-            result = math::min(result, values[i]);
-          }
-          g_outputs = VArray<T>::from_single(result, domain_size);
-        }
-        else {
-          Map<int, T> results;
-          for (const int i : values.index_range()) {
-            T &value = results.lookup_or_add(group_indices[i], MinMaxInfo<T>::min_initial_value);
-            value = math::min(value, values[i]);
-          }
-          Array<T> outputs(domain_size);
-          for (const int i : values.index_range()) {
-            outputs[i] = results.lookup(group_indices[i]);
-          }
-          g_outputs = VArray<T>::from_container(std::move(outputs));
-        }
-      }
-      else {
-        if (group_indices.is_single()) {
-          T result = MinMaxInfo<T>::max_initial_value;
-          for (const int i : values.index_range()) {
-            result = math::max(result, values[i]);
-          }
-          g_outputs = VArray<T>::from_single(result, domain_size);
-        }
-        else {
-          Map<int, T> results;
-          for (const int i : values.index_range()) {
-            T &value = results.lookup_or_add(group_indices[i], MinMaxInfo<T>::max_initial_value);
-            value = math::max(value, values[i]);
-          }
-          Array<T> outputs(domain_size);
-          for (const int i : values.index_range()) {
-            outputs[i] = results.lookup(group_indices[i]);
-          }
-          g_outputs = VArray<T>::from_container(std::move(outputs));
-        }
-      }
+      g_outputs = operation_ == Operation::Min ?
+                      evaluate_min_max<T, Operation::Min>(values_varray, group_indices, domain_size) :
+                      evaluate_min_max<T, Operation::Max>(values_varray, group_indices, domain_size);
     });
 
     return attributes.adapt_domain(std::move(g_outputs), source_domain_, context.domain());

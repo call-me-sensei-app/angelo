@@ -157,19 +157,30 @@ class SaveReportTests(unittest.TestCase):
         self.assertTrue(facts.save_key(known, first).startswith(facts.RUN + ":"))
 
     def test_the_preflight_is_started_with_each_saves_own_name(self):
-        """The end of a write-back names its own save to the preflight, also when a newer save has begun since."""
+        """The end of a write-back names its own save to the preflight, also when a newer save has begun since. Two
+        ends taken in one tick (review r1 of the end-after-write-back fix): only the newer one's preflight runs, since
+        the older one's would read the newer bytes under its own name."""
         self.server.editor(1)
         self.linked()
         _first, first = self.start()
         _second, second = self.start()
         known = engine_link._state["facts"]
         with mock.patch.object(engine_link_saves.engine_preflight_link, "after_writeback") as started:
-            self.writeback.done.append((self.writeback.requests[0][0], None))
-            self.writeback.done.append((self.writeback.requests[1][0], None))
             with mock.patch.object(assets, "written_stamp", return_value="a" * 64):
+                self.writeback.done.append((self.writeback.requests[0][0], None))
+                engine_link._written()
+                self.writeback.done.append((self.writeback.requests[1][0], None))
                 engine_link._written()
         self.assertEqual([call.kwargs["save_key"] for call in started.call_args_list],
                          [facts.save_key(known, first), facts.save_key(known, second)])
+        _third, third = self.start()
+        _fourth, fourth = self.start()
+        with mock.patch.object(engine_link_saves.engine_preflight_link, "after_writeback") as started:
+            with mock.patch.object(assets, "written_stamp", return_value="a" * 64):
+                self.writeback.done.append((self.writeback.requests[2][0], None))
+                self.writeback.done.append((self.writeback.requests[3][0], None))
+                engine_link._written()
+        self.assertEqual([call.kwargs["save_key"] for call in started.call_args_list], [facts.save_key(known, fourth)])
 
     def test_a_blend_saves_preflight_is_named_too(self):
         self.server.editor(1)

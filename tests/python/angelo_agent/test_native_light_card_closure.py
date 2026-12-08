@@ -32,7 +32,7 @@ class View:
     def shape(self, *args):
         self.drawn.append(('shape', args))
 
-    def text(self, *args):
+    def text(self, *args, shaped=True):
         self.drawn.append(('text', args))
 
     def icon(self, *args):
@@ -41,7 +41,7 @@ class View:
 
 def actual_functions(module, wanted, namespace):
     """Execute the named production functions and their original button palette, including old defaults."""
-    source = ast.parse((ADDON / (module + '.py')).read_text())
+    source = ast.parse((ADDON / (module + '.py')).read_text(encoding='utf-8'))
     body = [n for n in source.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in wanted
             or isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in
                                                {'BUTTON_FILL', 'BUTTON_TEXT', 'GHOST_HOVER', 'GHOST_PRESSED'}
@@ -94,6 +94,7 @@ class ThemeCardTests(unittest.TestCase):
 
     def test_actual_approval_preview_and_job_body_rows_keep_contrast(self):
         import angelo_agent
+        from angelo_agent import approval_disclosure
         view = View()
         controller = SimpleNamespace(state={'id': 'owned'}, reviewed_calls=set())
         ctx = dict(state={}, controller=controller, width=400, size=13, line_height=16,
@@ -101,9 +102,12 @@ class ThemeCardTests(unittest.TestCase):
         ns = actual_functions('chat_card_draw', {'_draw_approval', '_draw_preview', '_draw_job', '_rows'},
             {'_view': lambda: view, '_card': lambda *args: None, '_header': lambda *args: 200,
              '_count_chips': lambda counts: (), '_button': lambda *args: 120,
-             'BUTTON_Y': 26, 'ALWAYS_GAP': 40, 'UNAVAILABLE': 'Unavailable', 'iface_': lambda text: text})
+             'BUTTON_Y': 26, 'ALWAYS_GAP': 40, 'UNAVAILABLE': 'Unavailable', 'iface_': lambda text: text,
+             'PREVIEW_TITLE': 'Built on a copy', 'JOB_TITLE': 'Building',   # The cards' titles (chat_card_draw).
+             '_approval_chips': lambda card: (), '_preview_chips': lambda card: (), '_job_chips': lambda: (),
+             'approval_disclosure': approval_disclosure, 'BUTTON_H': 30, '_measure': lambda *args: 70})
         samples = [('_draw_approval', dict(kind='script', script=False, preparing=False, detail_rows=[],
-                    mono=2, always_rows=[]), [('A title', 0), ('Current body', 0)]),
+                    mono=2, always_rows=[], title_rows=('A title',)), [('Current body', 0)]),
                    ('_draw_preview', dict(counts={}, image_height=0, detail_rows=[], preview_id='p',
                     available=True), [('Current body', 0)]),
                    ('_draw_job', dict(fraction=None), [('Current body', 0)])]
@@ -142,20 +146,32 @@ class ThemeCardTests(unittest.TestCase):
         layouts, draws = [], []
         def layout(*args):
             layouts.append((tk.CARD, tk.TEXT))
-            return SimpleNamespace(colours=layouts[-1])
+            return SimpleNamespace(colours=layouts[-1], card=(0, 0, 0, 0))   # card_kit.Plan's card rectangle.
         card = SimpleNamespace(version=lambda: 0, animated=False, layout=layout)
-        state = SimpleNamespace(area=1, ui=ui, card=card, keyboard=False, plan=None, plan_key=None)
-        region = SimpleNamespace(type='WINDOW', width=800, height=600, as_pointer=lambda: 2)
-        area = SimpleNamespace(regions=[region], as_pointer=lambda: 1)
-        bpy = SimpleNamespace(context=SimpleNamespace(area=area, region=region,
+        state = SimpleNamespace(area=1, window=None, token=object(), ui=ui, card=card, keyboard=False, plan=None,
+                                plan_key=None, axis=None)
+        region = SimpleNamespace(type='WINDOW', width=800, height=600, as_pointer=lambda: 2, session_uid=2)
+        area = SimpleNamespace(regions=[region], as_pointer=lambda: 1, session_uid=1)
+        bpy = SimpleNamespace(context=SimpleNamespace(area=area, region=region, window=None,
                                    preferences=SimpleNamespace(system=SimpleNamespace(ui_scale=1))))
         hero = SimpleNamespace(paint_beneath=lambda *args: None)
         ns = actual_functions('card_host', {'_draw'}, {'_active': state, '_view': View(), 'bpy': bpy,
             'font_watch': SimpleNamespace(checks={'reloads': 0}), '_language': lambda: 'en_US',
-            'canvas_rtl': SimpleNamespace(begin=lambda *args: None, end=lambda: None),
+            'canvas_rtl': SimpleNamespace(begin=lambda *args: None, end=lambda: None,
+                                          region_rect=lambda rect, width: rect),
             'card_draw': SimpleNamespace(draw=lambda view, plan: draws.append(plan.colours)),
             'gpu': SimpleNamespace(state=SimpleNamespace(blend_set=lambda value: None)),
-            'card_input': SimpleNamespace(sync=lambda state, region=None: None)})   # Where its grants are drawn (approval_arming).
+            # Where its grants are drawn (approval_arming), and what is drawn over the view (none here): the asset
+            # shelf (bottom_inset) and the side strips and covers (measure, card_room).
+            'card_input': SimpleNamespace(sync=lambda state, region=None: None, bottom_inset=lambda area, region: 0.0,
+                                          measure=lambda ui, area, region: (0.0, None, ())),
+            'card_tips': SimpleNamespace(draw=lambda *args: None),   # An icon-only control's tooltip, after the plan.
+            # Whether its area still has room for it (card_host_area.recheck): it has, here.
+            'card_host_area': SimpleNamespace(recheck=lambda state, window, area: None),
+            # Where the card stands, for a library drag's ghost to keep clear of (none dragged here).
+            'library_overlay_ghost': SimpleNamespace(card_placed=lambda *args: None),
+            # Blender's scissor as found, put back after the draw (scissor_rect.hosted): a pass-through here.
+            'scissor_rect': SimpleNamespace(hosted=lambda function: function)})
         import angelo_agent
         with patch.object(angelo_agent, 'connect_hero', hero, create=True):
             for variant in ('dark', 'light', 'light'):
@@ -168,7 +184,7 @@ class ThemeCardTests(unittest.TestCase):
 
     def test_shared_provider_card_helpers_do_not_capture_palette_imports(self):
         for module in ('providers_sheet', 'providers_menu'):
-            tree = ast.parse((ADDON / (module + '.py')).read_text())
+            tree = ast.parse((ADDON / (module + '.py')).read_text(encoding='utf-8'))
             captured = [(n.lineno, a.name) for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
                         and n.module in {'card_kit', 'ui_tokens'} for a in n.names if a.name in tk.COLOURS]
             self.assertEqual(captured, [], module)

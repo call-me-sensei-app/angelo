@@ -125,7 +125,8 @@ class ToolErrorTests(ClaudeCase):
         status = self.claude.run("Read the settings.", plan((READ, {"path": CHANGED}), (FILE, {})))
         self.assertEqual(status, "interrupted")
         self.assertEqual((self.tools_run(), len(self.claude.prompts)), ([READ], 1), "Nothing else ran; no second round")
-        self.assertEqual(self.claude.system_rows()[-1], DOCUMENT_CHANGED)
+        from test_native_turn_recovery import stopped
+        self.assertEqual(self.claude.system_rows()[-1], stopped(DOCUMENT_CHANGED))
 
 
 class LengthLimitTests(ClaudeCase):

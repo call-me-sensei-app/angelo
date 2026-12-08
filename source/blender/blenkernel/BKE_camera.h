@@ -31,9 +31,15 @@ struct Camera *BKE_camera_add(struct Main *bmain, const char *name);
 /* Camera Usage */
 
 /**
- * Get the camera's DOF value, takes the DOF object into account.
+ * Get the camera's DOF value, takes the DOF object into account, and on an evaluated camera object
+ * the Angelo autofocus distance (BKE_camera_autofocus.hh) when its camera asks for one.
  */
 float BKE_camera_object_dof_distance(const struct Object *ob);
+/**
+ * The focus distance before Angelo's autofocus and rack: the focus object's depth along the view
+ * axis, or the camera's focus distance.
+ */
+float BKE_camera_object_dof_target_distance(const struct Object *ob);
 
 int BKE_camera_sensor_fit(int sensor_fit, float sizex, float sizey);
 float BKE_camera_sensor_size(int sensor_fit, float sensor_x, float sensor_y);

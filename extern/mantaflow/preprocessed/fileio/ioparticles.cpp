@@ -55,36 +55,46 @@ typedef struct {
 #if NO_ZLIB != 1
 
 template<class T>
-void pdataConvertWrite(gzFile &gzf, ParticleDataImpl<T> &pdata, void *ptr, UniPartHeader &head)
+bool pdataConvertWrite(gzFile &gzf, ParticleDataImpl<T> &pdata, void *ptr, UniPartHeader &head)
 {
   errMsg("pdataConvertWrite: unknown type, not yet supported");
+  return false;
 }
 
 template<>
-void pdataConvertWrite(gzFile &gzf, ParticleDataImpl<int> &pdata, void *ptr, UniPartHeader &head)
+bool pdataConvertWrite(gzFile &gzf, ParticleDataImpl<int> &pdata, void *ptr, UniPartHeader &head)
 {
-  gzwrite(gzf, &head, sizeof(UniPartHeader));
-  gzwrite(gzf, &pdata[0], sizeof(int) * head.dim);
+  bool ok = safeGzwrite(gzf, &head, sizeof(UniPartHeader));
+  if (ok && head.dim > 0) {
+    ok = safeGzwrite(gzf, &pdata[0], sizeof(int) * size_t(head.dim));
+  }
+  return ok;
 }
 template<>
-void pdataConvertWrite(gzFile &gzf,
+bool pdataConvertWrite(gzFile &gzf,
                        ParticleDataImpl<double> &pdata,
                        void *ptr,
                        UniPartHeader &head)
 {
   head.bytesPerElement = sizeof(float);
-  gzwrite(gzf, &head, sizeof(UniPartHeader));
+  bool ok = safeGzwrite(gzf, &head, sizeof(UniPartHeader));
+  if (!ok || head.dim <= 0) {
+    return ok;
+  }
   float *ptrf = (float *)ptr;
   for (int i = 0; i < pdata.size(); ++i, ++ptrf) {
     *ptrf = (float)pdata[i];
   }
-  gzwrite(gzf, ptr, sizeof(float) * head.dim);
+  return safeGzwrite(gzf, ptr, sizeof(float) * size_t(head.dim));
 }
 template<>
-void pdataConvertWrite(gzFile &gzf, ParticleDataImpl<Vec3> &pdata, void *ptr, UniPartHeader &head)
+bool pdataConvertWrite(gzFile &gzf, ParticleDataImpl<Vec3> &pdata, void *ptr, UniPartHeader &head)
 {
   head.bytesPerElement = sizeof(Vector3D<float>);
-  gzwrite(gzf, &head, sizeof(UniPartHeader));
+  bool ok = safeGzwrite(gzf, &head, sizeof(UniPartHeader));
+  if (!ok || head.dim <= 0) {
+    return ok;
+  }
   float *ptrf = (float *)ptr;
   for (int i = 0; i < pdata.size(); ++i) {
     for (int c = 0; c < 3; ++c) {
@@ -92,7 +102,7 @@ void pdataConvertWrite(gzFile &gzf, ParticleDataImpl<Vec3> &pdata, void *ptr, Un
       ptrf++;
     }
   }
-  gzwrite(gzf, ptr, sizeof(Vector3D<float>) * head.dim);
+  return safeGzwrite(gzf, ptr, sizeof(Vector3D<float>) * size_t(head.dim));
 }
 
 template<class T>
@@ -182,22 +192,24 @@ int writeParticlesUni(const std::string &name, const BasicParticleSystem *parts)
     return 0;
   }
 
-  gzwrite(gzf, ID, 4);
+  bool ok = safeGzwrite(gzf, ID, 4);
 #  if FLOATINGPOINT_PRECISION != 1
   // warning - hard coded conversion of byte size here...
-  gzwrite(gzf, &head, sizeof(UniPartHeader));
-  for (int i = 0; i < parts->size(); ++i) {
+  ok = ok && safeGzwrite(gzf, &head, sizeof(UniPartHeader));
+  for (int i = 0; i < parts->size() && ok; ++i) {
     Vector3D<float> pos = toVec3f((*parts)[i].pos);
     int flag = (*parts)[i].flag;
-    gzwrite(gzf, &pos, sizeof(Vector3D<float>));
-    gzwrite(gzf, &flag, sizeof(int));
+    ok = ok && safeGzwrite(gzf, &pos, sizeof(Vector3D<float>));
+    ok = ok && safeGzwrite(gzf, &flag, sizeof(int));
   }
 #  else
   assertMsg(sizeof(BasicParticleData) == PartSysSize, "particle data size doesn't match");
-  gzwrite(gzf, &head, sizeof(UniPartHeader));
-  gzwrite(gzf, &((*parts)[0]), PartSysSize * head.dim);
+  ok = ok && safeGzwrite(gzf, &head, sizeof(UniPartHeader));
+  if (ok && head.dim > 0) {
+    ok = safeGzwrite(gzf, &((*parts)[0]), size_t(PartSysSize) * size_t(head.dim));
+  }
 #  endif
-  return (gzclose(gzf) == Z_OK);
+  return safeGzfinish(gzf, ok) ? 1 : 0;
 #else
   debMsg("file format not supported without zlib", 1);
   return 0;
@@ -298,18 +310,20 @@ template<class T> int writePdataUni(const std::string &name, ParticleDataImpl<T>
     errMsg("can't open file " << name);
     return 0;
   }
-  gzwrite(gzf, ID, 4);
+  bool ok = safeGzwrite(gzf, ID, 4);
 
 #  if FLOATINGPOINT_PRECISION != 1
   // always write float values, even if compiled with double precision (as for grids)
   ParticleDataImpl<T> temp(pdata->getParent());
   temp.resize(pdata->size());
-  pdataConvertWrite(gzf, *pdata, &(temp[0]), head);
+  ok = ok && pdataConvertWrite(gzf, *pdata, head.dim > 0 ? &(temp[0]) : nullptr, head);
 #  else
-  gzwrite(gzf, &head, sizeof(UniPartHeader));
-  gzwrite(gzf, &(pdata->get(0)), sizeof(T) * head.dim);
+  ok = ok && safeGzwrite(gzf, &head, sizeof(UniPartHeader));
+  if (ok && head.dim > 0) {
+    ok = safeGzwrite(gzf, &(pdata->get(0)), sizeof(T) * size_t(head.dim));
+  }
 #  endif
-  return (gzclose(gzf) == Z_OK);
+  return safeGzfinish(gzf, ok) ? 1 : 0;
 
 #else
   debMsg("file format not supported without zlib", 1);

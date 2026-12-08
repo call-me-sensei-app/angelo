@@ -116,9 +116,15 @@ void ED_preview_shader_job(const bContext *C,
                            int sizex,
                            int sizey,
                            ePreviewRenderMethod method);
-void ED_preview_icon_render(
+/**
+ * Render \a id into \a prv_img, which need not be \a id's own preview. Angelo: returns false when
+ * code the request ran (handlers, drivers) freed \a prv_img or \a id: the request was dropped, and
+ * \a prv_img must not be touched again (it may be freed).
+ */
+bool ED_preview_icon_render(
     const bContext *C, Scene *scene, PreviewImage *prv_img, ID *id, enum eIconSizes icon_size);
-void ED_preview_icon_job(
+/** As #ED_preview_icon_render, as a job. */
+bool ED_preview_icon_job(
     const bContext *C, PreviewImage *prv_img, ID *id, enum eIconSizes icon_size, bool delay);
 
 /**
@@ -132,6 +138,12 @@ void ED_preview_icon_job(
 void ED_preview_restart_work(const bContext *C);
 
 void ED_preview_kill_jobs(wmWindowManager *wm, Main *bmain);
+/**
+ * Angelo: whether an icon preview job runs or waits to run whose thread draws or evaluates a
+ * document depsgraph (a scene's or a pose's preview); material, world, object and other previews
+ * render copies in a Main of their own. Main thread only.
+ */
+bool ED_preview_document_depsgraph_jobs();
 void ED_preview_kill_jobs_for_undo(wmWindowManager *wm, Main *bmain);
 void ED_preview_kill_jobs_for_id(wmWindowManager *wm, const ID *id);
 

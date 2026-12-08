@@ -47,14 +47,37 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_checks  # noqa: E402
+from release_files import promoted, sweep_dead  # noqa: E402  (verified, then named; dead runs' copies swept)
 
 VERSIONS = "build_files/build_environment/cmake/versions.cmake"
 OFFER = "release/text/source_offer.txt"
 MIRROR = "https://projects.blender.org/blender/lib-source/media/branch/blender-v{series}-release/{file}"
 LFS_OID = re.compile(rb"oid sha256:([0-9a-f]{64})\nsize (\d+)\n")
 # Blender's regression-test data: not used to build or run, and left out of upstream's source archive too
-# (build_files/utils/make_source_archive.py). It is the only LFS content most checkouts do not hold.
+# (build_files/utils/make_source_archive.py). It is the only LFS content most checkouts do not hold. The one list of
+# what Angelo's published sources leave out: this archive, the public repository's snapshot (make_oss_snapshot.sh
+# --drop-test-data reads it from the release's own copy of this file) and test_native_doc_paths, which lets the
+# documentation name these folders although a public clone does not have them.
 EXCLUDED = ("tests/files/",)
+
+
+def excluded(path):
+    """True for a path the published sources leave out: an ``EXCLUDED`` folder or anything inside one."""
+    return (path.rstrip("/") + "/").startswith(EXCLUDED)
+
+
+# A folder that holds this marker file is never published: neither this archive nor the public repository's snapshot
+# carries it (the release kit's make_oss_snapshot.sh and oss_audit.py read the same marker). It keeps work that may not
+# be public yet out of every published output by the folder's own say, so no published file has to name the folder.
+UNPUBLISHED_MARKER = ".unpublished"
+
+
+def unpublished_folders(paths):
+    """The folders (each ending in /) that hold an ``UNPUBLISHED_MARKER`` file among ``paths``. A marker at the
+    repository's root would leave out everything: refused."""
+    if UNPUBLISHED_MARKER in paths:
+        raise SourceError("%s at the repository's root would leave every file out of the archive" % UNPUBLISHED_MARKER)
+    return tuple(sorted({p[:-len(UNPUBLISHED_MARKER)] for p in paths if p.endswith("/" + UNPUBLISHED_MARKER)}))
 # NVIDIA's RTX SDKs licence (the DLSS SDK headers the Windows build compiles against) forbids putting the SDK under an
 # open-source licence, so none of its files, by name or by NVIDIA's SPDX tag, may enter this GPL archive
 # (doc/angelo/native_editor_build.rst, "DLSS"). The build machines hold the headers; the repository never does.
@@ -153,11 +176,13 @@ class Blobs:
 def plan(commit):
     """What the archive holds, without reading large blobs: ``files`` are ``(path, executable, source, size)``
     where ``source`` is a blob id (``str``), small content (``bytes``) or a local LFS object (``Path``)."""
+    entries = tree(commit)
+    hidden = unpublished_folders([entry[4] for entry in entries])
     store, blobs = lfs_store(), Blobs()
     files, links, submodules, missing, lfs_count = [], [], [], [], 0
     try:
-        for mode, kind, obj, size, path in tree(commit):
-            if path.startswith(EXCLUDED):
+        for mode, kind, obj, size, path in entries:
+            if excluded(path) or path.startswith(hidden):
                 continue
             if kind == "commit":
                 submodules.append({"path": path, "commit": obj})
@@ -336,27 +361,55 @@ def archive_command(arguments):
     stem = "%s-%s" % (identity["product"]["name"], version) + ("" if is_release else "-" + commit[:12])
     info = manifest(commit, label, identity, contents, is_release)
     info_json = (json.dumps(info, indent=2) + "\n").encode("utf-8")
+    # SHA256SUMS appears only after a complete run: present and `shasum -c SHA256SUMS` passing is the upload
+    # precondition (doc/angelo/releasing.rst), so a failed run never leaves a set it vouches for.
+    (out / "SHA256SUMS").unlink(missing_ok=True)
     names = []
     for name, data in ((stem + "-dependencies.json", info_json),
                        (stem + "-source-offer.txt", offer_text(identity, series_full, git(
                            "show", "%s:%s" % (commit, OFFER))).encode("utf-8"))):
-        (out / name).write_bytes(data)
+        with promoted(out / name) as partial:
+            partial.write_bytes(data)
         names.append(name)
     compression = arguments.format.rsplit(".", 1)[1]
     archive = out / ("%s-source.%s" % (stem, arguments.format))
     mtime = int(git("show", "-s", "--format=%ct", commit).strip())
-    write_archive(archive, "%s-%s" % (identity["product"]["slug"], version), contents, mtime, info_json, compression)
+    prefix = "%s-%s" % (identity["product"]["slug"], version)
+    archive.unlink(missing_ok=True)   # an earlier run's archive never stands in for this one if it fails
+    with promoted(archive) as partial:   # verified under its temporary name, then promoted
+        write_archive(partial, prefix, contents, mtime, info_json, compression)
+        held = private_members(partial, prefix, commit)
+        if held:
+            raise SourceError("the archive holds files of a folder that is never published (%s): %s; nothing was kept"
+                              % (UNPUBLISHED_MARKER, ", ".join(held[:8])))
     names.append(archive.name)
     if arguments.dependency_sources:
         target = out / (stem + "-dependency-sources.tar")
-        dependency_archive(target, arguments.dependency_sources, [l for l in info["libraries"]
-                                                                   if not l["build_time_only"]])
+        target.unlink(missing_ok=True)
+        with promoted(target) as partial:   # each library is checked while it is added: a mismatch keeps nothing
+            dependency_archive(partial, arguments.dependency_sources, [l for l in info["libraries"]
+                                                                        if not l["build_time_only"]])
         names.append(target.name)
     sums = "".join("%s  %s\n" % (sha256_file(out / name), name) for name in sorted(names))
-    (out / "SHA256SUMS").write_text(sums, encoding="utf-8")
+    with promoted(out / "SHA256SUMS") as partial:
+        partial.write_text(sums, encoding="utf-8")
     return {"out": str(out), "files": sorted(names), "commit": commit, "release": is_release,
             "archive_bytes": archive.stat().st_size, "tracked_files": len(contents["files"]),
             "lfs_files": contents["lfs_files"], "lfs_missing": len(contents["lfs_missing"])}
+
+
+def private_members(archive, prefix, commit):
+    """The members of the WRITTEN ``archive`` that lie in a folder of ``commit`` holding ``UNPUBLISHED_MARKER``, or are
+    a marker themselves: checked on what was written, apart from ``plan``'s own leaving-out, so no later change to the
+    plan can put such a file in a published archive unseen (disclosure hold, 2026-11-27)."""
+    hidden = unpublished_folders([entry[4] for entry in tree(commit)])
+    held = []
+    with tarfile.open(archive) as written:
+        for member in written:
+            name = member.name[len(prefix) + 1:] if member.name.startswith(prefix + "/") else member.name
+            if name.startswith(hidden) or name == UNPUBLISHED_MARKER or name.endswith("/" + UNPUBLISHED_MARKER):
+                held.append(name)
+    return held
 
 
 def list_command(arguments):
@@ -381,16 +434,26 @@ def fetch_command(arguments, opener=urllib.request.urlopen):
     out = Path(arguments.out)
     out.mkdir(parents=True, exist_ok=True)
     fetched = 0
+    sweep_dead(out.glob("*.part-*"))   # a killed fetch-deps' downloads (multi-GB), never a live one's
     for library in libraries:
         target = out / library["file"]
         if not target.is_file():
-            partial = target.with_name(target.name + ".part")
-            with opener(library["mirror_url"], timeout=1800) as response, open(partial, "wb") as handle:
-                for block in iter(lambda: response.read(1 << 20), b""):
-                    handle.write(block)
+            partial = target.with_name("%s.part-%d" % (target.name, os.getpid()))   # one per process
+            try:
+                with opener(library["mirror_url"], timeout=1800) as response, open(partial, "wb") as handle:
+                    for block in iter(lambda: response.read(1 << 20), b""):
+                        handle.write(block)
+                check_dependency_file(partial, library)   # checked before it takes the name a later run trusts
+            except BaseException:
+                partial.unlink(missing_ok=True)
+                raise
             partial.replace(target)
             fetched += 1
-        check_dependency_file(target, library)
+        else:
+            try:
+                check_dependency_file(target, library)
+            except SourceError as error:
+                raise SourceError("%s; delete it and run fetch-deps again" % error) from None
     return {"out": str(out), "libraries": len(libraries), "downloaded": fetched}
 
 

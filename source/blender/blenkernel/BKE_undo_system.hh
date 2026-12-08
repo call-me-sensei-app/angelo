@@ -184,7 +184,8 @@ bool BKE_undosys_capture_scope_active();
 void BKE_undosys_capture_stock_import_disable(UndoCaptureScope *);
 void BKE_undosys_capture_stock_import_enable(UndoCaptureScope *, const bContext *,
                                             const void *wm, const void *window, int undo_depth,
-                                            const std::shared_ptr<const BLOAssetSourcePaths> &source_paths);
+                                            const std::shared_ptr<const BLOAssetSourcePaths> &source_paths,
+                                            const char *one_file_operator = nullptr);
 bool BKE_undosys_capture_stock_import_admit(const bContext *, const void *wm,
                                             const void *window, int undo_depth, const char *operator_id);
 /** Retire only the active stock transaction's new, ordinary unused IDs. Native begin
@@ -192,10 +193,14 @@ bool BKE_undosys_capture_stock_import_admit(const bContext *, const void *wm,
  * require their held filepath and internal-user policy. Baseline/live/root IDs stay protected. */
 bool BKE_undosys_capture_stock_id_remove_admit(const bContext *, Main *, const ID *);
 bool BKE_undosys_capture_restore_before(UndoCaptureScope *, bContext *, UndoStep *before,
-                                        UndoStep *read_barrier, bool *r_history_owns_before);
+                                        UndoStep *read_barrier, bool *r_history_owns_before,
+                                        void (*test_fail_after_editor_delivery)(bContext *));
+/** A terminal one-file capture may hand off protection of its witnessed Main to a checkpoint. */
+bool BKE_undosys_capture_one_file_checkpoint_matches(const UndoCaptureScope *, const Main *);
 
 bool BKE_undosys_capture_publish(UndoCaptureScope *scope, UndoStep *before, UndoStep *after);
-bool BKE_undosys_capture_finalize(UndoCaptureScope *scope, bContext *C);
+bool BKE_undosys_capture_finalize(UndoCaptureScope *scope, bContext *C,
+                                  bool test_fail_delivery = false);
 /** Release only; never calls callbacks, evaluates, or publishes history. */
 void BKE_undosys_capture_end(UndoCaptureScope *scope);
 
@@ -215,7 +220,8 @@ bool BKE_undosys_checkpoint_capture_validate(const CheckpointCaptureOwner *owner
 bool BKE_undosys_checkpoint_capture_end(CheckpointCaptureOwner *&owner);
 /** Private cold Restore: the declared detached Main may replace the live Main exactly once.
  * Protection stays active through LOAD callbacks, setup, selected installation and initial Undo. */
-CheckpointCaptureOwner *BKE_undosys_checkpoint_restore_begin(Main *old_main, Main *prepared_main);
+CheckpointCaptureOwner *BKE_undosys_checkpoint_restore_begin(
+    Main *old_main, Main *prepared_main, const UndoCaptureScope *one_file_guard = nullptr);
 /** Retire source history at the controlled replacement commit point while source Main is live. */
 bool BKE_undosys_checkpoint_restore_retire_history(CheckpointCaptureOwner *owner);
 bool BKE_undosys_checkpoint_restore_rebase(CheckpointCaptureOwner *owner, Main *installed_main);
@@ -224,6 +230,12 @@ bool BKE_undosys_checkpoint_restore_rebase(CheckpointCaptureOwner *owner, Main *
 bool BKE_undosys_checkpoint_restore_publish(CheckpointCaptureOwner *owner,
                                            UndoStack *stack, UndoStep *initial_memfile);
 bool BKE_undosys_checkpoint_restore_complete(const CheckpointCaptureOwner *owner);
+/** Angelo: the window the Restore was asked in (its context window when the replacement began). The
+ * file read sets the context to the first window before the initial snapshot is published, so the
+ * snapshot takes its window from here (review 13 of b0fb973ea98). Only compared and passed on, never
+ * dereferenced here. */
+void BKE_undosys_checkpoint_restore_window_set(CheckpointCaptureOwner *owner, const void *window);
+const void *BKE_undosys_checkpoint_restore_window(const CheckpointCaptureOwner *owner);
 
 struct UndoType {
   UndoType *next, *prev;

@@ -23,6 +23,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
+import itertools  # noqa: E402
+_WINDOW_UIDS = itertools.count(1)   # Window stand-ins' session numbers (input_policy keys by them).
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
@@ -41,7 +43,7 @@ def op(idname, options, label=""):
 
 
 def manager(*windows):
-    return NS(windows=[NS(modal_operators=list(ops), screen=None) for ops in windows])
+    return NS(windows=[NS(session_uid=next(_WINDOW_UIDS), modal_operators=list(ops), screen=None) for ops in windows])
 
 
 class AddonModal:
@@ -73,8 +75,23 @@ class Predicate(unittest.TestCase):
                op("ANGELO_OT_render_region_draw", TRANSFORM)]
         self.assertIsNone(input_policy.editing_tool(manager(own)))
 
+    def test_guarded_work_waits_for_the_native_stroke_even_without_a_modal(self):
+        native = NS(open=True, is_open=lambda: native.open)
+        wm = manager([], [op("ANGELO_OT_chat_input", {"MODAL_PASSIVE"})])
+        ran = []
+        callback = edit_tool_hold.guarded(lambda: ran.append(native.is_open()))
+        with (patch.object(input_policy, "_angelo_texels", native),
+              patch.object(edit_tool_hold, "_window_manager", return_value=wm),
+              patch.object(edit_tool_hold, "_status")):
+            self.assertEqual(input_policy.editing_tool(wm), "Pixel Pencil")
+            self.assertEqual(callback(), edit_tool_hold.RETRY_SECONDS)
+            self.assertEqual(ran, [])
+            native.open = False
+            self.assertIsNone(callback())
+            self.assertEqual(ran, [False])
+
     def test_a_modal_angelo_started_is_angelos_until_it_ends(self):
-        window = NS(modal_operators=[], screen=None)
+        window = NS(session_uid=next(_WINDOW_UIDS), modal_operators=[], screen=None)
         wm = NS(windows=[window])
         bake = op("PTCACHE_OT_bake_all", {"REGISTER", "UNDO"}, "Bake All Physics")
         with input_policy.angelo_started(wm):
@@ -227,6 +244,16 @@ class Hold(unittest.TestCase):
         self.assertEqual(edit_tool_hold.next_event(chat), ("voice_request", {}))
         self.assertEqual(edit_tool_hold.next_event(chat), ("delta", {"text": "x"}))
 
+    def test_a_folder_file_arriving_waits_for_the_persons_tool(self):   # It packs or imports and pushes Undo (M5).
+        chat, arrived = Chat(), ("delegate_finished", {"_call": NS(name="angelo_attachment_file")})
+        chat.events.put(arrived)
+        self.tool = "Move"
+        self.assertTrue(edit_tool_hold.defers(chat, *edit_tool_hold.next_event(chat)))
+        self.assertRaises(queue.Empty, edit_tool_hold.next_event, chat)
+        self.assertFalse(edit_tool_hold.defers(chat, "delegate_finished", {"_call": NS(name="angelo_context_folder")}))
+        self.tool = None
+        self.assertEqual(edit_tool_hold.next_event(chat), arrived)
+
     def test_a_deferred_delivery_is_retried_once_the_operation_ends(self):
         retried = []
         with patch.object(edit_tool_hold, "_later", retried.append):
@@ -242,7 +269,7 @@ class Hold(unittest.TestCase):
 class Nudge(unittest.TestCase):
     def test_a_window_with_an_operation_gets_one_slow_timer_removed_when_it_ends(self):
         added, removed = [], []
-        window, other = NS(as_pointer=lambda: 1), NS(as_pointer=lambda: 2)
+        window, other = NS(as_pointer=lambda: 1, session_uid=1), NS(as_pointer=lambda: 2, session_uid=2)
         wm = NS(windows=[window, other], event_timer_remove=removed.append,
                 event_timer_add=lambda seconds, window: added.append((seconds, window)) or len(added))
         self.addCleanup(edit_tool_hold._nudges.clear)
@@ -280,20 +307,22 @@ class Review2(unittest.TestCase):
         edit_tool_hold._nudges.clear()
 
     def test_a_reused_address_is_never_angelos_own(self):   # F3
-        window = NS(modal_operators=[], screen=None, as_pointer=lambda: 7)
+        window = NS(modal_operators=[], screen=None, as_pointer=lambda: 7, session_uid=7)
         wm = NS(windows=[window])
         bake = op("OBJECT_OT_bake", {"REGISTER", "UNDO"}, "Bake")
         bake.as_pointer = lambda: 42
+        bake.session_uid = 42
         with input_policy.angelo_started(wm):
             window.modal_operators.append(bake)
         self.assertIsNone(input_policy.editing_tool(wm))
         stroke = op("SCULPT_OT_brush_stroke", STROKE, "Brush Stroke")
         stroke.as_pointer = lambda: 42   # Freed and reused by the person's next tool, with no read in between.
+        stroke.session_uid = 42
         window.modal_operators[:] = [stroke]
         self.assertEqual(input_policy.editing_tool(wm), "Brush Stroke")
 
     def test_angelos_own_job_modal_is_nudged_until_its_job_ends(self):   # S4
-        window = NS(modal_operators=[], screen=None, as_pointer=lambda: 7)
+        window = NS(modal_operators=[], screen=None, as_pointer=lambda: 7, session_uid=7)
         added = []
         wm = NS(windows=[window], event_timer_add=lambda seconds, window: added.append(window) or 1,
                 event_timer_remove=lambda timer: None)
@@ -306,7 +335,7 @@ class Review2(unittest.TestCase):
     def test_a_file_browser_never_holds_and_an_add_on_modal_does(self):   # S1, review 3: flags do not say "edits"
         browsing = op("WM_OT_open_mainfile", {"REGISTER"}, "Open")
         area = NS(type="FILE_BROWSER", spaces=NS(active=NS(active_operator=browsing)))
-        window = NS(modal_operators=[browsing], screen=NS(areas=[area]))
+        window = NS(session_uid=next(_WINDOW_UIDS), modal_operators=[browsing], screen=NS(areas=[area]))
         self.assertIsNone(input_policy.editing_tool(NS(windows=[window])))
         self.assertEqual(input_policy.editing_tool(manager([AddonModal({"REGISTER"})])), "Screencast Keys")
         self.assertIsNone(input_policy.editing_tool(manager([AddonModal({"REGISTER", "MODAL_PASSIVE"})])))
@@ -344,7 +373,7 @@ class Review2(unittest.TestCase):
         self.assertEqual((removed, edit_tool_hold._nudges, input_policy._OWN), (["timer"], {}, {}))
 
     def test_the_choke_point_waits_then_runs_and_owns_what_it_starts(self):   # F2 and the class
-        window = NS(modal_operators=[], screen=None, as_pointer=lambda: 7)
+        window = NS(modal_operators=[], screen=None, as_pointer=lambda: 7, session_uid=7)
         wm = NS(windows=[window])
         ran = []
 

@@ -42,7 +42,7 @@ from mathutils import Euler, Matrix, Vector
 from . import batch_spec
 from .action_context import _readback
 from .action_object_management import DUPLICABLE, _extras, _membership
-from .program_names import copy_name_taken, current_name, occupied, rename_new_object
+from .program_names import copy_name_taken, current_name, occupied, park_temporary_names, rename_new_object
 from .action_schema_types import MAX_EVALUATED_VERTICES, MAX_OPERATIONS
 from .program_fields import remap_parent
 from .refusal_codes import RefusalError  # Every refusal here is correctable, as object_duplicate's.
@@ -154,13 +154,34 @@ def _simple(entry):
 
 def _copy(context, source, linked):
     """A copy of a staged object: on its source's staged data when linked, else on a copy of it."""
-    copy = context.track_id(source.copy())
+    from . import stage_copy
+    copy = stage_copy.copy_isolated(source, context.track_id)
     if source.data is not None and not linked:
         data = context.track_id(source.data.copy())
         if getattr(data, "shape_keys", None) is not None:
             context.track_id(data.shape_keys)
         copy.data = data
     return copy
+
+
+def _copy_batch(context, sources, count, linked, planned=None):
+    """``count`` instance rows of isolated copies of ``sources``, validating distinct sources once against Main."""
+    from . import stage_copy
+    flat = stage_copy.copy_isolated_batch(sources, count, context.track_id)
+    park_temporary_names(flat, planned=planned, extras=getattr(context, "extras", None))
+    parts = len(sources)
+    rows = []
+    for index in range(count):
+        row = flat[index * parts:(index + 1) * parts]
+        if not linked:
+            for source, copy in zip(sources, row):
+                if source.data is not None:
+                    data = context.track_id(source.data.copy())
+                    if getattr(data, "shape_keys", None) is not None:
+                        context.track_id(data.shape_keys)
+                    copy.data = data
+        rows.append(row)
+    return rows
 
 
 def _logical_name(context, reference, obj):
@@ -210,9 +231,11 @@ def apply(context, operation):
     sources_map = _extras(context, "duplicate_sources", {})
     linked_map, memberships = _extras(context, "linked_duplicates", {}), _extras(context, "memberships", {})
     members = [list(_membership(context, reference)) for reference in params["sources"]]
+    planned_names = [names[part][index] for index in range(total - 1) for part in range(parts)]
+    copies = _copy_batch(context, sources, total - 1, params["linked"], planned=planned_names)
     for index, entry in enumerate(plan):
         if index:
-            placed = [_copy(context, obj, params["linked"]) for obj in sources]
+            placed = copies[index - 1]
             for part, copy in enumerate(placed):
                 wanted = names[part][index - 1]
                 if rename_new_object(context, copy, wanted, aliases[part][index - 1], bpy.data.objects.get,

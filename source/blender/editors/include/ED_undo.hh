@@ -39,6 +39,10 @@ class BLOAssetSourcePaths;
 
 /** A main-thread, synchronous native commit scope. Failure leaves the Undo stack untouched. */
 AngeloUndoCapture *ED_angelo_undo_begin(bContext *C, const char **r_error, bool synchronize = false);
+/** A fresh, detached Object Mode Before for checked settings replay. */
+AngeloUndoCapture *ED_angelo_undo_begin_settings(bContext *C, const char **r_error);
+/** Restore that Before after staged cleanup. A successful restore preserves the old history. */
+bool ED_angelo_undo_restore_settings(bContext *C, AngeloUndoCapture *capture, const char **r_error);
 /** Consume a scope; publish the Undo step only when `keep` is true and encoding succeeded. */
 bool ED_angelo_undo_finish(bContext *C,
                            AngeloUndoCapture *capture,
@@ -74,11 +78,22 @@ AngeloUndoCapture *ED_angelo_undo_stock_asset_begin(
     bContext *,
     const std::shared_ptr<const BLOAssetSourcePaths> &source_paths,
     const char **error,
-    AngeloUndoCapture **pending_owner = nullptr);
+    AngeloUndoCapture **pending_owner = nullptr,
+    const char *one_file_operator = nullptr,
+    const char *label = nullptr);
+#ifdef WITH_GTESTS
+enum class OneFileRollbackTestFault { None, BeforeMain, AfterMain, Throw, EditorDelivery };
+void ED_angelo_undo_test_fail_next_one_file_after();
+void ED_angelo_undo_test_fail_next_one_file_rollback(OneFileRollbackTestFault fault);
+unsigned int ED_angelo_undo_test_one_file_rollback_preview_cancellations();
+void ED_angelo_undo_test_fail_next_one_file_publication(bool after_publication);
+#endif
 AngeloAssetTransactionResult ED_angelo_undo_stock_asset_finish(bContext *, AngeloUndoCapture *, bool keep);
 AngeloAssetTransactionResult ED_angelo_undo_stock_asset_recover(bContext *, AngeloUndoCapture *);
 AngeloAssetTransactionResult ED_angelo_undo_stock_asset_status(const AngeloUndoCapture *);
 bool ED_angelo_undo_stock_asset_close(AngeloUndoCapture *&);
+struct UndoCaptureScope;
+UndoCaptureScope *ED_angelo_undo_one_file_checkpoint_guard(bContext *, AngeloUndoCapture *);
 
 /** The exact loaded baseline makes this final Sculpt decode a no-op, even in another window. */
 bool ED_angelo_undo_has_restored_baseline(bContext *C, const UndoStep &sculpt_step);

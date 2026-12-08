@@ -41,8 +41,8 @@ def _trees(scene, render_only):
     found, seen = [], set()
     for index, effect in enumerate(effects):
         tree = getattr(effect, "node_group", None)
-        # Python wrappers of one data-block are distinct objects: its pointer is its identity.
-        key = tree.as_pointer() if hasattr(tree, "as_pointer") else id(tree)
+        # Python wrappers of one data-block are distinct objects: its session number is its identity.
+        key = int(tree.session_uid) if hasattr(tree, "session_uid") else id(tree)
         path = _path(effect, index)
         runs = getattr(effect, "enable_for_render", True) or animated.channels(scene, (path + ".enable_for_render",))
         if tree is None or render_only and not runs or key in seen:

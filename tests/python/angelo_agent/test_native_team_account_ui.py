@@ -35,7 +35,7 @@ CORE = ("team_account.py", "team_account_keys.py", "team_account_reads.py", "tea
 GRANT_KEY = "agk_" + "g" * 43
 
 
-def import_glue():
+def bpy_stub():
     bpy = ModuleType("bpy")
     bpy.types = ModuleType("bpy.types")
     bpy.types.Operator = bpy.types.Panel = object
@@ -43,12 +43,64 @@ def import_glue():
     bpy.props.EnumProperty = bpy.props.StringProperty = lambda **_: None
     bpy.utils = SimpleNamespace(register_class=lambda cls: None, unregister_class=lambda cls: None)
     bpy.context = SimpleNamespace(window_manager=SimpleNamespace(windows=[]))
-    with patch.dict(sys.modules, {"bpy": bpy, "bpy.types": bpy.types, "bpy.props": bpy.props}):
-        sys.modules.pop("angelo_agent.team_account_ui", None)
-        sys.modules.pop("angelo_agent.team_chat", None)
-        sys.modules.pop("angelo_agent.preferences_ui", None)
-        from angelo_agent import team_account_ui
-    return team_account_ui
+    return {"bpy": bpy, "bpy.types": bpy.types, "bpy.props": bpy.props}
+
+
+def fresh(test, *names):
+    """``angelo_agent.<names[0]>`` imported afresh, ``names`` dropped first from sys.modules AND from the package: a
+    ``from angelo_agent import x`` takes a leftover package attribute, so dropping sys.modules alone could hand back
+    an older copy holding another glue (review of rel7, SHOULD). At ``test``'s cleanup both bindings go back as they
+    were: the callers import under ``patch.dict(sys.modules)``, which restores sys.modules alone, so the package kept
+    the fresh copy while sys.modules held the old one (review of 6a60e573f12, SHOULD 2). Every ``angelo_agent``
+    module goes back, not only ``names``: the import can pull in others (the glue imports team_account), whose
+    package attribute would otherwise outlive the sys.modules entry (review of a78a028e7ac, SHOULD 1)."""
+    import importlib
+    import angelo_agent
+    package = vars(angelo_agent)
+    saved_modules = {key: value for key, value in sys.modules.items() if key.startswith("angelo_agent.")}
+    saved_attributes = {key: value for key, value in package.items() if isinstance(value, ModuleType)}
+
+    def restore():
+        for key in [key for key in sys.modules if key.startswith("angelo_agent.") and key not in saved_modules]:
+            sys.modules.pop(key, None)
+        sys.modules.update(saved_modules)
+        for key in [key for key, value in package.items() if isinstance(value, ModuleType) and key not in saved_attributes]:
+            package.pop(key, None)
+        package.update(saved_attributes)
+    test.addCleanup(restore)
+    for name in names:
+        sys.modules.pop("angelo_agent." + name, None)
+        vars(angelo_agent).pop(name, None)
+    return importlib.import_module("angelo_agent." + names[0])
+
+
+def import_glue(test):
+    with patch.dict(sys.modules, bpy_stub()):
+        return fresh(test, "team_account_ui", "team_chat", "preferences_ui")
+
+
+class FreshImportHygiene(unittest.TestCase):
+    def test_every_angelo_agent_binding_goes_back_after_a_fresh_glue(self):
+        """The glue's own imports (team_account and the rest) leave neither a sys.modules entry nor a package
+        attribute behind once the test that imported it ends (review of a78a028e7ac, SHOULD 1)."""
+        import angelo_agent
+
+        def bindings():
+            return ({key: value for key, value in sys.modules.items() if key.startswith("angelo_agent.")},
+                    {key: value for key, value in vars(angelo_agent).items() if isinstance(value, ModuleType)})
+        original, cleanups = bindings(), []
+        self.addCleanup(lambda: (sys.modules.update(original[0]), vars(angelo_agent).update(original[1])))
+        sys.modules.pop("angelo_agent.team_account", None)   # Absent at first, as the review's failing input.
+        vars(angelo_agent).pop("team_account", None)
+        before = bindings()
+        import_glue(SimpleNamespace(addCleanup=cleanups.append))
+        for cleanup in reversed(cleanups):
+            cleanup()
+        after = bindings()
+        self.assertEqual(set(after[0]), set(before[0]), "sys.modules entries")
+        self.assertEqual(set(after[1]), set(before[1]), "package attributes")
+        self.assertTrue(all(after[0][key] is before[0][key] for key in before[0]))
+        self.assertTrue(all(after[1][key] is before[1][key] for key in before[1]))
 
 
 class FakeAccount:
@@ -108,7 +160,7 @@ class PolicyNotesDrawn(unittest.TestCase):
     of a92ed1bae16, S2)."""
 
     def draw(self, policy):
-        glue = import_glue()
+        glue = import_glue(self)
         layout = Recorder()
         with patch.object(glue.managed_policy, "current", lambda: policy), patch.object(glue, "_account", None):
             glue.draw(layout, SimpleNamespace())
@@ -134,7 +186,7 @@ class PolicyNotesDrawn(unittest.TestCase):
 
 class GlueTests(unittest.TestCase):
     def setUp(self):
-        self.glue = import_glue()
+        self.glue = import_glue(self)
         self.account = FakeAccount()
         self.glue.close()
         self.glue._account = self.account
@@ -190,13 +242,77 @@ class GlueTests(unittest.TestCase):
         self.account.state = AccountView(version=3)
         self.glue.pump(self.ui)
         self.assertEqual(self.glue.welcome_row()["note"], "Sign in with your organization account")
-        self.account.state = AccountView(message="This computer was signed out of your Angelo team.", version=4)
-        self.assertEqual(self.glue.welcome_row()["note"], "Signed out of your team · sign in again")
+        # A first launch whose key store couldn't be read, or a canceled sign-in, has a detail line but nothing
+        # ended: never "Signed out of your team" (2.1.0 showed it to people who never had a team).
+        self.account.state = AccountView(message="Sign-in canceled.", version=4)
+        self.assertEqual(self.glue.welcome_row()["note"], "Sign in with your organization account")
+        lost = {"expired", "console", "removed"}
+        for ended, note in (("signed_out", "Signed out of your team · sign in again"),
+                            ("console", "Signed out of your team · sign in again"),
+                            ("expired", "Sign-in expired · sign in again"),
+                            ("removed", "No longer a member · ask your admin"),
+                            ("unfinished", "Sign-in didn't finish · try again"),
+                            ("refused", "This account isn't allowed on this computer · sign in with another")):
+            for org in ("", "Northwind Studio"):
+                self.account.state = AccountView(message="detail", ended=ended, ended_org=org, version=4)
+                row = self.glue.welcome_row()
+                self.assertEqual(row["note"], note, ended)
+                # TS-1: a lost sign-in says which team and stands out; anything else is the product's one name (TS-2).
+                self.assertEqual(row["label"], org if org and ended in lost else "Angelo Team", (ended, org))
+                self.assertEqual(row.get("attention", False), ended in lost, ended)
+                if org and ended in lost:
+                    from angelo_agent.display_text import Verbatim
+                    self.assertIsInstance(row["label"], Verbatim, "a team's name is never looked up in a catalogue")
+        from angelo_agent import team_chat, team_view
+        self.assertEqual(set(team_chat.ENDED_NOTES), set(team_view.ENDS), "every kind has its own note")
         for status, note in (("signing_in", "Finish signing in in your browser"),
                              ("restoring", "Restoring your team sign-in…"),
                              ("offline", "Couldn't reach Angelo · retrying every minute")):
             self.account.state = AccountView(status=status, version=5)
             self.assertEqual(self.glue.welcome_row()["note"], note)
+
+    def test_ai_providers_flags_only_a_sign_in_that_was_lost(self):
+        with patch.dict(sys.modules, bpy_stub()):
+            providers_page_team = fresh(self, "providers_page_team")
+        self.assertIs(providers_page_team.team, self.glue)
+        self.account.state = AccountView(version=2)
+        first = providers_page_team.model()
+        self.assertEqual((first["lines"], first["problems"]), ([self.glue.INVITE], []), "a first launch: the invitation alone")
+        for ended, flagged in (("expired", True), ("console", True), ("removed", True),
+                               ("signed_out", False), ("unfinished", False), ("refused", False), ("", False)):
+            self.account.state = AccountView(message="Why it ended.", ended=ended, version=3)
+            data = providers_page_team.model()
+            self.assertEqual("Why it ended." in data["problems"], flagged, ended)
+            self.assertEqual("Why it ended." in data["lines"], not flagged, ended)
+            # The same account can't come back after these: the button offers another (audit TS-3).
+            self.assertEqual(data["button"][0], "Sign In with Another Account" if ended in {"removed", "refused"}
+                             else "Sign In", ended)
+
+    def test_ai_providers_never_points_the_person_to_ai_providers(self):
+        """Both AI Providers drawers show the account's messages without "in Preferences > AI Providers" (they are
+        that page, with its own Sign in button); the chat keeps the pointer (team_errors.at_fix)."""
+        from angelo_agent import team_errors
+        from angelo_agent.display_text import Text
+        with patch.dict(sys.modules, bpy_stub()):
+            providers_page_team = fresh(self, "providers_page_team")
+        pointer = "Preferences > AI Providers"
+        states = (AccountView(message=Text(team_errors.ENDED), ended="console", version=2),
+                  AccountView(message=Text(team_errors.SIGN_IN_AGAIN), ended="signed_out", version=3),
+                  AccountView(status="offline", message=Text(team_errors.HELD_ELSEWHERE), version=4),
+                  replace(self.account.state, message=Text(team_errors.DROPPED), version=5))
+        for state in states:
+            self.account.state = state
+            with self.subTest(status=state.status, message=state.message.template):
+                layout = Recorder()
+                with patch.dict(sys.modules, bpy_stub()):   # Signed in, the canvas reads team_chat, which imports bpy.
+                    data = providers_page_team.model()
+                    self.glue.draw(layout, SimpleNamespace())
+                canvas = [line for row in data.get("rows", [data])
+                          for line in row.get("lines", []) + row.get("problems", [])]
+                for drawer, lines in (("canvas", canvas), ("classic", layout.labels)):
+                    self.assertFalse([line for line in lines if pointer in line], drawer)
+                    self.assertIn(str(team_errors.at_fix(state.message)), " ".join(lines), drawer)
+        self.assertIn(pointer, str(Text(team_errors.ENDED)), "the message itself, as the chat shows it, keeps it")
 
     def test_a_team_only_policy_leaves_the_team_row_alone_on_the_card(self):
         from angelo_agent import managed_policy
@@ -206,6 +322,65 @@ class GlueTests(unittest.TestCase):
         self.assertEqual(self.glue.team_only_options(rows), rows)
         managed_policy.reset(managed_policy.Policy(allow_personal_connections=False))
         self.assertEqual(self.glue.team_only_options(rows), [{"id": "team"}])
+
+    def required_sign_in(self, status, allow_personal=True):
+        """RequireTeamSignIn with personal connections allowed (or not), the team account at ``status``; the one rule
+        (connection_access) reads this glue's account."""
+        from angelo_agent import connection_access, managed_policy
+        managed_policy.reset(managed_policy.Policy(require_team_sign_in=True,
+                                                   allow_personal_connections=allow_personal))
+        self.addCleanup(managed_policy.reset)
+        managed_policy.set_organization_source(lambda: {} if status == "signed_in" else None)
+        self.account.state = replace(self.account.state, status=status)
+        patcher = patch.object(connection_access, "_team", lambda: self.glue)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return connection_access
+
+    def test_a_required_sign_in_offers_personal_rows_once_signed_in(self):
+        rows = [{"id": "team"}, {"id": "claude_subscription"}, {"id": "api_key"}]
+        access = self.required_sign_in("signed_in")   # 2.2.0 final audit: team_only kept the team row alone.
+        self.assertTrue(access.personal_allowed())
+        self.assertEqual(self.glue.team_only_options(rows), rows)
+        for status in ("offline", "signed_out", "restoring"):
+            with self.subTest(status=status):
+                access = self.required_sign_in(status)
+                self.assertFalse(access.personal_allowed())
+                self.assertEqual(self.glue.team_only_options(rows), [{"id": "team"}])
+
+    def offline_labels(self):
+        layout = Recorder()
+        self.glue.draw(layout, SimpleNamespace())
+        return " ".join(str(label) for label in layout.labels)
+
+    def test_offline_says_what_happens_to_personal_connections(self):
+        self.required_sign_in("offline")   # Offline is not signed in: personal connections are refused meanwhile.
+        labels = self.offline_labels()
+        self.assertNotIn("Personal connections keep working", labels)
+        self.assertNotIn("reaches your team again", labels)
+        self.assertIn("New personal use needs a successful team sign-in", labels)
+        self.assertIn("another Angelo window holds an unsaved sign-in", labels)
+        self.required_sign_in("offline", allow_personal=False)   # Off: its own line says so; no promise either way.
+        labels = self.offline_labels()
+        self.assertNotIn("Personal connections keep working", labels)
+        self.assertNotIn("New personal use needs", labels)
+        from angelo_agent import managed_policy
+        managed_policy.reset(managed_policy.Policy())   # No policy: they do keep working.
+        self.assertIn("Personal connections keep working", self.offline_labels())
+
+    def test_sign_out_tooltip_does_not_claim_personal_connections_are_always_unaffected(self):
+        desc = self.glue.ANGELO_OT_team_sign_out.bl_description
+        self.assertNotIn("not affected", desc.lower())
+        self.assertNotIn("unaffected", desc.lower())
+        self.assertIn("requires a team sign-in", desc)
+
+    def test_the_welcome_and_the_team_chat_never_decide_on_team_only(self):
+        for name in ("chat_welcome.py", "team_chat.py", "providers_page_team.py", "team_offline.py",
+                     "team_account_ui.py"):
+            tree = ast.parse((ADDON / name).read_text())
+            used = [node.lineno for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+                    and node.attr == "team_only" and not isinstance(node.ctx, ast.Store)]
+            self.assertEqual(used, [], "%s: personal eligibility is connection_access.personal_allowed" % name)
 
     def test_a_renewed_key_replaces_the_mirrored_one(self):
         self.glue.pump(self.ui)
@@ -316,6 +491,47 @@ class UiIntegrationTests(unittest.TestCase):
         self.assertEqual(prefs.provider, "claude_api")
 
 
+class SignInChoiceTests(unittest.TestCase):
+    """Every sign-in control makes the same choice of label for every way a sign-in ends (review N4, 11-27): the
+    operator, AI Providers' short button, a control drawn untranslated and the + menu's row."""
+
+    def test_every_sign_in_control_offers_the_same_account(self):
+        from angelo_agent import chat_destinations
+        from angelo_agent.team_view import ENDS, OTHER_ACCOUNT_ENDS
+        with patch.dict(sys.modules, bpy_stub()):
+            glue = fresh(self, "team_account_ui", "team_chat", "preferences_ui")
+            for ended in ENDS:
+                view = AccountView(status="signed_out", ended=ended)
+                other = ended in OTHER_ACCOUNT_ENDS
+                usual = lambda label: team_connections.SIGN_IN_OTHER if other else label  # noqa: E731
+                with self.subTest(ended=ended), patch.object(glue, "account", lambda v=view: SimpleNamespace(
+                        view=lambda: v)):
+                    self.assertEqual(team_connections.sign_in_label(view), usual(team_connections.SIGN_IN_TEAM))
+                    self.assertEqual(team_connections.sign_in_text(view), usual(team_connections.SIGN_IN_TEAM))
+                    self.assertEqual(team_connections.sign_in_short(view), usual(team_connections.SIGN_IN_SHORT))
+                    self.assertEqual(chat_destinations._team_sign_in_label(), usual(chat_destinations.TEAM_SIGN_IN))
+        self.assertEqual(chat_destinations.TEAM_SIGN_IN, team_connections.SIGN_IN_TEAM)
+
+    def test_a_team_without_a_name_is_called_by_the_features_translated_name(self):
+        # Review N3, 11-27: a nameless organization was titled with an English literal, untranslated in every language.
+        from angelo_agent import team_access
+        from angelo_agent.display_text import Text, Verbatim
+        from angelo_agent.team_view import parse_tokens
+        # Tokens of the documented shape (16-4096 printable characters), so only the missing name is under test.
+        tokens = parse_tokens({"access_token": "fixture-access-token", "refresh_token": "fixture-refresh-token",
+                               "expires_in": 3600,
+                               "org": {"id": "org-1"}, "user": {"id": "user-1"}})
+        self.assertIsNotNone(tokens)
+        self.assertEqual(tokens["org_name"], "")
+        title = team_access.org_title("")
+        self.assertIsInstance(title, Text)
+        self.assertEqual(title.template, team_access.TEAM)
+        self.assertIsInstance(team_access.org_title("Northwind Studio"), Verbatim)
+        view = AccountView(status="signed_in", org_id="org-1", user_id="user-1", seat=True, providers=("anthropic",))
+        line = team_access.ready_line(view)
+        self.assertIsInstance(line.fields["org"], Text)   # Translated where shown, never "Signed in to ."
+
+
 class HygieneTests(unittest.TestCase):
     def test_new_modules_are_small_licensed_and_the_core_is_bpy_free(self):
         for name in CORE + ("team_account_ui.py", "team_chat.py", "team_status_bar.py"):
@@ -342,9 +558,21 @@ class HygieneTests(unittest.TestCase):
             # external_cli.py listens on a Unix-domain socket only (its own test forbids AF_INET there).
             if "AF_INET" in source or "TCPServer" in source or "HTTPServer" in source:
                 listeners.append(path.name)
-        # The sign-in callback, the live web preview's page server (doc/angelo/web_export.rst) and the Godot live
-        # link's authenticated server (doc/angelo/godot_link.rst).
-        self.assertEqual(listeners, ["engine_link_server.py", "team_signin.py", "web_preview_server.py"])
+        # The sign-in callback, the live web preview's page server (doc/angelo/web_export.rst), the Godot live
+        # link's authenticated server (doc/angelo/godot_link.rst) and live face capture's receiver
+        # (doc/angelo/face_expressions.rst, "Live"), and a Gemini subscription's tool server (doc/angelo/ai_providers.rst,
+        # "Gemini subscription": loopback, a random path and a per-session bearer token).
+        self.assertEqual(listeners, ["antigravity_mcp.py", "engine_link_server.py", "face_rig_stream.py",
+                                     "team_signin.py", "web_preview_server.py"])
+        # The one listener off loopback: a phone on the local network sends face-tracking packets, so it binds every
+        # local address, but only UDP, only reading numbers (never code), and only while the person's Go Live (a
+        # guarded grant, face_rig_live.start) holds it open; closing the card, a new file or Stop closes it.
+        source = (ADDON / "face_rig_stream.py").read_text()
+        self.assertIn("SOCK_DGRAM", source)
+        self.assertNotIn("SOCK_STREAM", source)
+        for forbidden in ("eval(", "exec(", "pickle", "marshal", "subprocess", "import_module"):
+            self.assertNotIn(forbidden, source)
+        self.assertIn("start = grant_guard.entry(start)", (ADDON / "face_rig_live.py").read_text())
         source = (ADDON / "team_signin.py").read_text()
         self.assertIn('super().__init__(("127.0.0.1", 0), _Handler)', source)
         self.assertNotIn("0.0.0.0", source)
@@ -355,6 +583,9 @@ class HygieneTests(unittest.TestCase):
         source = (ADDON / "engine_link_server.py").read_text()
         self.assertIn('self._listener.bind(("127.0.0.1", 0))', source)
         self.assertNotIn("0.0.0.0", source)
+        source = (ADDON / "antigravity_mcp.py").read_text()
+        self.assertIn('httpd = _Server(("127.0.0.1", 0), _handler(self))', source)
+        self.assertNotIn("0.0.0.0", source)
 
     def test_no_team_connection_can_be_created_through_the_store(self):
         source = (ADDON / "connections.py").read_text()
@@ -362,6 +593,33 @@ class HygieneTests(unittest.TestCase):
         # A stored TEAM record is skipped on read, wherever the parsing lives (connections._parsed since 1.0.6).
         self.assertRegex(source, r'if record\["method"\] == TEAM:\n\s+continue')
 
+
+
+class AgentOrganizationLabel(unittest.TestCase):
+    def test_an_agent_result_names_an_unnamed_organization_as_before(self):
+        """Review of 6a60e573f12, SHOULD 1: a token response with org.id and no org.name left team-library tool results
+        with "organization": "" (2.2.0 and R2 said "Angelo team"). ``org_name`` stays "" so the interface can say it in
+        the person's language; agent-facing results fall back to the English label, as before."""
+        from angelo_agent import team_view
+        self.assertEqual(team_view.AGENT_ORG_FALLBACK, "Angelo team")
+        source = (Path(__file__).resolve().parents[3] / "scripts/addons_core/angelo_agent/team_library_host.py").read_text(
+            encoding="utf-8")
+        self.assertEqual(source.count('"organization": client.org_name or AGENT_ORG_FALLBACK'), 2,
+                         "library search and IP listing both")
+        self.assertNotIn('"organization": client.org_name,', source)
+
+    def test_a_team_connection_of_an_unnamed_organization_still_says_team(self):
+        """Review of 5c2faa9c03e (SHOULD): the team's connection names (AI Enhance and model choices, beside personal
+        ones) kept 2.2.0's "Claude · Angelo team" for an organization the console sent no name for."""
+        from angelo_agent import team_connections
+        from angelo_agent.provider_registry import SPECS
+        for org_name, expected in (("", "Angelo team"), ("Studio Nine", "Studio Nine")):
+            with self.subTest(org_name=org_name):
+                view = SimpleNamespace(signed_in=True, providers=None, org_id="org-1", user_id="u-1", org_name=org_name)
+                view.providers = {SPECS[mode]["team_provider"] for mode in team_connections.TEAM_MODES_IN_ORDER}
+                names = [record["name"] for record in team_connections.records(view, "https://console.example").values()]
+                self.assertTrue(names)
+                self.assertTrue(all(name.endswith(" · " + expected) for name in names), names)
 
 if __name__ == "__main__":
     unittest.main()

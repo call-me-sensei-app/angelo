@@ -41,6 +41,7 @@ def scrolling(tag):
     yield pause(0.4)
     before, step = plan().first, 48 * placed.scale
     step *= 1 if plan().hidden[1] > 0 else -1   # Toward the side that still hides tiles (a short crowd ends soon).
+    step *= -1 if horizontal and run.right_to_left() else 1   # A strip read right to left pages on with a swipe right.
     # From the panel's centre as it stands now: a page changes its length, and a swipe that starts off it is the
     # view's (Windows T4: the last page's column ended above the old point).
     x, y = run.to_window(plan().panel)

@@ -21,6 +21,7 @@ import contextlib
 import importlib
 import itertools
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -65,6 +66,9 @@ AUDIT = {
     # the person's request; Stop planning ends it in Ask (break-it review M1), which is no longer Read only.
     "angelo.plan_go": False, "angelo.plan_stop": False,
     "angelo.context_folder": False,   # 2.1.0: lets the agent read a folder of the person's in this chat.
+    "angelo.face_live": False,   # 2.2.0: opens a UDP port on the local networks for a phone's face tracking.
+    "angelo.face_markers_confirm": False,   # 2.2.0: vouches for a face's markers (the landmark check trusts them).
+    "angelo.personal_endpoint": False,   # 2.2.0: the chat's requests go to a model server the person adds.
 }
 
 
@@ -77,6 +81,8 @@ ENTRY_FOR = {
     "angelo.new_connection": (["connections.ConnectionStore.add"], ".add("),
     "angelo.api_key": (["ui.prepare_controller"], "prepare_controller"),
     "angelo.endpoint_key": (["endpoint_sheet.EndpointSheet.submit"], "EndpointSheet"),
+    "angelo.personal_endpoint": (["personal_endpoint_sheet.PersonalEndpointSheet.submit", "personal_endpoint_ui.add",
+                                  "personal_endpoint_ui.set_key"], "PersonalEndpointSheet"),
     "angelo.connection_use": (["ui.choose_model_connection"], "choose_model_connection"),
     "angelo.use_connection": (["ui.prepare_controller"], "prepare_controller"),
     "angelo.connection_signin": (["authentication.NativeAuthentication.start"], "_authentication.start"),
@@ -113,6 +119,8 @@ ENTRY_FOR = {
     "angelo.undo_settings_import": (["settings_import.undo"], "_ask_undo"),
     "angelo.forget_agent_changes": (["agent_changes_forget.forget"], "forget("),
     "angelo.context_folder": (["context_folder_host.attach"], "context_folder_host.attach"),
+    "angelo.face_live": (["face_rig_live.start"], "start("),
+    "angelo.face_markers_confirm": (["face_rig_confirm.confirm_markers"], "confirm_markers("),
 }
 PACKAGE = "angelo_agent."   # ENTRIES names each entry by its full module name (r2 N4); the tables above omit it.
 
@@ -120,7 +128,7 @@ PACKAGE = "angelo_agent."   # ENTRIES names each entry by its full module name (
 def chat(**options):
     """Enough of a chat for ``set_options``'s own body (controller.Controller.set_options)."""
     return SimpleNamespace(state={"id": "chat", "options": dict(options)}, pending={}, version=0, save=lambda: None,
-                           _script_consent=None)
+                           lock=threading.RLock(), _folder_admissions={}, _script_consent=None)
 
 
 # A widening call of each conditional entry (``widens``), (args, kwargs): the rest refuse whatever they are given.
@@ -764,9 +772,465 @@ class InventoryTests(unittest.TestCase):
                     self.assertNotIn(inventory.NOT_A_GRANT.get(twin), shared, "a twin needs a reason of its own")
 
     def test_every_state_file_is_grant_state_or_not_with_a_reason(self):
-        self.check(inventory.state_names(), [("GRANT_STATE", inventory.GRANT_STATE),
-                                             ("NOT_GRANT_STATE", inventory.NOT_GRANT_STATE),
-                                             ("NOT_STATE", inventory.NOT_STATE)], "state-file names")
+        found = inventory.state_names()
+        self.assertIn("fab_browser_profile_session_windows.OWNER_MARKER", found)
+        self.assertEqual(found.get("path:.fab-metadata-"), "fab_browser_profile_allocation")
+        self.check(found, [("GRANT_STATE", inventory.GRANT_STATE),
+                           ("NOT_GRANT_STATE", inventory.NOT_GRANT_STATE),
+                           ("NOT_STATE", inventory.NOT_STATE)], "state-file names")
+
+    def test_state_file_helpers_resolve_bound_methods_and_import_aliases(self):
+        windows = ast.parse("""
+class WindowsProfileStore:
+    def publish(self):
+        open_leaf = self._file
+        temporary = '.replacement-' + token()
+        with open_leaf(self._metadata, name=temporary, create=True):
+            pass
+
+class WindowsProfileLease:
+    def acquire(self):
+        hold_leaf = self._hold
+        hold_leaf(name='owner-stamp', create=True)
+""")
+        macos = ast.parse("""
+from os import open as open_at
+
+def _replace_at(parent):
+    open_leaf = open_at
+    leaf = '.publish-' + token()
+    return open_leaf(leaf, flags, dir_fd=parent)
+""")
+        imports = (
+            ("from . import connections as metadata", "metadata.metadata_lock", "relative-module.lck"),
+            ("from .connections import metadata_lock as lock", "lock", "relative-function.lck"),
+            ("import angelo_agent.connections as metadata", "metadata.metadata_lock", "absolute-alias.lck"),
+            ("import angelo_agent.connections", "angelo_agent.connections.metadata_lock", "absolute-module.lck"),
+        )
+        for statement, helper, name in imports:
+            with self.subTest(statement=statement):
+                locking = ast.parse(f"{statement}\n{helper}(parent, name={name!r})")
+                trees = [
+                    ("fab_browser_profile_session_windows", windows),
+                    ("fab_browser_profile_allocation", macos),
+                    ("other_metadata", locking),
+                ]
+                with patch.object(inventory, "sources", return_value=iter(trees)):
+                    self.assertEqual(set(inventory.state_names()),
+                                     {"path:.replacement-", "path:owner-stamp", "path:.publish-", "path:" + name})
+
+    def test_chrome_lock_classification_requires_the_owned_probe(self):
+        from copy import deepcopy
+
+        module = "fab_browser_profile_session_windows"
+        probe = "_inactive_observation"
+        scoped = f"{module}.WindowsProfileLease.{probe}:path:lockfile"
+        plain = "path:lockfile"
+        windows = deepcopy(dict(inventory.sources())[module])
+        lease = next(node for node in windows.body if isinstance(node, ast.ClassDef)
+                     and node.name == "WindowsProfileLease")
+        unrelated = ast.parse("open('lockfile', 'wb')")
+        tables = set(inventory.GRANT_STATE) | set(inventory.NOT_GRANT_STATE) | set(inventory.NOT_STATE)
+        with patch.object(inventory, "sources", side_effect=lambda: iter((
+                (module, windows), ("other_state", unrelated)))):
+            found = inventory.state_names()
+            self.assertEqual(found.get(scoped), module)
+            self.assertEqual(found.get(plain), "other_state")
+            self.assertIn(scoped, inventory.NOT_STATE)
+            self.assertNotIn(plain, tables)
+
+            lease.body = [node for node in lease.body if getattr(node, "name", None) != probe]
+            found = inventory.state_names()
+            self.assertEqual(set(found) - tables, {plain})
+            self.assertIn(scoped, tables - set(found))
+
+    def test_workspace_tools_are_not_operators_unless_they_mix_in_operator_behavior(self):
+        """WorkSpaceTool toolbar entries share the ``module.name`` ``bl_idname`` shape but never register in
+        ``bpy.ops``; pure tools stay out of ``source_operators`` while any tool that mixes in Operator or defines or
+        inherits ``execute``/``invoke``/``modal`` is still caught."""
+        tree = ast.parse("""
+import bpy
+
+class ANGELO_TL_sample_tool(bpy.types.WorkSpaceTool):
+    bl_idname = "angelo.sample_tool"
+    bl_space_type = "VIEW_3D"
+
+class ANGELO_TL_sample_tool_image(ANGELO_TL_sample_tool):
+    bl_idname = "angelo.sample_tool_image"
+    bl_space_type = "IMAGE_EDITOR"
+
+class SneakyMixed(bpy.types.WorkSpaceTool, bpy.types.Operator):
+    bl_idname = "angelo.sneaky_mixed"
+
+class SneakyExecute(bpy.types.WorkSpaceTool):
+    bl_idname = "angelo.sneaky_execute"
+    def execute(self, context):
+        return {'FINISHED'}
+
+class SneakyChildInvoke(ANGELO_TL_sample_tool):
+    bl_idname = "angelo.sneaky_child_invoke"
+    def invoke(self, context, event):
+        return {'FINISHED'}
+
+class ToolBaseWithModal(bpy.types.WorkSpaceTool):
+    def modal(self, context, event):
+        return {'RUNNING_MODAL'}
+
+class SneakyInheritedModal(ToolBaseWithModal):
+    bl_idname = "angelo.sneaky_inherited_modal"
+
+class ToolBaseWithInvoke(bpy.types.WorkSpaceTool):
+    def invoke(self, context, event):
+        return {'FINISHED'}
+
+class SneakyInheritedInvoke(ToolBaseWithInvoke):
+    bl_idname = "angelo.sneaky_inherited_invoke"
+
+class PlainOperator(object):
+    bl_idname = "angelo.plain_operator"
+
+class CycleA(CycleB):
+    bl_idname = "angelo.cycle_a"
+
+class CycleB(CycleA):
+    pass
+""")
+        with patch.object(inventory, "sources", side_effect=lambda: iter([("tool_probe", tree)])):
+            declared, makers = inventory.source_operators()
+            self.assertEqual(makers, {})
+            self.assertNotIn("angelo.sample_tool", declared)
+            self.assertNotIn("angelo.sample_tool_image", declared)
+            self.assertEqual(set(declared), {
+                "angelo.sneaky_mixed",
+                "angelo.sneaky_execute",
+                "angelo.sneaky_child_invoke",
+                "angelo.sneaky_inherited_modal",
+                "angelo.sneaky_inherited_invoke",
+                "angelo.plain_operator",
+                "angelo.cycle_a",
+            })
+            resolver_ops = {idname for idname, _mod, _methods in inventory._Resolver().operators()}
+            self.assertEqual(resolver_ops, set(declared))
+
+    def test_workspace_tool_classifier_resolves_cross_module_imports_and_blender_aliases(self):
+        """Both ``source_operators`` and ``_Resolver.operators`` follow explicit add-on base imports (relative,
+        absolute, aliased, module-qualified, nested, re-exported), unambiguous module-level static aliases, and
+        Blender type aliases, excluding pure toolbar variants while retaining imported Operator bases, mixed classes,
+        ambiguous/cyclic alternatives, and inherited entry methods."""
+        real_pixel_art_ui = dict(inventory.sources())["pixel_art_ui"]
+        tool_bases = ast.parse("""
+import bpy
+
+class CustomToolBase(bpy.types.WorkSpaceTool):
+    bl_space_type = "VIEW_3D"
+
+class ToolBaseWithModal(bpy.types.WorkSpaceTool):
+    def modal(self, context, event):
+        return {'RUNNING_MODAL'}
+
+class ToolBaseWithInvoke(bpy.types.WorkSpaceTool):
+    def invoke(self, context, event):
+        return {'FINISHED'}
+""")
+        reexport_mod = ast.parse("""
+import bpy
+from .pixel_art_ui import ANGELO_TL_pixel_pencil
+from .tool_bases import CustomToolBase as ReexportedTool
+
+PencilBase = ANGELO_TL_pixel_pencil
+ChainedPencilBase = PencilBase
+toolbar_types = bpy.types
+""")
+        op_bases = ast.parse("""
+from bpy.types import Operator as BaseOp
+
+class RealOpBase(BaseOp):
+    bl_idname = "angelo.real_op_base"
+""")
+        sibling_tools = ast.parse("""
+import bpy
+from bpy.types import WorkSpaceTool as ToolbarTool, Operator as BaseOp
+import bpy.types as bt
+from bpy import types as btypes
+import bpy as b
+import other_lib
+from other_lib import WorkSpaceTool as ExternalTool
+from .pixel_art_ui import ANGELO_TL_pixel_pencil
+from angelo_agent.pixel_art_ui import ANGELO_TL_pixel_pencil as PencilAlias
+from .pixel_art_ui import ANGELO_TL_pixel_pencil as ShadowedToolBase
+from . import tool_bases as tb_rel
+import angelo_agent.tool_bases as tb_abs
+import angelo_agent.tool_bases
+from . import reexport_mod
+from .reexport_mod import ReexportedTool, PencilBase, ChainedPencilBase, toolbar_types
+from .tool_bases import ToolBaseWithModal, ToolBaseWithInvoke
+from .op_bases import RealOpBase
+from .op_bases import RealOpBase as ShadowedBase
+
+local_toolbar_types = bpy.types
+LocalToolAlias = local_toolbar_types.WorkSpaceTool
+StaticOpAlias = RealOpBase
+StaticBtOpAlias = local_toolbar_types.Operator
+
+if COND:
+    AmbiguousOpAlias = bpy.types.WorkSpaceTool
+else:
+    AmbiguousOpAlias = bpy.types.Operator
+
+if COND:
+    AmbiguousObjAlias = bpy.types.WorkSpaceTool
+else:
+    AmbiguousObjAlias = object
+
+DynamicReboundAlias = bpy.types.WorkSpaceTool
+if COND:
+    DynamicReboundAlias = get_base()
+
+AliasCycleA = AliasCycleB
+AliasCycleB = AliasCycleA
+SelfAttrCycle = SelfAttrCycle.Sub
+
+def _unrelated_helper():
+    class ShadowedBase(bpy.types.WorkSpaceTool):
+        pass
+    class ShadowedToolBase:
+        def execute(self, context):
+            return {'FINISHED'}
+
+class ToolNamespace:
+    from bpy.types import WorkSpaceTool as Base
+
+class VariantRelativePencil(ANGELO_TL_pixel_pencil):
+    bl_idname = "angelo.variant_relative_pencil"
+
+class VariantAbsoluteAliasPencil(PencilAlias):
+    bl_idname = "angelo.variant_abs_alias_pencil"
+
+class VariantRelativeModuleAttr(tb_rel.CustomToolBase):
+    bl_idname = "angelo.variant_rel_mod_attr"
+
+class VariantImportAliasAttr(tb_abs.CustomToolBase):
+    bl_idname = "angelo.variant_import_alias_attr"
+
+class VariantDottedImportAttr(angelo_agent.tool_bases.CustomToolBase):
+    bl_idname = "angelo.variant_dotted_import_attr"
+
+class VariantReexported(ReexportedTool):
+    bl_idname = "angelo.variant_reexported"
+
+class VariantModuleAliasBase(PencilBase):
+    bl_idname = "angelo.variant_module_alias_base"
+
+class VariantChainedModuleAlias(ChainedPencilBase):
+    bl_idname = "angelo.variant_chained_module_alias"
+
+class VariantAttrModuleAlias(reexport_mod.PencilBase):
+    bl_idname = "angelo.variant_attr_module_alias"
+
+class VariantToolbarTypesLocal(local_toolbar_types.WorkSpaceTool):
+    bl_idname = "angelo.variant_toolbar_types_local"
+
+class VariantToolbarTypesImported(toolbar_types.WorkSpaceTool):
+    bl_idname = "angelo.variant_toolbar_types_imported"
+
+class VariantLocalToolAlias(LocalToolAlias):
+    bl_idname = "angelo.variant_local_tool_alias"
+
+class InverseShadowedTool(ShadowedToolBase):
+    bl_idname = "angelo.inverse_shadowed_tool"
+
+class DirectAliasTool(ToolbarTool):
+    bl_idname = "angelo.direct_alias_tool"
+
+class ModuleAliasTool(bt.WorkSpaceTool):
+    bl_idname = "angelo.module_alias_tool"
+
+class FromTypesAliasTool(btypes.WorkSpaceTool):
+    bl_idname = "angelo.from_types_alias_tool"
+
+class BpyAliasTool(b.types.WorkSpaceTool):
+    bl_idname = "angelo.bpy_alias_tool"
+
+class SiblingRealOp(RealOpBase):
+    bl_idname = "angelo.sibling_real_op"
+
+class CrossModuleMixed(ANGELO_TL_pixel_pencil, RealOpBase):
+    bl_idname = "angelo.cross_module_mixed"
+
+class DirectToolCrossOpMixed(bpy.types.WorkSpaceTool, RealOpBase):
+    bl_idname = "angelo.direct_tool_cross_op_mixed"
+
+class DirectToolAliasOpMixed(bpy.types.WorkSpaceTool, BaseOp):
+    bl_idname = "angelo.direct_tool_alias_op_mixed"
+
+class MixedWithStaticOpAlias(PencilBase, StaticOpAlias):
+    bl_idname = "angelo.mixed_static_op_alias"
+
+class AliasMixed(ToolbarTool, BaseOp):
+    bl_idname = "angelo.alias_mixed"
+
+class DirectAliasOp(BaseOp):
+    bl_idname = "angelo.direct_alias_op"
+
+class ModuleAliasOp(bt.Operator):
+    bl_idname = "angelo.module_alias_op"
+
+class StaticBtOpAliasClass(StaticBtOpAlias):
+    bl_idname = "angelo.static_bt_op_alias"
+
+class ConflictingOpAliasClass(AmbiguousOpAlias):
+    bl_idname = "angelo.conflicting_op_alias"
+
+class ConflictingObjAliasClass(AmbiguousObjAlias):
+    bl_idname = "angelo.conflicting_obj_alias"
+
+class DynamicReboundAliasClass(DynamicReboundAlias):
+    bl_idname = "angelo.dynamic_rebound_alias"
+
+class CyclicAliasClass(AliasCycleA):
+    bl_idname = "angelo.cyclic_alias"
+
+class SelfAttrCycleClass(SelfAttrCycle):
+    bl_idname = "angelo.self_attr_cycle"
+
+class NamespaceAttrImport(ToolNamespace.Base):
+    bl_idname = "angelo.namespace_attr_import"
+
+class CrossInheritedModal(ToolBaseWithModal):
+    bl_idname = "angelo.cross_inherited_modal"
+
+class CrossInheritedInvoke(ToolBaseWithInvoke):
+    bl_idname = "angelo.cross_inherited_invoke"
+
+class ExternalFakeTool(ExternalTool):
+    bl_idname = "angelo.external_fake_tool"
+
+class ExternalFakeModuleAttrTool(other_lib.WorkSpaceTool):
+    bl_idname = "angelo.external_fake_mod_attr_tool"
+
+class ShadowedControlOp(ShadowedBase):
+    bl_idname = "angelo.shadowed_control_op"
+""")
+        nested_tools = ast.parse("""
+from ..pixel_art_ui import ANGELO_TL_pixel_pencil
+
+class NestedVariantPencil(ANGELO_TL_pixel_pencil):
+    bl_idname = "angelo.nested_variant_pencil"
+""")
+        cycle_a = ast.parse("""
+from .cycle_b import CrossCycleB, ReexportLoop
+if COND:
+    from bpy.types import WorkSpaceTool as CondCycleBase
+else:
+    from .cycle_b import CondCycleBase
+
+class CrossCycleA(CrossCycleB):
+    bl_idname = "angelo.cross_cycle_a"
+
+class ReexportCycleOp(ReexportLoop):
+    bl_idname = "angelo.reexport_cycle_op"
+
+class CondCycleToolOrLoop(CondCycleBase):
+    bl_idname = "angelo.cond_cycle_tool_or_loop"
+""")
+        cycle_b = ast.parse("""
+from .cycle_a import CrossCycleA, ReexportLoop, CondCycleBase
+
+class CrossCycleB(CrossCycleA):
+    pass
+""")
+        fixture = [
+            ("pixel_art_ui", real_pixel_art_ui),
+            ("tool_bases", tool_bases),
+            ("reexport_mod", reexport_mod),
+            ("op_bases", op_bases),
+            ("sibling_tools", sibling_tools),
+            ("sub/nested_tools", nested_tools),
+            ("cycle_a", cycle_a),
+            ("cycle_b", cycle_b),
+        ]
+        with patch.object(inventory, "sources", side_effect=lambda: iter(fixture)):
+            declared, makers = inventory.source_operators()
+            self.assertEqual(makers, {})
+            excluded_tools = {
+                "angelo.pixel_pencil",
+                "angelo.pixel_pencil_image",
+                "angelo.variant_relative_pencil",
+                "angelo.variant_abs_alias_pencil",
+                "angelo.variant_rel_mod_attr",
+                "angelo.variant_import_alias_attr",
+                "angelo.variant_dotted_import_attr",
+                "angelo.variant_reexported",
+                "angelo.variant_module_alias_base",
+                "angelo.variant_chained_module_alias",
+                "angelo.variant_attr_module_alias",
+                "angelo.variant_toolbar_types_local",
+                "angelo.variant_toolbar_types_imported",
+                "angelo.variant_local_tool_alias",
+                "angelo.inverse_shadowed_tool",
+                "angelo.direct_alias_tool",
+                "angelo.module_alias_tool",
+                "angelo.from_types_alias_tool",
+                "angelo.bpy_alias_tool",
+                "angelo.nested_variant_pencil",
+            }
+            for tool_id in excluded_tools:
+                self.assertNotIn(tool_id, declared)
+            expected_retained = {
+                "angelo.real_op_base",
+                "angelo.sibling_real_op",
+                "angelo.cross_module_mixed",
+                "angelo.direct_tool_cross_op_mixed",
+                "angelo.direct_tool_alias_op_mixed",
+                "angelo.mixed_static_op_alias",
+                "angelo.alias_mixed",
+                "angelo.direct_alias_op",
+                "angelo.module_alias_op",
+                "angelo.static_bt_op_alias",
+                "angelo.conflicting_op_alias",
+                "angelo.conflicting_obj_alias",
+                "angelo.dynamic_rebound_alias",
+                "angelo.cyclic_alias",
+                "angelo.self_attr_cycle",
+                "angelo.namespace_attr_import",
+                "angelo.cross_inherited_modal",
+                "angelo.cross_inherited_invoke",
+                "angelo.external_fake_tool",
+                "angelo.external_fake_mod_attr_tool",
+                "angelo.shadowed_control_op",
+                "angelo.cross_cycle_a",
+                "angelo.reexport_cycle_op",
+                "angelo.cond_cycle_tool_or_loop",
+            }
+            self.assertTrue(expected_retained.issubset(set(declared)),
+                            f"missing expected operators: {sorted(expected_retained - set(declared))}")
+            resolver_ops = {idname for idname, _mod, _methods in inventory._Resolver().operators()}
+            self.assertEqual(resolver_ops, set(declared))
+
+        # Aliased Operator base without bl_idname is still flagged by source_operators.
+        missing_id = ast.parse("""
+from bpy.types import Operator as BaseOp
+import bpy.types as bt
+
+StaticAliasOp = BaseOp
+
+class MissingIdAliasOp(BaseOp):
+    pass
+
+class MissingIdBtOp(bt.Operator):
+    pass
+
+class MissingIdStaticAliasOp(StaticAliasOp):
+    pass
+""")
+        with patch.object(inventory, "sources", side_effect=lambda: iter([("alias_no_id", missing_id)])):
+            declared, _ = inventory.source_operators()
+            self.assertEqual(set(declared), {
+                "(no bl_idname) alias_no_id.MissingIdAliasOp",
+                "(no bl_idname) alias_no_id.MissingIdBtOp",
+                "(no bl_idname) alias_no_id.MissingIdStaticAliasOp",
+            })
+
 
 if __name__ == "__main__":
     unittest.main()

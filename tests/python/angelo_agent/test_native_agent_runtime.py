@@ -219,6 +219,8 @@ class AgentRuntimeTests(AgentRuntimeFixture, unittest.TestCase):
         self.ready()
         self.pump()
         self.assertFalse(self.c.busy)
+        self.assertEqual(self.c.state["messages"][activity_index]["status"], "completed")
+        self.assertEqual(self.c.state["messages"][activity_index]["result"]["status"], "committed")
         self.assertEqual(self.executor.backends[self.c.state["id"]].commits, 1)
         self.assertFalse(self.c.native_previews())
 

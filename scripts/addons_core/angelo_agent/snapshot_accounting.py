@@ -61,6 +61,9 @@ class StoreAccounting:
             sizes = dict(connection.execute("SELECT id, stored FROM chunks"))
         return cls(manifests, sizes, store.usage()["index_bytes"], pressure_refs=pressure_refs)
 
+    def counts_pressure(self, ref):
+        return ref in self._pressure_refs
+
     def simulation(self):
         return _Simulation(self)
 
@@ -112,6 +115,9 @@ class StoreBound:
                 return None
             stored = connection.execute("SELECT COALESCE(SUM(stored), 0) FROM chunks").fetchone()[0]
         return cls(stored + store.usage()["index_bytes"])
+
+    def counts_pressure(self, ref):
+        return False
 
     def simulation(self):
         return _Unreleased()

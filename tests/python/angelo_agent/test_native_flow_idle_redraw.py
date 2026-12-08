@@ -59,6 +59,14 @@ class Host(unittest.TestCase):
         }
         patches = [mock.patch.dict("sys.modules", MODULES)]
         patches += [mock.patch.object(flow_host, name, value) for name, value in stand_ins.items()]
+        # A name flow_host only re-exports is read by its own module's code there (f45fb09dceb moved the catalog reads
+        # to flow_catalog, whose _catalog calls its own catalog_entries): stand in where it is defined too, or the
+        # refresh reads the real catalog (ui, gpu) and every test here depends on what an earlier file left behind.
+        # Its own globals, not sys.modules: that module was imported inside a sys.modules patch and may be in none.
+        for name, value in stand_ins.items():
+            home = getattr(getattr(flow_host, name, None), "__globals__", None)
+            if home is not None and home is not vars(flow_host) and name in home:
+                patches.append(mock.patch.dict(home, {name: value}))
         patches += [mock.patch.object(tree, "tree_flow", lambda item: {"name": item.name}),
                     mock.patch.object(tree, "recipe_problem", lambda item: None),
                     mock.patch.object(tree, "flow_id", lambda item: item.name),

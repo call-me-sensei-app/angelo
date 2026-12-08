@@ -585,6 +585,25 @@ class OnVolume(Scenarios):
 
 
 class PairedScenarios:
+    def test_the_clean_up_work_folder_goes_with_its_own_companion_never_another(self):
+        """The cause of the .angelo-cleanup-* folders 2.2.0 found left in output folders on FAT and exFAT: macOS gives
+        the work folder (``job_output_links.private_sibling``) its own ._ companion, and its removal refused every
+        companion. Now that one goes with it; a companion that is another file keeps both."""
+        def left():
+            return sorted(name for name in os.listdir(self.root) if "angelo-cleanup" in name)
+        with cf._private_directory(self.root) as parent:
+            with job_output_links.private_sibling(parent, ".angelo-cleanup-own"):
+                made = (self.root / "._.angelo-cleanup-own").exists()
+            self.assertEqual(left(), [], "the work folder goes with its own companion")
+            if not made:
+                self.skipTest(environment_skip("this interpreter's folders carry no metadata here: no ._ companion"))
+            with job_output_links.private_sibling(parent, ".angelo-cleanup-other"):
+                companion = self.root / "._.angelo-cleanup-other"
+                data = companion.read_bytes()
+                companion.unlink()
+                companion.write_bytes(data)   # Another file in its place, the same bytes.
+            self.assertEqual(left(), ["._.angelo-cleanup-other", ".angelo-cleanup-other"], "another keeps both")
+
     def test_paired_metadata_moves_with_payload_but_marker_is_never_payload(self):
         staging = self.staging('renders/anim', 'pair')
         self.put((staging.path / 'frame.png'), b'frame-data')

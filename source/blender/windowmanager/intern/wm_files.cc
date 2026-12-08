@@ -16,6 +16,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <climits>
@@ -86,6 +87,8 @@
 #ifndef WITH_CYCLES
 #  include "BKE_addon.h"
 #endif
+#include "BKE_angelo_document_replacement.hh"
+#include "BKE_angelo_document_resume.hh"
 #include "BKE_appdir.hh"
 #include "BKE_bpath.hh"
 #include "BKE_customdata.hh"
@@ -115,6 +118,7 @@
 #include "BKE_main.hh"
 #include "BKE_main_namemap.hh"
 #include "BKE_node.hh"
+#include "BKE_node_legacy_types.hh"
 #include "BKE_node_tree_update.hh"
 #include "BKE_packedFile.hh"
 #include "BKE_report.hh"
@@ -128,12 +132,19 @@
 #include "../../blenloader/intern/checkpoint_write_context.hh"
 #include "../../editors/sculpt_paint/mesh/sculpt_main_undo_snapshot_access.hh"
 #include "ED_sculpt.hh"
+#include "DNA_camera_types.h"
 #include "DNA_key_types.h"
 #include "DNA_layer_types.h"
+#include "DNA_light_types.h"
+#include "DNA_linestyle_types.h"
+#include "DNA_material_types.h"
 #include "DNA_mesh_types.h"
 #include "DNA_meshdata_types.h"
-#include "DNA_object_types.h"
 #include "DNA_modifier_types.h"
+#include "DNA_node_types.h"
+#include "DNA_object_types.h"
+#include "DNA_texture_types.h"
+#include "DNA_world_types.h"
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_query.hh"
 #include "bmesh.hh"
@@ -528,6 +539,9 @@ static void wm_file_read_setup_wm_finalize(bContext *C,
                                            Main *bmain,
                                            BlendFileReadWMSetupData *wm_setup_data)
 {
+  /* Jobs were drained before installing this Main. Retire old watches even if a Python
+   * cleanup could not reach its native teardown. A failed read keeps its original Main. */
+  bke::id::bake_after_main_replacement(*bmain);
   BLI_assert(BLI_listbase_count_at_most(&bmain->wm, 2) <= 1);
   BLI_assert(wm_setup_data != nullptr);
   wmWindowManager *wm = bmain->wm.first();
@@ -654,6 +668,8 @@ static void wm_init_userdef(Main *bmain)
 #define BKE_READ_EXOTIC_FAIL_PATH -3   /* File format is not supported. */
 #define BKE_READ_EXOTIC_FAIL_FORMAT -2 /* File format is not supported. */
 #define BKE_READ_EXOTIC_FAIL_OPEN -1   /* Can't open the file. */
+/* Angelo: not the file the load must read (#WM_file_read's `angelo_expected`). */
+#define WM_READ_EXOTIC_NOT_CHECKED -100
 #define BKE_READ_EXOTIC_OK_BLEND 0     /* `.blend` file. */
 #if 0
 #  define BKE_READ_EXOTIC_OK_OTHER 1 /* Other supported formats. */
@@ -668,8 +684,60 @@ static void wm_init_userdef(Main *bmain)
  * we could support registering other file formats and their loaders.
  * \{ */
 
+/** Angelo: one decimal field of at most 64 bits (digits only, no sign or space), or nothing. */
+static std::optional<uint64_t> wm_angelo_parse_u64(std::string_view text)
+{
+  if (text.empty() || text.size() > 20) {
+    return std::nullopt;
+  }
+  uint64_t value = 0;
+  for (const char c : text) {
+    if (c < '0' || c > '9') {
+      return std::nullopt;
+    }
+    const uint64_t digit = uint64_t(c - '0');
+    if (value > (UINT64_MAX - digit) / 10) {
+      return std::nullopt;
+    }
+    value = value * 10 + digit;
+  }
+  return value;
+}
+
+/** Angelo: "device:low:high" (#FileIdentity's device and file ID, decimal), as the engine link writes it for
+ * the open operator's `angelo_expect_identity`; nothing when malformed in any way. */
+static std::optional<FileIdentity> wm_angelo_parse_identity(std::string_view text)
+{
+  const size_t first = text.find(':');
+  const size_t second = first == std::string_view::npos ? first : text.find(':', first + 1);
+  if (second == std::string_view::npos || text.find(':', second + 1) != std::string_view::npos) {
+    return std::nullopt;
+  }
+  const std::optional<uint64_t> device = wm_angelo_parse_u64(text.substr(0, first));
+  const std::optional<uint64_t> low = wm_angelo_parse_u64(text.substr(first + 1, second - first - 1));
+  const std::optional<uint64_t> high = wm_angelo_parse_u64(text.substr(second + 1));
+  if (!device || !low || !high) {
+    return std::nullopt;
+  }
+  FileIdentity identity;
+  identity.device = *device;
+  identity.index_low = *low;
+  identity.index_high = *high;
+  return identity;
+}
+
+/** Angelo: `file` is the one `expected` names (a zero file ID is none: Windows' "unknown"). */
+static bool wm_angelo_is_expected(const int file, const FileIdentity &expected)
+{
+  FileIdentity opened;
+  return (expected.index_low != 0 || expected.index_high != 0) &&
+         BLI_file_identity_descriptor(file, &opened) &&
+         (opened.index_low != 0 || opened.index_high != 0) &&
+         BLI_file_identity_same_file(opened, expected);
+}
+
 /* Intended to check for non-blender formats but for now it only reads blends. */
-static int wm_read_exotic(const char *filepath)
+static int wm_read_exotic(const char *filepath, const FileIdentity *expected = nullptr)
 {
   /* Make sure we're not trying to read a directory. */
 
@@ -682,6 +750,10 @@ static int wm_read_exotic(const char *filepath)
   const int filedes = BLI_open(filepath, O_BINARY | O_RDONLY, 0);
   if (filedes == -1) {
     return BKE_READ_EXOTIC_FAIL_OPEN;
+  }
+  if (expected != nullptr && !wm_angelo_is_expected(filedes, *expected)) {
+    close(filedes); /* Before any byte of another file is read. */
+    return WM_READ_EXOTIC_NOT_CHECKED;
   }
   FileReader *file = BLO_file_reader_uncompressed_from_descriptor(filedes);
   if (!file) {
@@ -866,6 +938,112 @@ static bool wm_angelo_dialog_save = false;
 /** `op->customdata` of a Save the person confirmed in the question's popup; a script's operator
  * never carries it. */
 static char wm_angelo_confirmed_save;
+/** Angelo: Save's questions (the overwrite popup, the restored scene's confirmation) numbered as
+ * they are asked, each bound to its own popup or operator, and the number an approved Save answers
+ * while its own successful working write notifies handlers (0 otherwise). Save Version finishes
+ * from the exact saved state before `save_post` runs, never after another window's or a nested
+ * save (`helpers_save_continue.py`). */
+struct AngeloRestoredQuestion {
+  int question = 0;
+  uint64_t document_gen = 0;
+  std::string filepath;
+};
+static uint64_t wm_angelo_document_gen = 1;
+static int wm_angelo_save_question = 0;
+static int wm_angelo_dialog_answer = 0;
+static int wm_angelo_save_answer = 0;
+static Map<const wmOperator *, AngeloRestoredQuestion> wm_angelo_restored_questions;
+static Set<int> wm_angelo_open_questions;
+static Vector<int> wm_angelo_in_flight_answers;
+static int wm_angelo_write_depth = 0;
+static WMAngeloPostWriteFn wm_angelo_post_write = nullptr;
+struct AngeloActiveWrite {
+  int fileflags = 0;
+  BlendThumbnail *thumb = nullptr;
+};
+static const AngeloActiveWrite *wm_angelo_active_write = nullptr;
+
+static std::string wm_angelo_canonical_path(const char *filepath)
+{
+  if (filepath == nullptr || filepath[0] == '\0') {
+    return "";
+  }
+  char canonical[FILE_MAX];
+  STRNCPY(canonical, filepath);
+  BLI_path_canonicalize_native(canonical, sizeof(canonical));
+  return std::string(canonical);
+}
+
+static bool wm_angelo_same_path(const std::string &first, const std::string &second)
+{
+  return !first.empty() && !second.empty() &&
+         BLI_path_cmp_normalized(first.c_str(), second.c_str()) == 0;
+}
+
+static bool wm_angelo_question_matches_document(const Main *bmain,
+                                                const uint64_t document_gen,
+                                                const std::string &filepath)
+{
+  if (bmain == nullptr || document_gen != wm_angelo_document_gen) {
+    return false;
+  }
+  return wm_angelo_same_path(wm_angelo_canonical_path(BKE_main_blendfile_path(bmain)), filepath);
+}
+
+static void wm_angelo_invalidate_save_popups(bContext *C);
+
+int WM_angelo_save_question()
+{
+  return wm_angelo_save_question;
+}
+
+int WM_angelo_save_answer()
+{
+  return wm_angelo_save_answer;
+}
+
+bool WM_angelo_save_answer_in_flight(const int question)
+{
+  return question > 0 && wm_angelo_in_flight_answers.contains(question);
+}
+
+bool WM_angelo_save_question_open(const int question)
+{
+  return BLI_thread_is_main() && question > 0 && wm_angelo_open_questions.contains(question);
+}
+
+int WM_angelo_write_depth()
+{
+  return BLI_thread_is_main() ? wm_angelo_write_depth : 0;
+}
+
+void WM_angelo_post_write_set(WMAngeloPostWriteFn fn)
+{
+  wm_angelo_post_write = fn;
+}
+
+static bool wm_save_restore_admit(ReportList *reports);
+
+bool WM_angelo_write_version_copy(const char *filepath, ReportList *reports)
+{
+  if (!BLI_thread_is_main() || filepath == nullptr || filepath[0] == '\0' ||
+      !wm_save_restore_admit(reports))
+  {
+    return false;
+  }
+  Main *bmain = G_MAIN;
+  if (bmain == nullptr) {
+    return false;
+  }
+  const int fileflags = wm_angelo_active_write ? wm_angelo_active_write->fileflags : G.fileflags;
+  BlendFileWriteParams params{};
+  params.remap_mode = BLO_WRITE_PATH_REMAP_RELATIVE;
+  params.use_save_versions = false;
+  params.use_save_as_copy = true;
+  params.use_durable = true;
+  params.thumb = wm_angelo_active_write ? wm_angelo_active_write->thumb : bmain->blen_thumb;
+  return BLO_write_file(bmain, filepath, fileflags, &params, reports);
+}
 
 void WM_angelo_state_root_set(const char *root)
 {
@@ -1116,6 +1294,8 @@ bool WM_angelo_adopt_restored_document(bContext *C, ReportList *reports)
   /* The document's own path first: relative paths, and library paths with them, resolve
    * against it from here on. */
   STRNCPY(bmain->filepath, document);
+  wm_angelo_document_gen++;
+  wm_angelo_invalidate_save_popups(C);
   /* A snapshot holds every external path absolute (#WM_checkpoint_capture_write). Give back the
    * relative spelling each path had in the document before Restore, packed files included, so
    * saving over the file keeps its path style. A path the document did not hold stays absolute. */
@@ -1262,7 +1442,11 @@ static void wm_file_read_post(bContext *C,
   wmWindowManager *wm = CTX_wm_manager(C);
   if (params->use_data && params->success) {
     /* Angelo: a read that replaced the document ends its question (a preferences read never does). */
+    wm_angelo_document_gen++;
+    wm_angelo_invalidate_save_popups(C);
     wm_angelo_restored_unconfirmed.clear();
+    wm_angelo_restored_questions.clear();
+    wm_angelo_open_questions.clear();
   }
 
   const bool use_data = params->use_data;
@@ -1479,11 +1663,22 @@ bool WM_checkpoint_restore(bContext *C,
                            FunctionRef<bool(Main &, CheckpointCaptureOwner *)> preserve_callback_edits,
                            FunctionRef<void()> end_runtime,
                            ReportList *reports,
-                           bool *r_replaced)
+                           bool *r_replaced,
+                           const UndoCaptureScope *one_file_guard,
+                           FunctionRef<void()> *one_file_replacing)
 {
   if (r_replaced) { *r_replaced = false; }
+  /* Angelo: the one gate before the document is replaced (BKE_angelo_document_replacement.hh). */
+  if (!blender::bke::document_replacement_admit(reports)) {
+    if (prepared_base) {
+      BLO_blendfiledata_free(prepared_base);
+    }
+    return false;
+  }
+  const blender::bke::ScopedDocumentReplacement replacing; /* No holder starts holding while it runs. */
   if (!BLI_thread_is_main() || !prepared_base || !prepared_base->main ||
-      prepared_base->main->is_read_invalid || BKE_undosys_restore_protects_main())
+      prepared_base->main->is_read_invalid || bool(one_file_guard) != bool(one_file_replacing) ||
+      (!one_file_guard && BKE_undosys_restore_protects_main()))
   {
     BKE_report(reports, RPT_ERROR, "Restore was refused before replacement: no valid prepared BASE or Undo is busy");
     BLO_blendfiledata_free(prepared_base);
@@ -1491,12 +1686,16 @@ bool WM_checkpoint_restore(bContext *C,
   }
   Main *old_main = CTX_data_main(C);
   Main *target_main = prepared_base->main;
-  CheckpointCaptureOwner *owner = BKE_undosys_checkpoint_restore_begin(old_main, target_main);
+  CheckpointCaptureOwner *owner = BKE_undosys_checkpoint_restore_begin(
+      old_main, target_main, one_file_guard);
   if (!owner) {
     BKE_report(reports, RPT_ERROR, "Restore was refused before replacement: its native owner could not begin");
     BLO_blendfiledata_free(prepared_base);
     return false;
   }
+  /* The window the Restore was asked in: its initial snapshot records that window's scene, though
+   * the file read sets the context to the first window before publishing it (angelo_undo.cc). */
+  BKE_undosys_checkpoint_restore_window_set(owner, CTX_wm_window(C));
   struct OwnerEnd {
     bContext *context;
     Main *target;
@@ -1574,6 +1773,7 @@ bool WM_checkpoint_restore(bContext *C,
   G.fileflags = (G.fileflags | G_FILE_NO_UI) & ~G_FILE_RECOVER_READ;
   G.f &= ~G_FLAG_SCRIPT_AUTOEXEC;
   /* From here the previous document is freed: any later failure is a partial Restore. */
+  if (one_file_replacing) { (*one_file_replacing)(); }
   if (r_replaced) { *r_replaced = true; }
   BKE_blendfile_read_setup_readfile(C, prepared_base, &params, setup, &read_report, false, nullptr);
   Main *main = CTX_data_main(C);
@@ -1638,7 +1838,11 @@ static void wm_read_callback_pre_wrapper(bContext *C, const char *filepath)
   Main *bmain = CTX_data_main(C);
   /* NOTE: either #BKE_CB_EVT_LOAD_POST or #BKE_CB_EVT_LOAD_POST_FAIL must run.
    * Runs at the end of this function, don't return beforehand. */
-  BKE_callback_exec_string(bmain, filepath, BKE_CB_EVT_LOAD_PRE);
+  {
+    /* Angelo: a load_pre handler never replaces the document this read is about to replace. */
+    const bke::angelo::DocumentResumeScope resume_scope;
+    BKE_callback_exec_string(bmain, filepath, BKE_CB_EVT_LOAD_PRE);
+  }
 
   /* Auto save (if enabled) the project config and then see if we should load in a
    * new project if the project root path has changed.
@@ -1828,8 +2032,13 @@ static bool wm_save_restore_admit(ReportList *reports)
   return true;
 }
 
-static bool wm_file_restore_admit(ReportList *reports)
+/** An undo restore protects Main (an operation that only reads or writes settings). */
+static bool wm_file_undo_restore_admit(ReportList *reports)
 {
+  /* Angelo: the one gate before the document is replaced (BKE_angelo_document_replacement.hh). */
+  if (!blender::bke::document_replacement_admit(reports)) {
+    return false;
+  }
   if (BKE_undosys_restore_protects_main()) {
     BKE_report(reports, RPT_ERROR, BKE_undosys_restore_refusal_message());
     return false;
@@ -1837,14 +2046,22 @@ static bool wm_file_restore_admit(ReportList *reports)
   return true;
 }
 
+static bool wm_file_restore_admit(ReportList *reports)
+{
+  return wm_file_undo_restore_admit(reports);
+}
+
 bool WM_file_read(bContext *C,
                   const char *filepath,
                   const bool use_scripts_autoexec_check,
-                  ReportList *reports)
+                  ReportList *reports,
+                  const FileIdentity *angelo_expected)
 {
   if (!wm_file_restore_admit(reports)) {
     return false;
   }
+  /* Angelo: no holder starts holding while this read runs (its load_pre handlers included). */
+  const blender::bke::ScopedDocumentReplacement replacing;
 #ifdef WITH_PYTHON
   BPY_angelo_guard_connections_ready(); /* The start snapshot first: the document's paths may connect shares. */
 #endif
@@ -1869,11 +2086,12 @@ bool WM_file_read(bContext *C,
   /* First try to append data from exotic file formats. */
   /* It throws error box when file doesn't exist and returns -1. */
   /* NOTE(ton): it should set some error message somewhere. */
-  const int retval = wm_read_exotic(filepath);
+  const int retval = wm_read_exotic(filepath, angelo_expected);
 
   /* We didn't succeed, now try to read Blender file. */
   if (retval == BKE_READ_EXOTIC_OK_BLEND) {
     BlendFileReadParams params{};
+    params.angelo_expected = angelo_expected;
     params.is_startup = false;
     /* Loading preferences when the user intended to load a regular file is a security
      * risk, because the excluded path list is also loaded. Further it's just confusing
@@ -1955,6 +2173,12 @@ bool WM_file_read(bContext *C,
                 "Cannot read file \"%s\": %s",
                 filepath,
                 errno ? strerror(errno) : RPT_("unable to open the file"));
+  }
+  else if (retval == WM_READ_EXOTIC_NOT_CHECKED) {
+    BKE_reportf(reports,
+                RPT_ERROR,
+                "Cannot read file \"%s\": it is not the file that was checked",
+                filepath);
   }
   else if (retval == BKE_READ_EXOTIC_FAIL_FORMAT) {
     BKE_reportf(reports, RPT_ERROR, "File format is not supported in file \"%s\"", filepath);
@@ -2048,6 +2272,7 @@ bool wm_homefile_read_ex(bContext *C,
   if (!wm_file_restore_admit(reports)) {
     return false;
   }
+  const blender::bke::ScopedDocumentReplacement replacing; /* Angelo: no holder starts holding while it runs. */
   /* NOTE: unlike #WM_file_read, don't set the wait cursor when reading the home-file.
    * While technically both are reading a file and could use the wait cursor,
    * avoid doing so for the following reasons.
@@ -3270,6 +3495,108 @@ class CheckpointExternalData {
   }
 };
 
+static bool checkpoint_shader_ntree_has_bpaths(const bNodeTree *ntree)
+{
+  if (ntree == nullptr) {
+    return false;
+  }
+  if (ntree->id.library_weak_reference != nullptr || ntree->type != NTREE_SHADER) {
+    return true;
+  }
+  for (const bNode &node : ntree->nodes) {
+    if (ELEM(node.type_legacy, SH_NODE_SCRIPT, SH_NODE_TEX_IES)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Conservative fast-check for whether #BKE_bpath_foreach_path_main with
+ * #BKE_BPATH_FOREACH_PATH_SKIP_LINKED can visit any external file path in \a main.
+ * Mirrors every local #IDTypeInfo::foreach_path, embedded #bNodeTree, and
+ * #ID::library_weak_reference checked by #BKE_bpath_foreach_path_id.
+ */
+static bool checkpoint_main_has_bpaths(Main &main)
+{
+  if (!BLI_listbase_is_empty(&main.images) || !BLI_listbase_is_empty(&main.libraries) ||
+      !BLI_listbase_is_empty(&main.sounds) || !BLI_listbase_is_empty(&main.fonts) ||
+      !BLI_listbase_is_empty(&main.movieclips) || !BLI_listbase_is_empty(&main.cachefiles) ||
+      !BLI_listbase_is_empty(&main.texts) || !BLI_listbase_is_empty(&main.volumes) ||
+      !BLI_listbase_is_empty(&main.nodetrees))
+  {
+    return true;
+  }
+  for (Scene &scene : main.scenes) {
+    if (!ID_IS_LINKED(&scene.id) &&
+        (scene.ed != nullptr || bke::node_tree_from_id(&scene.id) != nullptr))
+    {
+      return true;
+    }
+  }
+  for (const Camera &camera : main.cameras) {
+    if (!ID_IS_LINKED(&camera.id) && camera.custom_filepath[0] != '\0') {
+      return true;
+    }
+  }
+  for (const Mesh &mesh : main.meshes) {
+    if (!ID_IS_LINKED(&mesh.id) && mesh.corner_data.external != nullptr) {
+      return true;
+    }
+  }
+  for (const Object &object : main.objects) {
+    if (ID_IS_LINKED(&object.id)) {
+      continue;
+    }
+    if (object.soft != nullptr || !BLI_listbase_is_empty(&object.particlesystem)) {
+      return true;
+    }
+    for (const ModifierData &md : object.modifiers) {
+      if (ELEM(md.type,
+               eModifierType_Fluidsim,
+               eModifierType_Fluid,
+               eModifierType_Cloth,
+               eModifierType_Ocean,
+               eModifierType_MeshCache,
+               eModifierType_Nodes))
+      {
+        return true;
+      }
+    }
+  }
+  for (const Material &material : main.materials) {
+    if (!ID_IS_LINKED(&material.id) && checkpoint_shader_ntree_has_bpaths(material.nodetree)) {
+      return true;
+    }
+  }
+  for (const Light &light : main.lights) {
+    if (!ID_IS_LINKED(&light.id) && checkpoint_shader_ntree_has_bpaths(light.nodetree)) {
+      return true;
+    }
+  }
+  for (const World &world : main.worlds) {
+    if (!ID_IS_LINKED(&world.id) && checkpoint_shader_ntree_has_bpaths(world.nodetree)) {
+      return true;
+    }
+  }
+  for (const Tex &tex : main.textures) {
+    if (!ID_IS_LINKED(&tex.id) && tex.nodetree != nullptr) {
+      return true;
+    }
+  }
+  for (const FreestyleLineStyle &linestyle : main.linestyles) {
+    if (!ID_IS_LINKED(&linestyle.id) && linestyle.nodetree != nullptr) {
+      return true;
+    }
+  }
+  for (const ID &id : MainAllIDsIterator(main)) {
+    if (!ID_IS_LINKED(&id) && id.library_weak_reference != nullptr) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool WM_checkpoint_capture_write(WMCheckpointCapture &capture,
                                  const char *logical_path,
                                  const int descriptor,
@@ -3305,7 +3632,9 @@ bool WM_checkpoint_capture_write(WMCheckpointCapture &capture,
      * (BLI_checkpoint_budget.hh), like the handlers around it. */
     CheckpointBudgetCountPaused paused;
     ed::asset::pre_save_assets(&main);
-    BKE_lib_override_library_main_operations_create(&main, true, nullptr);
+    if (!BLI_listbase_is_empty(&main.libraries) || !BLI_listbase_is_empty(&main.armatures)) {
+      BKE_lib_override_library_main_operations_create(&main, true, nullptr);
+    }
   }
   /* Nor does it pack external files, whatever Automatically Pack Resources says: packing would
    * change the artist's live document. The snapshot references those files by the absolute
@@ -3316,7 +3645,7 @@ bool WM_checkpoint_capture_write(WMCheckpointCapture &capture,
    * reshapes shared Mesh MDisps and clears dirty flags, destroying distinct owner surfaces.
    * BASE deliberately keeps the source ID storage, exactly as native Sculpt Undo capture. */
   for (Object &object : main.objects) {
-    if (!(object.mode & OB_MODE_SCULPT)) {
+    if (object.mode != OB_MODE_OBJECT && !(object.mode & OB_MODE_SCULPT)) {
       ED_editors_flush_edits_for_object(&main, &object);
     }
   }
@@ -3328,35 +3657,39 @@ bool WM_checkpoint_capture_write(WMCheckpointCapture &capture,
   }
   const eBPathForeachFlag path_flags = BKE_BPATH_FOREACH_PATH_SKIP_LINKED |
                                         BKE_BPATH_FOREACH_PATH_SKIP_MULTIFILE;
-  void *path_backup = BKE_bpath_list_backup(&main, path_flags);
-  char source_directory[FILE_MAX];
-  if (main.filepath[0]) {
-    BLI_path_split_dir_part(main.filepath, source_directory, sizeof(source_directory));
-  }
-  else if (!BLI_current_working_dir(source_directory, sizeof(source_directory))) {
-    BKE_bpath_list_free(path_backup);
-    return false;
-  }
-  BLI_path_slash_ensure(source_directory, sizeof(source_directory));
+  void *path_backup = nullptr;
   BPathSummary path_summary{};
-  /* Serialize absolute paths, then restore their original values without generating evaluation
-   * tags for these temporary edits. Genuine preexisting/callback updates still face the unchanged
-   * snapshot admission below. */
-  BKE_bpath_absolute_convert_for_checkpoint(&main, source_directory, reports, &path_summary);
+  if (checkpoint_main_has_bpaths(main)) {
+    path_backup = BKE_bpath_list_backup(&main, path_flags);
+    char source_directory[FILE_MAX];
+    if (main.filepath[0]) {
+      BLI_path_split_dir_part(main.filepath, source_directory, sizeof(source_directory));
+    }
+    else if (!BLI_current_working_dir(source_directory, sizeof(source_directory))) {
+      BKE_bpath_list_free(path_backup);
+      return false;
+    }
+    BLI_path_slash_ensure(source_directory, sizeof(source_directory));
+    /* Serialize absolute paths, then restore their original values without generating evaluation
+     * tags for these temporary edits. Genuine preexisting/callback updates still face the unchanged
+     * snapshot admission below. */
+    BKE_bpath_absolute_convert_for_checkpoint(&main, source_directory, reports, &path_summary);
+  }
   bool success;
   {
     BlendFileWriteParams params{};
     params.remap_mode = BLO_WRITE_PATH_REMAP_NONE;
     params.use_save_as_copy = true;
+    const bool has_sculpt_runtime = checkpoint_has_sculpt_runtime(main);
     CheckpointWriteContext hooks;
     hooks.user_data = &capture;
     hooks.before_local_ids = checkpoint_before_ids;
     hooks.after_local_ids = checkpoint_after_ids;
-    hooks.include_id = checkpoint_include_id;
+    hooks.include_id = has_sculpt_runtime ? checkpoint_include_id : nullptr;
     /* The gate, decided once before the writer (after SAVE_PRE and the edit flush above): bind
      * when the caller will compare BASE, and whenever this capture can select Sculpt owners.
      * An ordinary request on a fine-clock volume binds nothing and pays nothing. */
-    capture.bind_base = bind_content || checkpoint_has_sculpt_runtime(main);
+    capture.bind_base = bind_content || has_sculpt_runtime;
 #ifdef WITH_GTESTS
     if (std::exchange(checkpoint_test_skip_sculpt_gate, false)) {
       capture.bind_base = bind_content;
@@ -3375,8 +3708,10 @@ bool WM_checkpoint_capture_write(WMCheckpointCapture &capture,
       capture.base_binding = {base_content->finalize(), base_content->bytes(), true};
     }
   }
-  BKE_bpath_list_restore_for_checkpoint(&main, path_flags, path_backup);
-  BKE_bpath_list_free(path_backup);
+  if (path_backup != nullptr) {
+    BKE_bpath_list_restore_for_checkpoint(&main, path_flags, path_backup);
+    BKE_bpath_list_free(path_backup);
+  }
   capture.base_complete = success && WM_checkpoint_capture_validate(capture);
   return capture.base_complete;
 }
@@ -3541,11 +3876,15 @@ static bool wm_file_write(bContext *C,
                           int fileflags,
                           eBLO_WritePathRemap remap_mode,
                           bool use_save_as_copy,
-                          ReportList *reports)
+                          ReportList *reports,
+                          const int save_answer = 0)
 {
   if (!wm_save_restore_admit(reports)) {
     return false;
   }
+  /* Angelo: a save_pre or save_post handler never replaces the document this save writes and
+   * resumes in (BKE_angelo_document_resume.hh). */
+  const bke::angelo::DocumentResumeScope resume_scope;
 
   Main *bmain = CTX_data_main(C);
   BlendThumbnail *thumb = nullptr, *main_thumb = nullptr;
@@ -3558,6 +3897,21 @@ static bool wm_file_write(bContext *C,
   if (!wm_file_write_check_with_report_on_failure(bmain, filepath, reports)) {
     return false;
   }
+
+  wm_angelo_write_depth++;
+  BLI_SCOPED_DEFER([&]() { wm_angelo_write_depth--; });
+
+  bool track_answer = save_answer > 0 && !use_save_as_copy;
+  if (track_answer) {
+    wm_angelo_in_flight_answers.append(save_answer);
+  }
+  auto untrack_answer = [&]() {
+    if (track_answer) {
+      wm_angelo_in_flight_answers.pop_last();
+      track_answer = false;
+    }
+  };
+  BLI_SCOPED_DEFER([&]() { untrack_answer(); });
 
   /* Call pre-save callbacks before writing preview,
    * that way you can generate custom file thumbnail. */
@@ -3587,7 +3941,11 @@ static bool wm_file_write(bContext *C,
     }
 
     if (!ok) {
+      untrack_answer();
+      const int outer_answer = wm_angelo_save_answer;
+      wm_angelo_save_answer = 0;
       BKE_callback_exec_string(bmain, filepath, BKE_CB_EVT_SAVE_POST_FAIL);
+      wm_angelo_save_answer = outer_answer;
       return false;
     }
   }
@@ -3672,7 +4030,14 @@ static bool wm_file_write(bContext *C,
 
   if (success) {
     if (use_save_as_copy == false) {
+      const std::string prev_filepath = wm_angelo_canonical_path(bmain->filepath);
       STRNCPY(bmain->filepath, filepath); /* Is guaranteed current file. */
+      const std::string next_filepath = wm_angelo_canonical_path(bmain->filepath);
+      if (!wm_angelo_same_path(prev_filepath, next_filepath)) {
+        /* Angelo: Save As (or incremental Save) changed the working file's destination; invalidate
+         * open overwrite/restored popups bound to the old path before post-write hooks run. */
+        wm_angelo_invalidate_save_popups(C);
+      }
     }
 
     SET_FLAG_FROM_TEST(G.fileflags, fileflags & G_FILE_COMPRESS, G_FILE_COMPRESS);
@@ -3690,6 +4055,20 @@ static bool wm_file_write(bContext *C,
     }
   }
 
+  untrack_answer();
+  if (success && wm_angelo_post_write != nullptr) {
+    /* Angelo: run before `save_post` handlers so Save Version writes its numbered copy from the
+     * exact saved state before any handler edits the scene (review r9 MUST 4). */
+    const AngeloActiveWrite active{fileflags, thumb};
+    const AngeloActiveWrite *outer_active = wm_angelo_active_write;
+    wm_angelo_active_write = &active;
+    const int outer_answer = wm_angelo_save_answer;
+    wm_angelo_save_answer = use_save_as_copy ? 0 : save_answer;
+    wm_angelo_post_write(filepath, wm_angelo_save_answer, use_save_as_copy);
+    wm_angelo_save_answer = outer_answer;
+    wm_angelo_active_write = outer_active;
+  }
+
   /* Its handlers name the file this save wrote by the identity the save took of it, never by a
    * stat of `filepath` now, which could be a file another program put there since. A save inside
    * a `save_post` handler (a backup add-on's copy) gives the handlers after it the outer save's
@@ -3697,10 +4076,13 @@ static bool wm_file_write(bContext *C,
    * known by this save's identity (or by none). */
   const std::string outer_path = wm_angelo_saved_path;
   const FileIdentity outer_identity = wm_angelo_saved_identity;
+  const int outer_answer = wm_angelo_save_answer;
   wm_angelo_saved_path = (success && written_valid) ? filepath : "";
   wm_angelo_saved_identity = written;
+  wm_angelo_save_answer = (success && !use_save_as_copy) ? save_answer : 0;
   BKE_callback_exec_string(
       bmain, filepath, success ? BKE_CB_EVT_SAVE_POST : BKE_CB_EVT_SAVE_POST_FAIL);
+  wm_angelo_save_answer = outer_answer;
   const bool replaced_outer = success && !outer_path.empty() &&
                               BLI_path_cmp_normalized(outer_path.c_str(), filepath) == 0;
   if (!replaced_outer) {
@@ -4048,9 +4430,11 @@ enum class OpenTrust {
  */
 static wmOperatorStatus wm_homefile_write_exec(bContext *C, wmOperator *op)
 {
-  if (!wm_file_restore_admit(op->reports)) {
+  if (!wm_file_undo_restore_admit(op->reports)) {
     return OPERATOR_CANCELLED;
   }
+  /* Angelo: as for a save (#wm_file_write). */
+  const bke::angelo::DocumentResumeScope resume_scope;
   Main *bmain = CTX_data_main(C);
   wmWindowManager *wm = CTX_wm_manager(C);
   wmWindow *win = CTX_wm_window(C);
@@ -4256,7 +4640,7 @@ static void wm_userpref_update_when_changed(bContext *C,
 
 static wmOperatorStatus wm_userpref_read_exec(bContext *C, wmOperator *op)
 {
-  if (!wm_file_restore_admit(op->reports)) {
+  if (!wm_file_undo_restore_admit(op->reports)) {
     return OPERATOR_CANCELLED;
   }
   Main *bmain = CTX_data_main(C);
@@ -4280,6 +4664,8 @@ static wmOperatorStatus wm_userpref_read_exec(bContext *C, wmOperator *op)
   read_homefile_params.filepath_startup_override = nullptr;
   read_homefile_params.app_template_override = WM_init_state_app_template_get();
   if (!wm_homefile_read(C, &read_homefile_params, op->reports)) {
+    /* Angelo: every repos-update PRE has its POST, also when the read was refused. */
+    BKE_callback_exec_null(CTX_data_main(C), BKE_CB_EVT_EXTENSION_REPOS_UPDATE_POST);
     return OPERATOR_CANCELLED;
   }
 
@@ -4675,7 +5061,8 @@ void WM_OT_read_factory_settings(wmOperatorType *ot)
 static bool wm_file_read_opwrap(bContext *C,
                                 const char *filepath,
                                 const bool use_scripts_autoexec_check,
-                                ReportList *reports)
+                                ReportList *reports,
+                                const FileIdentity *angelo_expected = nullptr)
 {
   if (!wm_file_restore_admit(reports)) {
     return false;
@@ -4684,7 +5071,8 @@ static bool wm_file_read_opwrap(bContext *C,
   /* Do it before for now, but is this correct with multiple windows? */
   WM_event_add_notifier(C, NC_WINDOW, nullptr);
 
-  const bool success = WM_file_read(C, filepath, use_scripts_autoexec_check, reports);
+  const bool success = WM_file_read(
+      C, filepath, use_scripts_autoexec_check, reports, angelo_expected);
 
   return success;
 }
@@ -4817,9 +5205,28 @@ static wmOperatorStatus wm_open_mainfile__open(bContext *C, wmOperator *op)
   wm_open_init_load_ui(op, false);
   const bool use_scripts_autoexec_check = wm_open_init_use_scripts(op, OpenTrust::CurrentSession);
 
+  /* Angelo: the file this very open must read (the engine link's checked asset), carried on the call so no other
+   * load (one a handler starts while the operator is dispatched) can take it. Malformed: refused, closed. */
+  std::optional<FileIdentity> angelo_expected;
+  const std::string expect_text = RNA_string_get(op->ptr, "angelo_expect_identity");
+  if (!expect_text.empty()) {
+    angelo_expected = wm_angelo_parse_identity(expect_text);
+    if (!angelo_expected) {
+      BKE_reportf(op->reports,
+                  RPT_ERROR,
+                  "Cannot read file \"%s\": it is not the file that was checked",
+                  filepath);
+      return OPERATOR_CANCELLED;
+    }
+  }
+
   SET_FLAG_FROM_TEST(G.fileflags, !RNA_boolean_get(op->ptr, "load_ui"), G_FILE_NO_UI);
   SET_FLAG_FROM_TEST(G.f, RNA_boolean_get(op->ptr, "use_scripts"), G_FLAG_SCRIPT_AUTOEXEC);
-  success = wm_file_read_opwrap(C, filepath, use_scripts_autoexec_check, op->reports);
+  success = wm_file_read_opwrap(C,
+                                filepath,
+                                use_scripts_autoexec_check,
+                                op->reports,
+                                angelo_expected ? &*angelo_expected : nullptr);
 
   if (success) {
     if (G.fileflags & G_FILE_NO_UI) {
@@ -4986,6 +5393,14 @@ void WM_OT_open_mainfile(wmOperatorType *ot)
   PropertyRNA *prop = RNA_def_boolean(
       ot->srna, "display_file_selector", true, "Display File Selector", "");
   RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  /* Angelo: "device:low:high", the file this open must read (#WM_file_read's `angelo_expected`). */
+  prop = RNA_def_string(ot->srna,
+                        "angelo_expect_identity",
+                        nullptr,
+                        0, /* Any length: read whole, parsed strictly (never into a fixed buffer). */
+                        "Expected File",
+                        "The identity of the file this open must read; empty: any");
+  RNA_def_property_flag(prop, PropertyFlag(PROP_HIDDEN | PROP_SKIP_SAVE));
 
   create_operator_state(ot, OPEN_MAINFILE_STATE_DISCARD_CHANGES);
 }
@@ -5583,13 +5998,39 @@ static wmOperatorStatus wm_save_as_mainfile_invoke(bContext *C,
 /* Function used for #WM_OT_save_mainfile too. */
 static wmOperatorStatus wm_save_as_mainfile_exec(bContext *C, wmOperator *op)
 {
+  const bool is_save_as = (op->type->invoke == wm_save_as_mainfile_invoke);
+
+  /* Angelo: consume this save's own question number before any early return (including save
+   * admission refusal, review r10 SHOULD) so operator map entries never leak and nested saves
+   * inside callbacks never inherit the answer (review r9 MUST 2, MUST 3). */
+  const int dialog_answer = !is_save_as ? wm_angelo_dialog_answer : 0;
+  if (!is_save_as) {
+    wm_angelo_dialog_answer = 0;
+  }
+  const bool answers_restored_question = !is_save_as &&
+                                         op->customdata == &wm_angelo_confirmed_save;
+  const AngeloRestoredQuestion restored_entry = wm_angelo_restored_questions.pop_default(
+      op, AngeloRestoredQuestion{});
+  if (restored_entry.question > 0) {
+    wm_angelo_open_questions.remove(restored_entry.question);
+  }
+  const int restored_answer = answers_restored_question ? restored_entry.question : 0;
+  const int save_answer = answers_restored_question ? restored_answer : dialog_answer;
+
+  if (answers_restored_question &&
+      (restored_entry.question <= 0 ||
+       !wm_angelo_question_matches_document(
+           CTX_data_main(C), restored_entry.document_gen, restored_entry.filepath)))
+  {
+    return OPERATOR_CANCELLED;
+  }
+
   if (!wm_save_restore_admit(op->reports)) {
     return OPERATOR_CANCELLED;
   }
 
   Main *bmain = CTX_data_main(C);
   char filepath[FILE_MAX];
-  const bool is_save_as = (op->type->invoke == wm_save_as_mainfile_invoke);
   const bool use_save_as_copy = is_save_as && RNA_boolean_get(op->ptr, "copy");
 
   PropertyRNA *prop = RNA_struct_find_property(op->ptr, "incremental");
@@ -5674,11 +6115,16 @@ static wmOperatorStatus wm_save_as_mainfile_exec(bContext *C, wmOperator *op)
   /* Set compression flag. */
   SET_FLAG_FROM_TEST(fileflags, RNA_boolean_get(op->ptr, "compress"), G_FILE_COMPRESS);
 
-  /* Angelo: this save passed #wm_angelo_save_admit, so its own write passes the write admission. */
+  /* Angelo: this save passed #wm_angelo_save_admit, so its own write passes the write admission.
+   * Save and restore outer state so nested saves in callbacks never clobber or inherit it. */
+  const std::string outer_admitted_write = wm_angelo_admitted_write;
+  const bool outer_dialog_save = wm_angelo_dialog_save;
+  wm_angelo_dialog_save = false;
   wm_angelo_admitted_write = filepath;
   const bool success = wm_file_write(
-      C, filepath, fileflags, remap_mode, use_save_as_copy, op->reports);
-  wm_angelo_admitted_write.clear();
+      C, filepath, fileflags, remap_mode, use_save_as_copy, op->reports, save_answer);
+  wm_angelo_admitted_write = outer_admitted_write;
+  wm_angelo_dialog_save = outer_dialog_save;
 
   if ((op->flag & OP_IS_INVOKE) == 0) {
     /* OP_IS_INVOKE is set when the operator is called from the GUI.
@@ -5892,6 +6338,12 @@ static wmOperatorStatus wm_save_mainfile_invoke(bContext *C,
           fmt::runtime(IFACE_("Save the restored scene over \"{}\"?")),
           wm_angelo_display_path(blendfile_path));
       op->customdata = &wm_angelo_confirmed_save;
+      const int question = ++wm_angelo_save_question;
+      wm_angelo_restored_questions.add_overwrite(
+          op,
+          AngeloRestoredQuestion{
+              question, wm_angelo_document_gen, wm_angelo_canonical_path(target)});
+      wm_angelo_open_questions.add(question);
       ret = WM_operator_confirm_ex(C,
                                    op,
                                    title.c_str(),
@@ -5924,6 +6376,15 @@ static std::string wm_save_mainfile_get_description(bContext * /*C*/,
   return "";
 }
 
+static void wm_save_mainfile_cancel(bContext * /*C*/, wmOperator *op)
+{
+  const AngeloRestoredQuestion entry = wm_angelo_restored_questions.pop_default(
+      op, AngeloRestoredQuestion{});
+  if (entry.question > 0) {
+    wm_angelo_open_questions.remove(entry.question);
+  }
+}
+
 void WM_OT_save_mainfile(wmOperatorType *ot)
 {
   ot->name = "Save Blender File";
@@ -5932,6 +6393,7 @@ void WM_OT_save_mainfile(wmOperatorType *ot)
 
   ot->invoke = wm_save_mainfile_invoke;
   ot->exec = wm_save_as_mainfile_exec;
+  ot->cancel = wm_save_mainfile_cancel;
   ot->check = wm_save_mainfile_check;
   ot->get_description = wm_save_mainfile_get_description;
   /* Omit window poll so this can work in background mode. */
@@ -6334,25 +6796,74 @@ void wm_test_foreign_file_warning(bContext *C)
 
 static const char *save_file_overwrite_dialog_name = "save_file_overwrite_popup";
 
-static void file_overwrite_detailed_info_show(ui::Layout &parent_layout, Main *bmain)
+static void wm_angelo_invalidate_save_popups(bContext *C)
+{
+  wmWindowManager *wm = C ? CTX_wm_manager(C) : nullptr;
+  Vector<const wmOperator *> restored_ops;
+  for (const wmOperator *op : wm_angelo_restored_questions.keys()) {
+    restored_ops.append(op);
+  }
+  if (wm != nullptr) {
+    for (wmWindow &win : wm->windows) {
+      ui::popup_block_name_close(C, &win, save_file_overwrite_dialog_name);
+    }
+    for (const wmOperator *op : restored_ops) {
+      for (wmWindow &win : wm->windows) {
+        if (ui::popup_block_operator_close(C, &win, op)) {
+          break;
+        }
+      }
+    }
+  }
+  for (const AngeloRestoredQuestion &entry : wm_angelo_restored_questions.values()) {
+    if (entry.question > 0) {
+      wm_angelo_open_questions.remove(entry.question);
+    }
+  }
+  wm_angelo_restored_questions.clear();
+}
+
+struct SaveFileOverwriteInfo {
+  bool has_forward_compatibility_issues = false;
+  bool is_asset_edit_file = false;
+  bool is_missing_opencolorio_config = false;
+  bool is_failed_opencolorio_config = false;
+  int versionfile = 0;
+  int subversionfile = 0;
+};
+
+static SaveFileOverwriteInfo save_file_overwrite_info_from_main(const Main *bmain)
+{
+  SaveFileOverwriteInfo info;
+  info.has_forward_compatibility_issues = bmain->has_forward_compatibility_issues;
+  info.is_asset_edit_file = bmain->is_asset_edit_file;
+  info.is_missing_opencolorio_config = bmain->colorspace.is_missing_opencolorio_config;
+  info.is_failed_opencolorio_config = bmain->colorspace.is_failed_opencolorio_config;
+  info.versionfile = bmain->versionfile;
+  info.subversionfile = bmain->subversionfile;
+  return info;
+}
+
+static void file_overwrite_detailed_info_show_ex(ui::Layout &parent_layout,
+                                                 const SaveFileOverwriteInfo &info)
 {
   ui::Layout &layout = parent_layout.column(true);
   /* Trick to make both lines of text below close enough to look like they are part of a same
    * block. */
   layout.scale_y_set(0.70f);
 
-  if (bmain->has_forward_compatibility_issues) {
+  if (info.has_forward_compatibility_issues) {
     char writer_ver_str[16];
     char current_ver_str[16];
-    if (bmain->versionfile == BLENDER_VERSION) {
+    if (info.versionfile == BLENDER_VERSION) {
       BKE_blender_version_blendfile_string_from_values(
-          writer_ver_str, sizeof(writer_ver_str), bmain->versionfile, bmain->subversionfile);
+          writer_ver_str, sizeof(writer_ver_str), info.versionfile, info.subversionfile);
       BKE_blender_version_blendfile_string_from_values(
           current_ver_str, sizeof(current_ver_str), BLENDER_FILE_VERSION, BLENDER_FILE_SUBVERSION);
     }
     else {
       BKE_blender_version_blendfile_string_from_values(
-          writer_ver_str, sizeof(writer_ver_str), bmain->versionfile, -1);
+          writer_ver_str, sizeof(writer_ver_str), info.versionfile, -1);
       BKE_blender_version_blendfile_string_from_values(
           current_ver_str, sizeof(current_ver_str), BLENDER_VERSION, -1);
     }
@@ -6369,8 +6880,8 @@ static void file_overwrite_detailed_info_show(ui::Layout &parent_layout, Main *b
     layout.label(message_line2, ICON_NONE);
   }
 
-  if (bmain->is_asset_edit_file) {
-    if (bmain->has_forward_compatibility_issues) {
+  if (info.is_asset_edit_file) {
+    if (info.has_forward_compatibility_issues) {
       layout.separator(1.4f);
     }
 
@@ -6394,11 +6905,11 @@ static void file_overwrite_detailed_info_show(ui::Layout &parent_layout, Main *b
     }
   }
 
-  if (bmain->colorspace.is_missing_opencolorio_config) {
-    if (bmain->is_asset_edit_file || bmain->has_forward_compatibility_issues) {
+  if (info.is_missing_opencolorio_config) {
+    if (info.is_asset_edit_file || info.has_forward_compatibility_issues) {
       layout.separator(1.4f);
     }
-    layout.label(bmain->colorspace.is_failed_opencolorio_config ?
+    layout.label(info.is_failed_opencolorio_config ?
                      RPT_("OpenColorIO configuration failed to load.") :
                      RPT_("Displays, views or color spaces in this file were missing and have "
                           "been changed."),
@@ -6406,6 +6917,11 @@ static void file_overwrite_detailed_info_show(ui::Layout &parent_layout, Main *b
     layout.label(RPT_("Saving it with this OpenColorIO configuration may cause loss of data."),
                  ICON_NONE);
   }
+}
+
+static void file_overwrite_detailed_info_show(ui::Layout &parent_layout, Main *bmain)
+{
+  file_overwrite_detailed_info_show_ex(parent_layout, save_file_overwrite_info_from_main(bmain));
 }
 
 static void save_file_overwrite_cancel(bContext *C, void *arg_block, void * /*arg_data*/)
@@ -6422,6 +6938,26 @@ static void save_file_overwrite_cancel_button(ui::Block *block, wmGenericCallbac
   button_drawflag_disable(but, ui::BUT_TEXT_LEFT);
 }
 
+struct SaveFileOverwriteData {
+  IDProperty *operator_idproperties;
+  int question;
+  uint64_t document_gen;
+  std::string filepath;
+  SaveFileOverwriteInfo info;
+};
+
+static void save_file_overwrite_data_free(void *user_data)
+{
+  SaveFileOverwriteData *data = static_cast<SaveFileOverwriteData *>(user_data);
+  if (data->question > 0) {
+    wm_angelo_open_questions.remove(data->question);
+  }
+  if (data->operator_idproperties != nullptr) {
+    IDP_FreeProperty(data->operator_idproperties);
+  }
+  MEM_delete(data);
+}
+
 static void save_file_overwrite_confirm(bContext *C, void *arg_block, void *arg_data)
 {
   wmWindow *win = CTX_wm_window(C);
@@ -6435,15 +6971,29 @@ static void save_file_overwrite_confirm(bContext *C, void *arg_block, void *arg_
    * use-after-free. */
   popup_block_close(C, win, static_cast<ui::Block *>(arg_block));
 
-  PointerRNA operator_propptr = {};
+  SaveFileOverwriteData *data = static_cast<SaveFileOverwriteData *>(callback->user_data);
+  const int question = data->question;
+  if (question > 0) {
+    wm_angelo_open_questions.remove(question);
+  }
+  if (!wm_angelo_question_matches_document(CTX_data_main(C), data->document_gen, data->filepath)) {
+    WM_generic_callback_free(callback);
+    return;
+  }
+  PointerRNA operator_propptr = WM_operator_properties_create("WM_OT_save_mainfile");
   PointerRNA *operator_propptr_p = &operator_propptr;
-  IDProperty *operator_idproperties = static_cast<IDProperty *>(callback->user_data);
-  WM_operator_properties_alloc(&operator_propptr_p, &operator_idproperties, "WM_OT_save_mainfile");
+  WM_operator_properties_alloc(
+      &operator_propptr_p, &data->operator_idproperties, "WM_OT_save_mainfile");
+  RNA_string_set(operator_propptr_p, "filepath", data->filepath.c_str());
 
-  /* Angelo: the person chose to overwrite in a dialog naming the file (#wm_angelo_save_admit). */
+  /* Angelo: the person chose to overwrite in a dialog naming the file (#wm_angelo_save_admit).
+   * Bind the answer to this popup's own question number, never a shared global latest number
+   * (review r9 MUST 2). Consumed on entry by #wm_save_as_mainfile_exec. */
   wm_angelo_dialog_save = true;
+  wm_angelo_dialog_answer = question;
   WM_operator_name_call(
       C, "WM_OT_save_mainfile", wm::OpCallContext::ExecDefault, operator_propptr_p, nullptr);
+  wm_angelo_dialog_answer = 0;
   wm_angelo_dialog_save = false;
 
   WM_generic_callback_free(callback);
@@ -6487,7 +7037,11 @@ static void save_file_overwrite_saveas_button(ui::Block *block, wmGenericCallbac
 static ui::Block *block_create_save_file_overwrite_dialog(bContext *C, ARegion *region, void *arg1)
 {
   wmGenericCallback *post_action = static_cast<wmGenericCallback *>(arg1);
-  Main *bmain = CTX_data_main(C);
+  const SaveFileOverwriteData *data = static_cast<const SaveFileOverwriteData *>(
+      post_action->user_data);
+  /* Use the warning state captured when this popup opened so redrawing window B after window A
+   * already saved and cleared `bmain`'s flags never hits an unreachable assert (review r10 MUST 1). */
+  const SaveFileOverwriteInfo &info = data->info;
 
   ui::Block *block = block_begin(
       C, region, save_file_overwrite_dialog_name, ui::EmbossType::Emboss);
@@ -6498,8 +7052,8 @@ static ui::Block *block_create_save_file_overwrite_dialog(bContext *C, ARegion *
   ui::Layout &layout = *uiItemsAlertBox(block, 44, ui::AlertIcon::Warning);
 
   /* Title. */
-  if (bmain->has_forward_compatibility_issues) {
-    if (bmain->is_asset_edit_file) {
+  if (info.has_forward_compatibility_issues) {
+    if (info.is_asset_edit_file) {
       uiItemL_ex(&layout,
                  RPT_("Cannot overwrite asset system files. Save as new file"),
                  ICON_NONE,
@@ -6512,18 +7066,18 @@ static ui::Block *block_create_save_file_overwrite_dialog(bContext *C, ARegion *
           &layout, RPT_("Overwrite file with an older Blender version?"), ICON_NONE, true, false);
     }
   }
-  else if (bmain->is_asset_edit_file) {
+  else if (info.is_asset_edit_file) {
     uiItemL_ex(&layout,
                RPT_("Cannot overwrite asset system files. Save as new file?"),
                ICON_NONE,
                true,
                false);
   }
-  else if (!bmain->colorspace.is_missing_opencolorio_config) {
+  else if (!info.is_missing_opencolorio_config) {
     BLI_assert_unreachable();
   }
 
-  if (bmain->colorspace.is_missing_opencolorio_config) {
+  if (info.is_missing_opencolorio_config) {
     uiItemL_ex(&layout,
                RPT_("Overwrite file with current OpenColorIO configuration?"),
                ICON_NONE,
@@ -6531,8 +7085,9 @@ static ui::Block *block_create_save_file_overwrite_dialog(bContext *C, ARegion *
                false);
   }
 
-  /* Filename. */
-  const char *blendfile_path = BKE_main_blendfile_path(CTX_data_main(C));
+  /* Filename: bound to this popup's captured destination, never live `bmain->filepath`, so a
+   * layout rebuild can never display a different file than Overwrite would save. */
+  const char *blendfile_path = data->filepath.c_str();
   char filename[FILE_MAX];
   if (blendfile_path[0] != '\0') {
     BLI_path_split_file_part(blendfile_path, filename, sizeof(filename));
@@ -6547,7 +7102,7 @@ static ui::Block *block_create_save_file_overwrite_dialog(bContext *C, ARegion *
   layout.label(filename, ICON_NONE);
 
   /* Detailed message info. */
-  file_overwrite_detailed_info_show(layout, bmain);
+  file_overwrite_detailed_info_show_ex(layout, info);
 
   layout.separator(4.0f);
 
@@ -6557,8 +7112,10 @@ static ui::Block *block_create_save_file_overwrite_dialog(bContext *C, ARegion *
   split.scale_y_set(1.2f);
 
   split.column(false);
-  /* Asset files don't actually allow overriding. */
-  const bool allow_overwrite = !bmain->is_asset_edit_file;
+  /* Asset files don't actually allow overriding; stale popups never allow overwriting. */
+  const bool allow_overwrite = !info.is_asset_edit_file &&
+                               wm_angelo_question_matches_document(
+                                   CTX_data_main(C), data->document_gen, data->filepath);
   if (allow_overwrite) {
     save_file_overwrite_confirm_button(block, post_action);
   }
@@ -6581,10 +7138,25 @@ static ui::Block *block_create_save_file_overwrite_dialog(bContext *C, ARegion *
 void wm_save_file_overwrite_dialog(bContext *C, wmOperator *op)
 {
   if (!ui::popup_block_name_exists(CTX_wm_screen(C), save_file_overwrite_dialog_name)) {
+    const Main *bmain = CTX_data_main(C);
+    char target[FILE_MAX] = "";
+    if (RNA_struct_property_is_set(op->ptr, "filepath")) {
+      RNA_string_get(op->ptr, "filepath", target);
+    }
+    else {
+      STRNCPY(target, BKE_main_blendfile_path(bmain));
+    }
     wmGenericCallback *callback = MEM_new<wmGenericCallback>(__func__);
     callback->exec = nullptr;
-    callback->user_data = IDP_CopyProperty(op->properties);
-    callback->free_user_data = wm_generic_callback_free_user_data_idproperties;
+    SaveFileOverwriteData *data = MEM_new<SaveFileOverwriteData>(__func__);
+    data->operator_idproperties = IDP_CopyProperty(op->properties);
+    data->question = ++wm_angelo_save_question;
+    data->document_gen = wm_angelo_document_gen;
+    data->filepath = wm_angelo_canonical_path(target);
+    data->info = save_file_overwrite_info_from_main(bmain);
+    wm_angelo_open_questions.add(data->question);
+    callback->user_data = data;
+    callback->free_user_data = save_file_overwrite_data_free;
 
     ui::popup_block_invoke(C,
                            block_create_save_file_overwrite_dialog,

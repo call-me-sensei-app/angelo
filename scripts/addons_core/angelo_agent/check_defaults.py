@@ -45,6 +45,10 @@ def complete(check):
     kind = check["kind"]
     if kind == "material_values" and not any(key in check for key in MATERIAL_VALUES):
         raise ValueError("A material_values check states at least one of base_color, roughness and metallic")
+    if kind == "mesh_section" and "expected_area" not in check and "expected_loops" not in check:
+        raise ValueError("A mesh_section check states at least one of expected_area and expected_loops")
+    if kind == "mesh_clearance" and "min_gap" not in check and check.get("allow_intersecting") is not False:
+        raise ValueError("A mesh_clearance check states min_gap or allow_intersecting=false")
     if kind == "armature_binding" and "tolerance" not in check:
         check["tolerance"] = value_tolerance(1.0)  # Each weighted vertex's total weight.
     if kind == "aim" and "tolerance" not in check:

@@ -395,7 +395,8 @@ float voronoi_distance_to_edge(VoronoiParams params, float2 coord)
   int2 cellPosition = int2(cellPosition_f);
 
   float2 vectorToClosest = float2(0.0f);
-  float minDistance = FLT_MAX;
+  float minDistSq = FLT_MAX;
+  int2 closestOffset = int2(0);
   for (int j = -1; j <= 1; j++) {
     for (int i = -1; i <= 1; i++) {
       int2 cellOffset = int2(i, j);
@@ -403,30 +404,42 @@ float voronoi_distance_to_edge(VoronoiParams params, float2 coord)
                              hash_int2_to_vec2(cellPosition + cellOffset) * params.randomness -
                              localPosition;
       float distanceToPoint = dot(vectorToPoint, vectorToPoint);
-      if (distanceToPoint < minDistance) {
-        minDistance = distanceToPoint;
+      if (distanceToPoint < minDistSq) {
+        minDistSq = distanceToPoint;
         vectorToClosest = vectorToPoint;
+        closestOffset = cellOffset;
       }
     }
   }
 
-  minDistance = FLT_MAX;
+  /* Use exact identity `dot((a + b) * 0.5, (b - a) / |b - a|) = dot(b + a, b - a) / (2 * |b - a|)`
+   * and track squared distance to eliminate per-neighbor `inversesqrt` / `normalize` calls while
+   * avoiding catastrophic cancellation near bisectors. */
+  float minEdgeDistSq = FLT_MAX;
+  bool foundEdge = false;
   for (int j = -1; j <= 1; j++) {
     for (int i = -1; i <= 1; i++) {
       int2 cellOffset = int2(i, j);
+      if (all(equal(cellOffset, closestOffset))) {
+        continue;
+      }
       float2 vectorToPoint = float2(cellOffset) +
                              hash_int2_to_vec2(cellPosition + cellOffset) * params.randomness -
                              localPosition;
       float2 perpendicularToEdge = vectorToPoint - vectorToClosest;
-      if (dot(perpendicularToEdge, perpendicularToEdge) > 0.0001f) {
-        float distanceToEdge = dot((vectorToClosest + vectorToPoint) / 2.0f,
-                                   normalize(perpendicularToEdge));
-        minDistance = min(minDistance, distanceToEdge);
+      float lenSq = dot(perpendicularToEdge, perpendicularToEdge);
+      if (lenSq > 0.0001f) {
+        float diff = max(dot(vectorToPoint + vectorToClosest, perpendicularToEdge), 0.0f);
+        float diffSq = diff * diff;
+        if (!foundEdge || diffSq < minEdgeDistSq * lenSq) {
+          minEdgeDistSq = diffSq / lenSq;
+          foundEdge = true;
+        }
       }
     }
   }
 
-  return minDistance;
+  return foundEdge ? (0.5f * sqrt(minEdgeDistSq)) : FLT_MAX;
 }
 
 float voronoi_n_sphere_radius(VoronoiParams params, float2 coord)
@@ -600,43 +613,120 @@ float voronoi_distance_to_edge(VoronoiParams params, float3 coord)
   float3 localPosition = coord - cellPosition_f;
   int3 cellPosition = int3(cellPosition_f);
 
-  float3 vectorToClosest = float3(0.0f);
-  float minDistance = FLT_MAX;
+  const bool can_prune = (params.randomness >= 0.0f);
+
+  /* Seed closest cell with (0, 0, 0) first so exact AABB distance pruning skips far cells in
+   * Loop 1 before invoking `hash_int3_to_vec3`. */
+  float3 vectorToClosest = hash_int3_to_vec3(cellPosition) * params.randomness - localPosition;
+  float minDistSq = dot(vectorToClosest, vectorToClosest);
+  int3 closestOffset = int3(0);
+
   for (int k = -1; k <= 1; k++) {
     for (int j = -1; j <= 1; j++) {
       for (int i = -1; i <= 1; i++) {
+        if (i == 0 && j == 0 && k == 0) {
+          continue;
+        }
         int3 cellOffset = int3(i, j, k);
+        if (can_prune) {
+          float3 boxMin = float3(cellOffset) - localPosition;
+          float3 boxMax = boxMin + float3(params.randomness);
+          float3 clamped = clamp(float3(0.0f), boxMin, boxMax);
+          if (dot(clamped, clamped) > minDistSq * 1.0001f) {
+            continue;
+          }
+        }
         float3 vectorToPoint = float3(cellOffset) +
                                hash_int3_to_vec3(cellPosition + cellOffset) * params.randomness -
                                localPosition;
         float distanceToPoint = dot(vectorToPoint, vectorToPoint);
-        if (distanceToPoint < minDistance) {
-          minDistance = distanceToPoint;
+        if (distanceToPoint < minDistSq) {
+          minDistSq = distanceToPoint;
           vectorToClosest = vectorToPoint;
+          closestOffset = cellOffset;
         }
       }
     }
   }
 
-  minDistance = FLT_MAX;
+  /* Use exact identity `dot((a + b) * 0.5, (b - a) / |b - a|) = dot(b + a, b - a) / (2 * |b - a|)`
+   * and track squared distance to eliminate 26 per-neighbor `inversesqrt` / `normalize` calls
+   * while avoiding catastrophic cancellation near bisectors.
+   * By triangle inequality `d_edge >= (|b| - |a|) / 2`, any cell whose minimum box distance
+   * exceeds `|a| + 2 * d_min` cannot improve the minimum edge distance and is pruned before
+   * hashing. Visit the 6 face-adjacent cells around `closestOffset` first to tighten `d_min`. */
+  const float closestDist = sqrt(minDistSq);
+  float minEdgeDistSq = FLT_MAX;
+  float maxUsefulDistSq = FLT_MAX;
+  bool foundEdge = false;
+
+  const int3 face_dirs[6] = {
+      int3(-1, 0, 0),
+      int3(1, 0, 0),
+      int3(0, -1, 0),
+      int3(0, 1, 0),
+      int3(0, 0, -1),
+      int3(0, 0, 1),
+  };
+  for (int f = 0; f < 6; f++) {
+    int3 cellOffset = closestOffset + face_dirs[f];
+    if (any(lessThan(cellOffset, int3(-1))) || any(greaterThan(cellOffset, int3(1)))) {
+      continue;
+    }
+    float3 vectorToPoint = float3(cellOffset) +
+                           hash_int3_to_vec3(cellPosition + cellOffset) * params.randomness -
+                           localPosition;
+    float3 perpendicularToEdge = vectorToPoint - vectorToClosest;
+    float lenSq = dot(perpendicularToEdge, perpendicularToEdge);
+    if (lenSq > 0.0001f) {
+      float diff = max(dot(vectorToPoint + vectorToClosest, perpendicularToEdge), 0.0f);
+      float diffSq = diff * diff;
+      if (!foundEdge || diffSq < minEdgeDistSq * lenSq) {
+        minEdgeDistSq = diffSq / lenSq;
+        foundEdge = true;
+        float maxUseful = closestDist + sqrt(minEdgeDistSq);
+        maxUsefulDistSq = maxUseful * maxUseful * 1.0001f;
+      }
+    }
+  }
+
   for (int k = -1; k <= 1; k++) {
     for (int j = -1; j <= 1; j++) {
       for (int i = -1; i <= 1; i++) {
         int3 cellOffset = int3(i, j, k);
+        int3 delta = abs(cellOffset - closestOffset);
+        if (delta.x + delta.y + delta.z <= 1) {
+          /* Already visited (closestOffset itself and its 6 face-adjacent neighbors). */
+          continue;
+        }
+        if (can_prune && foundEdge) {
+          float3 boxMin = float3(cellOffset) - localPosition;
+          float3 boxMax = boxMin + float3(params.randomness);
+          float3 clamped = clamp(float3(0.0f), boxMin, boxMax);
+          if (dot(clamped, clamped) > maxUsefulDistSq) {
+            continue;
+          }
+        }
         float3 vectorToPoint = float3(cellOffset) +
                                hash_int3_to_vec3(cellPosition + cellOffset) * params.randomness -
                                localPosition;
         float3 perpendicularToEdge = vectorToPoint - vectorToClosest;
-        if (dot(perpendicularToEdge, perpendicularToEdge) > 0.0001f) {
-          float distanceToEdge = dot((vectorToClosest + vectorToPoint) / 2.0f,
-                                     normalize(perpendicularToEdge));
-          minDistance = min(minDistance, distanceToEdge);
+        float lenSq = dot(perpendicularToEdge, perpendicularToEdge);
+        if (lenSq > 0.0001f) {
+          float diff = max(dot(vectorToPoint + vectorToClosest, perpendicularToEdge), 0.0f);
+          float diffSq = diff * diff;
+          if (!foundEdge || diffSq < minEdgeDistSq * lenSq) {
+            minEdgeDistSq = diffSq / lenSq;
+            foundEdge = true;
+            float maxUseful = closestDist + sqrt(minEdgeDistSq);
+            maxUsefulDistSq = maxUseful * maxUseful * 1.0001f;
+          }
         }
       }
     }
   }
 
-  return minDistance;
+  return foundEdge ? (0.5f * sqrt(minEdgeDistSq)) : FLT_MAX;
 }
 
 float voronoi_n_sphere_radius(VoronoiParams params, float3 coord)

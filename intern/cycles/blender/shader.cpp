@@ -1122,6 +1122,8 @@ static ShaderNode *add_node(Scene *scene,
     sky->set_air_density(storage.air_density);
     sky->set_aerosol_density(storage.aerosol_density);
     sky->set_ozone_density(storage.ozone_density);
+    sky->set_sun_temperature(storage.sun_temperature);
+    sky->set_limb_darkening(storage.limb_darkening);
     const blender::TexMapping &b_texture_mapping = storage.base.tex_mapping;
     get_tex_mapping(sky, &b_texture_mapping);
     node = sky;

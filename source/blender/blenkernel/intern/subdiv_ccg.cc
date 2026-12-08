@@ -228,11 +228,6 @@ static bool subdiv_ccg_evaluate_grids(SubdivCCG &subdiv_ccg,
   return true;
 }
 
-static void subdiv_ccg_allocate_adjacent_edges(SubdivCCG &subdiv_ccg, const int num_edges)
-{
-  subdiv_ccg.adjacent_edges = Array<SubdivCCGAdjacentEdge>(num_edges, SubdivCCGAdjacentEdge{});
-}
-
 static SubdivCCGCoord subdiv_ccg_coord(int grid_index, int x, int y)
 {
   SubdivCCGCoord coord{};
@@ -240,15 +235,6 @@ static SubdivCCGCoord subdiv_ccg_coord(int grid_index, int x, int y)
   coord.x = x;
   coord.y = y;
   return coord;
-}
-
-/* Returns storage where boundary elements are to be stored. */
-static MutableSpan<SubdivCCGCoord> subdiv_ccg_adjacent_edge_add_face(
-    const int num_elements, SubdivCCGAdjacentEdge &adjacent_edge)
-{
-  Array<SubdivCCGCoord> coords(num_elements);
-  adjacent_edge.boundary_coords.append(std::move(coords));
-  return adjacent_edge.boundary_coords[adjacent_edge.boundary_coords.size() - 1];
 }
 
 static void subdiv_ccg_init_faces_edge_neighborhood(SubdivCCG &subdiv_ccg)
@@ -262,101 +248,124 @@ static void subdiv_ccg_init_faces_edge_neighborhood(SubdivCCG &subdiv_ccg)
     /* Early output, nothing to do in this case. */
     return;
   }
-  subdiv_ccg_allocate_adjacent_edges(subdiv_ccg, num_edges);
 
-  /* Store adjacency for all faces. */
+  /* Pre-count adjacent faces per coarse edge and record each corner's exact deterministic slot
+   * so the flat contiguous coordinate buffer can be filled in parallel without per-face heap
+   * allocations. */
+  subdiv_ccg.adjacent_edge_offsets = Array<int>(num_edges + 1, 0);
+  Array<int> corner_local_slot(subdiv_ccg.grids_num, NoInitialization());
   for (const int face_index : faces.index_range()) {
     const IndexRange face = faces[face_index];
-    const int num_face_grids = face.size();
-    const OpenSubdiv::Far::ConstIndexArray face_vertices = base_level.GetFaceVertices(face_index);
-    /* Note that order of edges is same as order of MLoops, which also
-     * means it's the same as order of grids. */
     const OpenSubdiv::Far::ConstIndexArray face_edges = base_level.GetFaceEdges(face_index);
-    /* Store grids adjacency for this edge. */
-    for (int corner = 0; corner < num_face_grids; corner++) {
-      const int vertex_index = face_vertices[corner];
+    for (int corner = 0; corner < face.size(); corner++) {
       const int edge_index = face_edges[corner];
-      const OpenSubdiv::Far::ConstIndexArray edge_vertices = base_level.GetEdgeVertices(
-          edge_index);
-      const bool is_edge_flipped = (edge_vertices[0] != vertex_index);
-      /* Grid which is adjacent to the current corner. */
-      const int current_grid_index = face.start() + corner;
-      /* Grid which is adjacent to the next corner. */
-      const int next_grid_index = face.start() + (corner + 1) % num_face_grids;
-      /* Add new face to the adjacent edge. */
-      SubdivCCGAdjacentEdge &adjacent_edge = subdiv_ccg.adjacent_edges[edge_index];
-      MutableSpan<SubdivCCGCoord> boundary_coords = subdiv_ccg_adjacent_edge_add_face(
-          grid_size * 2, adjacent_edge);
-      /* Fill CCG elements along the edge. */
-      int boundary_element_index = 0;
-      if (is_edge_flipped) {
-        for (int i = 0; i < grid_size; i++) {
-          boundary_coords[boundary_element_index++] = subdiv_ccg_coord(
-              next_grid_index, grid_size - i - 1, grid_size - 1);
+      corner_local_slot[face.start() + corner] = subdiv_ccg.adjacent_edge_offsets[edge_index]++;
+    }
+  }
+
+  const OffsetIndices<int> edge_offsets = offset_indices::accumulate_counts_to_offsets(
+      subdiv_ccg.adjacent_edge_offsets);
+  const int boundary_len = grid_size * 2;
+  subdiv_ccg.adjacent_edge_coords = Array<SubdivCCGCoord>(
+      int64_t(edge_offsets.total_size()) * boundary_len, NoInitialization());
+
+  /* Fill adjacency for all faces in parallel. */
+  threading::parallel_for(faces.index_range(), 1024, [&](const IndexRange range) {
+    for (const int face_index : range) {
+      const IndexRange face = faces[face_index];
+      const int num_face_grids = face.size();
+      const OpenSubdiv::Far::ConstIndexArray face_vertices = base_level.GetFaceVertices(
+          face_index);
+      /* Note that order of edges is same as order of MLoops, which also
+       * means it's the same as order of grids. */
+      const OpenSubdiv::Far::ConstIndexArray face_edges = base_level.GetFaceEdges(face_index);
+      /* Store grids adjacency for this edge. */
+      for (int corner = 0; corner < num_face_grids; corner++) {
+        const int vertex_index = face_vertices[corner];
+        const int edge_index = face_edges[corner];
+        const OpenSubdiv::Far::ConstIndexArray edge_vertices = base_level.GetEdgeVertices(
+            edge_index);
+        const bool is_edge_flipped = (edge_vertices[0] != vertex_index);
+        /* Grid which is adjacent to the current corner. */
+        const int current_grid_index = face.start() + corner;
+        /* Grid which is adjacent to the next corner. */
+        const int next_grid_index = face.start() + (corner + 1) % num_face_grids;
+        /* Write directly into this face's pre-allocated slice for the adjacent edge. */
+        const int flat_face_slot = edge_offsets[edge_index].start() +
+                                   corner_local_slot[current_grid_index];
+        MutableSpan<SubdivCCGCoord> boundary_coords =
+            subdiv_ccg.adjacent_edge_coords.as_mutable_span().slice(
+                int64_t(flat_face_slot) * boundary_len, boundary_len);
+        /* Fill CCG elements along the edge. */
+        int boundary_element_index = 0;
+        if (is_edge_flipped) {
+          for (int i = 0; i < grid_size; i++) {
+            boundary_coords[boundary_element_index++] = subdiv_ccg_coord(
+                next_grid_index, grid_size - i - 1, grid_size - 1);
+          }
+          for (int i = 0; i < grid_size; i++) {
+            boundary_coords[boundary_element_index++] = subdiv_ccg_coord(
+                current_grid_index, grid_size - 1, i);
+          }
         }
-        for (int i = 0; i < grid_size; i++) {
-          boundary_coords[boundary_element_index++] = subdiv_ccg_coord(
-              current_grid_index, grid_size - 1, i);
-        }
-      }
-      else {
-        for (int i = 0; i < grid_size; i++) {
-          boundary_coords[boundary_element_index++] = subdiv_ccg_coord(
-              current_grid_index, grid_size - 1, grid_size - i - 1);
-        }
-        for (int i = 0; i < grid_size; i++) {
-          boundary_coords[boundary_element_index++] = subdiv_ccg_coord(
-              next_grid_index, i, grid_size - 1);
+        else {
+          for (int i = 0; i < grid_size; i++) {
+            boundary_coords[boundary_element_index++] = subdiv_ccg_coord(
+                current_grid_index, grid_size - 1, grid_size - i - 1);
+          }
+          for (int i = 0; i < grid_size; i++) {
+            boundary_coords[boundary_element_index++] = subdiv_ccg_coord(
+                next_grid_index, i, grid_size - 1);
+          }
         }
       }
     }
-  }
-}
-
-static void subdiv_ccg_allocate_adjacent_vertices(SubdivCCG &subdiv_ccg, const int num_vertices)
-{
-  subdiv_ccg.adjacent_verts = Array<SubdivCCGAdjacentVertex>(num_vertices,
-                                                             SubdivCCGAdjacentVertex{});
-}
-
-/* Returns storage where corner elements are to be stored. This is a pointer
- * to the actual storage. */
-static void subdiv_ccg_adjacent_vertex_add_face(SubdivCCGAdjacentVertex &adjacent_vertex,
-                                                const int grid_index,
-                                                const short x,
-                                                const short y)
-{
-  adjacent_vertex.corner_coords.append(SubdivCCGCoord{grid_index, x, y});
+  });
 }
 
 static void subdiv_ccg_init_faces_vertex_neighborhood(SubdivCCG &subdiv_ccg)
 {
   Subdiv *subdiv = subdiv_ccg.subdiv;
   const OffsetIndices<int> faces = subdiv_ccg.faces;
-  const opensubdiv::TopologyRefinerImpl *topology_refiner = subdiv->topology_refiner;
-  const int num_vertices = topology_refiner->base_level().GetNumVertices();
+  const OpenSubdiv::Far::TopologyLevel &base_level = subdiv->topology_refiner->base_level();
+  const int num_vertices = base_level.GetNumVertices();
   const int grid_size = subdiv_ccg.grid_size;
   if (num_vertices == 0) {
     /* Early output, nothing to do in this case. */
     return;
   }
-  subdiv_ccg_allocate_adjacent_vertices(subdiv_ccg, num_vertices);
-  /* Store adjacency for all faces. */
+
+  /* Pre-count adjacent faces per coarse vertex and fill a single flat coordinate array. */
+  subdiv_ccg.adjacent_vert_offsets = Array<int>(num_vertices + 1, 0);
+  Array<int> corner_local_slot(subdiv_ccg.grids_num, NoInitialization());
   for (const int face_index : faces.index_range()) {
     const IndexRange face = faces[face_index];
-    const int num_face_grids = face.size();
-    const OpenSubdiv::Far::ConstIndexArray face_vertices =
-        topology_refiner->base_level().GetFaceVertices(face_index);
-    for (int corner = 0; corner < num_face_grids; corner++) {
+    const OpenSubdiv::Far::ConstIndexArray face_vertices = base_level.GetFaceVertices(face_index);
+    for (int corner = 0; corner < face.size(); corner++) {
       const int vertex_index = face_vertices[corner];
-      /* Grid which is adjacent to the current corner. */
-      const int grid_index = face.start() + corner;
-      /* Add new face to the adjacent edge. */
-      SubdivCCGAdjacentVertex &adjacent_vertex = subdiv_ccg.adjacent_verts[vertex_index];
-      subdiv_ccg_adjacent_vertex_add_face(
-          adjacent_vertex, grid_index, grid_size - 1, grid_size - 1);
+      corner_local_slot[face.start() + corner] = subdiv_ccg.adjacent_vert_offsets[vertex_index]++;
     }
   }
+
+  const OffsetIndices<int> vert_offsets = offset_indices::accumulate_counts_to_offsets(
+      subdiv_ccg.adjacent_vert_offsets);
+  subdiv_ccg.adjacent_vert_coords = Array<SubdivCCGCoord>(vert_offsets.total_size(),
+                                                          NoInitialization());
+
+  const short corner_xy = short(grid_size - 1);
+  threading::parallel_for(faces.index_range(), 2048, [&](const IndexRange range) {
+    for (const int face_index : range) {
+      const IndexRange face = faces[face_index];
+      const OpenSubdiv::Far::ConstIndexArray face_vertices = base_level.GetFaceVertices(
+          face_index);
+      for (int corner = 0; corner < face.size(); corner++) {
+        const int vertex_index = face_vertices[corner];
+        const int grid_index = face.start() + corner;
+        const int dst = vert_offsets[vertex_index].start() + corner_local_slot[grid_index];
+        subdiv_ccg.adjacent_vert_coords[dst] = SubdivCCGCoord{grid_index, corner_xy, corner_xy};
+      }
+    }
+  });
 }
 
 static void subdiv_ccg_init_faces_neighborhood(SubdivCCG &subdiv_ccg)
@@ -714,12 +723,12 @@ static void subdiv_ccg_average_inner_face_grids(SubdivCCG &subdiv_ccg,
 
 static void subdiv_ccg_average_grids_boundary(SubdivCCG &subdiv_ccg,
                                               const CCGKey &key,
-                                              const SubdivCCGAdjacentEdge &adjacent_edge,
+                                              const int adjacent_edge_index,
                                               MutableSpan<GridElementAccumulator> accumulators)
 {
-  const int num_adjacent_faces = adjacent_edge.boundary_coords.size();
+  const int num_adjacent_faces = subdiv_ccg.adjacent_edge_faces(adjacent_edge_index).size();
   const int grid_size2 = subdiv_ccg.grid_size * 2;
-  if (num_adjacent_faces == 1) {
+  if (num_adjacent_faces <= 1) {
     /* Nothing to average with. */
     return;
   }
@@ -727,8 +736,10 @@ static void subdiv_ccg_average_grids_boundary(SubdivCCG &subdiv_ccg,
     element_accumulator_init(accumulators[i]);
   }
   for (int face_index = 0; face_index < num_adjacent_faces; face_index++) {
+    const Span<SubdivCCGCoord> boundary_coords = subdiv_ccg.adjacent_edge_boundary_coords(
+        adjacent_edge_index, face_index);
     for (int i = 1; i < grid_size2 - 1; i++) {
-      const int grid_element = adjacent_edge.boundary_coords[face_index][i].to_index(key);
+      const int grid_element = boundary_coords[i].to_index(key);
       element_accumulator_add(accumulators[i], subdiv_ccg, grid_element);
     }
   }
@@ -737,8 +748,10 @@ static void subdiv_ccg_average_grids_boundary(SubdivCCG &subdiv_ccg,
   }
   /* Copy averaged value to all the other faces. */
   for (int face_index = 0; face_index < num_adjacent_faces; face_index++) {
+    const Span<SubdivCCGCoord> boundary_coords = subdiv_ccg.adjacent_edge_boundary_coords(
+        adjacent_edge_index, face_index);
     for (int i = 1; i < grid_size2 - 1; i++) {
-      const int grid_element = adjacent_edge.boundary_coords[face_index][i].to_index(key);
+      const int grid_element = boundary_coords[i].to_index(key);
       element_accumulator_copy(subdiv_ccg, grid_element, accumulators[i]);
     }
   }
@@ -746,23 +759,23 @@ static void subdiv_ccg_average_grids_boundary(SubdivCCG &subdiv_ccg,
 
 static void subdiv_ccg_average_grids_corners(SubdivCCG &subdiv_ccg,
                                              const CCGKey &key,
-                                             const SubdivCCGAdjacentVertex &adjacent_vertex)
+                                             const Span<SubdivCCGCoord> corner_coords)
 {
-  const int num_adjacent_faces = adjacent_vertex.corner_coords.size();
-  if (num_adjacent_faces == 1) {
+  const int num_adjacent_faces = corner_coords.size();
+  if (num_adjacent_faces <= 1) {
     /* Nothing to average with. */
     return;
   }
   GridElementAccumulator accumulator;
   element_accumulator_init(accumulator);
   for (int face_index = 0; face_index < num_adjacent_faces; face_index++) {
-    const int grid_element = adjacent_vertex.corner_coords[face_index].to_index(key);
+    const int grid_element = corner_coords[face_index].to_index(key);
     element_accumulator_add(accumulator, subdiv_ccg, grid_element);
   }
   element_accumulator_mul_fl(accumulator, 1.0f / num_adjacent_faces);
   /* Copy averaged value to all the other faces. */
   for (int face_index = 0; face_index < num_adjacent_faces; face_index++) {
-    const int grid_element = adjacent_vertex.corner_coords[face_index].to_index(key);
+    const int grid_element = corner_coords[face_index].to_index(key);
     element_accumulator_copy(subdiv_ccg, grid_element, accumulator);
   }
 }
@@ -778,8 +791,7 @@ static void subdiv_ccg_average_boundaries(SubdivCCG &subdiv_ccg,
       [&](const IndexMaskSegment segment) {
         MutableSpan<GridElementAccumulator> accumulators = all_accumulators.local();
         for (const int i : segment) {
-          const SubdivCCGAdjacentEdge &adjacent_edge = subdiv_ccg.adjacent_edges[i];
-          subdiv_ccg_average_grids_boundary(subdiv_ccg, key, adjacent_edge, accumulators);
+          subdiv_ccg_average_grids_boundary(subdiv_ccg, key, i, accumulators);
         }
       },
       exec_mode::grain_size(1024));
@@ -791,8 +803,7 @@ static void subdiv_ccg_average_corners(SubdivCCG &subdiv_ccg,
 {
   adjacent_vert_mask.foreach_index(
       [&](const int i) {
-        const SubdivCCGAdjacentVertex &adjacent_vert = subdiv_ccg.adjacent_verts[i];
-        subdiv_ccg_average_grids_corners(subdiv_ccg, key, adjacent_vert);
+        subdiv_ccg_average_grids_corners(subdiv_ccg, key, subdiv_ccg.adjacent_vert_corner_coords(i));
       },
       exec_mode::grain_size(1024));
 }
@@ -817,8 +828,8 @@ void BKE_subdiv_ccg_average_grids(SubdivCCG &subdiv_ccg)
   /* Average inner boundaries of grids (within one face), across faces
    * from different face-corners. */
   subdiv_ccg_average_inner_faces(subdiv_ccg, key, subdiv_ccg.faces.index_range());
-  subdiv_ccg_average_boundaries(subdiv_ccg, key, subdiv_ccg.adjacent_edges.index_range());
-  subdiv_ccg_average_corners(subdiv_ccg, key, subdiv_ccg.adjacent_verts.index_range());
+  subdiv_ccg_average_boundaries(subdiv_ccg, key, IndexRange(subdiv_ccg.adjacent_edges_num()));
+  subdiv_ccg_average_corners(subdiv_ccg, key, IndexRange(subdiv_ccg.adjacent_verts_num()));
 #else
   UNUSED_VARS(subdiv_ccg);
 #endif
@@ -826,52 +837,64 @@ void BKE_subdiv_ccg_average_grids(SubdivCCG &subdiv_ccg)
 
 #ifdef WITH_OPENSUBDIV
 
-static void subdiv_ccg_affected_face_adjacency(SubdivCCG &subdiv_ccg,
-                                               const IndexMask &face_mask,
-                                               Set<int> &adjacent_verts,
-                                               Set<int> &adjacent_edges)
-{
-  Subdiv *subdiv = subdiv_ccg.subdiv;
-  const opensubdiv::TopologyRefinerImpl *topology_refiner = subdiv->topology_refiner;
-
-  face_mask.foreach_index([&](const int face_index) {
-    const OpenSubdiv::Far::ConstIndexArray face_vertices =
-        topology_refiner->base_level().GetFaceVertices(face_index);
-    adjacent_verts.add_multiple({face_vertices.begin(), face_vertices.size()});
-
-    const OpenSubdiv::Far::ConstIndexArray face_edges =
-        topology_refiner->base_level().GetFaceEdges(face_index);
-    adjacent_edges.add_multiple({face_edges.begin(), face_edges.size()});
-  });
-}
-
 void subdiv_ccg_average_faces_boundaries_and_corners(SubdivCCG &subdiv_ccg,
                                                      const CCGKey &key,
                                                      const IndexMask &face_mask)
 {
+  if (face_mask.is_empty()) {
+    return;
+  }
   if (face_mask.size() == subdiv_ccg.faces.size()) {
     /* Avoid mask building for complete masks. */
-    subdiv_ccg_average_boundaries(subdiv_ccg, key, subdiv_ccg.adjacent_edges.index_range());
-    subdiv_ccg_average_corners(subdiv_ccg, key, subdiv_ccg.adjacent_verts.index_range());
+    subdiv_ccg_average_boundaries(subdiv_ccg, key, IndexRange(subdiv_ccg.adjacent_edges_num()));
+    subdiv_ccg_average_corners(subdiv_ccg, key, IndexRange(subdiv_ccg.adjacent_verts_num()));
     return;
   }
 
-  Set<int> adjacent_vert_set;
-  Set<int> adjacent_edge_set;
-  subdiv_ccg_affected_face_adjacency(subdiv_ccg, face_mask, adjacent_vert_set, adjacent_edge_set);
-
-  Vector<int> adjacent_verts(adjacent_vert_set.begin(), adjacent_vert_set.end());
-  Vector<int> adjacent_edges(adjacent_edge_set.begin(), adjacent_edge_set.end());
-
-  std::ranges::sort(adjacent_verts);
-  std::ranges::sort(adjacent_edges);
-
+  const OpenSubdiv::Far::TopologyLevel &base_level =
+      subdiv_ccg.subdiv->topology_refiner->base_level();
   IndexMaskMemory memory;
-  subdiv_ccg_average_boundaries(
-      subdiv_ccg, key, IndexMask::from_indices(adjacent_edges.as_span(), memory));
 
-  subdiv_ccg_average_corners(
-      subdiv_ccg, key, IndexMask::from_indices(adjacent_verts.as_span(), memory));
+  /* Use sparse serial collection for small partial masks (proportional to touched brush faces,
+   * avoiding O(V + E) allocation and scan), and serial flat bool marking for large partial masks
+   * (avoiding concurrent writes to shared bool flags). */
+  if (face_mask.size() * 8 < subdiv_ccg.faces.size()) {
+    Set<int> adjacent_vert_set;
+    Set<int> adjacent_edge_set;
+    face_mask.foreach_index([&](const int face_index) {
+      const OpenSubdiv::Far::ConstIndexArray face_verts = base_level.GetFaceVertices(face_index);
+      adjacent_vert_set.add_multiple({face_verts.begin(), face_verts.size()});
+      const OpenSubdiv::Far::ConstIndexArray face_edges = base_level.GetFaceEdges(face_index);
+      adjacent_edge_set.add_multiple({face_edges.begin(), face_edges.size()});
+    });
+
+    Vector<int> adjacent_verts(adjacent_vert_set.begin(), adjacent_vert_set.end());
+    Vector<int> adjacent_edges(adjacent_edge_set.begin(), adjacent_edge_set.end());
+    std::ranges::sort(adjacent_verts);
+    std::ranges::sort(adjacent_edges);
+
+    subdiv_ccg_average_boundaries(
+        subdiv_ccg, key, IndexMask::from_indices(adjacent_edges.as_span(), memory));
+    subdiv_ccg_average_corners(
+        subdiv_ccg, key, IndexMask::from_indices(adjacent_verts.as_span(), memory));
+  }
+  else {
+    Array<bool> adjacent_vert_flags(subdiv_ccg.adjacent_verts_num(), false);
+    Array<bool> adjacent_edge_flags(subdiv_ccg.adjacent_edges_num(), false);
+    face_mask.foreach_index([&](const int face_index) {
+      for (const int vert : base_level.GetFaceVertices(face_index)) {
+        adjacent_vert_flags[vert] = true;
+      }
+      for (const int edge : base_level.GetFaceEdges(face_index)) {
+        adjacent_edge_flags[edge] = true;
+      }
+    });
+
+    subdiv_ccg_average_boundaries(
+        subdiv_ccg, key, IndexMask::from_bools(adjacent_edge_flags, memory));
+    subdiv_ccg_average_corners(
+        subdiv_ccg, key, IndexMask::from_bools(adjacent_vert_flags, memory));
+  }
 }
 
 #endif
@@ -1112,8 +1135,9 @@ static void neighbor_coords_corner_vertex_get(const SubdivCCG &subdiv_ccg,
   const OpenSubdiv::Far::ConstIndexArray vertex_edges =
       topology_refiner->base_level().GetVertexEdges(adjacent_vertex_index);
 
-  const SubdivCCGAdjacentVertex &adjacent_vert = subdiv_ccg.adjacent_verts[adjacent_vertex_index];
-  const int num_adjacent_faces = adjacent_vert.corner_coords.size();
+  const Span<SubdivCCGCoord> corner_coords = subdiv_ccg.adjacent_vert_corner_coords(
+      adjacent_vertex_index);
+  const int num_adjacent_faces = corner_coords.size();
 
   subdiv_ccg_neighbors_init(
       r_neighbors, vertex_edges.size(), (include_duplicates) ? num_adjacent_faces - 1 : 0);
@@ -1140,14 +1164,14 @@ static void neighbor_coords_corner_vertex_get(const SubdivCCG &subdiv_ccg,
       edge_point_index = duplicate_edge_point_index - 1;
     }
 
-    const SubdivCCGAdjacentEdge &adjacent_edge = subdiv_ccg.adjacent_edges[edge_index];
-    r_neighbors.coords[i] = adjacent_edge.boundary_coords[edge_face_index][edge_point_index];
+    r_neighbors.coords[i] = subdiv_ccg.adjacent_edge_boundary_coords(
+        edge_index, edge_face_index)[edge_point_index];
   }
 
   if (include_duplicates) {
     /* Add duplicates of the current grid vertex in adjacent faces if requested. */
     for (int i = 0, duplicate_i = vertex_edges.size(); i < num_adjacent_faces; i++) {
-      SubdivCCGCoord neighbor_coord = adjacent_vert.corner_coords[i];
+      SubdivCCGCoord neighbor_coord = corner_coords[i];
       if (neighbor_coord.grid_index != coord.grid_index) {
         r_neighbors.coords[duplicate_i++] = neighbor_coord;
       }
@@ -1259,10 +1283,9 @@ static void neighbor_coords_edge_get(const SubdivCCG &subdiv_ccg,
 {
   const bool is_corner = is_corner_grid_coord(subdiv_ccg, coord);
   const int adjacent_edge_index = adjacent_edge_index_from_coord(subdiv_ccg, coord);
-  const SubdivCCGAdjacentEdge *adjacent_edge = &subdiv_ccg.adjacent_edges[adjacent_edge_index];
 
   /* 2 neighbor points along the edge, plus one inner point per every adjacent grid. */
-  const int num_adjacent_faces = adjacent_edge->boundary_coords.size();
+  const int num_adjacent_faces = subdiv_ccg.adjacent_edge_faces(adjacent_edge_index).size();
   int num_duplicates = 0;
   if (include_duplicates) {
     num_duplicates += num_adjacent_faces - 1;
@@ -1284,7 +1307,8 @@ static void neighbor_coords_edge_get(const SubdivCCG &subdiv_ccg,
 
   int duplicate_i = num_adjacent_faces;
   for (int i = 0; i < num_adjacent_faces; ++i) {
-    const Span<SubdivCCGCoord> boundary_coords = adjacent_edge->boundary_coords[i];
+    const Span<SubdivCCGCoord> boundary_coords = subdiv_ccg.adjacent_edge_boundary_coords(
+        adjacent_edge_index, i);
     /* One step into the grid from the edge for each adjacent face. */
     SubdivCCGCoord grid_coord = boundary_coords[point_index];
     r_neighbors.coords[i + 2] = coord_step_inside_from_boundary(subdiv_ccg, grid_coord);

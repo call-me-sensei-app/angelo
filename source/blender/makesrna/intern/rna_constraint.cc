@@ -2912,6 +2912,25 @@ static void rna_def_constraint_rotation_limit(BlenderRNA *brna)
       "Use the old semi-broken behavior that does not understand that rotations loop around");
   RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
 
+  /* Angelo. */
+  prop = RNA_def_property(srna, "use_swing_twist_y", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", LIMIT_ROT_SWING_TWIST_Y);
+  RNA_def_property_ui_text(prop,
+                           "Swing Twist (Y)",
+                           "Limit only the twist about the Y axis, taken apart from the swing that "
+                           "points it elsewhere, so it holds as the bone swings, up to a half-turn "
+                           "swing, where twist is undefined (the X and Z limits, the order and the "
+                           "legacy behavior do not apply)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+
+  prop = RNA_def_property(srna, "is_twist_posing_limit", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", LIMIT_ROT_TWIST_POSING);
+  RNA_def_property_ui_text(prop,
+                           "Twist Posing Limit",
+                           "Made by Limit Twist While Posing, which keeps, updates and removes it "
+                           "with the bone's twist limits");
+  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+
   RNA_define_lib_overridable(false);
 }
 

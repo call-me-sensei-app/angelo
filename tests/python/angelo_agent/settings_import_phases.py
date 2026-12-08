@@ -63,7 +63,7 @@ def laid_out_with_live_fonts():
     from angelo_agent import card_host
     state = card_host._active
     area = next((a for w in bpy.context.window_manager.windows for a in w.screen.areas
-                 if a.as_pointer() == state.area), None) if state else None
+                 if a.session_uid == state.area), None) if state else None
     region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
     if region is None or state.plan is None or card_host._view is None:
         return False
@@ -91,17 +91,26 @@ def click_card(action, value=None):
     """Click the visible card's own control, in window coordinates (mirrored back in a right-to-left language)."""
     from angelo_agent import card_host
     active = card_host._active
-    area = next(a for a in window().screen.areas if a.as_pointer() == active.area)
+    area = next(a for a in window().screen.areas if a.session_uid == active.area)
     region = next(r for r in area.regions if r.type == 'WINDOW')
     rect = next(r for r, a, v in reversed(active.plan.hits) if a == action and (value is None or v == value))
-    _press(*qa_hit.ipoint(qa_hit.PIXELS, region, rect))
+    _press(*qa_hit.ipoint(qa_hit.CARD, region, rect))
 
 
 def click_welcome(action):
     from angelo_agent import intro
-    area = next(a for a in window().screen.areas if a.as_pointer() == intro._open["area"])
+    area = next(a for a in window().screen.areas if a.session_uid == intro._open["area"])
     region = next(r for r in area.regions if r.type == 'WINDOW')
-    rect = next(r for r, a, v in intro._open["plan"]["hits"] if a == action)
+    plan = intro._open["plan"]
+    rect = next((r for r, a, v in plan["hits"] if a == action), None)
+    if rect is None and (plan.get("scroll") or {}).get("most"):
+        target = next(((a, v) for _, a, v in plan.get("focus_hits", ()) if a == action), (action, None))
+        intro._open["follow"] = target
+        area.tag_redraw()
+        with bpy.context.temp_override(window=window()):
+            bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=2)
+        rect = next((r for r, a, v in intro._open["plan"]["hits"] if a == action), None)
+    assert rect is not None, f"welcome control {action!r} not in hits"
     _press(*qa_hit.ipoint(qa_hit.PIXELS, region, rect))
 
 
@@ -132,7 +141,7 @@ def check_agent(prefix=""):
     check(prefix + "angelo_agent_enabled_and_listed", addon_utils.check("angelo_agent") == (True, True)
           and "angelo_agent" in prefs.addons and hasattr(bpy.types, "ANGELO_OT_open_chat"))
     check(prefix + "agent_chat_open_and_drawn",
-          bool(chats) and bool(chat_view._views.get(chats[0].as_pointer(), {}).get("hits")))
+          bool(chats) and bool(chat_view._views.get(chats[0].session_uid, {}).get("hits")))
     check(prefix + "director_mode", director.is_director(window()))
 
 
@@ -185,10 +194,10 @@ def phase_card():
     check("card_says_from_blender_5_2", "from Blender 5.2" in plan_text())
     check("import_can_be_turned_on", ("import", None) in card_actions())
     capture("setup-card-en.png")
-    click_card("language_menu")
-    yield 0.5
-    arabic = next(v for a, v in card_actions() if a == "language" and v.startswith("ar"))
-    click_card("language", arabic)
+    click_card("language_menu")   # wait for the open menu's entries; one that never lists Arabic fails by name
+    yield Until(lambda: any(a == "language" and v.startswith("ar") for a, v in card_actions()),
+                "the language menu to list Arabic", limit=5)
+    click_card("language", next(v for a, v in card_actions() if a == "language" and v.startswith("ar")))
     yield 0.8
     check("arabic_chosen", prefs.view.language.startswith("ar"))
     capture("setup-card-ar.png")

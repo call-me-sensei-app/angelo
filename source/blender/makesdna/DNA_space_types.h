@@ -635,6 +635,36 @@ struct SpaceImageOverlay {
   float passepartout_alpha = 0;
 };
 
+/** #SpaceImageUVInspect::flag */
+enum eSpaceImageUVInspectFlag : char {
+  /** The overlay is drawn in the UV editor. */
+  SI_UV_INSPECT_SHOW = 1 << 0,
+  /** Faces whose UVs overlap other faces. */
+  SI_UV_INSPECT_OVERLAP = 1 << 1,
+  /** Faces closer to another island than the padding the texture size and mip levels need. */
+  SI_UV_INSPECT_PADDING = 1 << 2,
+  /** Faces whose UVs are mirrored. */
+  SI_UV_INSPECT_FLIPPED = 1 << 3,
+  /** Faces of islands outside their UDIM tile (or the 0-1 square). */
+  SI_UV_INSPECT_BOUNDS = 1 << 4,
+};
+ENUM_OPERATORS(eSpaceImageUVInspectFlag)
+
+/**
+ * Angelo: the UV editor's inspection overlay (doc/angelo/uv_inspect.rst). A display setting of this editor
+ * only. Older files lack it and get the defaults below in versioning (#blo_do_versions_502).
+ */
+struct SpaceImageUVInspect {
+  eSpaceImageUVInspectFlag flag = SI_UV_INSPECT_OVERLAP | SI_UV_INSPECT_PADDING |
+                                  SI_UV_INSPECT_FLIPPED | SI_UV_INSPECT_BOUNDS;
+  char _pad0[3] = {};
+  /** Texture width in pixels the padding is measured for. */
+  int texture_size = 1024;
+  /** Mip levels the padding must survive: islands closer than 2^(mips+1) texels are flagged. */
+  int mips = 4;
+  float opacity = 0.6f;
+};
+
 struct SpaceImage {
   SpaceLink *next = nullptr, *prev = nullptr;
   /** Storage of regions for inactive spaces. */
@@ -702,6 +732,7 @@ struct SpaceImage {
 
   MaskSpaceInfo mask_info;
   SpaceImageOverlay overlay;
+  SpaceImageUVInspect uv_inspect;
 };
 
 /** \} */

@@ -22,7 +22,8 @@ inner nodes, and an unlinked group input gives its value to the sockets it fed
 from .refusal_codes import refusal_code, refusal_details
 from .node_edit_spec import OUTPUT_TYPES, NodeEditError
 from .node_graph_check import holder as _holder, writable_paths as _paths
-from . import node_edit_ops as ops
+from . import exact_fence, node_edit_ops as ops
+from .rna_fields import property_declarations
 
 INTERFACE_SOCKETS = {"VALUE": "NodeSocketFloat", "INT": "NodeSocketInt", "BOOLEAN": "NodeSocketBool",
                      "VECTOR": "NodeSocketVector", "RGBA": "NodeSocketColor", "SHADER": "NodeSocketShader"}
@@ -31,14 +32,12 @@ REQUESTED_SOCKETS = {"FLOAT": "NodeSocketFloat", "INT": "NodeSocketInt", "BOOLEA
 GROUP_NODES = {"ShaderNodeTree": "ShaderNodeGroup"}
 IO_NODES = frozenset({"NodeGroupInput", "NodeGroupOutput"})
 
-
-from .node_edit_spec import OUTPUT_TYPES, NodeEditError
-from .node_graph_check import holder as _holder, writable_paths as _paths
-from . import node_edit_ops as ops
-
 def _plain(value):
+    uid = getattr(value, "session_uid", None)
+    if uid is not None:
+        return ("ID", int(uid))   # A data-block by its session number (an address can be a freed block's).
     if hasattr(value, "as_pointer"):
-        return ("ID", value.as_pointer())
+        return ("STRUCT", value.as_pointer())   # Compared with its copy's at once: nothing is freed in between.
     if isinstance(value, (set, frozenset)):
         return tuple(sorted(value))
     if isinstance(value, (str, int, float, bool)) or value is None:
@@ -126,7 +125,13 @@ def copy_node(source, tree):
                     target.default_value = socket.default_value
                 except (AttributeError, TypeError, ValueError):
                     pass
-    if digest(node) != digest(source):
+    try:
+        with exact_fence.fence():
+            matches = digest(node) == digest(source)
+    except Exception:
+        tree.nodes.remove(node)
+        raise
+    if not matches:
         tree.nodes.remove(node)
         raise NodeEditError("NODE_COPY_INEXACT", "%s (%s) has state a native copy cannot reproduce; use reviewed "
                                                  "Python" % (source.name[:64], source.bl_idname))
@@ -183,37 +188,37 @@ def make_group(state, edit):
         copied = copy_node(node, group)
         copied.name = node.name
         copied.location_absolute = (node.location_absolute[0] - centre[0], node.location_absolute[1] - centre[1])
-        copies[node.as_pointer()] = copied
+        copies[node.name] = copied   # Names are unique in a tree and outlive a free; addresses do not.
     inner_in.location_absolute = (min((c.location_absolute[0] for c in copies.values()), default=0) - 250, 0)
     inner_out.location_absolute = (max((c.location_absolute[0] for c in copies.values()), default=0) + 250, 0)
     inner = set(copies)
     incoming, outgoing, sockets = [], [], {}
     for item in tree.links:
-        source, target = item.from_node.as_pointer() in inner, item.to_node.as_pointer() in inner
+        source, target = item.from_node.name in inner, item.to_node.name in inner
         if source and target:
-            ops.link(_Tree(group), copies[item.from_node.as_pointer()].outputs[item.from_socket.identifier],
-                     copies[item.to_node.as_pointer()].inputs[item.to_socket.identifier])
+            ops.link(_Tree(group), copies[item.from_node.name].outputs[item.from_socket.identifier],
+                     copies[item.to_node.name].inputs[item.to_socket.identifier])
         elif target:
             incoming.append(item)
         elif source:
             outgoing.append(item)
     external = []
     for item in incoming:  # One interface input per external source socket.
-        key = ("IN", item.from_socket.as_pointer())
+        key = ("IN", item.from_node.name, item.from_socket.identifier)
         if key not in sockets:
             sockets[key] = _interface_socket(group, item.to_socket.name, "INPUT", item.to_socket.type)
         identifier = sockets[key].identifier
         ops.link(_Tree(group), next(s for s in inner_in.outputs if s.identifier == identifier),
-                 copies[item.to_node.as_pointer()].inputs[item.to_socket.identifier])
+                 copies[item.to_node.name].inputs[item.to_socket.identifier])
         external.append((item.from_socket, "inputs", identifier))
     for item in outgoing:  # One interface output per internal source socket.
-        key = ("OUT", item.from_socket.as_pointer())
+        key = ("OUT", item.from_node.name, item.from_socket.identifier)
         if key not in sockets:
             sockets[key] = _interface_socket(group, item.from_socket.name, "OUTPUT", item.from_socket.type)
-            ops.link(_Tree(group), copies[item.from_node.as_pointer()].outputs[item.from_socket.identifier],
+            ops.link(_Tree(group), copies[item.from_node.name].outputs[item.from_socket.identifier],
                      next(s for s in inner_out.inputs if s.identifier == sockets[key].identifier))
         external.append(("outputs", sockets[key].identifier, item.to_socket))
-    frames = {node.parent.as_pointer() if node.parent else None for node in members}
+    frames = {node.parent.name if node.parent else None for node in members}
     shared_frame = members[0].parent if len(frames) == 1 else None
     for node in members:
         tree.nodes.remove(node)
@@ -262,9 +267,9 @@ def ungroup(state, edit):
         copied.name = node.name  # Blender suffixes a name the tree already uses.
         copied.location_absolute = (node.location_absolute[0] - centre[0] + offset[0],
                                     node.location_absolute[1] - centre[1] + offset[1])
-        copies[node.as_pointer()] = copied
+        copies[node.name] = copied   # Names are unique in the group's tree and outlive a free; addresses do not.
     for node in inner:
-        copies[node.as_pointer()].parent = copies[node.parent.as_pointer()] if node.parent else group_node.parent
+        copies[node.name].parent = copies[node.parent.name] if node.parent else group_node.parent
     sources = {socket.identifier: [item.from_socket for item in socket.links] for socket in group_node.inputs}
     values = {socket.identifier: socket for socket in group_node.inputs}
     targets = {socket.identifier: [item.to_socket for item in socket.links] for socket in group_node.outputs}
@@ -272,7 +277,7 @@ def ungroup(state, edit):
     for item in group.links:
         into_output = item.to_node.bl_idname == "NodeGroupOutput"
         ends = targets.get(item.to_socket.identifier, []) if into_output else \
-            [copies[item.to_node.as_pointer()].inputs[item.to_socket.identifier]]
+            [copies[item.to_node.name].inputs[item.to_socket.identifier]]
         if item.from_node.bl_idname == "NodeGroupInput":
             feeds = sources.get(item.from_socket.identifier, [])
             for end in ends:
@@ -281,7 +286,7 @@ def ungroup(state, edit):
                 else:
                     defaults.append((values[item.from_socket.identifier], end))
         else:
-            output = copies[item.from_node.as_pointer()].outputs[item.from_socket.identifier]
+            output = copies[item.from_node.name].outputs[item.from_socket.identifier]
             pairs.extend((output, end) for end in ends)
     linked_outputs = {item.to_socket.identifier for item in group.links if item.to_node.bl_idname == "NodeGroupOutput"}
     for identifier, ends in targets.items():
@@ -349,7 +354,7 @@ def _interface_values(item, edit):
         values["default"] = edit["default"]
     for key, value in values.items():
         name = {"min": "min_value", "max": "max_value", "default": "default_value"}[key]
-        prop = item.bl_rna.properties.get(name)
+        prop = property_declarations(item.bl_rna).get(name)
         if prop is None or edit["in_out"] != "INPUT":
             raise NodeEditError("INTERFACE", "%s takes no %s" % (item.name[:64], key))
         rna_rules.write(item, prop, key, value)

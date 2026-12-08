@@ -30,6 +30,32 @@ def from_none(x):
 
 
 def from_union(fs, x):
+    if x is None:
+        for f in fs:
+            if f is from_none:
+                return None
+    else:
+        t = type(x)
+        if t is str:
+            for f in fs:
+                if f is from_str:
+                    return x
+        elif t is int:
+            for f in fs:
+                if f is from_int:
+                    return x
+                if f is from_float:
+                    return float(x)
+                if f is to_float:
+                    return x
+        elif t is float:
+            for f in fs:
+                if f is from_float or f is to_float:
+                    return x
+        elif t is bool:
+            for f in fs:
+                if f is from_bool:
+                    return x
     tracebacks = []
     for f in fs:
         try:

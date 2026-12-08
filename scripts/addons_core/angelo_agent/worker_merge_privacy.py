@@ -33,14 +33,14 @@ NEVER_PART = ("Scene", "Library", "WindowManager", "Screen", "WorkSpace")   # A 
 LISTED = 24   # Names per list in the answer.
 
 
-def scrub(scene, before, roots, private):
-    """After a part's append: ``scene`` is the lead's, ``before`` every datablock's pointer before the append
-    (``worker_material_check.ids``), ``roots`` the datablocks the append asked for, ``private`` the merge's
+def scrub(scene, introduced, roots, private, allocations):
+    """After a part's append: ``scene`` is the lead's, ``introduced`` holds the append's owned session numbers,
+    ``roots`` the datablocks the append asked for, ``private`` the merge's
     ``worker_merge_paths.PrivateFolders``. Returns what the answer reports: ``{"kinds": {kind: count added},
     "scene_users": [...], "packed": [...], "detached": [...], "cleared": [...]}``."""
     import bpy
     from .refusal_codes import RefusalError
-    added = _added(bpy, before)
+    added = _added(bpy, introduced)
     scenes = [item for _kind, item in added if paths.type_name(item) == "Scene"]
     users = bpy.data.user_map(subset=scenes) if scenes else {}
     scene_users = sorted({user.name for found in users.values() for user in found
@@ -49,8 +49,8 @@ def scrub(scene, before, roots, private):
         appended.user_remap(scene)
     roots = [item for item in roots if item is not None]
     kept = _reached(bpy, roots, [item for _kind, item in added])
-    if _make_local(bpy, kept, private):   # Its copies are new datablocks: what the part keeps, again.
-        added = _added(bpy, before)
+    if _make_local(bpy, kept, private, introduced, allocations):
+        added = _added(bpy, introduced)
         kept = _reached(bpy, roots, [item for _kind, item in added])
     still = sorted(item.name for item in kept if _private_library(bpy, item, private))
     if still:
@@ -72,7 +72,8 @@ def scrub(scene, before, roots, private):
     also = [item for item in kept if item.library is not None] + [item for _kind, item in added if item in libraries]
     gone = [item for _kind, item in added if item not in kept and item not in libraries]
     if gone:
-        bpy.data.batch_remove(gone)
+        allocations.discard(gone)
+        introduced.intersection_update(allocations.uids)
     local = [item for item in kept if item.library is None]
     for item in local:
         reference = item.library_weak_reference
@@ -91,31 +92,29 @@ def scrub(scene, before, roots, private):
                            "bytes (in %s); nothing was merged" % ", ".join(unsafe[:6]), code="UNSUPPORTED")
     cleared = worker_merge_strings.clean_strings(bpy, local, private)
     kinds = {}
-    for kind, item in _added(bpy, before):
+    for kind, item in _added(bpy, introduced):
         if item in kept and kind not in ("objects", "collections"):
             kinds[kind] = kinds.get(kind, 0) + 1
     return {"kinds": kinds, "scene_users": scene_users, "packed": packed, "detached": detached,
             "cleared": sorted(set(cleared) - set(packed) - set(detached)), "check": (local, private, rewritten, also)}
 
 
-def verify(reports, before=None):
+def verify(reports, owned=None):
     """The merge's check, once all its parts are scrubbed (``reports``: each part's ``scrub``): their kept datablocks
     read as a save writes them, by another rule than the cleaning's (``worker_merge_verify``, fail closed): a private
     path, packed bytes the merge did not write again itself, or a file that cannot be checked refuse the merge.
-    ``before`` (``worker_material_check.ids``, taken before the first append): every local datablock the merge has
-    added since is read too, not only those its parts brought: its own collection for each part, a mirrored
+    ``owned``: the merge's tracked allocations. The check covers its new local datablocks as well as the parts'
+    dependencies, including its own collection for each part, a mirrored
     collection and an object's copy for each further placement. A save writes them all, and the check writes only
     what it is given (``worker_merge_verify.saved_copy``)."""
     import bpy
     from .refusal_codes import RefusalError
-    from .worker_material_check import added_kinds
     local = [item for report in reports for item in report["check"][0]]
     written = [item for report in reports for item in report["check"][2]]
     also = [item for report in reports for item in report["check"][3]]
-    if before is not None:
-        given = {item.as_pointer() for item in local + also}
-        local += [item for kind in added_kinds(bpy) if kind != "libraries" for item in getattr(bpy.data, kind)
-                  if item.library is None and item.as_pointer() not in before and item.as_pointer() not in given]
+    if owned is not None:
+        given = {int(item.session_uid) for item in local + also}
+        local += [item for kind, item in _added(bpy, owned - given) if kind != "libraries" and item.library is None]
     try:
         left, foreign = (worker_merge_verify.check(bpy, local, reports[0]["check"][1], written, also) if reports
                          else ([], []))
@@ -130,10 +129,10 @@ def verify(reports, before=None):
                            "nothing was merged" % ", ".join(left[:6]), code="UNSUPPORTED")
 
 
-def _added(bpy, before):
+def _added(bpy, owned):
     from .worker_material_check import added_kinds
     return [(kind, item) for kind in added_kinds(bpy) for item in getattr(bpy.data, kind)
-            if item.as_pointer() not in before]
+            if int(item.session_uid) in owned]
 
 
 def _reached(bpy, roots, added):
@@ -163,7 +162,7 @@ def _linked_packed(item):
     return item.library is not None and bool(getattr(item, "is_linked_packed", False))
 
 
-def _make_local(bpy, kept, private):
+def _make_local(bpy, kept, private, introduced, allocations):
     """Every kept datablock linked from a file in a private folder, or linked and packed in the file from any file
     (BREAKIT-C7A-11 H1: then cleaned and checked as local data), made local, users before what they use: Blender
     makes one local only once a local datablock uses it (one used only by linked data is indirect, and skipped), and
@@ -200,7 +199,7 @@ def _make_local(bpy, kept, private):
     while order:   # One pass, and another for what only linked data used then (what a cycle's members use).
         for item in order:
             if item.library is not None and item not in copies:
-                local = item.make_local()
+                local = allocations.make_local(item, introduced)
                 if local is not None and local != item:
                     copies[item] = local
                     kept.add(local)

@@ -21,7 +21,7 @@ transaction is held withdraw the timeline's trust, so the next allocation
 validates the whole history (a false alarm costs only that scan).
 """
 
-from . import checkpoint_inventory_cache
+from . import checkpoint_inventory_cache, checkpoint_pack_pending
 from .background_pauses import pause
 from .checkpoint_policy import _digest, _identity, checkpoint_ref, journal_file_limit
 from .checkpoint_filesystem import _file_info, _private_child, _private_directory, _read_json, list_names
@@ -44,6 +44,8 @@ def _measure(owner, session, identity, folder):
     allowed |= {item["backup"] for item in record["files"] if item["existed"]}
     names = sorted(list_names(folder))
     if set(names) - allowed:
+        # Strict unknown-file refusal is intentional (fail closed): this includes any
+        # sibling .tmp left if a process dies abruptly inside _write_json before replace.
         raise ValueError("Unrecognized files in snapshot storage; no pruning is permitted")
     infos = [(name, _file_info(folder, name)) for name in names]
     if not is_bundle(record) and record["state"] == "READY" and storage == "full" and "scene.blend" not in names:
@@ -63,15 +65,16 @@ def _measure(owner, session, identity, folder):
                   and sizes.get("scene.blend", 0) == record.get("scene_bytes", -1)
                   and sizes.get("sculpt.runtime", 0) == record.get("sculpt", {}).get("bytes", -1)
                   and not {"scene.blend@", "sculpt.runtime@"}.intersection(names))
+    scene_file_bytes = next((info.st_size for name, info in infos if name == "scene.blend"), 0)
     return {"ref": checkpoint_ref(session, identity), "session_id": session, "id": identity,
         "version": record.get("version", 1), "scene_usable": usable,
         "capture_validation": record.get("capture_validation"), "capture_active": active,
         "created": record["created"], "boundary": record.get("boundary"), "state": record["state"], "bytes": sum(info.st_size for _, info in infos),
         "legacy_captured": record["state"] == "READY" or (record["state"] == "PRUNED" and record.get("prune_reason") == "retention"),
         "files": record["files"], "purpose": record["purpose"], "protected": record["protected"],
-        "scene_bytes": (record["scene_bytes"] if storage == "store" else
-                        next((info.st_size for name, info in infos if name == "scene.blend"), 0)),
+        "scene_bytes": (record["scene_bytes"] if storage == "store" else scene_file_bytes),
         "storage": storage, "scene_file": "scene.blend" in names,
+        "leftover_scene_bytes": scene_file_bytes if storage == "store" else 0,
         "original_path": record["original_path"],
         "capture_ms": record.get("capture_ms"), "fingerprint": fingerprint}
 
@@ -111,6 +114,15 @@ def inventory(owner, *, validate_targets=True, probe=False):
     probed = probe and not locked and checkpoint_inventory_cache.scan(owner, records, issues, _measure)
     if not probed:
         _scan(owner, records, issues)
+    try:
+        pending_pack = checkpoint_pack_pending.pending_refs(owner.root)
+    except (OSError, ValueError) as error:
+        issues.append({"error": str(error)})
+        pending_pack = frozenset()
+    if pending_pack:
+        for record in records:
+            if record["ref"] in pending_pack:
+                record["pending_pack"] = True
     if issues and locked:
         forget_trust(owner.root)
     if validate_targets:
@@ -121,14 +133,24 @@ def inventory(owner, *, validate_targets=True, probe=False):
             issues.append({"error": str(error)})
             if locked:
                 forget_trust(owner.root)
-        kinds = current_kinds(records)
+        kinds = current_kinds(records, store=owner)
+        stores = {owner.session_id: owner}
         for record in records:
+            if not record["files"]:
+                continue
             try:
+                session_id = record["session_id"]
+                store = stores.get(session_id)
+                if store is None:
+                    store = stores[session_id] = owner._session_store(session_id)
+                allow_cross_chat = record.get("purpose") == "safety" and record.get("protected") is True
+                recorded_at = record.get("created")
                 for entry in record["files"]:
                     if entry.get("phase", "ready") == "pending":
                         raise ValueError("A pending file mutation needs reconciliation before restore or retention")
                     if entry.get("phase", "ready") != "discarded":
-                        owner._target(planned_entry(entry, kinds))
+                        store._target(planned_entry(entry, kinds, store=store, recorded_at=recorded_at),
+                                      recorded_at=recorded_at, allow_cross_chat=allow_cross_chat)
             except (OSError, ValueError, TypeError) as error:
                 issues.append({"session_id": record["session_id"], "id": record["id"], "error": str(error)})
     result = {"checkpoints": records, "issues": issues, "total_bytes": sum(item["bytes"] for item in records)}

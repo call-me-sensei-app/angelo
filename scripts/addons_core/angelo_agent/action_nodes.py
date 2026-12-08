@@ -17,6 +17,7 @@ from .action_schema_types import MAX_EVALUATED_VERTICES
 from .action_schemas import GEOMETRY_NODE_TYPES
 from .legacy_names import NATIVE_GRAPH
 from .material_rules import names_only, principled_inputs
+from .program_material_slots import appended_slot
 
 
 def _existing(context, obj, operation):
@@ -148,7 +149,7 @@ def _material(context, obj, operation):
         selected = _named_faces(mesh, params)
     else:
         selected = _face_selection(mesh, params)
-        slot = len(mesh.materials) if params['slot'] == -1 else params['slot']
+        slot = appended_slot(context, operation['target'], len(mesh.materials)) if params['slot'] == -1 else params['slot']
         if slot > len(mesh.materials) or slot >= 32:
             raise RefusalError('Material slot must be existing or the next append slot, with at most 32 slots', code='VALIDATION')
     if stated is not None:

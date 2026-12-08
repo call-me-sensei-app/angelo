@@ -43,46 +43,64 @@ import contextlib
 import queue
 import threading
 import time
+import uuid
 from dataclasses import replace
 
 from . import managed_policy, net_integrity, product_env, team_signin
 from .display_text import Text
-from .team_errors import (BROWSER_ANSWERS, INVALID_ANSWER, NOT_ACCEPTED, REFUSED_BROWSER, SIGNED_OUT_NOTE,
-                          UNEXPECTED, NotSent, SignInRequired, TeamError, Unanswered, api_error, unreachable)
+from .team_errors import (BROWSER_ANSWERS, INVALID_ANSWER, NOT_ACCEPTED, OTHER_ACCOUNT, REFUSED_BROWSER,
+                          SIGNED_OUT_NOTE, UNEXPECTED, BearerStale, NotSent, OwnerChanged, SignInRequired, TeamError,
+                          Unanswered, api_error, unreachable)
 from .team_access_share import SharedAccess
+from .team_account_handoff import QuitTasks
 from .team_account_keys import GrantKeyTasks
+from .team_account_owned import OwnedSignIn, reentrant
 from .team_account_refresh import ACCESS_MARGIN, QUIT_REFRESH_WAIT, RefreshTasks
+from .team_account_tokens import TokenKeeping
 from .team_account_reads import RETRY_EVERY, TeamReadTasks
 from .team_grants import GrantKeys
-from .team_http import form_body, http_transport, json_object
+from .team_http import http_transport, json_object
 from .team_lock import LockTimeout
-from .team_refresh_marks import RecordError, RefreshRecord
+from .team_refresh_marks import RefreshRecord
 from .team_token_store import StoredSignIn
 from .team_usage_reports import REPORT_EVERY, UsageReportTasks
-from .team_view import OFFLINE, RESTORING, SIGNED_IN, SIGNED_OUT, SIGNING_IN, AccountView
+from .team_view import (END_NONE, END_REFUSED, END_REMOVED, END_SIGNED_OUT, END_UNFINISHED,
+                        OFFLINE, OTHER_ACCOUNT_ENDS, RESTORING, SIGNED_IN, SIGNED_OUT, SIGNING_IN, AccountView)
 from . import grant_guard as _grant_guard  # noqa: E402  (the entry behind a grant: grant_guard.entry)
 
 __all__ = ["ACCESS_MARGIN", "PROVIDERS_EVERY", "TeamAccount"]
 PROVIDERS_EVERY = 15 * 60        # seconds between providers/available checks
 
-class TeamAccount(RefreshTasks, GrantKeyTasks, TeamReadTasks, UsageReportTasks):
+class TeamAccount(OwnedSignIn, RefreshTasks, TokenKeeping, QuitTasks, GrantKeyTasks, TeamReadTasks,
+                  UsageReportTasks):
     def __init__(self, console_url, *, vault=None, grant_vault=None, access_vault=None, storage_reason="",
                  transport=http_transport, process_lock=contextlib.nullcontext, clock=time.time,
                  monotonic=time.monotonic, sign_in_timeout=team_signin.TIMEOUT, policy=managed_policy.current,
                  usage_buffer=None, record_directory=None):
         self.console_url = console_url
         net_integrity.allow_origin(console_url)   # Where its credentials may go (checked at each request).
-        self._stored, self._transport, self._process_lock = StoredSignIn(vault), transport, process_lock
+        self._stored = StoredSignIn(vault)
+        # Held once per thread; the outermost hold waits for this process's late store calls first (``_fence_stores``).
+        self._transport, self._process_lock = transport, reentrant(process_lock, self._fence_stores)
         self._shared = SharedAccess(access_vault, clock)  # The access token every process here uses.
         # Generation and spent marks every process here shares (team_refresh_marks); in memory without a folder.
         self._record = RefreshRecord(record_directory, console_url, clock=clock)
         self._generation = None  # The record's generation this process's token belongs to.
+        self._sid = ""  # The sign-in id this process's token belongs to (``team_signins``); "" before one is known.
+        self._ended_memory, self._ended_gens = {}, {}  # Endings of a record in memory (no folder; their generations).
+        self._used_preds = []  # Consumed tokens a store may still hold (``team_account_owned._erase_used``).
+        self._observed = None  # The slot as this hold's ``_choose`` read it (``team_account_refresh``).
+        self._accepted_at, self._accepted_seen = 0.0, None  # A browser sign-in not committed: accepted when, after what.
+        self._ended_cache = None  # ``_sid_ended_now``'s last answer and the files' times it read.
+        self._repair_pending = False  # A Sign Out's repair of an unusable record waits for a readable store.
+        self._revoke_later, self._endings = [], []  # Unsent Sign Out revokes; threads writing ended files.
         self._unsaved, self._kept_marked = False, ""  # A rotated token the store refused; a marked token kept.
         # A new sign-in whose generation isn't recorded yet; this sign-in was read from or saved in the store (other
         # processes may hold it); a token is being presented (``close`` waits for its answer to be stored).
         self._pending_gen, self._shared_sign_in, self._presenting = False, False, False
         self._committing = False  # A new sign-in's generation is recorded but its token not stored yet.
         self._handed_off = False  # ``close`` ran ``_hand_off`` (``team_account_refresh``).
+        self._cleanup = None  # An ending whose sweep waits for the team lock (``team_account_owned``).
         self._rotated = None  # The token answer of a new sign-in not stored yet, in memory only (its access is shared).
         self._clock, self._monotonic, self._sign_in_timeout = clock, monotonic, sign_in_timeout
         self._policy, self.storage_reason = policy, storage_reason
@@ -93,6 +111,7 @@ class TeamAccount(RefreshTasks, GrantKeyTasks, TeamReadTasks, UsageReportTasks):
         self._grants = GrantKeys(grant_vault, clock)
         self._affinity = None  # (org_id, user_id, cache-affinity secret) from the last providers read.
         self._epoch, self._listener, self._closed = 0, None, False
+        self._signed_out = {}  # Epoch -> sign-in id the person signed out of (``sign_out``), for tokens in flight.
         self._login_hint = ""  # The email of a sign-in the console ended, for the next allow screen.
         self._pending, self._last = set(), {}
         # team_usage_buffer.UsageBuffer, the counts not saved yet, one save at a time (a quit waits for the worker's).
@@ -107,7 +126,12 @@ class TeamAccount(RefreshTasks, GrantKeyTasks, TeamReadTasks, UsageReportTasks):
         return self._view
 
     def _update(self, **changes):
+        """``ended`` belongs to SIGNED_OUT: any other status clears it, so no surface reads a stale reason."""
         with self._lock:
+            if changes.get("status", SIGNED_OUT) != SIGNED_OUT:
+                changes["ended"], changes["ended_org"] = END_NONE, ""
+            elif changes.get("ended") in OTHER_ACCOUNT_ENDS:   # Every way in: the same account can't come back,
+                self._login_hint = ""                         # so its email is no hint for the next sign-in.
             self._view = replace(self._view, version=self._view.version + 1, **changes)
 
     def _update_if(self, epoch, **changes):
@@ -183,13 +207,22 @@ class TeamAccount(RefreshTasks, GrantKeyTasks, TeamReadTasks, UsageReportTasks):
         """Forget the sign-in now; revoke it and erase the stored tokens in the background."""
         with self._lock:
             token, listener, self._listener = self._refresh_token, self._listener, None
+            sid = self._sid  # Whose shared sign-in this is, read before it is forgotten.
+            # The person signs the computer out from any window showing a team sign-in (one waiting for another
+            # window's unsaved token holds neither a token nor an id), never from one that shows none.
+            held = bool(sid or token) or self._view.status in {SIGNED_IN, OFFLINE, RESTORING}
+            self._signed_out[self._epoch] = sid  # A token of it presented meanwhile is revoked when it comes back.
             self._epoch += 1
             self._clear_tokens()
             self._login_hint = ""
-            self._update(status=SIGNED_OUT, message=Text(SIGNED_OUT_NOTE), sign_in_url="", **self._no_org())
+            self._update(status=SIGNED_OUT, message=Text(SIGNED_OUT_NOTE), ended=END_SIGNED_OUT, sign_in_url="",
+                         **self._no_org())
         if listener is not None:
             listener.close()
-        self._enqueue("sign_out", token, unique=False)
+        op = uuid.uuid4().hex   # The Sign Out's own operation id: durable now, before the worker gets to it.
+        at = self._clock()   # Its cutoff: every writer and fold of it uses this time (``team_signins.covers``).
+        self._write_ending(sid, held, op, at)
+        self._enqueue("sign_out", token, sid, op, held, at, unique=False)
 
     def tick(self, idle):
         """Queue background work that is due. ``idle``: no chat is running a turn."""
@@ -201,6 +234,14 @@ class TeamAccount(RefreshTasks, GrantKeyTasks, TeamReadTasks, UsageReportTasks):
             self._enqueue("refresh", epoch)
         if (self._unsaved or self._pending_gen) and due("save", RETRY_EVERY):  # Not saved yet (team_refresh_marks).
             self._enqueue("save", epoch)
+        if self._cleanup is not None and due("cleanup", RETRY_EVERY):  # An ending the lock kept from its sweep.
+            self._enqueue("cleanup")
+        if self._revoke_later and due("revoke_later", RETRY_EVERY):   # A Sign Out's revoke that was never sent.
+            self._enqueue("revoke_later")
+        if view.status == SIGNED_IN and due("ended", RETRY_EVERY):   # Read from the ledger even when the OS store
+            self._enqueue("ended", epoch)   # stopped sharing: ended in another window, bearer and key handed out no more.
+        elif self._stored.shares and due("cleanup", RETRY_EVERY):   # An ended sign-in's items left to erase (the
+            self._enqueue("cleanup")   # task reads the record first and takes the team lock only when one is due).
         if view.status != SIGNED_IN:
             return
         if due("providers", RETRY_EVERY if view.providers is None else PROVIDERS_EVERY):
@@ -235,6 +276,7 @@ class TeamAccount(RefreshTasks, GrantKeyTasks, TeamReadTasks, UsageReportTasks):
             listener.close()
         self._tasks.put(None)
         atexit.unregister(self.drain)
+        self._join_endings()  # A Sign Out's ended file is on disk before quitting.
         self._save_at_quit(QUIT_REFRESH_WAIT)  # A refresh in flight stores its token; an unsaved one gets one more try.
         self._hand_off()  # Still unsaved: an add-on reload's next account in this process takes it over.
 
@@ -251,12 +293,14 @@ class TeamAccount(RefreshTasks, GrantKeyTasks, TeamReadTasks, UsageReportTasks):
         started here can't run: the interpreter starts no new threads at exit, so the store call fails safely.)"""
         with self._lock:
             self._closed = True  # Nothing new is presented after this (``close`` never ran).
+        self._join_endings()  # A Sign Out's ended file is on disk before the interpreter exits.
         self._save_at_quit(timeout)
 
     def _clear_tokens(self):
         self._access, self._access_expiry, self._refresh_token = "", 0.0, ""
         self._unsaved, self._kept_marked = False, ""  # The holder lock is released by the worker.
-        self._pending_gen, self._shared_sign_in, self._rotated = False, False, None
+        self._pending_gen, self._shared_sign_in, self._rotated, self._sid, self._kept_sid = False, False, None, "", ""
+        self._used_preds = []   # Its consumed-token evidence goes with the sign-in it was for.
         self._grants.forget()
         self._affinity = None
 
@@ -290,9 +334,20 @@ class TeamAccount(RefreshTasks, GrantKeyTasks, TeamReadTasks, UsageReportTasks):
             raise ValueError("Use a console API path such as /api/orgs/<id>/library/stats")
         return self._authorized("GET", path)
 
-    def _authorized(self, method, path, body=None, headers=None):
-        token = self.access_token()
-        for attempt in (0, 1):
+    def _authorized(self, method, path, body=None, headers=None, refresh=True, owner=None, refreshed=False,
+                    expect=None):
+        """A console API request as the signed-in person. ``refresh=False``: the caller holds the team lock, under
+        which no refresh may start (a refresh takes the refresh lock, then the team lock: one order everywhere, or two
+        threads wait for each other until the lock times out); a token that needs one raises ``BearerStale``, for the
+        caller to renew after releasing the lock and call again with ``refreshed`` (its 401 is then the request's
+        second, final one). ``owner``: the account the request is for (``owner_scope``). ``expect``: the sign-in
+        (``epoch``, ``sid``, and ``org``/``user`` when its path names the account) the caller's work is for, read with
+        what built the request: a bearer of another is never sent (``OwnerChanged``)."""
+        bearer = {}   # The sign-in this request is made for (epoch, id), read with the token: a refusal ends that one.
+        token = self.access_token(owner=owner, context=bearer) if refresh else self._bearer_now(owner, bearer)
+        if expect is not None and any(bearer.get(key) != value for key, value in expect.items()):
+            raise OwnerChanged(Text(OTHER_ACCOUNT))
+        for attempt in ((1,) if refreshed else (0, 1)):
             request = dict(headers or {}, Authorization="Bearer " + token, Accept="application/json")
             try:
                 url = net_integrity.checked(self.console_url) + path   # Only a console Angelo named.
@@ -301,8 +356,14 @@ class TeamAccount(RefreshTasks, GrantKeyTasks, TeamReadTasks, UsageReportTasks):
                 raise unreachable(self.console_url, error) from None
             if status == 401 and attempt == 0:
                 with self._lock:  # What was read under a refused token (a removed member's) goes, however the refresh
-                    self._affinity = None  # ends; a live token's next providers read brings it back.
-                token = self.access_token(stale=token)  # UNAUTHENTICATED: refresh once.
+                    if (bearer.get("epoch"), bearer.get("sid")) == (self._epoch, self._sid):   # ends; the next read brings
+                        self._affinity = None   # it back. Only for the sign-in the bearer was.
+                if not refresh:
+                    raise BearerStale(token)  # Refreshed by the caller once the team lock is released.
+                renewed = {}
+                token = self.access_token(stale=token, owner=owner, context=renewed)  # UNAUTHENTICATED: refresh once.
+                if renewed != bearer:   # Another sign-in now: the request was for the one before, never resent.
+                    raise OwnerChanged(Text(OTHER_ACCOUNT))
                 continue
             if 200 <= status < 300:
                 value = json_object(data)
@@ -310,18 +371,45 @@ class TeamAccount(RefreshTasks, GrantKeyTasks, TeamReadTasks, UsageReportTasks):
                     raise TeamError(Text(INVALID_ANSWER))
                 return value
             error = api_error(status, data, answer.get("retry-after"))
-            if isinstance(error, SignInRequired):
-                with self._lock:
-                    epoch = self._epoch
-                self._end(epoch, error.message)
+            if isinstance(error, SignInRequired):   # This window only: a request's refusal ends no sign-in id (the
+                self._end(bearer.get("epoch"), error.message, ended=error.ended, erase=False,   # grant may still work).
+                          sid=bearer.get("sid", ""))
             raise error
 
-    def _accept(self, tokens, epoch):
-        """Adopt new tokens unless the sign-in is stale or the policy refuses its organization or account."""
+    def _bearer_now(self, owner=None, context=None):
+        """The access token as it is, with more than the margin left, never renewed here; else ``BearerStale``.
+        ``owner``: refused (``OwnerChanged``) when the account changed since the caller started."""
+        with self._lock:
+            self._check_owner(owner)
+            if self._access and self._access_expiry - self._monotonic() > ACCESS_MARGIN:
+                return self._bearer_of(context)
+        raise BearerStale()
+    def _revoke_if_signed_out(self, token, epoch, sid=None):
+        """A token of ``epoch`` came back unused (a refresh refused unprocessed, or never sent) after the person signed
+        out of that sign-in: Sign Out had none to revoke (it was being presented), so it is revoked now, but only a
+        token of the sign-in signed out (one borrowed from another stored sign-in is that one's). One that ended
+        otherwise (a new sign-in here, the console) is left as before: it may be the stored sign-in others renew."""
+        with self._lock:
+            signed_out = (token and epoch != self._epoch and epoch in self._signed_out
+                          and (sid is None or self._signed_out[epoch] in ("", sid)))
+        if signed_out:
+            self._enqueue("revoke", token, unique=False)
+
+    def _accept(self, tokens, epoch, sid=None, borrowed=False, read=True):
+        """Adopt new tokens unless the sign-in is stale or the policy refuses its organization or account. ``sid``: the
+        sign-in id they belong to, installed with them (a change drops the grant key held for the one before).
+        ``borrowed``: another window's answer (the shared access item): never revoked here when it isn't adopted.
+        ``read``: queue the new sign-in's providers read (a browser sign-in reads them inline instead)."""
         refusal = managed_policy.admit(self._policy(), tokens["org_id"], tokens["email"])
+        handover = False
         with self._lock:
             current = epoch == self._epoch and not self._closed and refusal is None
             if current:
+                handover, self._kept_sid = sid is not None and sid != self._sid, ""   # Adopted: one binding again.
+                if handover:   # Another sign-in's tokens: its key, providers and cache secret are read afresh.
+                    self._sid = sid
+                    self._grants.forget()   # A key is handed out only for the sign-in it was read or issued for.
+                    self._affinity = None
                 self._access, self._refresh_token = tokens["access"], tokens["refresh"]
                 self._access_expiry = self._monotonic() + tokens["expires_in"]
                 fields = {key: tokens[key] for key in ("org_id", "org_name", "user_id", "email", "seat", "scopes",
@@ -329,53 +417,19 @@ class TeamAccount(RefreshTasks, GrantKeyTasks, TeamReadTasks, UsageReportTasks):
                 # The offline grace (endpoints) counts from when the console issued the token: a token another
                 # process here refreshed earlier (team_access_share ``age``) confirms the seat only as of then.
                 fields["seat_confirmed_at"] = self._monotonic() - tokens.get("age", 0)
-                if self._owner() != (tokens["org_id"], tokens["user_id"]):
+                if handover or self._owner() != (tokens["org_id"], tokens["user_id"]):
                     self._grants.forget()
                     self._affinity = None
                     fields.update(providers=None, providers_error="", grant_key_expires=None, grant_error="", usage=None,
                                   custom_endpoints=(), endpoints_left_out=0)
                 self._update(status=SIGNED_IN, message="", sign_in_url="", **fields)
         if refusal is not None:
-            self._end(epoch, refusal, refused=True)  # Also erases a stored token of this refused sign-in.
-        if not current:
-            self._enqueue("revoke", tokens["refresh"], unique=False)  # Refused, or a late result of an abandoned sign-in.
+            self._end(epoch, refusal, ended=END_REFUSED, tombstone=sid)  # Its sign-in id ends, its items with it.
+        if current and handover and read:   # Read for this sign-in, even while a check for the one before runs (its
+            self._enqueue("providers", unique=False)   # result is discarded): queued, never dropped as a duplicate.
+        if not current and not borrowed:   # Refused, or a late result of an abandoned sign-in.
+            self._enqueue("revoke", tokens["refresh"], unique=False)
         return current
-
-    def _end(self, epoch, message, refused=False):
-        """The sign-in can't continue: forget it and erase the stored tokens.
-
-        ``refused``: the managed policy refused its account, so its email is no hint for the next sign-in.
-        """
-        with self._lock:
-            if epoch != self._epoch:
-                return
-            self._login_hint = "" if refused else self._view.email or self._login_hint
-            # Its live token was never the stored one (unsaved, or a new sign-in not stored yet): the store may
-            # hold another sign-in's live token the other windows renew from, so it is left to them.
-            elsewhere = self._unsaved or self._pending_gen
-            self._epoch += 1
-            self._clear_tokens()
-            self._update(status=SIGNED_OUT, message=message, **self._no_org())
-        self._release_holder_if_free()
-        if not elsewhere:  # Else the stored token and its shared access item may be the others' (kept for them).
-            self._stored.delete()
-            self._shared.erase()
-        self._grants.erase_stored()
-
-    def _task_restore(self, epoch):
-        if self._take_handoff(epoch):  # This process's previous account (an add-on reload) held an unsaved token.
-            self._task_refresh(epoch)
-            return
-        stored, problem = self._stored.read()
-        status, message = (None, "") if stored else self._restore_message(problem)
-        with self._lock:
-            if epoch != self._epoch:
-                return
-            if not stored:  # Signed out, or waiting for another window that holds an unsaved token (OFFLINE).
-                self._update(status=status or SIGNED_OUT, message=message)
-                return
-            self._refresh_token, self._shared_sign_in = stored, True
-        self._task_refresh(epoch)
 
     def _task_sign_in(self, listener, verifier, epoch, device):
         """Exchange the browser's code, then tell the browser's result page what happened (``team_pages``)."""
@@ -388,18 +442,22 @@ class TeamAccount(RefreshTasks, GrantKeyTasks, TeamReadTasks, UsageReportTasks):
         if stale or "code" not in answer:
             listener.finish("mismatch" if stale else "denied")
             if not stale:
-                template = BROWSER_ANSWERS.get(answer.get("error", ""), REFUSED_BROWSER)
-                self._update_if(epoch, status=SIGNED_OUT, message=Text(template), sign_in_url="")
+                error = answer.get("error", "")
+                template = BROWSER_ANSWERS.get(error, REFUSED_BROWSER)
+                # The person's own cancel (here or in the browser) needs no flag; any other answer didn't finish.
+                self._update_if(epoch, status=SIGNED_OUT, message=Text(template), sign_in_url="",
+                                ended=END_NONE if error in {"cancelled", "access_denied"} else END_UNFINISHED)
             return
         try:
             tokens = self._token_call({"grant_type": "authorization_code", "code": answer["code"],
                                        "code_verifier": verifier, "redirect_uri": listener.redirect_uri})
         except TeamError as error:
             # ``member_removed``: the person left the organization between Allow and this exchange.
-            expired = isinstance(error, SignInRequired) and getattr(error, "reason", "") != "member_removed"
+            removed = getattr(error, "reason", "") == "member_removed"
+            expired = isinstance(error, SignInRequired) and not removed
             listener.finish("expired" if expired else "error", reason=error.message)
             self._update_if(epoch, status=SIGNED_OUT, message=Text(NOT_ACCEPTED) if expired else error.message,
-                            sign_in_url="")
+                            sign_in_url="", ended=END_REMOVED if removed else END_UNFINISHED)
             return
         except (NotSent, Unanswered) as error:
             message = unreachable(self.console_url, error).message
@@ -407,16 +465,21 @@ class TeamAccount(RefreshTasks, GrantKeyTasks, TeamReadTasks, UsageReportTasks):
                 listener.finish("error", reason=message)
             else:
                 listener.finish("unreachable")
-            self._update_if(epoch, status=SIGNED_OUT, message=message, sign_in_url="")
+            self._update_if(epoch, status=SIGNED_OUT, message=message, sign_in_url="", ended=END_UNFINISHED)
             return
         policy = self._policy()
         refusal = managed_policy.admit(policy, tokens["org_id"], tokens["email"])
         shared = self._stored.shares  # Only a sign-in the windows share is recorded (team_refresh_marks).
+        seen = self._ops_seen() if shared else None   # The Sign Outs this sign-in comes after (``covers``).
         with self._lock:  # Before it is adopted: no refresh of this process may take it for the older sign-in's.
+            sid = None
             if epoch == self._epoch and shared:
                 self._unsaved = self._pending_gen = True  # Stored once its generation is recorded (``_settle``).
+                # Its id and acceptance time from now (written unchanged by its first commit): every handout and the
+                # commit check it, and a Sign Out made after this moment ends it before it ever commits.
+                self._accepted_at, self._accepted_seen, sid = self._clock(), seen, uuid.uuid4().hex
                 self._rotated = tokens
-        accepted = self._accept(tokens, epoch)
+        accepted = self._accept(tokens, epoch, sid=sid, read=False)
         listener.finish("refused" if refusal else ("signed_in" if tokens["seat"] else "no_seat") if accepted
                         else "mismatch", reason=refusal, device=device, org=tokens["org_name"],
                         contact=managed_policy.contact(policy))
@@ -430,32 +493,6 @@ class TeamAccount(RefreshTasks, GrantKeyTasks, TeamReadTasks, UsageReportTasks):
             except LockTimeout:  # Kept for this session; recorded and saved by the minute's retry (``_settle``).
                 self._update_if(epoch, stored="session")
             self._task_providers()
-
-    def _task_sign_out(self, token):
-        if token:
-            self._task_revoke(token)
-        self._release_holder_if_free()
-        try:
-            with self._process_lock():
-                try:  # A window holding an unsaved token of this sign-in gives it up (team_refresh_marks).
-                    if self._stored.shares:  # A sign-in no other window shares changes nothing of theirs.
-                        self._record.bump()  # Also replaces a record this build can't use.
-                except RecordError:
-                    pass  # It then writes a revoked token, which every window's next refresh ends.
-                self._stored.delete()
-                self._shared.erase()
-        except LockTimeout:
-            self._stored.delete()  # The grant is revoked: whatever another window writes is refused.
-            self._shared.erase()
-        self._grants.erase_stored()
-
-    def _task_revoke(self, token):
-        body, headers = form_body({"token": token, "client_id": team_signin.CLIENT_ID})
-        try:
-            self._transport("POST", net_integrity.checked(self.console_url) + "/api/oauth/revoke", headers,
-                            body)
-        except (NotSent, Unanswered):
-            pass  # Best effort; the person can also sign the device out in the console (Your devices).
 
 
 _grant_guard.entry_methods(TeamAccount, "begin_sign_in")

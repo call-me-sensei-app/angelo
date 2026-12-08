@@ -72,10 +72,11 @@ SHEET_ROLE = {"kind": "IMAGE", "prefer": ["gpt-image-2.5-sunburst", "gpt-image-2
               "options": {"openai_images_api": {"size": "3840x1920", "quality": "high", "background": "opaque"},
                           "*": {"aspect": "16:9", "resolution": "4K"}}}
 # AI render (1.0.8): Nano Banana or Seedream first, both take the capture as a reference; any image account still runs.
-RENDER_ROLE = {"kind": "IMAGE", "prefer": ["gemini-nano-banana-2.1", "dola-seedream-5-0-pro-260628",
+RENDER_ROLE = {"kind": "IMAGE", "prefer": ["gemini-nano-banana-2.1", "dola-seedream-5-5-261028",
+                                          "dola-seedream-5-0-pro-260628", "seedream-5.5",
                                           "gemini-3-pro-image", "gemini-3.1-flash-image"],
                "options": {"openai_images_api": {"quality": "high"}, "*": {"resolution": "2K"}}}
-MESH_ROLE = {"kind": "3D", "prefer": ["meshy-7", "meshy-7.1"], "options": {"*": {"texture": True}}}
+MESH_ROLE = {"kind": "3D", "prefer": ["meshy-7.1", "meshy-7"], "options": {"*": {"texture": True}}}
 REFERENCE_ROLE = {"kind": "IMAGE", "prefer": ["gpt-image-2.5-sunburst", "gpt-image-2.5-flare"], "options": {"*": {}}}
 # A video step: the cheapest Seedance at 720p first (fal_models.DEFAULT_MODEL), five seconds, no audio.
 VIDEO_ROLE = {"kind": "VIDEO", "prefer": ["seedance-2.0-fast", "seedance-2.0", "seedance-2.5"],
@@ -257,6 +258,11 @@ def _options(role, entry, fields):
     if entry["mode"] == "openai_images_api" and "size" in options:
         return dict(options)  # An explicit size replaces aspect/resolution for OpenAI images.
     options.update(fields.get("options", {}))
+    if role.get("kind") == "IMAGE" and "resolution" in options:
+        from . import studio_controls
+        supported = studio_controls.capabilities(entry["mode"], entry["id"]).get("resolution") or ()
+        if supported and options["resolution"] not in supported:
+            options["resolution"] = supported[-1]
     return options
 
 

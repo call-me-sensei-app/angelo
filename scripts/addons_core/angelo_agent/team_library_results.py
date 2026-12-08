@@ -33,7 +33,7 @@ READINESS_MESSAGES = {
 NOT_READY_FIX = ("Add the missing approved references to the character in the Angelo console (IPs, the character's "
                  "reference sheet), or ask whoever manages the IP. Angelo won't generate this character without them; "
                  "don't work around it with other images or a plain prompt.")
-IMPORTABLE_MODEL_TYPES = frozenset({"model/gltf-binary", "model/vnd.usdz+zip", "application/octet-stream"})
+IMPORTABLE_MODEL_TYPES = frozenset({"model/gltf-binary", "application/octet-stream"})
 MAX_KNOWN = 512
 _known = OrderedDict()
 _known_lock = threading.Lock()
@@ -50,7 +50,7 @@ def _drop_empty(value):
     return {k: v for k, v in value.items() if v not in (None, "", [], {})}
 
 
-MODEL_EXTENSIONS = frozenset({"glb", "fbx", "obj", "usd", "usda", "usdc", "usdz"})
+MODEL_EXTENSIONS = frozenset({"glb", "fbx", "obj", "usd", "usda", "usdc"})
 
 
 def person(created_by, user_id):
@@ -69,12 +69,20 @@ def file_extension(name):
     return name.rsplit(".", 1)[-1].lower() if isinstance(name, str) and "." in name else ""
 
 
+def is_usdz(item):
+    return (item.get("mimeType") == "model/vnd.usdz+zip"
+            or file_extension(item.get("fileName")) == "usdz")
+
+
 def importable(item):
     """Where ``angelo_team_library_import`` can put this item, or None with ``import_note``."""
     kind, mime = item.get("kind"), item.get("mimeType")  # No MIME: an IP reference known by kind only.
     extension = file_extension(item.get("fileName"))  # The current console names the file; earlier ones don't.
     if kind == "image" and (mime is None or mime in {"image/png", "image/jpeg", "image/webp"}):
         return ["SCENE", "STUDIO"], None
+    if kind == "model" and is_usdz(item):
+        from . import one_file_feedback
+        return None, one_file_feedback.REASONS[one_file_feedback.USDZ]
     if kind == "model" and mime == "application/octet-stream" and extension and extension not in MODEL_EXTENSIONS:
         return None, "Only GLB, binary FBX, OBJ and USD models are imported (this is a .%s file)." % extension[:12]
     if kind == "model" and (mime is None or mime in IMPORTABLE_MODEL_TYPES):

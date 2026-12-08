@@ -53,24 +53,15 @@ class _CaptureResource:
 
     def __init__(self):
         self.stack = ExitStack()
-        self.folder = self.pin = self.ledger = None
-        self.outputs = {}
-        self.declared = set()
-        self.create_attempts = set()
-        self.declare_attempts = set()
-        self.failed = self.busy = False
-        self.native_active = self.native_attempted = False
-        self.publish_attempted = self.finish_attempted = False
-        self.published = set()
-        self.verified_outputs = {}
-        self.sealed_outputs = {}
-        self.components = None
-        self.phase = "reserved"
-        self.started = time.monotonic()
+        self.folder = self.pin = self.ledger = self.components = None
+        self.outputs, self.verified_outputs, self.sealed_outputs = {}, {}, {}
+        self.declared, self.create_attempts, self.declare_attempts, self.published = set(), set(), set(), set()
+        self.failed = self.busy = self.native_active = self.native_attempted = False
+        self.publish_attempted = self.finish_attempted = self.content_bound = False
+        self.phase, self.started = "reserved", time.monotonic()
         self.validated = None  # The last fresh read's exact record bytes and validated result.
         self.bind_required = None  # _native_binding's answer, given once before the BASE write.
         self.content_digest = None  # A bound ordinary BASE's BLAKE2b, sealed as content by finish.
-        self.content_bound = False  # Set only once native's capture_bind returned: nothing unbound becomes valid.
 
 
 def _native_facts(capture, owner):
@@ -151,6 +142,14 @@ def _close_output(resource, errors):
         os.close(descriptor)
     except BaseException as error:
         errors.append(("output descriptor close", error))  # Never retry ambiguous close.
+
+
+def _collect(errors, phase, fn, *args):
+    try:
+        return fn(*args)
+    except BaseException as error:
+        errors.append((phase, error))
+        return None
 
 
 def _raise_cleanup(errors):
@@ -263,13 +262,41 @@ class CaptureOwner(CheckpointPublicationMixin):
             resource.native_active = True
             return self.capture_id, str(self._binding.path / "scene.blend")
 
+    def _new_output(self, resource, role):
+        output = object.__new__(OwnedOutput)
+        output._owner, output._role, output._resource = self, role, _OutputResource()
+        resource.outputs[role] = output
+        return output, output._resource
+
     def _native_output(self, role):
         """Called outside serializer hooks by the live native bridge only."""
         resource = self._resource
         if resource is None or not resource.native_active or resource.publish_attempted:
             raise ValueError("There is no active native capture destination interval")
-        self.declare_output(role)
-        return self.create_output(role).borrow_descriptor()
+        output_names(role)
+        with self._operation() as resource:
+            if role in resource.declare_attempts or role in resource.create_attempts:
+                raise ValueError("The output declaration was already attempted")
+            resource.declare_attempts.add(role)
+            resource.create_attempts.add(role)
+            _, owned = self._new_output(resource, role)
+            owned.borrow_attempted = True
+            try:
+                with _transaction(self._binding.root):
+                    declared = self._declare_record(self._fresh(resource), role)
+                    _write_json(resource.folder, "checkpoint.json", declared)
+                    assert_directory_identity(self._binding.path, resource.folder)
+                    resource.ledger = declared["capture_outputs"]
+                    resource.declared.add(role)
+                    clean, witness = self._create_and_record(resource, declared, role, owned, sync_empty=False)
+                    if witness.st_size or os.lseek(owned.descriptor, 0, os.SEEK_CUR):
+                        raise ValueError("The output is no longer a fresh empty writer destination")
+                resource.ledger = clean["capture_outputs"]
+                owned.acknowledged = True
+                return owned.descriptor
+            except BaseException:
+                resource.failed = True
+                raise
 
     def _native_end(self):
         """The native bridge calls this after releasing its WM capture owner."""
@@ -320,6 +347,27 @@ class CaptureOwner(CheckpointPublicationMixin):
             raise ValueError("The capture output no longer names its exact retained file")
         return current
 
+    def _declare_record(self, current, role):
+        ledger = current.get("capture_outputs")
+        if ledger is None:
+            ledger = {"version": 1, "directory": file_identity(*self._binding.directory), "roles": {}}
+        roles = dict(ledger["roles"], **{role: {"created": None}})
+        return validate_transition(current, dict(current, capture_outputs=dict(ledger, roles=roles)), kind="declare_output")
+
+    def _create_and_record(self, resource, current, role, owned, *, sync_empty):
+        owned.descriptor = _open_file(resource.folder, output_names(role)[0], os.O_RDWR | os.O_CREAT | os.O_EXCL)
+        owned.opened = os.fstat(owned.descriptor)
+        os.set_inheritable(owned.descriptor, False)
+        self._matching_output(resource, role, owned)
+        if sync_empty:
+            os.fsync(owned.descriptor)
+            sync_directory(resource.folder)
+        roles = dict(current["capture_outputs"]["roles"], **{role: {"created": file_identity(owned.opened.st_dev, owned.opened.st_ino)}})
+        candidate = dict(current, capture_outputs=dict(current["capture_outputs"], roles=roles))
+        clean = validate_transition(current, candidate, kind="record_output")
+        _write_json(resource.folder, "checkpoint.json", clean)
+        return clean, self._matching_output(resource, role, owned)
+
     def declare_output(self, role):
         output_names(role)
         with self._operation() as resource:
@@ -328,14 +376,7 @@ class CaptureOwner(CheckpointPublicationMixin):
             resource.declare_attempts.add(role)
             try:
                 with _transaction(self._binding.root):
-                    current = self._fresh(resource)
-                    ledger = current.get("capture_outputs")
-                    if ledger is None:
-                        ledger = {"version": 1, "directory": file_identity(*self._binding.directory), "roles": {}}
-                    roles = dict(ledger["roles"])
-                    roles[role] = {"created": None}
-                    candidate = dict(current, capture_outputs=dict(ledger, roles=roles))
-                    clean = validate_transition(current, candidate, kind="declare_output")
+                    clean = self._declare_record(self._fresh(resource), role)
                     _write_json(resource.folder, "checkpoint.json", clean)
                     assert_directory_identity(self._binding.path, resource.folder)
                 resource.ledger = clean["capture_outputs"]
@@ -352,26 +393,10 @@ class CaptureOwner(CheckpointPublicationMixin):
             if role in resource.create_attempts:
                 raise ValueError("The output creation was already attempted")
             resource.create_attempts.add(role)
-            output = object.__new__(OwnedOutput)
-            output._owner, output._role, output._resource = self, role, _OutputResource()
-            resource.outputs[role] = output
-            owned = output._resource
+            output, owned = self._new_output(resource, role)
             try:
                 with _transaction(self._binding.root):
-                    current = self._fresh(resource)
-                    owned.descriptor = _open_file(resource.folder, output_names(role)[0],
-                                                 os.O_RDWR | os.O_CREAT | os.O_EXCL)
-                    owned.opened = os.fstat(owned.descriptor)
-                    os.set_inheritable(owned.descriptor, False)
-                    self._matching_output(resource, role, owned)
-                    os.fsync(owned.descriptor)
-                    sync_directory(resource.folder)
-                    roles = dict(current["capture_outputs"]["roles"])
-                    roles[role] = {"created": file_identity(owned.opened.st_dev, owned.opened.st_ino)}
-                    candidate = dict(current, capture_outputs=dict(current["capture_outputs"], roles=roles))
-                    clean = validate_transition(current, candidate, kind="record_output")
-                    _write_json(resource.folder, "checkpoint.json", clean)
-                    self._matching_output(resource, role, owned)
+                    clean, _ = self._create_and_record(resource, self._fresh(resource), role, owned, sync_empty=True)
                 resource.ledger = clean["capture_outputs"]
                 owned.acknowledged = True
                 return output
@@ -430,16 +455,10 @@ class CaptureOwner(CheckpointPublicationMixin):
             try:
                 pin, resource.pin = resource.pin, None
                 if pin is not None:
-                    try:
-                        abandon_capture_pin(pin)
-                    except BaseException as error:
-                        errors.append(("capture pin abandonment", error))
+                    _collect(errors, "capture pin abandonment", abandon_capture_pin, pin)
             finally:
                 stack, resource.stack = resource.stack, None
-                try:
-                    stack.close()
-                except BaseException as error:
-                    errors.append(("capture directory close", error))
+                _collect(errors, "capture directory close", stack.close)
         self._cleanup_errors = tuple(errors)
         _raise_cleanup(errors)
 
@@ -458,37 +477,19 @@ def capture_checkpoint(store, original_path="", *, capture_mode=EVERY_REQUEST, p
         capture = native.capture(owner)
         owner.publish(capture)
         post_attempted = True
-        try:
-            native.capture_post(capture, owner)
-        except BaseException as error:
-            errors.append(("native POST", error))
-        try:
-            record = owner.finish(capture)
-        except BaseException as error:
-            errors.append(("capture terminal record", error))
+        _collect(errors, "native POST", native.capture_post, capture, owner)
+        record = _collect(errors, "capture terminal record", owner.finish, capture)
     except BaseException as error:
         errors.append(("capture publication", error))
         if capture is not None and not post_attempted:
-            try:
-                native.capture_abort(capture, owner)
-            except BaseException as abort_error:
-                errors.append(("native SAVE_POST_FAIL", abort_error))
+            _collect(errors, "native SAVE_POST_FAIL", native.capture_abort, capture, owner)
     finally:
         if capture is not None:
-            try:
-                native.capture_close(capture)
-            except BaseException as error:
-                errors.append(("native capture release", error))
+            _collect(errors, "native capture release", native.capture_close, capture)
         if not retain_native or errors:
             if capture is not None:
-                try:
-                    native.capture_release(capture)
-                except BaseException as error:
-                    errors.append(("native capture resource release", error))
-            try:
-                owner.abandon()
-            except BaseException as error:
-                errors.append(("capture resource release", error))
+                _collect(errors, "native capture resource release", native.capture_release, capture)
+            _collect(errors, "capture resource release", owner.abandon)
     if errors:
         if len(errors) == 1:
             raise errors[0][1]

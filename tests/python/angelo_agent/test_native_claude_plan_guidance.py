@@ -119,5 +119,76 @@ class NoInlineArgumentJsonTests(unittest.TestCase):
             self.assertEqual(re.findall(r"angelo_\w+ \{|\[\{", text), [], label)
 
 
+class PlanPartsSinglePassTests(unittest.TestCase):
+    """Claude plan setup builds (shared, tail) from one lean_tool_reference pass and reuses it across warm sessions."""
+
+    def _context(self, *, allowed=None, direct=False, base=None):
+        from types import SimpleNamespace
+        return SimpleNamespace(
+            state={"provider": "claude_subscription",
+                   "options": {"model": "claude-opus-4-6", "fast": False, "effort": "high"}},
+            turn_options=None, instructions="", allowed_tools=allowed,
+            base_instructions=base, claude_direct_tools=direct, host=None, cancelled=False,
+        )
+
+    def test_claude_session_builds_lean_reference_once_per_session_and_caches_warm_sessions(self):
+        from unittest.mock import patch
+        from angelo_agent import claude_plan_guidance, claude_transport, codex_reference
+        ctx = self._context()
+        with patch.dict("os.environ", {"ANGELO_LEAN_PLAN_SCHEMA": "1"}), \
+             patch.object(codex_reference, "lean_tool_reference", wraps=codex_reference.lean_tool_reference) as spy:
+            first_cmd, first_init = claude_transport.claude_session("claude", ctx)
+            self.assertEqual(spy.call_count, 1)
+            for _ in range(4):
+                cmd, init = claude_transport.claude_session("claude", ctx)
+                self.assertEqual((cmd, init), (first_cmd, first_init))
+            self.assertEqual(spy.call_count, 1)
+            # Even with the cache cleared between sessions, each init computes lean_tool_reference once, not twice.
+            claude_plan_guidance._lean_parts_cached.cache_clear()
+            claude_transport.claude_session("claude", ctx)
+            self.assertEqual(spy.call_count, 2)
+
+    def test_plan_parts_matches_for_tools_and_lean_tail_across_tool_sets(self):
+        from angelo_agent import claude_plan_guidance, remote_executor, tool_specs
+        reads, edits = remote_executor.worker_tools()
+        worker_allowed = frozenset(reads | edits | remote_executor.local_tools())
+        subsets = (None, worker_allowed, tool_specs.COLLABORATOR_TOOLS, {"angelo_view"},
+                   {"angelo_view", "angelo_execute_python"}, {"angelo_scene_verify"}, frozenset())
+        for allowed in subsets:
+            for lean in (True, False):
+                with self.subTest(allowed=None if allowed is None else len(allowed), lean=lean):
+                    self.assertEqual(
+                        claude_plan_guidance.plan_parts(allowed, lean=lean),
+                        (claude_plan_guidance.for_tools(allowed, lean=lean),
+                         claude_plan_guidance.lean_tail(allowed, lean=lean)),
+                    )
+
+    def test_cache_respects_env_toggle_direct_mode_base_and_patched_catalog(self):
+        from unittest.mock import patch
+        from angelo_agent import claude_plan_guidance, claude_transport, codex_reference, tool_specs
+        with patch.dict("os.environ", {"ANGELO_LEAN_PLAN_SCHEMA": "1"}):
+            lean_shared, lean_tail = claude_plan_guidance.plan_parts(None)
+        with patch.dict("os.environ", {"ANGELO_LEAN_PLAN_SCHEMA": "0"}):
+            full_shared, full_tail = claude_plan_guidance.plan_parts(None)
+        self.assertNotEqual(lean_shared, full_shared)
+        self.assertEqual(full_tail, "")
+        self.assertTrue(lean_tail)
+
+        # Direct tools and custom base_instructions never invoke lean_tool_reference.
+        with patch.dict("os.environ", {"ANGELO_LEAN_PLAN_SCHEMA": "1"}), \
+             patch.object(codex_reference, "lean_tool_reference", wraps=codex_reference.lean_tool_reference) as spy:
+            claude_transport.claude_session("claude", self._context(direct=True))
+            claude_transport.claude_session("claude", self._context(base="Studio prompt"))
+            self.assertEqual(spy.call_count, 0)
+
+        # Patching tool_specs.TOOLS bypasses/invalidates cache so dynamic catalogs are never stale.
+        reduced = [t for t in tool_specs.TOOLS if t["name"] == "angelo_view"]
+        with patch.object(tool_specs, "TOOLS", reduced):
+            reduced_shared, reduced_tail = claude_plan_guidance.plan_parts(None, lean=True)
+        self.assertNotEqual(reduced_shared, lean_shared)
+        self.assertIn("type angelo_view=", reduced_shared)
+        self.assertEqual(reduced_tail, "")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,7 @@
 #include "MEM_guardedalloc.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstddef>
@@ -35,52 +36,69 @@
 #include <vector>
 #include <cstring>
 
+#include <xxhash.h>
+
+#include "BLI_generic_array.hh"
+#include "BLI_listbase.hh"
+#include "BLI_listbase_iterator.hh"
+#include "BLI_map.hh"
+#include "BLI_math_matrix_types.hh"
+#include "BLI_math_vector_types.hh"
+#include "BLI_memory_utils.hh"
+#include "BLI_set.hh"
 #include "BLI_span.hh"
+#include "BLI_string_ref.hh"
 #include "BLI_threads.hh"
 #include "BLI_time.hh"
 #include "BLI_utildefines.hh"
-#include "BLI_listbase.hh"
+#include "BLI_vector.hh"
+#include "BLI_vector_set.hh"
 
-#include "BKE_file_handler.hh"
 #include "BKE_attribute.h"
 #include "BKE_attribute.hh"
 #include "BKE_attribute_storage.hh"
-#include "BKE_global.hh"
-#include "BKE_main.hh"
-#include "BKE_material.hh"
-#include "BKE_node_legacy_types.hh"
-#include "BKE_node_runtime.hh"
-#include "BKE_lib_id.hh"
-#include "BKE_mesh.hh"
-#include "BKE_mesh_wrapper.hh"
-#include "BKE_subdiv.hh"
-#include "BKE_mesh_types.hh"
-#include "BKE_subdiv_modifier.hh"
+#include "BKE_collection.hh"
 #include "BKE_context.hh"
+#include "BKE_deform.hh"
+#include "BKE_file_handler.hh"
+#include "BKE_global.hh"
 #include "BKE_idprop.hh"
 #include "BKE_image.hh"
 #include "BKE_layer.hh"
+#include "BKE_lib_id.hh"
+#include "BKE_main.hh"
+#include "BKE_material.hh"
+#include "BKE_mesh.hh"
+#include "BKE_mesh_types.hh"
+#include "BKE_mesh_wrapper.hh"
+#include "BKE_node_legacy_types.hh"
+#include "BKE_node_runtime.hh"
+#include "BKE_subdiv.hh"
+#include "BKE_subdiv_modifier.hh"
 
-#include "DNA_image_types.h"
-#include "DNA_layer_types.h"
-#include "DNA_collection_types.h"
-#include "DNA_material_types.h"
-#include "DNA_world_types.h"
-#include "DNA_light_types.h"
-#include "DNA_texture_types.h"
-#include "DNA_modifier_types.h"
-#include "DNA_constraint_types.h"
-#include "DNA_anim_types.h"
+#include "DNA_ID.h"
 #include "DNA_anim_enums.h"
-#include "DNA_object_types.h"
-#include "DNA_object_force_types.h"
+#include "DNA_anim_types.h"
+#include "DNA_collection_types.h"
+#include "DNA_constraint_types.h"
+#include "DNA_image_types.h"
+#include "DNA_key_types.h"
+#include "DNA_layer_types.h"
+#include "DNA_light_types.h"
+#include "DNA_material_types.h"
 #include "DNA_mesh_types.h"
 #include "DNA_meshdata_types.h"
+#include "DNA_modifier_types.h"
 #include "DNA_node_types.h"
+#include "DNA_object_force_types.h"
+#include "DNA_object_types.h"
+#include "DNA_particle_types.h"
+#include "DNA_rigidbody_types.h"
 #include "DNA_scene_types.h"
 #include "DNA_sequence_types.h"
-#include "DNA_rigidbody_types.h"
+#include "DNA_texture_types.h"
 #include "DNA_windowmanager_types.h"
+#include "DNA_world_types.h"
 
 #include "RNA_access.hh"
 #include "RNA_enum_types.hh"
@@ -88,6 +106,7 @@
 #include "WM_api.hh"
 #include "WM_types.hh"
 
+#include "bpy_angelo_fingerprint.hh"
 #include "bpy_angelo_metadata.hh"
 #include "bpy_angelo_read.hh"
 #include "bpy_angelo_read_geometry_const.hh"
@@ -1753,6 +1772,14 @@ static const CatalogueRow *supplemental_row(const PropertyRNA &property)
   return nullptr;
 }
 
+static bool image_buffer_field(const StructRNA *type, const PropertyRNA &property)
+{
+  return type == RNA_Image &&
+         one_of(property.identifier.c_str(),
+                {"size", "channels", "depth", "is_float", "resolution", "file_format",
+                 "frame_duration"});
+}
+
 /* Core-owned replacements below are identified by these callbacks. A declaration that uses one
  * but no longer matches its replacement exactly is withheld instead of running the callback. */
 static bool core_catalogued(const PropertyRNA &property)
@@ -2501,10 +2528,7 @@ static RouteFacts routes_for(const Target &owner, const PropertyRNA &property)
   if (!(property.flag & PROP_IDPROPERTY) &&
       !(property.flag_internal & PROP_INTERN_RUNTIME))
   {
-    if (owner.ptr.type == RNA_Image &&
-        one_of(property.identifier.c_str(), {"size", "channels", "depth", "is_float",
-              "resolution", "file_format", "frame_duration"}))
-    {
+    if (image_buffer_field(owner.ptr.type, property)) {
       /* Cache-only copies; Blender's getters would load the image file. */
       facts.value = "IMAGE_CACHE";
       facts.length = "NONE";
@@ -4942,13 +4966,12 @@ static std::vector<Value> copy_numeric_array(PointerRNA &owner,
 
 static Value copy_array(PointerRNA &owner, PropertyRNA &property, const RouteFacts &routes)
 {
-  if (!STREQ(routes.value, "SOURCE_ARRAY") ||
-      (property.getlength && !STREQ(routes.length, "SOURCE_LENGTH")))
-  {
+  /* Dynamic data with a dedicated native copy is handled before this generic path. */
+  if (!STREQ(routes.value, "SOURCE_ARRAY") || property.getlength ||
+      (property.flag & PROP_DYNAMIC) != 0) {
     return unavailable("NATIVE_READER_REQUIRED");
   }
-  const int length = property.getlength ? RNA_property_array_length(&owner, &property) :
-                                         int(property.totarraylength);
+  const int length = int(property.totarraylength);
   if (length < 0) {
     return unavailable("INVALID_STORAGE");
   }
@@ -6559,6 +6582,1994 @@ static PyObject *abi_close(PyObject * /*self*/, PyObject *capsule)
 
 }  // namespace address_read
 
+/* -------------------------------------------------------------------- */
+/** \name Bulk C++ Scene Pass Capture & Native SceneCheck Snapshot
+ * \{ */
+
+namespace bulk_scene_read {
+
+class StreamHasher {
+  XXH3_state_t *state_ = nullptr;
+
+ public:
+  StreamHasher() : state_(XXH3_createState())
+  {
+    if (state_ != nullptr) {
+      XXH3_128bits_reset(state_);
+    }
+  }
+
+  ~StreamHasher()
+  {
+    if (state_ != nullptr) {
+      XXH3_freeState(state_);
+    }
+  }
+
+  StreamHasher(const StreamHasher &) = delete;
+  StreamHasher &operator=(const StreamHasher &) = delete;
+
+  bool ok() const
+  {
+    return state_ != nullptr;
+  }
+
+  void reset()
+  {
+    XXH3_128bits_reset(state_);
+  }
+
+  void update(const void *data, const size_t size)
+  {
+    if (size > 0) {
+      XXH3_128bits_update(state_, data, size);
+    }
+  }
+
+  template<typename T> void update_pod(const T &value)
+  {
+    XXH3_128bits_update(state_, &value, sizeof(T));
+  }
+
+  void update_str(const StringRef str)
+  {
+    const uint32_t len = uint32_t(str.size());
+    update_pod(len);
+    update(str.data(), size_t(len));
+  }
+
+  /** Canonical float update where NaN maps to a single quiet-NaN bit pattern (for SceneCheck). */
+  void update_float_nan_canon(float value)
+  {
+    if (std::isnan(value)) {
+      const uint32_t qnan = 0x7fc00000u;
+      update_pod(qnan);
+      return;
+    }
+    if (value == 0.0f) {
+      value = 0.0f;
+    }
+    update_pod(value);
+  }
+
+  void update_double_nan_canon(double value)
+  {
+    if (std::isnan(value)) {
+      const uint64_t qnan = 0x7ff8000000000000ULL;
+      update_pod(qnan);
+      return;
+    }
+    if (value == 0.0) {
+      value = 0.0;
+    }
+    update_pod(value);
+  }
+
+  /** Strict finite float update (returns false on NaN/Inf). */
+  bool update_float_finite(float value)
+  {
+    if (!std::isfinite(value)) {
+      return false;
+    }
+    if (value == 0.0f) {
+      value = 0.0f;
+    }
+    update_pod(value);
+    return true;
+  }
+
+  bool update_double_finite(double value)
+  {
+    if (!std::isfinite(value)) {
+      return false;
+    }
+    if (value == 0.0) {
+      value = 0.0;
+    }
+    update_pod(value);
+    return true;
+  }
+
+  bool update_floats_finite(const float *data, const size_t count)
+  {
+    static constexpr size_t kChunk = 65536;
+    size_t offset = 0;
+    while (offset < count) {
+      const size_t span = std::min<size_t>(count - offset, kChunk);
+      const float *ptr = data + offset;
+      bool has_neg_zero = false;
+      for (size_t i = 0; i < span; i++) {
+        const float v = ptr[i];
+        if (!std::isfinite(v)) {
+          return false;
+        }
+        if (v == 0.0f && std::signbit(v)) {
+          has_neg_zero = true;
+        }
+      }
+      if (!has_neg_zero) {
+        update(ptr, span * sizeof(float));
+      }
+      else {
+        float norm[256];
+        size_t pos = 0;
+        while (pos < span) {
+          const size_t n = std::min<size_t>(span - pos, 256);
+          for (size_t i = 0; i < n; i++) {
+            const float v = ptr[pos + i];
+            norm[i] = (v == 0.0f) ? 0.0f : v;
+          }
+          update(norm, n * sizeof(float));
+          pos += n;
+        }
+      }
+      offset += span;
+    }
+    return true;
+  }
+
+  void update_floats_nan_canon(const float *data, const size_t count)
+  {
+    static constexpr size_t kChunk = 65536;
+    size_t offset = 0;
+    while (offset < count) {
+      const size_t span = std::min<size_t>(count - offset, kChunk);
+      const float *ptr = data + offset;
+      bool needs_norm = false;
+      for (size_t i = 0; i < span; i++) {
+        const float v = ptr[i];
+        if (std::isnan(v) || (v == 0.0f && std::signbit(v))) {
+          needs_norm = true;
+          break;
+        }
+      }
+      if (!needs_norm) {
+        update(ptr, span * sizeof(float));
+      }
+      else {
+        for (size_t i = 0; i < span; i++) {
+          update_float_nan_canon(ptr[i]);
+        }
+      }
+      offset += span;
+    }
+  }
+
+  XXH128_hash_t digest() const
+  {
+    return XXH3_128bits_digest(state_);
+  }
+};
+
+static PyObject *xxh128_to_prefixed_hex(const XXH128_hash_t hash)
+{
+  XXH128_canonical_t canonical;
+  XXH128_canonicalFromHash(&canonical, hash);
+  static constexpr char kHex[] = "0123456789abcdef";
+  char buf[37] = {'x', 'x', 'h', '3', ':'};
+  for (int i = 0; i < 16; i++) {
+    const uint8_t b = canonical.digest[i];
+    buf[5 + i * 2] = kHex[b >> 4];
+    buf[5 + i * 2 + 1] = kHex[b & 0x0f];
+  }
+  return PyUnicode_FromStringAndSize(buf, 37);
+}
+
+struct RnaIterGuard {
+  CollectionPropertyIterator iter{};
+  bool active = false;
+
+  void begin(PointerRNA *ptr, PropertyRNA *prop)
+  {
+    RNA_property_collection_begin(ptr, prop, &iter);
+    active = true;
+  }
+
+  ~RnaIterGuard()
+  {
+    if (active) {
+      RNA_property_collection_end(&iter);
+    }
+  }
+};
+
+static const Scene *validated_scene(PyObject *py_scene)
+{
+  if (!BPy_StructRNA_Check(py_scene)) {
+    PyErr_SetString(PyExc_TypeError, "Expected a Blender Scene");
+    return nullptr;
+  }
+  BPy_StructRNA *pyrna = reinterpret_cast<BPy_StructRNA *>(py_scene);
+  if (pyrna_struct_validity_check(pyrna) == -1) {
+    return nullptr;
+  }
+  if (!pyrna->ptr.has_value()) {
+    PyErr_SetString(PyExc_TypeError, "Expected a live Blender Scene");
+    return nullptr;
+  }
+  const PointerRNA &ptr = *pyrna->ptr;
+  if (ptr.type == nullptr || ptr.data == nullptr || !RNA_struct_is_a(ptr.type, RNA_Scene)) {
+    PyErr_SetString(PyExc_TypeError, "Expected a Blender Scene");
+    return nullptr;
+  }
+  const ID *id = ptr.owner_id;
+  if (id == nullptr || ptr.data != id || GS(id->name) != ID_SCE || evaluated_or_runtime_id(*id)) {
+    PyErr_SetString(PyExc_TypeError, "Expected an original Blender Scene");
+    return nullptr;
+  }
+  /* Resolve the wrapper's current session number in Main after argument conversion. */
+  if (G_MAIN != nullptr && BKE_libblock_find_session_uid(G_MAIN, ID_SCE, id->session_uid) != id) {
+    PyErr_SetString(PyExc_ReferenceError, "Scene is no longer in the current document");
+    return nullptr;
+  }
+  return static_cast<const Scene *>(ptr.data);
+}
+
+static ViewLayer *validated_view_layer(PyObject *py_vl, const Scene &scene)
+{
+  if (!BPy_StructRNA_Check(py_vl)) {
+    PyErr_SetString(PyExc_TypeError, "Expected a Blender ViewLayer");
+    return nullptr;
+  }
+  BPy_StructRNA *pyrna = reinterpret_cast<BPy_StructRNA *>(py_vl);
+  if (pyrna_struct_validity_check(pyrna) == -1) {
+    return nullptr;
+  }
+  if (!pyrna->ptr.has_value()) {
+    PyErr_SetString(PyExc_TypeError, "Expected a live Blender ViewLayer");
+    return nullptr;
+  }
+  const PointerRNA &ptr = *pyrna->ptr;
+  if (ptr.type == nullptr || ptr.data == nullptr || !RNA_struct_is_a(ptr.type, RNA_ViewLayer)) {
+    PyErr_SetString(PyExc_TypeError, "Expected a Blender ViewLayer");
+    return nullptr;
+  }
+  if (ptr.owner_id != &scene.id || evaluated_or_runtime_id(*ptr.owner_id)) {
+    /* A view layer from another scene or a depsgraph copy cannot describe this scene. */
+    return nullptr;
+  }
+  return static_cast<ViewLayer *>(ptr.data);
+}
+
+static bool is_scene_check_id_code(const ID_Type code)
+{
+  switch (code) {
+    case ID_OB:
+    case ID_ME:
+    case ID_CU_LEGACY:
+    case ID_MA:
+    case ID_WO:
+    case ID_LA:
+    case ID_CA:
+    case ID_NT:
+    case ID_GR:
+    case ID_SCE:
+    case ID_TE:
+    case ID_IM:
+    case ID_AC:
+    case ID_AR:
+    case ID_GP:
+    case ID_GD_LEGACY:
+    case ID_PA:
+    case ID_LT:
+    case ID_MB:
+    case ID_VO:
+    case ID_PT:
+    case ID_CV:
+    case ID_SPK:
+    case ID_LP:
+    case ID_TXT:
+    case ID_LS:
+    case ID_MSK:
+    case ID_MC:
+    case ID_SO:
+    case ID_CF:
+    case ID_VF:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static void hash_idp_scene_check(StreamHasher &hasher,
+                                 const IDProperty *idp,
+                                 const bool skip_restore_tag,
+                                 const int depth,
+                                 int64_t &remaining_reads,
+                                 bool &complete)
+{
+  if (idp == nullptr || depth > 16) {
+    return;
+  }
+  if (skip_restore_tag && depth == 1 && StringRef(idp->name) == "_angelo_job_restore") {
+    return;
+  }
+  if (remaining_reads <= 0) {
+    complete = false;
+    return;
+  }
+  remaining_reads--;
+  hasher.update_str(idp->name);
+  hasher.update_pod(int8_t(idp->type));
+  hasher.update_pod(int8_t(idp->subtype));
+
+  IDProperty *mut_idp = const_cast<IDProperty *>(idp);
+  switch (idp->type) {
+    case IDP_STRING: {
+      const char *str = IDP_string_get(mut_idp);
+      const int len = std::max(0, idp->len);
+      hasher.update_pod(int32_t(len));
+      if (str != nullptr && len > 0) {
+        hasher.update(str, size_t(len));
+      }
+      break;
+    }
+    case IDP_INT:
+      hasher.update_pod(int32_t(IDP_int_get(mut_idp)));
+      break;
+    case IDP_BOOLEAN:
+      hasher.update_pod(uint8_t(IDP_bool_get(mut_idp) ? 1 : 0));
+      break;
+    case IDP_FLOAT:
+      hasher.update_float_nan_canon(IDP_float_get(mut_idp));
+      break;
+    case IDP_DOUBLE:
+      hasher.update_double_nan_canon(IDP_double_get(mut_idp));
+      break;
+    case IDP_ID: {
+      const ID *ref = IDP_ID_get(mut_idp);
+      hasher.update_pod(ref ? ref->session_uid : uint32_t(0));
+      break;
+    }
+    case IDP_ARRAY: {
+      const int len = std::max(0, idp->len);
+      hasher.update_pod(int32_t(len));
+      if (len == 0 || idp->data.pointer == nullptr) {
+        break;
+      }
+      if (idp->subtype == IDP_INT) {
+        hasher.update(IDP_array_int_get(mut_idp), size_t(len) * sizeof(int));
+      }
+      else if (idp->subtype == IDP_FLOAT) {
+        hasher.update_floats_nan_canon(IDP_array_float_get(mut_idp), size_t(len));
+      }
+      else if (idp->subtype == IDP_DOUBLE) {
+        const double *vals = IDP_array_double_get(mut_idp);
+        for (int i = 0; i < len; i++) {
+          hasher.update_double_nan_canon(vals[i]);
+        }
+      }
+      else if (idp->subtype == IDP_BOOLEAN) {
+        hasher.update(IDP_array_bool_get(mut_idp), size_t(len) * sizeof(int8_t));
+      }
+      break;
+    }
+    case IDP_GROUP: {
+      Vector<const IDProperty *> children;
+      for (const IDProperty &child : idp->data.group) {
+        children.append(&child);
+      }
+      std::sort(children.begin(),
+                children.end(),
+                [](const IDProperty *a, const IDProperty *b) {
+                  return StringRef(a->name) < StringRef(b->name);
+                });
+      hasher.update_pod(int64_t(children.size()));
+      for (const IDProperty *child : children) {
+        hash_idp_scene_check(hasher, child, skip_restore_tag, depth + 1, remaining_reads, complete);
+      }
+      break;
+    }
+    case IDP_IDPARRAY: {
+      const int len = std::max(0, idp->len);
+      hasher.update_pod(int32_t(len));
+      const IDProperty *arr = IDP_property_array_get(mut_idp);
+      if (arr != nullptr) {
+        for (int i = 0; i < len; i++) {
+          hash_idp_scene_check(
+              hasher, &arr[i], skip_restore_tag, depth + 1, remaining_reads, complete);
+        }
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+static void hash_id_writable_native_rna(StreamHasher &hasher,
+                                        ID *id,
+                                        int64_t &remaining_reads,
+                                        bool &complete)
+{
+  PointerRNA ptr = RNA_id_pointer_create(id);
+  if (ptr.type == nullptr || ptr.data == nullptr) {
+    return;
+  }
+  RnaIterGuard prop_iter;
+  prop_iter.begin(&ptr, RNA_struct_iterator_property(ptr.type));
+  for (; prop_iter.iter.valid; RNA_property_collection_next(&prop_iter.iter)) {
+    PropertyRNA *prop = static_cast<PropertyRNA *>(prop_iter.iter.ptr.data);
+    if (prop == nullptr || RNA_property_is_idprop(prop) || RNA_property_is_runtime(prop)) {
+      continue;
+    }
+    const int flag = RNA_property_flag(prop);
+    if ((flag & PROP_EDITABLE) == 0) {
+      continue;
+    }
+    const char *ident_c = RNA_property_identifier(prop);
+    if (ident_c == nullptr) {
+      continue;
+    }
+    const StringRef ident(ident_c);
+    if (ident == "rna_type" || ident == "name") {
+      continue;
+    }
+    /* A cache fill is not a document edit. Buffer-backed settings also acquire the image. */
+    if (address_read::image_buffer_field(ptr.type, *prop)) {
+      continue;
+    }
+    if (BPY_rna_property_has_python_getter(prop) || BPY_rna_property_has_python_enum_items(prop)) {
+      continue;
+    }
+
+    const PropertyType ptype = RNA_property_type(prop);
+    const bool is_array = RNA_property_array_check(prop);
+    /* The length getter of a dynamic array can load data, even if no values are read. */
+    if (is_array && (prop->getlength || (flag & PROP_DYNAMIC) != 0)) {
+      continue;
+    }
+    const int len = prop->totarraylength;
+    switch (ptype) {
+      case PROP_BOOLEAN:
+        if (is_array) {
+          if (len > 0 && len <= 16) {
+            bool vals[16];
+            RNA_property_boolean_get_array(&ptr, prop, vals);
+            hasher.update_str(ident);
+            for (int i = 0; i < len; i++) {
+              hasher.update_pod(uint8_t(vals[i] ? 1 : 0));
+            }
+          }
+        }
+        else {
+          hasher.update_str(ident);
+          hasher.update_pod(uint8_t(RNA_property_boolean_get(&ptr, prop) ? 1 : 0));
+        }
+        break;
+      case PROP_INT:
+        if (is_array) {
+          if (len > 0 && len <= 16) {
+            int vals[16];
+            RNA_property_int_get_array(&ptr, prop, vals);
+            hasher.update_str(ident);
+            hasher.update(vals, size_t(len) * sizeof(int));
+          }
+        }
+        else {
+          hasher.update_str(ident);
+          hasher.update_pod(int32_t(RNA_property_int_get(&ptr, prop)));
+        }
+        break;
+      case PROP_FLOAT:
+        if (is_array) {
+          if (len > 0 && len <= 16) {
+            float vals[16];
+            RNA_property_float_get_array(&ptr, prop, vals);
+            hasher.update_str(ident);
+            hasher.update_floats_nan_canon(vals, size_t(len));
+          }
+        }
+        else {
+          hasher.update_str(ident);
+          hasher.update_float_nan_canon(RNA_property_float_get(&ptr, prop));
+        }
+        break;
+      case PROP_ENUM:
+        hasher.update_str(ident);
+        hasher.update_pod(int32_t(RNA_property_enum_get(&ptr, prop)));
+        break;
+      case PROP_STRING: {
+        if (remaining_reads <= 0) {
+          complete = false;
+          return;
+        }
+        remaining_reads--;
+        char fixed_buf[256];
+        int string_len = 0;
+        char *str = RNA_property_string_get_alloc(
+            &ptr, prop, fixed_buf, sizeof(fixed_buf), &string_len);
+        hasher.update_str(ident);
+        if (str != nullptr) {
+          hasher.update_str(StringRef(str, std::max(0, string_len)));
+          if (str != fixed_buf) {
+            MEM_delete(str);
+          }
+        }
+        break;
+      }
+      case PROP_POINTER: {
+        StructRNA *ptype_srna = RNA_property_pointer_type(&ptr, prop);
+        if (ptype_srna != nullptr && RNA_struct_is_ID(ptype_srna)) {
+          if (remaining_reads <= 0) {
+            complete = false;
+            return;
+          }
+          remaining_reads--;
+          const PointerRNA target = RNA_property_pointer_get_never_create(&ptr, prop);
+          hasher.update_str(ident);
+          const uint32_t uid = (target.data != nullptr && target.owner_id != nullptr) ?
+                                   target.owner_id->session_uid :
+                                   uint32_t(0);
+          hasher.update_pod(uid);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+}
+
+static PyObject *scene_check_snapshot(PyObject * /*self*/, PyObject *args)
+{
+  if (!require_main_thread()) {
+    return nullptr;
+  }
+  PyObject *py_scene = nullptr;
+  int deep = 0;
+  int with_status = 0;
+  long long max_objects = 10000;
+  long long max_vertices = 10000000;
+  long long max_reads = 200000;
+  if (!PyArg_ParseTuple(args,
+                        "O|ppLLL:scene_check_snapshot",
+                        &py_scene,
+                        &deep,
+                        &with_status,
+                        &max_objects,
+                        &max_vertices,
+                        &max_reads))
+  {
+    return nullptr;
+  }
+  const Scene *scene = validated_scene(py_scene);
+  if (scene == nullptr) {
+    return nullptr;
+  }
+  if (G_MAIN == nullptr) {
+    PyObject *empty = PyDict_New();
+    if (empty == nullptr) {
+      return nullptr;
+    }
+    return with_status ? Py_BuildValue("(NO)", empty, Py_True) : empty;
+  }
+
+  StreamHasher hasher;
+  if (!hasher.ok()) {
+    return PyErr_NoMemory();
+  }
+
+  Set<const Object *> scene_objs;
+  if (deep != 0) {
+    FOREACH_SCENE_OBJECT_BEGIN (const_cast<Scene *>(scene), ob) {
+      if (ob != nullptr) {
+        scene_objs.add(ob);
+      }
+    }
+    FOREACH_SCENE_OBJECT_END;
+  }
+
+  PyObject *result = PyDict_New();
+  if (result == nullptr) {
+    return nullptr;
+  }
+
+  int64_t remaining_verts = int64_t(max_vertices);
+  int64_t remaining_reads = int64_t(max_reads);
+  int64_t scene_obj_count = 0;
+  bool complete = true;
+
+  ListBaseT<ID> *lb = nullptr;
+  ID *id = nullptr;
+  FOREACH_MAIN_LISTBASE_BEGIN (G_MAIN, lb) {
+    FOREACH_MAIN_LISTBASE_ID_BEGIN (lb, id) {
+      const ID_Type code = GS(id->name);
+      if (!is_scene_check_id_code(code)) {
+        break;
+      }
+      if (code == ID_IM) {
+        const Image *ima = reinterpret_cast<const Image *>(id);
+        if (ELEM(ima->type, IMA_TYPE_R_RESULT, IMA_TYPE_COMPOSITE)) {
+          continue;
+        }
+      }
+
+      hasher.reset();
+      hasher.update_pod(int16_t(code));
+      hasher.update_pod(id->session_uid);
+      hasher.update_str(id->name + 2);
+      hasher.update_pod(id->lib ? id->lib->id.session_uid : uint32_t(0));
+
+      if (code == ID_OB) {
+        const Object *ob = reinterpret_cast<const Object *>(id);
+        const float4x4 &world = ob->object_to_world();
+        hasher.update_floats_nan_canon(&world[0][0], 16);
+        hasher.update_pod(uint8_t((ob->visibility_flag & OB_HIDE_RENDER) != 0 ? 1 : 0));
+
+        if (deep != 0 && scene_objs.contains(ob)) {
+          scene_obj_count++;
+          if (scene_obj_count > max_objects) {
+            complete = false;
+          }
+          else {
+            hasher.update_pod(ob->data ? ob->data->session_uid : uint32_t(0));
+            hasher.update_pod(ob->parent ? ob->parent->id.session_uid : uint32_t(0));
+            const short totcol = ob->totcol;
+            hasher.update_pod(totcol);
+            short *data_totcol_p = ob->data ? BKE_id_material_len_p(ob->data) : nullptr;
+            Material ***data_matar_p = ob->data ? BKE_id_material_array_p(ob->data) : nullptr;
+            const short data_totcol = data_totcol_p ? *data_totcol_p : 0;
+            Material **data_matar = data_matar_p ? *data_matar_p : nullptr;
+            for (short i = 0; i < totcol; i++) {
+              const bool ob_link = (ob->matbits != nullptr && ob->matbits[i] != 0);
+              const Material *mat = ob_link ?
+                                        (ob->mat ? ob->mat[i] : nullptr) :
+                                        ((data_matar && i < data_totcol) ? data_matar[i] : nullptr);
+              hasher.update_pod(mat ? mat->id.session_uid : uint32_t(0));
+            }
+            for (const ModifierData &md : ob->modifiers) {
+              hasher.update_str(md.name);
+              hasher.update_pod(int32_t(md.type));
+              hasher.update_pod(uint8_t((md.mode & eModifierMode_Realtime) != 0 ? 1 : 0));
+              hasher.update_pod(uint8_t((md.mode & eModifierMode_Render) != 0 ? 1 : 0));
+            }
+          }
+        }
+      }
+
+      if (deep != 0) {
+        if (code == ID_ME) {
+          const Mesh *mesh = reinterpret_cast<const Mesh *>(id);
+          if (mesh->verts_num <= remaining_verts) {
+            const Span<float3> positions = mesh->vert_positions();
+            hasher.update_pod(int32_t(mesh->verts_num));
+            hasher.update_floats_nan_canon(
+                reinterpret_cast<const float *>(positions.data()), size_t(positions.size()) * 3);
+            remaining_verts -= mesh->verts_num;
+          }
+          else {
+            complete = false;
+          }
+        }
+        hash_id_writable_native_rna(hasher, id, remaining_reads, complete);
+        if (id->properties != nullptr) {
+          hasher.update_str("custom_properties");
+          hash_idp_scene_check(
+              hasher, id->properties, id == &scene->id, 0, remaining_reads, complete);
+        }
+        if (id->system_properties != nullptr && id->system_properties->len != 0) {
+          hasher.update_str("system_properties");
+          hash_idp_scene_check(hasher, id->system_properties, false, 0, remaining_reads, complete);
+        }
+      }
+
+      const XXH128_hash_t h = hasher.digest();
+      PyObject *py_key = Py_BuildValue("(ik)", int(code), (unsigned long)id->session_uid);
+      if (py_key == nullptr) {
+        Py_DECREF(result);
+        return nullptr;
+      }
+      PyObject *py_val = Py_BuildValue("(sKK)",
+                                       id->name + 2,
+                                       static_cast<unsigned long long>(h.high64),
+                                       static_cast<unsigned long long>(h.low64));
+      if (py_val == nullptr) {
+        Py_DECREF(py_key);
+        Py_DECREF(result);
+        return nullptr;
+      }
+      const int rc = PyDict_SetItem(result, py_key, py_val);
+      Py_DECREF(py_key);
+      Py_DECREF(py_val);
+      if (rc == -1) {
+        Py_DECREF(result);
+        return nullptr;
+      }
+    }
+    FOREACH_MAIN_LISTBASE_ID_END;
+  }
+  FOREACH_MAIN_LISTBASE_END;
+
+  if (with_status != 0) {
+    return Py_BuildValue("(NO)", result, complete ? Py_True : Py_False);
+  }
+  return result;
+}
+
+/* -------------------------------------------------------------------- */
+/* Bulk C++ Scene Pass Capture (`scene_pass_capture`) */
+
+struct PassBudgets {
+  int64_t max_objects = 10000;
+  int64_t max_elements = 2000000;
+  int64_t max_items = 200000;
+  int64_t max_packed_bytes = 256000000;
+  double timeout_s = 3.0;
+  int64_t max_list = 4096;
+  int64_t max_membership_links = 250000;
+};
+
+static bool parse_pass_budgets(PyObject *py_budgets, PassBudgets &b)
+{
+  if (py_budgets == nullptr || py_budgets == Py_None) {
+    return true;
+  }
+  if (PyDict_Check(py_budgets)) {
+    /* Numeric conversions can run Python and change the caller's dict or sequence. */
+    const std::unique_ptr<PyObject, decltype(&Py_DecRef)> snapshot(PyDict_Copy(py_budgets), Py_DecRef);
+    if (!snapshot) {
+      return false;
+    }
+    auto read_i64 = [&](const char *key, int64_t &dst) -> bool {
+      PyObject *v = PyDict_GetItemString(snapshot.get(), key);
+      if (v != nullptr && v != Py_None) {
+        const long long val = PyLong_AsLongLong(v);
+        if (val == -1 && PyErr_Occurred()) {
+          return false;
+        }
+        dst = int64_t(val);
+      }
+      return true;
+    };
+    if (!read_i64("max_objects", b.max_objects) || !read_i64("max_elements", b.max_elements) ||
+        !read_i64("max_items", b.max_items) || !read_i64("max_packed_bytes", b.max_packed_bytes) ||
+        !read_i64("max_list", b.max_list) ||
+        !read_i64("max_membership_links", b.max_membership_links))
+    {
+      return false;
+    }
+    PyObject *v_to = PyDict_GetItemString(snapshot.get(), "timeout_s");
+    if (v_to != nullptr && v_to != Py_None) {
+      const double val = PyFloat_AsDouble(v_to);
+      if (val == -1.0 && PyErr_Occurred()) {
+        return false;
+      }
+      b.timeout_s = val;
+    }
+    return true;
+  }
+  if (PySequence_Check(py_budgets)) {
+    const std::unique_ptr<PyObject, decltype(&Py_DecRef)> snapshot(PySequence_Tuple(py_budgets),
+                                                                 Py_DecRef);
+    if (!snapshot) {
+      return false;
+    }
+    const Py_ssize_t n = PyTuple_GET_SIZE(snapshot.get());
+    auto get_i64 = [&](Py_ssize_t idx, int64_t &dst) -> bool {
+      PyObject *item = idx < n ? PyTuple_GET_ITEM(snapshot.get(), idx) : Py_None;
+      if (item != Py_None) {
+        const long long val = PyLong_AsLongLong(item);
+        if (val == -1 && PyErr_Occurred()) {
+          return false;
+        }
+        dst = int64_t(val);
+      }
+      return true;
+    };
+    bool ok = get_i64(0, b.max_objects) && get_i64(1, b.max_elements) &&
+              get_i64(2, b.max_items) && get_i64(3, b.max_packed_bytes) &&
+              get_i64(5, b.max_list) && get_i64(6, b.max_membership_links);
+    if (ok && n > 4 && PyTuple_GET_ITEM(snapshot.get(), 4) != Py_None) {
+      const double val = PyFloat_AsDouble(PyTuple_GET_ITEM(snapshot.get(), 4));
+      if (val == -1.0 && PyErr_Occurred()) {
+        ok = false;
+      }
+      else {
+        b.timeout_s = val;
+      }
+    }
+    return ok;
+  }
+  PyErr_SetString(PyExc_TypeError, "budgets must be a dict, sequence, or None");
+  return false;
+}
+
+static bool attr_type_is_float_based(const bke::AttrType type)
+{
+  switch (type) {
+    case bke::AttrType::Float:
+    case bke::AttrType::Float2:
+    case bke::AttrType::Float3:
+    case bke::AttrType::Float4:
+    case bke::AttrType::ColorFloat:
+    case bke::AttrType::Quaternion:
+    case bke::AttrType::Float4x4:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static bool hash_attr_varray_fast(StreamHasher &hasher,
+                                  const bke::AttrType data_type,
+                                  const GVArray &varray,
+                                  int64_t &total_bytes,
+                                  const int64_t max_bytes,
+                                  bool &budget_hit)
+{
+  const CPPType &type = varray.type();
+  const int64_t elem_size = type.size;
+  const int64_t count = varray.size();
+  if (count <= 0 || elem_size <= 0) {
+    return true;
+  }
+  const int64_t byte_size = count * elem_size;
+  if (max_bytes >= 0 && (byte_size > max_bytes || total_bytes > max_bytes - byte_size)) {
+    budget_hit = true;
+    return false;
+  }
+  total_bytes += byte_size;
+  if (varray.is_span()) {
+    const GSpan span = varray.get_internal_span();
+    if (attr_type_is_float_based(data_type)) {
+      return hasher.update_floats_finite(
+          static_cast<const float *>(span.data()), size_t(span.size_in_bytes()) / sizeof(float));
+    }
+    hasher.update(span.data(), size_t(span.size_in_bytes()));
+    return true;
+  }
+  if (varray.is_single() && elem_size <= 64 && type.alignment <= 16 && type.is_trivial) {
+    alignas(16) uint8_t single_buf[64];
+    varray.get_internal_single_to_uninitialized(single_buf);
+    if (attr_type_is_float_based(data_type)) {
+      const size_t nfloats = size_t(elem_size) / sizeof(float);
+      float *fbuf = reinterpret_cast<float *>(single_buf);
+      for (size_t i = 0; i < nfloats; i++) {
+        if (!std::isfinite(fbuf[i])) {
+          return false;
+        }
+        if (fbuf[i] == 0.0f) {
+          fbuf[i] = 0.0f;
+        }
+      }
+    }
+    alignas(16) uint8_t tile[4096];
+    const size_t per_tile = std::max<size_t>(1, sizeof(tile) / size_t(elem_size));
+    const size_t first = std::min<size_t>(size_t(count), per_tile);
+    for (size_t i = 0; i < first; i++) {
+      std::memcpy(tile + i * size_t(elem_size), single_buf, size_t(elem_size));
+    }
+    size_t rem = size_t(count);
+    while (rem > 0) {
+      const size_t batch = std::min<size_t>(rem, first);
+      hasher.update(tile, batch * size_t(elem_size));
+      rem -= batch;
+    }
+    return true;
+  }
+  GArray<> mat(type, count);
+  varray.materialize(mat.data());
+  if (attr_type_is_float_based(data_type)) {
+    return hasher.update_floats_finite(
+        static_cast<const float *>(mat.data()), size_t(byte_size) / sizeof(float));
+  }
+  hasher.update(mat.data(), size_t(byte_size));
+  return true;
+}
+
+struct CachedMeshPass {
+  bool fast_ok = false;
+  bool budget_hit = false;
+  XXH128_hash_t geom_hash{};
+  XXH128_hash_t key_op_hash{};
+  int32_t verts = 0;
+  int32_t edges = 0;
+  int32_t faces = 0;
+  int32_t corners = 0;
+  int32_t shape_keys = 0;
+  int64_t byte_cost = 0;
+  int64_t elem_cost = 0;
+};
+
+static const CachedMeshPass &compute_mesh_pass(const Mesh &mesh,
+                                               Map<uint32_t, CachedMeshPass> &cache,
+                                               int64_t &used_elements,
+                                               int64_t &used_bytes,
+                                               const PassBudgets &budgets)
+{
+  const CachedMeshPass *existing = cache.lookup_ptr(mesh.id.session_uid);
+  if (existing != nullptr) {
+    return *existing;
+  }
+  CachedMeshPass entry;
+  entry.verts = mesh.verts_num;
+  entry.edges = mesh.edges_num;
+  entry.faces = mesh.faces_num;
+  entry.corners = mesh.corners_num;
+  entry.elem_cost = int64_t(mesh.faces_num) + int64_t(mesh.corners_num);
+
+  if (mesh.adt != nullptr || (mesh.key != nullptr && mesh.key->adt != nullptr) ||
+      mesh.id.asset_data != nullptr || mesh.attributes().contains("skin_modifier_radius"))
+  {
+    return cache.lookup_or_add(mesh.id.session_uid, entry);
+  }
+  if (budgets.max_elements >= 0 &&
+      (entry.elem_cost > budgets.max_elements || used_elements > budgets.max_elements - entry.elem_cost))
+  {
+    entry.budget_hit = true;
+    return cache.lookup_or_add(mesh.id.session_uid, entry);
+  }
+
+  StreamHasher h;
+  if (!h.ok()) {
+    return cache.lookup_or_add(mesh.id.session_uid, entry);
+  }
+  h.update_str("angelo:pass_mesh:v1");
+  const int32_t counts[4] = {mesh.verts_num, mesh.edges_num, mesh.faces_num, mesh.corners_num};
+  h.update_pod(counts);
+
+  int64_t local_bytes = used_bytes;
+  auto charge_span = [&](const int64_t sz) -> bool {
+    if (budgets.max_packed_bytes >= 0 &&
+        (sz > budgets.max_packed_bytes || local_bytes > budgets.max_packed_bytes - sz))
+    {
+      entry.budget_hit = true;
+      return false;
+    }
+    local_bytes += sz;
+    return true;
+  };
+
+  const Span<float3> positions = mesh.vert_positions();
+  if (!charge_span(positions.size_in_bytes()) ||
+      !h.update_floats_finite(
+          reinterpret_cast<const float *>(positions.data()), size_t(positions.size()) * 3))
+  {
+    return cache.lookup_or_add(mesh.id.session_uid, entry);
+  }
+  const Span<int2> edges = mesh.edges();
+  if (!charge_span(edges.size_in_bytes())) {
+    return cache.lookup_or_add(mesh.id.session_uid, entry);
+  }
+  h.update(edges.data(), size_t(edges.size_in_bytes()));
+
+  const Span<int> face_offsets = mesh.face_offsets();
+  if (!charge_span(face_offsets.size_in_bytes())) {
+    return cache.lookup_or_add(mesh.id.session_uid, entry);
+  }
+  h.update(face_offsets.data(), size_t(face_offsets.size_in_bytes()));
+
+  const Span<int> corner_verts = mesh.corner_verts();
+  if (!charge_span(corner_verts.size_in_bytes())) {
+    return cache.lookup_or_add(mesh.id.session_uid, entry);
+  }
+  h.update(corner_verts.data(), size_t(corner_verts.size_in_bytes()));
+
+  const Span<int> corner_edges = mesh.corner_edges();
+  if (!charge_span(corner_edges.size_in_bytes())) {
+    return cache.lookup_or_add(mesh.id.session_uid, entry);
+  }
+  h.update(corner_edges.data(), size_t(corner_edges.size_in_bytes()));
+
+  /* Sparse deform weights. */
+  h.update_str("deform_verts");
+  const Span<MDeformVert> dverts = mesh.deform_verts();
+  for (const int64_t v_idx : dverts.index_range()) {
+    const MDeformVert &dv = dverts[v_idx];
+    if (dv.totweight <= 0 || dv.dw == nullptr) {
+      continue;
+    }
+    if (!charge_span(int64_t(dv.totweight) * 12)) {
+      return cache.lookup_or_add(mesh.id.session_uid, entry);
+    }
+    const int32_t vi = int32_t(v_idx);
+    for (int j = 0; j < dv.totweight; j++) {
+      h.update_pod(vi);
+      h.update_pod(dv.dw[j].def_nr);
+      if (!h.update_float_finite(dv.dw[j].weight)) {
+        return cache.lookup_or_add(mesh.id.session_uid, entry);
+      }
+    }
+  }
+
+  h.update_str("uv_active");
+  h.update_str(mesh.active_uv_map_name());
+  h.update_str(mesh.default_uv_map_name());
+
+  /* Stored attributes (including UVs, pins, selection/hide/material_index/sharp_face, custom). */
+  const bke::AttributeAccessor attrs = mesh.attributes();
+  struct AttrEntry {
+    StringRefNull name;
+    bke::AttrDomain domain;
+    bke::AttrType data_type;
+    bke::GAttributeReader reader;
+  };
+  Vector<AttrEntry> stored;
+  bool has_string = false;
+  attrs.foreach_attribute([&](const bke::AttributeIter &iter) {
+    if (has_string) {
+      iter.stop();
+      return;
+    }
+    if (!iter.storage_type.has_value()) {
+      return;
+    }
+    const StringRef name = iter.name;
+    if (name == "position" || name == ".edge_verts" || name == ".corner_vert" ||
+        name == ".corner_edge")
+    {
+      return;
+    }
+    if (iter.data_type == bke::AttrType::String) {
+      has_string = true;
+      iter.stop();
+      return;
+    }
+    stored.append({iter.name, iter.domain, iter.data_type, iter.get()});
+  });
+  if (has_string) {
+    return cache.lookup_or_add(mesh.id.session_uid, entry);
+  }
+  std::sort(stored.begin(), stored.end(), [](const AttrEntry &a, const AttrEntry &b) {
+    if (a.name != b.name) {
+      return a.name < b.name;
+    }
+    if (a.domain != b.domain) {
+      return int(a.domain) < int(b.domain);
+    }
+    return int(a.data_type) < int(b.data_type);
+  });
+  for (const AttrEntry &ae : stored) {
+    if (!ae.reader) {
+      continue;
+    }
+    h.update_str(ae.name);
+    h.update_pod(int8_t(ae.domain));
+    h.update_pod(int16_t(ae.data_type));
+    h.update_pod(int64_t(ae.reader.varray.size()));
+    if (!hash_attr_varray_fast(
+            h, ae.data_type, ae.reader.varray, local_bytes, budgets.max_packed_bytes, entry.budget_hit))
+    {
+      return cache.lookup_or_add(mesh.id.session_uid, entry);
+    }
+  }
+
+  /* Shape keys (both geometry digest and operator_state key lock/frame metadata). */
+  StreamHasher kh;
+  if (!kh.ok()) {
+    return cache.lookup_or_add(mesh.id.session_uid, entry);
+  }
+  h.update_str("shape_keys");
+  if (const Key *key = mesh.key) {
+    h.update_pod(int8_t(1));
+    h.update_pod(int32_t(key->type));
+    kh.update_pod(int32_t(key->type));
+    if (!h.update_float_finite(key->ctime) || !kh.update_float_finite(key->ctime)) {
+      return cache.lookup_or_add(mesh.id.session_uid, entry);
+    }
+    for (const KeyBlock &kb : key->block) {
+      entry.shape_keys++;
+      h.update_str(kb.name);
+      h.update_str(kb.vgroup);
+      h.update_pod(int32_t(kb.type));
+      h.update_pod(kb.relative);
+      h.update_pod(int32_t(kb.flag));
+      h.update_pod(kb.totelem);
+      kh.update_pod(uint8_t((kb.flag & KEYBLOCK_LOCKED_SHAPE) != 0 ? 1 : 0));
+      if (!h.update_float_finite(kb.pos) || !h.update_float_finite(kb.curval) ||
+          !h.update_float_finite(kb.slidermin) || !h.update_float_finite(kb.slidermax) ||
+          !kh.update_float_finite(kb.pos))
+      {
+        return cache.lookup_or_add(mesh.id.session_uid, entry);
+      }
+      if (kb.data != nullptr && kb.totelem > 0 && key->elemsize == int(sizeof(float) * 3)) {
+        const int64_t kb_bytes = int64_t(kb.totelem) * 3 * int64_t(sizeof(float));
+        if (!charge_span(kb_bytes) ||
+            !h.update_floats_finite(static_cast<const float *>(kb.data), size_t(kb.totelem) * 3))
+        {
+          return cache.lookup_or_add(mesh.id.session_uid, entry);
+        }
+      }
+    }
+  }
+  else {
+    h.update_pod(int8_t(0));
+    kh.update_pod(int8_t(0));
+  }
+
+  entry.byte_cost = local_bytes - used_bytes;
+  used_bytes = local_bytes;
+  used_elements += entry.elem_cost;
+  entry.geom_hash = h.digest();
+  entry.key_op_hash = kh.digest();
+  entry.fast_ok = true;
+  return cache.lookup_or_add(mesh.id.session_uid, entry);
+}
+
+struct CachedMatPass {
+  bool fast_ok = false;
+  bool has_tree = false;
+  uint32_t tree_uid = 0;
+  XXH128_hash_t mat_hash{};
+  XXH128_hash_t tree_hash{};
+  int64_t items_cost = 1;
+};
+
+static const CachedMatPass &compute_mat_pass(const Material &mat,
+                                             Map<uint32_t, CachedMatPass> &cache,
+                                             const PassBudgets &budgets,
+                                             std::chrono::steady_clock::time_point deadline)
+{
+  const CachedMatPass *existing = cache.lookup_ptr(mat.id.session_uid);
+  if (existing != nullptr) {
+    return *existing;
+  }
+  CachedMatPass entry;
+  if (mat.gp_style != nullptr || mat.adt != nullptr || mat.id.asset_data != nullptr ||
+      mat.id.override_library != nullptr)
+  {
+    return cache.lookup_or_add(mat.id.session_uid, entry);
+  }
+  StreamHasher mh;
+  if (!mh.ok()) {
+    return cache.lookup_or_add(mat.id.session_uid, entry);
+  }
+  mh.update_str("angelo:pass_mat:v2");
+  mh.update_pod(mat.id.session_uid);
+  mh.update_str(mat.id.name + 2);
+  mh.update_pod(uint8_t(ID_IS_LINKED(&mat.id) ? 1 : 0));
+  if (!mh.update_float_finite(mat.r) || !mh.update_float_finite(mat.g) ||
+      !mh.update_float_finite(mat.b) || !mh.update_float_finite(mat.a) ||
+      !mh.update_float_finite(mat.metallic) || !mh.update_float_finite(mat.roughness) ||
+      !mh.update_float_finite(mat.inflate_bounds))
+  {
+    return cache.lookup_or_add(mat.id.session_uid, entry);
+  }
+  mh.update_pod(int32_t(mat.surface_render_method));
+  mh.update_pod(int32_t(mat.displacement_method));
+  mh.update_pod(int32_t(mat.blend_flag));
+  mh.update_pod(int32_t(mat.thickness_mode));
+  mh.update_pod(int32_t(mat.volume_intersection_method));
+  mh.update_pod(mat.index);
+
+  if (mat.nodetree != nullptr) {
+    AngeloShaderTreeDigest tree_digest;
+    if (!BPY_angelo_fingerprint_shader_tree(
+            *mat.nodetree, budgets.max_list, budgets.max_items, deadline, tree_digest))
+    {
+      if (PyErr_ExceptionMatches(PyExc_ValueError) || PyErr_ExceptionMatches(PyExc_OverflowError) ||
+          PyErr_ExceptionMatches(PyExc_TimeoutError))
+      {
+        /* The scene pass marks rows for the guarded reader, which owns the reported refusal. */
+        PyErr_Clear();
+      }
+      return cache.lookup_or_add(mat.id.session_uid, entry);
+    }
+    entry.has_tree = true;
+    entry.tree_uid = mat.nodetree->id.session_uid;
+    entry.tree_hash = {tree_digest.low, tree_digest.high};
+    entry.items_cost += tree_digest.items;
+    mh.update_pod(entry.tree_hash.high64);
+    mh.update_pod(entry.tree_hash.low64);
+  }
+
+  entry.mat_hash = mh.digest();
+  entry.fast_ok = true;
+  return cache.lookup_or_add(mat.id.session_uid, entry);
+}
+
+static bool hash_angelo_physics_idp(StreamHasher &h, const IDProperty *idp, const int depth)
+{
+  if (idp == nullptr || depth > 8) {
+    return false;
+  }
+  h.update_str(idp->name);
+  h.update_pod(int8_t(idp->type));
+  IDProperty *mut = const_cast<IDProperty *>(idp);
+  switch (idp->type) {
+    case IDP_INT:
+      h.update_pod(int32_t(IDP_int_get(mut)));
+      return true;
+    case IDP_BOOLEAN:
+      h.update_pod(uint8_t(IDP_bool_get(mut) ? 1 : 0));
+      return true;
+    case IDP_FLOAT:
+      return h.update_float_finite(IDP_float_get(mut));
+    case IDP_DOUBLE:
+      return h.update_double_finite(IDP_double_get(mut));
+    case IDP_STRING: {
+      const char *s = IDP_string_get(mut);
+      const int len = std::max(0, idp->len);
+      h.update_pod(int32_t(len));
+      if (s != nullptr && len > 0) {
+        h.update(s, size_t(len));
+      }
+      return true;
+    }
+    case IDP_ARRAY: {
+      const int len = std::max(0, idp->len);
+      h.update_pod(int32_t(len));
+      if (len == 0 || idp->data.pointer == nullptr) {
+        return true;
+      }
+      if (idp->subtype == IDP_FLOAT) {
+        return h.update_floats_finite(IDP_array_float_get(mut), size_t(len));
+      }
+      if (idp->subtype == IDP_INT) {
+        h.update(IDP_array_int_get(mut), size_t(len) * sizeof(int));
+        return true;
+      }
+      if (idp->subtype == IDP_DOUBLE) {
+        const double *vals = IDP_array_double_get(mut);
+        for (int i = 0; i < len; i++) {
+          if (!h.update_double_finite(vals[i])) {
+            return false;
+          }
+        }
+        return true;
+      }
+      return false;
+    }
+    case IDP_GROUP: {
+      Vector<const IDProperty *> children;
+      for (const IDProperty &child : idp->data.group) {
+        children.append(&child);
+      }
+      std::sort(children.begin(), children.end(), [](const IDProperty *a, const IDProperty *b) {
+        return StringRef(a->name) < StringRef(b->name);
+      });
+      h.update_pod(int64_t(children.size()));
+      for (const IDProperty *child : children) {
+        if (!hash_angelo_physics_idp(h, child, depth + 1)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+static PyObject *scene_pass_capture(PyObject * /*self*/, PyObject *args)
+{
+  if (!require_main_thread()) {
+    return nullptr;
+  }
+  PyObject *py_scene = nullptr;
+  PyObject *py_vl = nullptr;
+  PyObject *py_uids = Py_None;
+  PyObject *py_budgets = Py_None;
+  if (!PyArg_ParseTuple(
+          args, "OO|OO:scene_pass_capture", &py_scene, &py_vl, &py_uids, &py_budgets))
+  {
+    return nullptr;
+  }
+  PassBudgets budgets;
+  if (!parse_pass_budgets(py_budgets, budgets)) {
+    return nullptr;
+  }
+  const bool filter_uids = (py_uids != nullptr && py_uids != Py_None);
+  Set<uint32_t> wanted_uids;
+  if (filter_uids) {
+    PyObject *iter = PyObject_GetIter(py_uids);
+    if (iter == nullptr) {
+      return nullptr;
+    }
+    while (PyObject *item = PyIter_Next(iter)) {
+      const unsigned long uid = PyLong_AsUnsignedLong(item);
+      Py_DECREF(item);
+      if (uid == static_cast<unsigned long>(-1) && PyErr_Occurred()) {
+        Py_DECREF(iter);
+        return nullptr;
+      }
+      wanted_uids.add(uint32_t(uid));
+    }
+    Py_DECREF(iter);
+    if (PyErr_Occurred()) {
+      return nullptr;
+    }
+  }
+
+  /* Python's conversions and iterator cleanup can change Main. Borrow RNA only after them. */
+  const Scene *scene = validated_scene(py_scene);
+  if (scene == nullptr) {
+    return nullptr;
+  }
+  ViewLayer *view_layer = validated_view_layer(py_vl, *scene);
+  if (view_layer == nullptr) {
+    if (PyErr_Occurred()) {
+      return nullptr;
+    }
+    Py_RETURN_NONE;
+  }
+  const bool owns_layer = std::any_of(
+      scene->view_layers.begin(), scene->view_layers.end(), [&](const ViewLayer &layer) {
+        return &layer == view_layer;
+      });
+  /* Synchronizing a view layer can replace its bases. A read of original state must leave it alone. */
+  if (G_MAIN == nullptr || !owns_layer || !BKE_view_layer_is_synced(*view_layer)) {
+    Py_RETURN_NONE;
+  }
+
+  const auto deadline = (budgets.timeout_s >= 0.0 && std::isfinite(budgets.timeout_s)) ?
+                            (std::chrono::steady_clock::now() +
+                             std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                 std::chrono::duration<double>(budgets.timeout_s))) :
+                            std::chrono::steady_clock::time_point::max();
+  auto expired = [&]() -> bool {
+    return budgets.timeout_s >= 0.0 && std::chrono::steady_clock::now() > deadline;
+  };
+
+  /* Build O(1) Base lookup table for selection & visibility. */
+  Map<uint32_t, const Base *> base_map;
+  if (ListBaseT<Base> *bases = BKE_view_layer_object_bases_get(view_layer)) {
+    for (const Base &base : *bases) {
+      if (base.object != nullptr) {
+        base_map.add(base.object->id.session_uid, &base);
+      }
+    }
+  }
+  const Object *active_ob = BKE_view_layer_active_object_get(view_layer);
+  const uint32_t active_uid = active_ob ? active_ob->id.session_uid : 0;
+
+  /* Gather scene objects in exact scene.objects order. */
+  Vector<const Object *> targets;
+  Set<uint32_t> target_uid_set;
+  int64_t total_scene_objects = 0;
+  FOREACH_SCENE_OBJECT_BEGIN (const_cast<Scene *>(scene), ob) {
+    if (ob == nullptr) {
+      continue;
+    }
+    total_scene_objects++;
+    const uint32_t uid = ob->id.session_uid;
+    if (filter_uids) {
+      if (wanted_uids.contains(uid) && target_uid_set.add(uid)) {
+        targets.append(ob);
+      }
+    }
+    else if (int64_t(targets.size()) < budgets.max_objects && target_uid_set.add(uid)) {
+      targets.append(ob);
+    }
+  }
+  FOREACH_SCENE_OBJECT_END;
+
+  /* Single-pass C++ collection membership index matching Object.users_collection order. */
+  Map<uint32_t, Vector<const Collection *>> memberships;
+  bool membership_overflow = false;
+  int64_t scanned_links = 0;
+  int64_t recorded_links = 0;
+  auto scan_col = [&](const Collection *col) {
+    if (col == nullptr || col->gobject.is_empty() || membership_overflow) {
+      return;
+    }
+    for (const CollectionObject &cob : col->gobject) {
+      if ((scanned_links & 4095) == 0 && expired()) {
+        membership_overflow = true;
+        return;
+      }
+      scanned_links++;
+      if (cob.ob == nullptr) {
+        continue;
+      }
+      const uint32_t uid = cob.ob->id.session_uid;
+      if (!target_uid_set.contains(uid)) {
+        continue;
+      }
+      recorded_links++;
+      if (budgets.max_membership_links >= 0 && recorded_links > budgets.max_membership_links) {
+        membership_overflow = true;
+        return;
+      }
+      memberships.lookup_or_add_default(uid).append(col);
+    }
+  };
+  for (const Collection &col : G_MAIN->collections) {
+    scan_col(&col);
+    if (membership_overflow) {
+      break;
+    }
+  }
+  if (!membership_overflow) {
+    for (const Scene &sc : G_MAIN->scenes) {
+      scan_col(sc.master_collection);
+      if (membership_overflow) {
+        break;
+      }
+    }
+  }
+
+  StreamHasher h;
+  StreamHasher scene_h;
+  if (!h.ok() || !scene_h.ok()) {
+    return PyErr_NoMemory();
+  }
+  scene_h.update_str("angelo:scene_pass:v2");
+  scene_h.update_pod(scene->id.session_uid);
+  scene_h.update_pod(total_scene_objects);
+
+  Map<uint32_t, CachedMeshPass> mesh_cache;
+  Map<uint32_t, CachedMatPass> mat_cache;
+
+  PyObject *rows = PyList_New(0);
+  if (rows == nullptr) {
+    return nullptr;
+  }
+
+  int64_t used_elements = 0;
+  int64_t used_items = 0;
+  int64_t used_bytes = 0;
+  bool timed_out = false;
+
+  auto hash_and_hex = [&](const auto &fn) -> PyObject * {
+    h.reset();
+    if (!fn(h)) {
+      return nullptr;
+    }
+    const XXH128_hash_t d = h.digest();
+    scene_h.update_pod(d.high64);
+    scene_h.update_pod(d.low64);
+    return xxh128_to_prefixed_hex(d);
+  };
+
+  for (const Object *ob : targets) {
+    if (expired()) {
+      timed_out = true;
+      break;
+    }
+    const uint32_t uid = ob->id.session_uid;
+    scene_h.update_pod(uid);
+
+    /* Zero-overhead DNA pointer checks for fast-path eligibility. */
+    const bool simple_kind = (ob->type == OB_MESH && ob->data != nullptr) ||
+                             (ob->type == OB_EMPTY && ob->data == nullptr);
+    const bool fast_eligible =
+        !membership_overflow && simple_kind && ob->mode == OB_MODE_OBJECT &&
+        ob->rigidbody_object == nullptr && ob->rigidbody_constraint == nullptr &&
+        ob->particlesystem.is_empty() &&
+        (ob->pd == nullptr || ob->pd->forcefield == PFIELD_NULL) &&
+        (ob->transflag & OB_DUPLI) == 0 && ob->instance_collection == nullptr &&
+        ob->modifiers.is_empty() && ob->constraints.is_empty() && ob->adt == nullptr &&
+        ob->parent == nullptr && ob->id.asset_data == nullptr &&
+        ob->id.override_library == nullptr &&
+        (ob->data == nullptr || ob->data->override_library == nullptr);
+
+    auto append_fallback = [&]() -> bool {
+      PyObject *item = Py_BuildValue("(kOO)", (unsigned long)uid, Py_False, Py_None);
+      if (item == nullptr) {
+        return false;
+      }
+      const int rc = PyList_Append(rows, item);
+      Py_DECREF(item);
+      return rc == 0;
+    };
+
+    if (!fast_eligible) {
+      if (!append_fallback()) {
+        Py_DECREF(rows);
+        return nullptr;
+      }
+      continue;
+    }
+
+    const Vector<const Collection *> *cols_ptr = memberships.lookup_ptr(uid);
+    const int64_t col_count = cols_ptr ? cols_ptr->size() : 0;
+    if (col_count > budgets.max_list ||
+        (budgets.max_items >= 0 && used_items + 1 > budgets.max_items))
+    {
+      if (!append_fallback()) {
+        Py_DECREF(rows);
+        return nullptr;
+      }
+      continue;
+    }
+
+    /* Compute Mesh geometry (memoized across shared meshes). */
+    const CachedMeshPass *mesh_info = nullptr;
+    const Mesh *mesh = nullptr;
+    int64_t group_count = 0;
+    if (ob->type == OB_MESH) {
+      mesh = reinterpret_cast<const Mesh *>(ob->data);
+      group_count = BLI_listbase_count_at_most(
+          &mesh->vertex_group_names, int(std::min<int64_t>(budgets.max_list, INT_MAX - 1)) + 1);
+      mesh_info = &compute_mesh_pass(*mesh, mesh_cache, used_elements, used_bytes, budgets);
+      if (!mesh_info->fast_ok || group_count > budgets.max_list) {
+        if (!append_fallback()) {
+          Py_DECREF(rows);
+          return nullptr;
+        }
+        continue;
+      }
+    }
+
+    /* Validate & hash material slots (memoized across shared materials). */
+    const short totcol = ob->totcol;
+    if (totcol > budgets.max_list) {
+      if (!append_fallback()) {
+        Py_DECREF(rows);
+        return nullptr;
+      }
+      continue;
+    }
+    short *data_totcol_p = ob->data ? BKE_id_material_len_p(ob->data) : nullptr;
+    Material ***data_matar_p = ob->data ? BKE_id_material_array_p(ob->data) : nullptr;
+    const short data_totcol = data_totcol_p ? *data_totcol_p : 0;
+    Material **data_matar = data_matar_p ? *data_matar_p : nullptr;
+
+    bool mats_ok = true;
+    bool any_tree = false;
+    int64_t mat_items_charge = int64_t(totcol);
+    Vector<uint32_t> inv_uids;
+    inv_uids.append(scene->id.session_uid);
+    if (cols_ptr != nullptr) {
+      for (const Collection *c : *cols_ptr) {
+        inv_uids.append(c->id.session_uid);
+      }
+    }
+    if (ob->data != nullptr) {
+      inv_uids.append(ob->data->session_uid);
+    }
+
+    StreamHasher mats_h;
+    StreamHasher trees_h;
+    if (!mats_h.ok() || !trees_h.ok()) {
+      Py_DECREF(rows);
+      return PyErr_NoMemory();
+    }
+    mats_h.update_str("angelo:pass_mats:v1");
+    mats_h.update_pod(totcol);
+    trees_h.update_str("angelo:pass_trees:v1");
+
+    for (short i = 0; i < totcol; i++) {
+      const bool ob_link = (ob->matbits != nullptr && ob->matbits[i] != 0);
+      const Material *mat = ob_link ?
+                                (ob->mat ? ob->mat[i] : nullptr) :
+                                ((data_matar && i < data_totcol) ? data_matar[i] : nullptr);
+      mats_h.update_pod(i);
+      mats_h.update_pod(uint8_t(ob_link ? 1 : 0));
+      if (mat == nullptr) {
+        mats_h.update_pod(uint8_t(0));
+        continue;
+      }
+      const CachedMatPass &minfo = compute_mat_pass(*mat, mat_cache, budgets, deadline);
+      if (PyErr_Occurred()) {
+        Py_DECREF(rows);
+        return nullptr;
+      }
+      if (!minfo.fast_ok) {
+        mats_ok = false;
+        break;
+      }
+      mat_items_charge += minfo.items_cost;
+      mats_h.update_pod(uint8_t(1));
+      mats_h.update_pod(minfo.mat_hash.high64);
+      mats_h.update_pod(minfo.mat_hash.low64);
+      inv_uids.append(mat->id.session_uid);
+      if (minfo.has_tree) {
+        any_tree = true;
+        inv_uids.append(minfo.tree_uid);
+        trees_h.update_pod(minfo.tree_hash.high64);
+        trees_h.update_pod(minfo.tree_hash.low64);
+      }
+    }
+    const int64_t item_cost = 1 + mat_items_charge + group_count;
+    if (!mats_ok || (budgets.max_items >= 0 && item_cost > budgets.max_items - used_items))
+    {
+      if (!append_fallback()) {
+        Py_DECREF(rows);
+        return nullptr;
+      }
+      continue;
+    }
+
+    /* Validate transform & settings finiteness BEFORE emitting. */
+    const float4x4 &world = ob->object_to_world();
+    PyObject *d_transform = hash_and_hex([&](StreamHasher &th) {
+      th.update_str("angelo:transform:v1");
+      if (!th.update_floats_finite(ob->loc, 3) || !th.update_floats_finite(ob->rot, 3) ||
+          !th.update_floats_finite(ob->quat, 4) || !th.update_floats_finite(ob->rotAxis, 3) ||
+          !th.update_floats_finite(ob->scale, 3) || !th.update_floats_finite(&world[0][0], 16) ||
+          !th.update_floats_finite(&ob->parentinv[0][0], 16) ||
+          !th.update_floats_finite(ob->dloc, 3) || !th.update_floats_finite(ob->drot, 3) ||
+          !th.update_floats_finite(ob->dquat, 4) || !th.update_floats_finite(ob->dscale, 3) ||
+          !th.update_float_finite(ob->rotAngle))
+      {
+        return false;
+      }
+      th.update_pod(ob->rotmode);
+      th.update_pod(uint32_t(0)); /* parent is null on fast path */
+      th.update_pod(int32_t(ob->partype));
+      th.update_str(ob->parsubstr);
+      const uint32_t locks = uint32_t(ob->protectflag) &
+                             uint32_t(OB_LOCK_LOC | OB_LOCK_ROT | OB_LOCK_SCALE | OB_LOCK_ROTW |
+                                      OB_LOCK_ROT4D);
+      th.update_pod(locks);
+      return true;
+    });
+    if (d_transform == nullptr) {
+      if (PyErr_Occurred()) {
+        Py_DECREF(rows);
+        return nullptr;
+      }
+      /* Non-finite transform: fall back to Python so exact refusal is raised. */
+      if (!append_fallback()) {
+        Py_DECREF(rows);
+        return nullptr;
+      }
+      continue;
+    }
+
+    PyObject *d_settings = hash_and_hex([&](StreamHasher &sh) {
+      sh.update_str("angelo:pass_settings:v1");
+      sh.update_pod(uint32_t(ob->visibility_flag));
+      sh.update_pod(int8_t(ob->dt));
+      sh.update_pod(int16_t(ob->dtx));
+      if (!sh.update_floats_finite(ob->color, 4) || !sh.update_float_finite(ob->empty_drawsize)) {
+        return false;
+      }
+      sh.update_pod(ob->index);
+      sh.update_pod(int8_t(ob->boundtype));
+      sh.update_pod(int8_t(ob->empty_drawtype));
+      /* Add Rest Position: Blender's generated rest_position can replace a stored one in what a
+       * modifier reads, so it is part of every mesh's revision (as the exact Python capture's),
+       * and a program adding the first modifier (Flesh) is fenced against it too. */
+      sh.update_pod(uint8_t((ob->modifier_flag & OB_MODIFIER_FLAG_ADD_REST_POSITION) != 0));
+      const IDProperty *system = ob->id.system_properties;
+      const IDProperty *physics = system && system->type == IDP_GROUP ?
+                                      IDP_GetPropertyFromGroup(system, "angelo_physics") :
+                                      nullptr;
+      if (physics && (physics->type != IDP_GROUP || physics->len != 0)) {
+        if (physics->type != IDP_GROUP) {
+          return false;
+        }
+        sh.update_pod(uint8_t(1));
+        return hash_angelo_physics_idp(sh, physics, 0);
+      }
+      return true;
+    });
+    if (d_settings == nullptr) {
+      Py_DECREF(d_transform);
+      if (PyErr_Occurred()) {
+        Py_DECREF(rows);
+        return nullptr;
+      }
+      if (!append_fallback()) {
+        Py_DECREF(rows);
+        return nullptr;
+      }
+      continue;
+    }
+
+    used_items += item_cost;
+
+    const Base *base = base_map.lookup_default(uid, nullptr);
+    const bool selected = (base != nullptr && (base->flag & BASE_SELECTED) != 0);
+    const bool visible = (base != nullptr && BASE_VISIBLE(nullptr, base));
+    const bool active = uid == active_uid;
+    const char *ob_name = ob->id.name + 2;
+    const char *ob_type_str = (ob->type == OB_MESH) ? "MESH" : "EMPTY";
+
+    PyObject *d_name = hash_and_hex([&](StreamHasher &sh) {
+      sh.update_str("name");
+      sh.update_str(ob_name);
+      return true;
+    });
+    PyObject *d_selection = hash_and_hex([&](StreamHasher &sh) {
+      sh.update_str("sel");
+      sh.update_pod(uint8_t(selected ? 1 : 0));
+      sh.update_pod(uint8_t(active ? 1 : 0));
+      return true;
+    });
+    PyObject *d_visibility = hash_and_hex([&](StreamHasher &sh) {
+      sh.update_str("vis");
+      sh.update_pod(uint8_t(visible ? 1 : 0));
+      sh.update_pod(uint8_t((ob->visibility_flag & OB_HIDE_VIEWPORT) != 0 ? 1 : 0));
+      sh.update_pod(uint8_t((ob->visibility_flag & OB_HIDE_RENDER) != 0 ? 1 : 0));
+      sh.update_pod(uint8_t((ob->visibility_flag & OB_HIDE_SELECT) != 0 ? 1 : 0));
+      return true;
+    });
+    PyObject *d_collections = hash_and_hex([&](StreamHasher &sh) {
+      sh.update_str("cols");
+      sh.update_pod(col_count);
+      if (cols_ptr != nullptr) {
+        for (const Collection *c : *cols_ptr) {
+          sh.update_pod(c->id.session_uid);
+          sh.update_str(c->id.name + 2);
+        }
+      }
+      return true;
+    });
+    PyObject *d_mode = hash_and_hex([&](StreamHasher &sh) {
+      sh.update_str("OBJECT");
+      return true;
+    });
+    PyObject *d_data = hash_and_hex([&](StreamHasher &sh) {
+      sh.update_str("data");
+      if (ob->data != nullptr) {
+        sh.update_pod(uint8_t(1));
+        sh.update_pod(ob->data->session_uid);
+        sh.update_str(ob->data->name + 2);
+        sh.update_pod(uint8_t(ID_IS_LINKED(ob->data) ? 1 : 0));
+      }
+      else {
+        sh.update_pod(uint8_t(0));
+      }
+      return true;
+    });
+    PyObject *d_asset = hash_and_hex([&](StreamHasher &sh) {
+      sh.update_str("asset:none");
+      return true;
+    });
+    PyObject *d_geometry = nullptr;
+    if (mesh_info != nullptr) {
+      d_geometry = hash_and_hex([&](StreamHasher &sh) {
+        sh.update_str("geom");
+        sh.update_pod(mesh_info->geom_hash.high64);
+        sh.update_pod(mesh_info->geom_hash.low64);
+        sh.update_pod(ob->shapenr);
+        sh.update_pod(int32_t(ob->shapeflag));
+        return true;
+      });
+    }
+    else {
+      d_geometry = hash_and_hex([&](StreamHasher &sh) {
+        sh.update_str("geom:none");
+        return true;
+      });
+    }
+    PyObject *d_modifiers = hash_and_hex([&](StreamHasher &sh) {
+      sh.update_str("mods:empty");
+      return true;
+    });
+    const XXH128_hash_t mats_digest = mats_h.digest();
+    scene_h.update_pod(mats_digest.high64);
+    scene_h.update_pod(mats_digest.low64);
+    PyObject *d_materials = xxh128_to_prefixed_hex(mats_digest);
+
+    PyObject *d_rig = hash_and_hex([&](StreamHasher &sh) {
+      sh.update_str("rig");
+      sh.update_pod(group_count);
+      if (mesh != nullptr) {
+        for (const bDeformGroup &group : mesh->vertex_group_names) {
+          sh.update_str(group.name);
+          sh.update_pod(group.flag);
+        }
+      }
+      return true;
+    });
+    PyObject *d_animation = hash_and_hex([&](StreamHasher &sh) {
+      sh.update_str("anim:empty");
+      return true;
+    });
+    PyObject *d_node_trees = nullptr;
+    if (any_tree) {
+      const XXH128_hash_t td = trees_h.digest();
+      scene_h.update_pod(td.high64);
+      scene_h.update_pod(td.low64);
+      d_node_trees = xxh128_to_prefixed_hex(td);
+    }
+    else {
+      Py_INCREF(Py_None);
+      d_node_trees = Py_None;
+    }
+    PyObject *d_op_state = hash_and_hex([&](StreamHasher &sh) {
+      sh.update_str("op_state");
+      sh.update_pod(ob->actcol);
+      const int defgroup_idx = (ob->type == OB_MESH && ob->data != nullptr) ?
+                                   BKE_object_defgroup_active_index_get(ob) :
+                                   0;
+      sh.update_pod(defgroup_idx);
+      if (mesh_info != nullptr) {
+        sh.update_pod(mesh_info->key_op_hash.high64);
+        sh.update_pod(mesh_info->key_op_hash.low64);
+      }
+      return true;
+    });
+    PyObject *d_deps = hash_and_hex([&](StreamHasher &sh) {
+      sh.update_str("deps:empty");
+      return true;
+    });
+
+    PyObject *fields_tuple = PyTuple_New(17);
+    if (fields_tuple == nullptr || d_name == nullptr || d_selection == nullptr ||
+        d_visibility == nullptr || d_collections == nullptr || d_mode == nullptr ||
+        d_data == nullptr || d_asset == nullptr || d_geometry == nullptr ||
+        d_modifiers == nullptr || d_materials == nullptr || d_rig == nullptr ||
+        d_animation == nullptr || d_node_trees == nullptr || d_op_state == nullptr ||
+        d_deps == nullptr)
+    {
+      Py_XDECREF(fields_tuple);
+      Py_XDECREF(d_name);
+      Py_XDECREF(d_selection);
+      Py_XDECREF(d_visibility);
+      Py_XDECREF(d_collections);
+      Py_XDECREF(d_mode);
+      Py_XDECREF(d_data);
+      Py_XDECREF(d_asset);
+      Py_XDECREF(d_transform);
+      Py_XDECREF(d_settings);
+      Py_XDECREF(d_geometry);
+      Py_XDECREF(d_modifiers);
+      Py_XDECREF(d_materials);
+      Py_XDECREF(d_rig);
+      Py_XDECREF(d_animation);
+      Py_XDECREF(d_node_trees);
+      Py_XDECREF(d_op_state);
+      Py_XDECREF(d_deps);
+      Py_DECREF(rows);
+      return nullptr;
+    }
+    PyTuple_SET_ITEM(fields_tuple, 0, d_name);
+    PyTuple_SET_ITEM(fields_tuple, 1, d_selection);
+    PyTuple_SET_ITEM(fields_tuple, 2, d_visibility);
+    PyTuple_SET_ITEM(fields_tuple, 3, d_collections);
+    PyTuple_SET_ITEM(fields_tuple, 4, d_mode);
+    PyTuple_SET_ITEM(fields_tuple, 5, d_data);
+    PyTuple_SET_ITEM(fields_tuple, 6, d_asset);
+    PyTuple_SET_ITEM(fields_tuple, 7, d_transform);
+    PyTuple_SET_ITEM(fields_tuple, 8, d_settings);
+    PyTuple_SET_ITEM(fields_tuple, 9, d_geometry);
+    PyTuple_SET_ITEM(fields_tuple, 10, d_modifiers);
+    PyTuple_SET_ITEM(fields_tuple, 11, d_materials);
+    PyTuple_SET_ITEM(fields_tuple, 12, d_rig);
+    PyTuple_SET_ITEM(fields_tuple, 13, d_animation);
+    PyTuple_SET_ITEM(fields_tuple, 14, d_node_trees);
+    PyTuple_SET_ITEM(fields_tuple, 15, d_op_state);
+    PyTuple_SET_ITEM(fields_tuple, 16, d_deps);
+
+    PyObject *py_data_info = nullptr;
+    if (ob->data != nullptr) {
+      const bool linked = ID_IS_LINKED(ob->data);
+      py_data_info = Py_BuildValue("(ksOO)",
+                                   (unsigned long)ob->data->session_uid,
+                                   ob->data->name + 2,
+                                   linked ? Py_True : Py_False,
+                                   (!linked) ? Py_True : Py_False);
+    }
+    else {
+      Py_INCREF(Py_None);
+      py_data_info = Py_None;
+    }
+    if (py_data_info == nullptr) {
+      Py_DECREF(fields_tuple);
+      Py_DECREF(rows);
+      return nullptr;
+    }
+
+    const int64_t shown_cols = std::min<int64_t>(col_count, 32);
+    PyObject *py_col_names = PyList_New(Py_ssize_t(shown_cols));
+    if (py_col_names == nullptr) {
+      Py_DECREF(py_data_info);
+      Py_DECREF(fields_tuple);
+      Py_DECREF(rows);
+      return nullptr;
+    }
+    for (int64_t ci = 0; ci < shown_cols; ci++) {
+      PyObject *cname = PyUnicode_FromString((*cols_ptr)[ci]->id.name + 2);
+      if (cname == nullptr) {
+        Py_DECREF(py_col_names);
+        Py_DECREF(py_data_info);
+        Py_DECREF(fields_tuple);
+        Py_DECREF(rows);
+        return nullptr;
+      }
+      PyList_SET_ITEM(py_col_names, Py_ssize_t(ci), cname);
+    }
+
+    PyObject *py_inv_uids = PyTuple_New(Py_ssize_t(inv_uids.size()));
+    if (py_inv_uids == nullptr) {
+      Py_DECREF(py_col_names);
+      Py_DECREF(py_data_info);
+      Py_DECREF(fields_tuple);
+      Py_DECREF(rows);
+      return nullptr;
+    }
+    for (const int64_t ii : inv_uids.index_range()) {
+      PyObject *iu = PyLong_FromUnsignedLong(inv_uids[ii]);
+      if (iu == nullptr) {
+        Py_DECREF(py_inv_uids);
+        Py_DECREF(py_col_names);
+        Py_DECREF(py_data_info);
+        Py_DECREF(fields_tuple);
+        Py_DECREF(rows);
+        return nullptr;
+      }
+      PyTuple_SET_ITEM(py_inv_uids, Py_ssize_t(ii), iu);
+    }
+
+    PyObject *py_mesh_counts = nullptr;
+    if (mesh_info != nullptr) {
+      py_mesh_counts = Py_BuildValue("(iiiii)",
+                                     mesh_info->verts,
+                                     mesh_info->edges,
+                                     mesh_info->faces,
+                                     mesh_info->corners,
+                                     mesh_info->shape_keys);
+    }
+    else {
+      Py_INCREF(Py_None);
+      py_mesh_counts = Py_None;
+    }
+    if (py_mesh_counts == nullptr) {
+      Py_DECREF(py_inv_uids);
+      Py_DECREF(py_col_names);
+      Py_DECREF(py_data_info);
+      Py_DECREF(fields_tuple);
+      Py_DECREF(rows);
+      return nullptr;
+    }
+
+    PyObject *payload = Py_BuildValue("(ssOOONNLONNN)",
+                                      ob_name,
+                                      ob_type_str,
+                                      selected ? Py_True : Py_False,
+                                      visible ? Py_True : Py_False,
+                                      active ? Py_True : Py_False,
+                                      py_data_info,
+                                      py_col_names,
+                                      static_cast<long long>(col_count),
+                                      Py_True, /* still_bool */
+                                      fields_tuple,
+                                      py_inv_uids,
+                                      py_mesh_counts);
+    if (payload == nullptr) {
+      Py_DECREF(rows);
+      return nullptr;
+    }
+    PyObject *row = Py_BuildValue("(kON)", (unsigned long)uid, Py_True, payload);
+    if (row == nullptr) {
+      Py_DECREF(rows);
+      return nullptr;
+    }
+    const int rc = PyList_Append(rows, row);
+    Py_DECREF(row);
+    if (rc == -1) {
+      Py_DECREF(rows);
+      return nullptr;
+    }
+  }
+
+  PyObject *scene_digest = xxh128_to_prefixed_hex(scene_h.digest());
+  if (scene_digest == nullptr) {
+    Py_DECREF(rows);
+    return nullptr;
+  }
+  return Py_BuildValue("(NLNLLLOO)",
+                       rows,
+                       static_cast<long long>(total_scene_objects),
+                       scene_digest,
+                       static_cast<long long>(used_elements),
+                       static_cast<long long>(used_items),
+                       static_cast<long long>(used_bytes),
+                       timed_out ? Py_True : Py_False,
+                       membership_overflow ? Py_True : Py_False);
+}
+
+}  // namespace bulk_scene_read
+
+/** \} */
+
 static PyMethodDef methods[] = {
     {"begin",
      address_read::abi_begin,
@@ -6612,6 +8623,16 @@ static PyMethodDef methods[] = {
      read_property_info,
      METH_O,
      "property_info(property): runtime and Python read-callback flags without calling callbacks."},
+    {"scene_pass_capture",
+     bulk_scene_read::scene_pass_capture,
+     METH_VARARGS,
+     "scene_pass_capture(scene, view_layer, object_uids=None, budgets=None): "
+     "single-pass C++ DNA capture and streaming XXH3-128 digests for scene queries."},
+    {"scene_check_snapshot",
+     bulk_scene_read::scene_check_snapshot,
+     METH_VARARGS,
+     "scene_check_snapshot(scene, deep=False, with_status=False, ...): "
+     "single-pass C++ Main XXH3-128 snapshot {(id_code, session_uid): (name, digest_hi, digest_lo)}."},
     {nullptr, nullptr, 0, nullptr},
 };
 

@@ -36,10 +36,22 @@ def point(frame, interpolation="BEZIER", easing="AUTO", handle="AUTO_CLAMPED"):
 
 class Curves:
     def __init__(self, curves):
-        self.curves = curves
+        self.curves = {}
+        for (path, index), curve in curves.items():
+            if not hasattr(curve, "data_path"):
+                curve.data_path = path
+            if not hasattr(curve, "array_index"):
+                curve.array_index = index
+            self.curves[(path, index)] = curve
 
     def find(self, path, index=0):
         return self.curves.get((path, index))
+
+    def __iter__(self):
+        return iter(self.curves.values())
+
+    def __len__(self):
+        return len(self.curves)
 
 
 def animated(curves, nla=0, action=True):

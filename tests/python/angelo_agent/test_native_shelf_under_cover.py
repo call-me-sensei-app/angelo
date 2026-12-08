@@ -82,7 +82,7 @@ def region(kind, width, height):
 
 def collapsed_view(pointer):
     """A 3D view whose shelf shows only its tab strip (Blender's default for Angelo's shelf)."""
-    return SimpleNamespace(type='VIEW_3D', as_pointer=lambda: pointer,
+    return SimpleNamespace(type='VIEW_3D', as_pointer=lambda: pointer, session_uid=pointer,
                            regions=[region('WINDOW', 1200, 800), region('ASSET_SHELF', 1, 1),
                                     region('ASSET_SHELF_HEADER', 1200, 26)])
 
@@ -111,7 +111,7 @@ class CoverSampleTests(unittest.TestCase):
                    mock.patch.object(media_shelf, "remembered", lambda: "hidden"),
                    mock.patch.object(media_shelf, "remember", self.written.append),
                    mock.patch.object(media_shelf, "_apply", self.apply),
-                   mock.patch.object(media_shelf, "_shelf", lambda window, area: self.shelves.get(area.as_pointer())),
+                   mock.patch.object(media_shelf, "_shelf", lambda window, area: self.shelves.get(area.session_uid)),
                    mock.patch.object(media_shelf, "_defer", lambda function: function()),
                    mock.patch.object(media_shelf, "_offer", self.offer),
                    mock.patch.object(media_shelf, "_redraw_later", lambda pointer: None),
@@ -316,7 +316,7 @@ class CoverSampleTests(unittest.TestCase):
         self.assertEqual(self.applied, [(42, "hidden")])
 
     def test_one_failing_view_never_ends_the_timer(self):
-        broken = SimpleNamespace(type='VIEW_3D', as_pointer=lambda: 9, regions=None)   # state() raises on it.
+        broken = SimpleNamespace(type='VIEW_3D', as_pointer=lambda: 9, session_uid=9, regions=None)   # state() raises on it.
         self.views = [(self.window, broken), (self.window, self.area)]
         media_shelf_cover.start()
         with mock.patch("builtins.print"):

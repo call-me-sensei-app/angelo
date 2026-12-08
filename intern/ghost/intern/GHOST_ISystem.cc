@@ -38,6 +38,7 @@ GHOST_ISystem *GHOST_ISystem::system_ = nullptr;
 const char *GHOST_ISystem::system_backend_id_ = nullptr;
 
 GHOST_TBacktraceFn GHOST_ISystem::backtrace_fn_ = nullptr;
+GHOST_TDisplayLostFn GHOST_ISystem::display_lost_fn_ = nullptr;
 
 bool GHOST_ISystem::use_window_frame_ = true;
 
@@ -282,6 +283,16 @@ GHOST_TBacktraceFn GHOST_ISystem::getBacktraceFn()
 void GHOST_ISystem::setBacktraceFn(GHOST_TBacktraceFn backtrace_fn)
 {
   GHOST_ISystem::backtrace_fn_ = backtrace_fn;
+}
+
+GHOST_TDisplayLostFn GHOST_ISystem::getDisplayLostFn()
+{
+  return GHOST_ISystem::display_lost_fn_;
+}
+
+void GHOST_ISystem::setDisplayLostFn(GHOST_TDisplayLostFn display_lost_fn)
+{
+  GHOST_ISystem::display_lost_fn_ = display_lost_fn;
 }
 
 bool GHOST_ISystem::getUseWindowFrame()

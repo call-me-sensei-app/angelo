@@ -22,6 +22,7 @@ Host stand-ins; ``test_blender_program_read_inputs.py`` proves both halves in th
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
 import ast
+import itertools
 import sys
 import unittest
 from pathlib import Path
@@ -36,11 +37,13 @@ from angelo_agent.program_jobs import ProgramError  # noqa: E402
 MODE_NAMES = {"OBJECT": "Object Mode", "POSE": "Pose Mode", "EDIT": "Edit Mode", "SCULPT": "Sculpt Mode",
               "WEIGHT_PAINT": "Weight Paint", "VERTEX_PAINT": "Vertex Paint"}
 RETURN = "Ask the person to return %r to Object Mode when they are ready, then observe again"
+ID_NUMBERS = itertools.count(1)
 
 
 class Data(SimpleNamespace):
     def __init__(self, name, users=1, editing=False):
-        super().__init__(name=name, users=users, is_editmode=editing, vertices=[], edges=[], polygons=[])
+        super().__init__(name=name, session_uid=next(ID_NUMBERS), users=users, is_editmode=editing,
+                         vertices=[], edges=[], polygons=[])
 
     def as_pointer(self):
         return id(self)
@@ -51,7 +54,7 @@ class Obj(SimpleNamespace):
         key: SimpleNamespace(name=value) for key, value in MODE_NAMES.items()})})
 
     def __init__(self, name, mode="OBJECT", data=None, linked=False, kind="MESH"):
-        super().__init__(name=name, mode=mode, data=data, library="lib.blend" if linked else None,
+        super().__init__(name=name, session_uid=next(ID_NUMBERS), mode=mode, data=data, library="lib.blend" if linked else None,
                          is_editable=not linked, instance_collection=None, type=kind)
 
 
@@ -207,11 +210,15 @@ class WiringTests(unittest.TestCase):
         calls = [node for node in ast.walk(self.function("bind")) if isinstance(node, ast.Call)
                  and getattr(node.func, "id", None) == "admit_input"]
         self.assertEqual([[(k.arg, ast.unparse(k.value)) for k in call.keywords] for call in calls],
-                         [[("handle", "handle")], [("dependency", "True"), ("handle", "handle")]])
+                         [[("handle", "handle"), ("modes", "modes")],
+                          [("dependency", "True"), ("handle", "handle"), ("modes", "modes")]])
 
     def test_verify_checks_modes_before_any_revision(self):
         source = ast.unparse(self.function("verify"))
-        self.assertIn("assert_still_admitted(obj, handle, handle not in declared_handles(binding))", source)
+        self.assertIn("assert_still_admitted(obj, handle, handle not in declared_handles(binding), modes)", source)
+        # The same mode policy as bind: both read it from the program (admitted_modes).
+        self.assertIn("admitted_modes(binding.get('program'))", source)
+        self.assertIn("admitted_modes(program)", ast.unparse(self.function("bind")))
         self.assertLess(source.index("assert_still_admitted"), source.index("bound_revision"))
         self.assertEqual(program_admission.declared_handles(
             {"program": {"read_set": [{"handle": "o1"}], "write_set": [{"handle": "o2"}]}}), {"o1", "o2"})

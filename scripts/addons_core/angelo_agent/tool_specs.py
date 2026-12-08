@@ -33,7 +33,7 @@ from .app_feature_spec import APP_FEATURE_TOOLS, APP_FEATURE_NAMES, validate_app
 from .engine_link_tool_spec import ENGINE_LINK_TOOLS, ENGINE_LINK_NAMES, validate_engine_link
 from .download_spec import DOWNLOAD_TOOLS, DOWNLOAD_NAMES, validate_download
 from .schema_compaction import compact_schema
-from . import context_folder, context_folder_write, product_env, read_only, script_api_removed, script_source
+from . import attachment_file, context_folder, context_folder_write, product_env, read_only, script_api_removed, script_source
 from .script_store import LIMIT_SENTENCE, MAX_CODE, PATCH_FIELDS, PATCH_SENTENCE, SCRIPT_TOOLS, over_limit
 from .script_store import TOOL_NAME as SCRIPT_SOURCE_TOOL
 from .script_store import validate as validate_script_source
@@ -159,6 +159,7 @@ TOOLS.extend(DOWNLOAD_TOOLS)   # Deferred; never by voice: a file from the web n
 TOOLS.extend(SKELETON_TOOLS)   # The rig check: never declared to voice threads either (dynamic_tools).
 TOOLS.extend(GAME_READY_TOOLS)   # Nor this one.
 TOOLS.extend(GOAL_TOOLS + PLAN_TOOLS + [context_folder.SPEC, context_folder_write.SPEC])   # Deferred (plan_kinds); never by voice.
+TOOLS.append(attachment_file.SPEC)   # Deferred (plan_kinds): named by a turn that carries attachments; never by voice.
 if parallel_access_enabled():   # Parallel edit: on a capable machine, unless launched without it (parallel_access).
     TOOLS.extend(worker_tools_for_launch(parallel_worker_limit(), parallel_limit_where()) + PART_TOOLS)   # Its own.
 elif parallel_in_worker():   # A worker Blender hosting its chats (A′): only a worker's own tool, never the lead's.
@@ -176,6 +177,8 @@ _EVERY = TOOLS + JOB_TOOLS + list(WORKER_TOOLS) + list(PART_TOOLS)
 for _tool in _EVERY:
     _tool["annotations"] = read_only.FixedDict(_tool["annotations"])
 READ_ONLY_TOOLS = frozenset(tool["name"] for tool in _EVERY if tool["annotations"]["readOnlyHint"])
+# Read-only tools whose call still asks (the controller's protected calls): a consultation spends another account.
+ASKS_THOUGH_READ_ONLY = frozenset({"angelo_delegate"})
 TOOLS[:] = [tool for tool in TOOLS if tool["name"] not in WITHHELD_TOOLS]
 TOOL_MAP = {tool["name"]: tool for tool in TOOLS}
 KNOWN_TOOLS = frozenset(TOOL_MAP)   # This launch's tools as they registered, and their schemas, read only (read_only).
@@ -272,7 +275,7 @@ def _validate_call(name, args, *, host=False):
     if name in DOWNLOAD_NAMES:
         return validate_download(name, args)
     if name == "angelo_set_workspace_mode":
-        if args["mode"] not in {"DIRECTOR", "MANUAL"}:
+        if not isinstance(args["mode"], str) or args["mode"] not in {"DIRECTOR", "MANUAL"}:
             raise ValueError("Choose DIRECTOR or MANUAL")
         return dict(args)
     if name in SCULPT_NAMES:
@@ -292,6 +295,8 @@ def _validate_call(name, args, *, host=False):
         return context_folder.validate(args)
     if name == context_folder_write.TOOL:
         return context_folder_write.validate(args)
+    if name == attachment_file.TOOL:
+        return attachment_file.validate(args)
     if name in FILE_TOOLS:
         path = args["path"]
         if not isinstance(path, str) or len(path) > 1024 or any(ord(c) < 32 for c in path):
@@ -340,7 +345,9 @@ def _validate_call(name, args, *, host=False):
         if not isinstance(operations, list) or not 1 <= len(operations) <= 64:
             raise ValueError("A native batch requires 1-64 operations")
         for operation in operations:
-            if not isinstance(operation, dict) or set(operation) != {"tool", "arguments"} or operation["tool"] not in {"angelo_create_cube", "angelo_set_transform"}:
+            if (not isinstance(operation, dict) or set(operation) != {"tool", "arguments"}
+                    or not isinstance(operation["tool"], str)
+                    or operation["tool"] not in {"angelo_create_cube", "angelo_set_transform"}):
                 raise ValueError("Batches only support bounded cube/transform actions")
             validate_call(operation["tool"], operation["arguments"])
         return {"operations": [dict(operation, arguments=dict(operation["arguments"])) for operation in operations]}
@@ -389,7 +396,7 @@ def declared_dynamic(allowed=None):
             if t["name"] not in FAMILY_NAMES
             and t["name"] not in (RIG_NAMES | LIBRARY_NAMES | APP_FEATURE_NAMES | SKELETON_NAMES | GAME_READY_NAMES
                                   | ENGINE_LINK_NAMES | GOAL_NAMES | PLAN_NAMES   # A voice turn holds no goal or plan.
-                                  | DOWNLOAD_NAMES | {context_folder.TOOL, context_folder_write.TOOL})
+                                  | DOWNLOAD_NAMES | {context_folder.TOOL, context_folder_write.TOOL, attachment_file.TOOL})
             and (t["name"] in allowed if allowed is not None else t["name"] not in TEAM_NAMES)]
 
 
@@ -474,8 +481,10 @@ def declared(allowed=None):
     return [tool for tool in TOOLS if tool["name"] in allowed]
 
 
-def native_plan_schema(allowed=None):
-    """Claude's typed-plan schema: exact core schemas, deferred families by name. See plan_schema: validate_call still
-    checks every operation exactly."""
-    from .plan_schema import plan_schema
-    return plan_schema(declared(allowed), None if allowed is None else frozenset(allowed))
+def native_plan_schema(allowed=None, *, lean=None):
+    """Claude's typed-plan schema: exact core schemas (or lean envelope when ``ANGELO_LEAN_PLAN_SCHEMA=1``),
+    deferred families by name. See plan_schema: validate_call still checks every operation exactly."""
+    from .plan_schema import lean_plan_schema, lean_schema_enabled, plan_schema
+    use_lean = lean if lean is not None else lean_schema_enabled()
+    builder = lean_plan_schema if use_lean else plan_schema
+    return builder(declared(allowed), None if allowed is None else frozenset(allowed))

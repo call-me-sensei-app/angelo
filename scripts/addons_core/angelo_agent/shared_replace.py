@@ -40,7 +40,13 @@ the add-on that it does not list with its reason.
 import errno
 import os
 import stat
+import sys
 import time
+
+try:
+    import _bpy as _native_bpy
+except ImportError:   # Outside Blender.
+    _native_bpy = None
 
 try:
     from . import owned_paths as _owned
@@ -64,6 +70,8 @@ RETRY_SECONDS = 5.0
 # try again, and a file held for good must not cost them this.
 PATIENT_ATTEMPTS = 20
 _ATTRIBUTE_DIRECTORY = 0x10   # FILE_ATTRIBUTE_DIRECTORY (``st_file_attributes``, Windows)
+_NO_HARD_LINKS = frozenset({errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+                            errno.EPERM, errno.EMLINK, errno.EXDEV})
 # Told each ``Refused`` target (any thread): the add-on's window shows the person a card (``refused_saves``).
 on_refused = None
 
@@ -73,23 +81,89 @@ class Refused(PermissionError):
     raised on POSIX, where no reader refuses a replace (a ``PermissionError`` there is the folder's own)."""
 
 
-def replace(source, target, attempts=ATTEMPTS, shown=None, told=True):
+def replace(source, target, attempts=ATTEMPTS, shown=None, told=True, *, verify=None):
     """Replace ``target`` with ``source`` (module docstring); ``Refused`` when Windows still refuses it. ``shown``:
     the file the person knows, told in place of ``target`` (a move aside names the file it moves); ``told=False``
     for a caller that tells the person itself (``on_refused`` is not called). ``target`` is one C says Angelo may
-    write (``owned_paths.require_writable``), whatever object named it, or ``PermissionError``."""
+    write (``owned_paths.require_writable``), whatever object named it, or ``PermissionError``. An optional
+    ``verify()`` checks the caller's entry witnesses immediately before each attempt, including Windows retries. On
+    Windows inside Angelo, the rename prefers ``_bpy._angelo_guard.replace_shared`` (confinement-checked
+    delete-sharing rename without ctypes; paths decode through strict UTF-8 so unpaired UTF-16 surrogates in NTFS
+    filenames are rejected)."""
     _owned.require_writable(target)
     if not _WINDOWS:
+        if verify is not None:
+            verify()
         return os.replace(source, target)
-    return retried(_windows_replace, source, target, attempts, shown, told)
+    if verify is None:
+        return retried(_windows_replace, source, target, attempts, shown, told)
+
+    def checked(source, target):
+        _owned.require_writable(target)
+        verify()
+        return _windows_replace(source, target)
+
+    return retried(checked, source, target, attempts, shown, told)
 
 
-def remove(path, attempts=ATTEMPTS, told=True):
+def publish_new(source, target, attempts=ATTEMPTS, shown=None, told=True, *, verify=None):
+    """Publish ``source`` at an absent ``target`` without overwriting an entry that arrived meanwhile.
+
+    POSIX links ``source`` to ``target`` atomically (raising ``FileExistsError`` if anything arrived) and unlinks
+    ``source``, keeping the same owned inode at link count 1; filesystems without hard links (FAT32/exFAT) re-check
+    absence before replacing. Windows renames without replacing under ``retried``.
+    """
+    _owned.require_writable(target)
+    _owned.require_writable(source)
+    if not _WINDOWS:
+        if verify is not None:
+            verify()
+        try:
+            os.link(source, target)
+        except OSError as error:
+            if error.errno not in _NO_HARD_LINKS:
+                raise
+            if verify is not None:
+                verify()
+            if os.path.lexists(target):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), os.fspath(target)) from error
+            os.replace(source, target)
+            return
+        os.unlink(source)
+        return
+
+    def rename_new(source, target):
+        _owned.require_writable(target)
+        if verify is not None:
+            verify()
+        try:
+            os.rename(source, target)
+        except PermissionError as error:
+            if _is_script_confined(error):
+                raise
+            if os.path.lexists(target):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), os.fspath(target)) from error
+            raise
+
+    retried(rename_new, source, target, attempts, shown, told)
+
+
+def replace_checked(source, target, owner):
+    """Windows Fab registry file replacement with the transaction's owned close outcome."""
+    if type(owner) is not win32_replace.CheckedReplace:
+        raise TypeError("checked replacement requires a Windows native replacement owner")
+    _owned.require_writable(target)
+    return retried(owner.replace, source, target)
+
+
+def remove(path, attempts=ATTEMPTS, told=True, *, verify=None):
     """Remove ``path`` (already gone: done). Windows refuses a delete while a handle that does not share delete holds
     the file: retried as ``replace`` is, then ``Refused`` (told unless ``told=False``). ``path`` as ``replace``'s
-    ``target``."""
+    ``target``. ``verify()`` has the same meaning as in ``replace``."""
     _owned.require_writable(path)
     if not _WINDOWS:
+        if verify is not None:
+            verify()
         try:
             os.unlink(path)
         except FileNotFoundError:
@@ -97,6 +171,9 @@ def remove(path, attempts=ATTEMPTS, told=True):
         return
 
     def unlink(source, _target):
+        if verify is not None:
+            _owned.require_writable(source)
+            verify()
         try:
             os.unlink(source)
         except FileNotFoundError:
@@ -125,14 +202,14 @@ def discard(temporary):
 def retried(move, source, target, attempts=ATTEMPTS, shown=None, told=True):
     """``move(source, target)``, tried again with growing pauses while Windows refuses it (``PermissionError``): a
     handle that does not share delete holds a name. ``replace`` and the anchored renames (``checkpoint_filesystem``)
-    use it; ``IsADirectoryError`` (a folder in a file's place) is never retried. Windows' last refusal raises
-    ``Refused``."""
+    use it; ``IsADirectoryError`` (a folder in a file's place) and script confinement refusals (``ScriptConfined``)
+    are never retried. Windows' last refusal raises ``Refused``."""
     for attempt in range(1, attempts + 1):
         try:
             return move(source, target)
         except PermissionError as error:
-            if not _WINDOWS:
-                raise   # POSIX: no reader refuses a replace, so a permission error is the folder's own.
+            if _is_script_confined(error) or not _WINDOWS:
+                raise   # Confinement refusal (never retry/wrap), or POSIX folder permission error.
             if attempt >= attempts:
                 if told:
                     _tell(target if shown is None else shown)
@@ -154,8 +231,19 @@ def _tell(target):
 
 def _windows_replace(source, target):
     try:
+        guard = _native_replace_guard()
+        if guard is not None:
+            mode = guard.replace_shared(source, target)
+            win32_replace.last = mode
+            if mode == win32_replace.CLASSIC and not win32_replace._logged:
+                win32_replace._logged = True
+                print("Angelo: files are replaced without POSIX semantics here (native fallback); a reader holding "
+                      "one open delays its save", file=sys.stderr)
+            return
         return win32_replace.replace(source, target)
     except PermissionError as error:
+        if _is_script_confined(error):
+            raise
         if _folder(source):   # A folder (or a link to one): ``win32_replace`` opens files only.
             if os.path.lexists(target):   # Windows never moves a folder onto a name in use: no reader to wait for.
                 raise FileExistsError(errno.EEXIST, "Something is already where the folder goes",
@@ -176,21 +264,61 @@ def _folder(path):
         stat.S_ISLNK(status.st_mode) and os.path.isdir(path))
 
 
-def open_shared(path, flags=os.O_RDONLY | getattr(os, "O_BINARY", 0)):
+def _guard_module():
+    return getattr(_native_bpy, "_angelo_guard", None) if _native_bpy is not None else getattr(
+        sys.modules.get("_bpy"), "_angelo_guard", None)
+
+
+def _is_script_confined(error):
+    """Whether ``error`` is a script confinement refusal (a ``PermissionError`` subclass that must not be retried)."""
+    guard = _guard_module()
+    confined_type = getattr(guard, "ScriptConfined", None)
+    if isinstance(confined_type, type) and isinstance(error, confined_type):
+        return True
+    return type(error).__name__ in ("ScriptConfined", "_PythonConfined") and hasattr(error, "reason")
+
+
+def _native_guard():
+    """Native C guard module exposing ``open_shared_read``, or None outside Blender."""
+    guard = _guard_module()
+    return guard if guard is not None and hasattr(guard, "open_shared_read") else None
+
+
+def _native_replace_guard():
+    """Native C guard module exposing ``replace_shared``, or None outside Blender."""
+    guard = _guard_module()
+    return guard if guard is not None and hasattr(guard, "replace_shared") else None
+
+
+def open_shared(path, flags=os.O_RDONLY | getattr(os, "O_BINARY", 0), reparse_point=False, nofollow=False):
     """A read-only descriptor for ``path`` that never refuses a writer's replace. POSIX, where no reader refuses one:
-    ``os.open(path, flags)`` (a reader that must not follow a link or wait on a FIFO passes ``O_NOFOLLOW`` and
-    ``O_NONBLOCK``). Windows: ``session_journal.open_shared``, sharing read, write and delete (no FIFOs there, and
-    ``O_NOFOLLOW`` is unknown to Windows' ``os.open`` as well)."""
+    ``os.open(path, flags)`` (a reader that must not wait on a FIFO passes ``O_NONBLOCK``). Windows:
+    ``_bpy._angelo_guard.open_shared_read`` inside Angelo (delete-sharing read applying confinement file-read
+    admission rules without ctypes; paths decode through strict UTF-8 so NTFS filenames containing unpaired UTF-16
+    surrogates are rejected), else ``session_journal.open_shared`` (sharing read, write and delete; ``reparse_point``
+    opens a reparse point itself). ``nofollow``: never through a link at ``path`` on any platform (the ``nofollow``
+    module: POSIX's ``O_NOFOLLOW``; on Windows an identity check, as no flag refuses a link there)."""
+    from . import nofollow as links
     if not _WINDOWS:
+        if nofollow:
+            return links.open(path, flags)
         return os.open(path, flags)
-    from . import session_journal
-    return session_journal.open_shared(path)
+    guard = _native_guard()
+    if guard is not None:
+        opener = lambda: guard.open_shared_read(path, bool(reparse_point))   # noqa: E731
+    else:
+        from . import session_journal
+        if reparse_point:   # Opt-in only: every other caller's open is exactly as it was.
+            opener = lambda: session_journal.open_shared(path, reparse_point=True)   # noqa: E731
+        else:
+            opener = lambda: session_journal.open_shared(path)   # noqa: E731
+    return links.guarded(path, opener, flag=0) if nofollow else opener()
 
 
-def open_file(path, flags=os.O_RDONLY | getattr(os, "O_BINARY", 0)):
+def open_file(path, flags=os.O_RDONLY | getattr(os, "O_BINARY", 0), nofollow=False):
     """``open_shared`` as a binary file object. A descriptor that is no file (a folder at the name, which POSIX
     opens) is closed again and the error names ``path``, never the descriptor."""
-    fd = open_shared(path, flags)
+    fd = open_shared(path, flags, nofollow=True) if nofollow else open_shared(path, flags)
     try:
         return open(fd, "rb")
     except OSError as error:

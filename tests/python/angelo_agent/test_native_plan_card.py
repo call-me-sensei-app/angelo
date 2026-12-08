@@ -66,6 +66,14 @@ class CardTests(unittest.TestCase):
         self.assertEqual(ops[0][0], "rect")   # The panel under everything, as tall as the card.
         self.assertEqual(ops[0][4], height)
 
+    def test_a_plan_of_one_approach_recommends_nothing(self):
+        # Recommended marks one approach over the others; with no others it says nothing (2.2.0 UI/UX audit capture).
+        one = dict(PLAN, recommended=0, approaches=PLAN["approaches"][:1])
+        shown = texts(C.layout(one, "call-1", S.LIVE, "ASK", 16, 900, 520, wrap, 18, measure)[0])
+        self.assertNotIn(T.RECOMMENDED, shown)
+        self.assertIn("APPROACH 1", shown)
+        self.assertIn(T.RECOMMENDED, texts(card()[0]))
+
     def test_go_carries_its_plan_approach_and_setting_and_then_chooses_the_setting(self):
         found = hits(card()[0])
         self.assertIn(("plan_go", ("call-1", 0, "AUTO_BOUNDED")), found)
@@ -130,12 +138,12 @@ class RowAndChipTests(unittest.TestCase):
         proposed = [{"role": "activity", "tool": "angelo_plan", "call_id": "call-1",
                      "result": {"status": "SHOWN", "plan": PLAN}}]
         self.assertEqual(C.chip_parts(self.chat(proposed, planning=True)),
-                         (T.CHIP_PLANNING, [], "plan_chip_stop", None))
+                         (T.CHIP_PLANNING, [], "plan_chip_stop", ("planning", "c")))
         self.assertIsNone(C.chip_parts(self.chat(proposed)))
         chosen = proposed + [{"role": "user", "text": "x", "plan_choice": S.choice_fields("call-1", 1, PLAN, "ASK")}]
         title, buttons, close, value = C.chip_parts(self.chat(chosen))
         self.assertEqual(title, "Plan · Modular kit")
-        self.assertEqual(buttons, [(T.REVISE, "plan_chip_revise", None)])
+        self.assertEqual(buttons, [(T.REVISE, "plan_chip_revise", "call-1")])   # Bound to the plan (C's digest).
         self.assertEqual((close, value), ("plan_chip_dismiss", "call-1"))
         dismissed = self.chat(chosen)
         dismissed._plan_chip_dismissed = "call-1"

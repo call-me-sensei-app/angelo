@@ -8,7 +8,9 @@ compiled app's default layout (Director), with real native Restores and simulate
 1. after Restore the title bar names the person's file, never ``recovered-<uuid>.blend``;
 2. File > Save shows the question popup and writes nothing until its Save is pressed; Save then writes the file;
 3. the close-file dialog (File > New over a restored document) saves the person's file with its Save;
-4. Restart to Update's save card: Save and Restart asks the same question, and the restart continues after it;
+4. Restart to Update's save card: Save and Restart never saves a restored document through a question it can't see
+   answered (the review of 7dcf445cc78): it says to save first and writes nothing; File > Save asks the question,
+   and Restart to Update then hands over the saved file;
 5. the quit prompt's Save writes the person's file as Angelo quits (checked after Python ends, in ``atexit``).
 
 GUI ``--factory-startup --enable-event-simulate``; private state, accounts and temp folders; no provider, account,
@@ -284,30 +286,48 @@ def step():
         card = card_host.active_card()
         check("update_save_card_is_shown", card_host.is_active("update_save"))
         card.act("save", None, SimpleNamespace(close=card_host.close))   # Its Save and Restart, as a click runs it.
-        report["facts"]["update_watch"] = {key: value for key, value in (update_restart._watch or {}).items()
-                                           if key in ("asking", "saved_path", "failed")}
+        state["phase"] = "update_refused"
+        wait(0.8)
+    elif phase == "update_refused":
+        screenshot("06-update-save-first.png")
+        from angelo_agent import card_host, update_restart
+        told = [getattr(card, "title", "") for card in card_host.queued("notice")] + (
+            [getattr(card_host.active_card(), "title", "")] if card_host.is_active("notice") else [])
+        report["facts"]["update_refused"] = {"told": told, "launched": state["launched"],
+                                             "watch": update_restart._watch is not None,
+                                             "pending": native().restored_save_pending(),
+                                             "written": digest(STOOL) != state["saved"]}
+        check("update_save_on_a_restored_document_says_save_first_and_writes_nothing",
+              digest(STOOL) == state["saved"] and not state["launched"] and update_restart._watch is None
+              and native().restored_save_pending() and "Angelo did not restart" in told)
+        card_host.withdraw("notice")   # Queued (this suite pumps cards itself) or shown: either goes.
+        if card_host.is_active("notice"):
+            card_host.close("close")
+        invoke(bpy.ops.wm.save_mainfile)   # The person's File > Save: the question.
         state["phase"] = "update_question"
         wait(0.8)
     elif phase == "update_question":
-        screenshot("06-update-save-question.png")
+        screenshot("06b-update-save-question.png")
         check("update_question_writes_nothing_while_open", digest(STOOL) == state["saved"] and not state["launched"])
         press("RET")
         state["phase"] = "update_saved"
-        wait(1.5)
+        wait(1.0)
     elif phase == "update_saved":
         from angelo_agent import update_restart
-        # The restart follows the save on update_restart's own poll (_watch_save): wait for that watch to end, never a
-        # fixed 1.5 s, which a stalled main thread could reach before the poll had seen the save (1.0.8).
-        if update_restart._watch is not None and time.monotonic() - state.setdefault("watch_since", time.monotonic()) \
-                < update_restart.QUESTION_WAIT:
-            return 0.1
+        check("update_question_save_writes_the_persons_file", digest(STOOL) != state["saved"]
+              and not native().restored_save_pending())
+        update_restart._launch_settled(state["offer"], state["ready"], saved=False)   # Restart to Update again.
+        state["phase"] = "update_restarted"
+        state["restart_since"] = time.monotonic()
+        wait(0.5)
+    elif phase == "update_restarted":
+        from angelo_agent import update_restart_handoff
+        if not state["launched"] and time.monotonic() - state["restart_since"] < update_restart_handoff.SETTLE_S + 1:
+            return 0.1   # The hand-over waits for the document to read the same across passes.
         report["facts"]["update_after"] = {"launched": state["launched"], "pending": native().restored_save_pending(),
-                                           "dirty": bpy.data.is_dirty, "filepath": bpy.data.filepath,
-                                           "watch": {key: value for key, value in (update_restart._watch or {}).items()
-                                                     if key in ("asking", "saved_path", "failed")}}
-        check("update_save_writes_the_persons_file_then_restarts", digest(STOOL) != state["saved"]
-              and not native().restored_save_pending() and state["launched"]
-              and state["launched"][0] == str(STOOL))
+                                           "dirty": bpy.data.is_dirty, "filepath": bpy.data.filepath}
+        check("update_restart_after_the_save_hands_over_the_persons_file",
+              state["launched"] and state["launched"][0] == str(STOOL))
         state["saved"] = request_and_restore("fourth", "AgentMonkey")
         state["phase"] = "quit_open"
         state["settle"] = True

@@ -23,6 +23,7 @@ struct WMCheckpointColdInstall;
 struct WMCheckpointColdCallback;
 struct WMCheckpointCapture;
 struct CheckpointCaptureOwner;
+struct UndoCaptureScope;
 struct WMCheckpointContent;
 class XXH3_128Stream;
 /** OS-available RAM policy, accounting for the live process before reserving new owners. */
@@ -154,7 +155,9 @@ bool WM_checkpoint_restore(bContext *C,
                            FunctionRef<bool(Main &, CheckpointCaptureOwner *)> preserve_callback_edits,
                            FunctionRef<void()> end_runtime,
                            ReportList *reports,
-                           bool *r_replaced = nullptr);
+                           bool *r_replaced = nullptr,
+                           const UndoCaptureScope *one_file_guard = nullptr,
+                           FunctionRef<void()> *one_file_replacing = nullptr);
 WMCheckpointColdInstall *WM_checkpoint_cold_prepare(
     Main &main, ed::sculpt_paint::checkpoint::DecodePlan &plan,
     const BLOCheckpointReadTokens &tokens, ReportList *reports);

@@ -36,6 +36,7 @@
 #  include "BLI_string_utf8.hh"
 #  include "BLI_utildefines.hh"
 
+#  include "BKE_angelo_writer_inputs.hh"
 #  include "BKE_blender_project.hh"
 #  include "BKE_image.hh"
 #  include "BKE_main.hh"
@@ -73,7 +74,8 @@ static bool ffmpeg_filepath_get(MovieWriter *context,
                                 const RenderData *rd,
                                 bool preview,
                                 const char *suffix,
-                                ReportList *reports);
+                                ReportList *reports,
+                                char *r_anchor = nullptr);
 
 static AVFrame *alloc_frame(AVPixelFormat pix_fmt, int width, int height)
 {
@@ -1307,7 +1309,7 @@ static bool start_ffmpeg_impl(MovieWriter *context,
   /* Handle to the output file */
   AVFormatContext *of;
   const AVOutputFormat *fmt;
-  char filepath[FILE_MAX], error[1024];
+  char filepath[FILE_MAX], anchor[FILE_MAX], error[1024];
   const char **exts;
   int ret = 0;
 
@@ -1332,13 +1334,14 @@ static bool start_ffmpeg_impl(MovieWriter *context,
 
   /* Determine the correct filename */
   if (!ffmpeg_filepath_get(
-          context, filepath, scene, project, rd, context->ffmpeg_preview, suffix, reports))
+          context, filepath, scene, project, rd, context->ffmpeg_preview, suffix, reports, anchor))
   {
     return false;
   }
   /* Angelo: the file as named now (every autosplit part too), judged where it opens (BLI_angelo_writers.hh). */
-  if (const char *refusal = angelo_writers::refusal(filepath)) {
-    BKE_reportf(reports, RPT_ERROR, "%s: '%s'", refusal, filepath);
+  const angelo_writers::DerivedPath output{rd->pic, anchor, false};
+  if (const char *refusal = angelo_writers::refusal(filepath, &output)) {
+    BKE_angelo_report_write_error(reports, refusal, filepath);
     return false;
   }
   CLOG_INFO(&LOG,
@@ -1615,7 +1618,8 @@ static bool ffmpeg_filepath_get(MovieWriter *context,
                                 const RenderData *rd,
                                 bool preview,
                                 const char *suffix,
-                                ReportList *reports)
+                                ReportList *reports,
+                                char *r_anchor)
 {
   char autosplit[20];
 
@@ -1650,6 +1654,9 @@ static bool ffmpeg_filepath_get(MovieWriter *context,
   }
 
   BLI_path_abs(filepath, BKE_main_blendfile_path_from_global());
+  if (r_anchor) {
+    BLI_strncpy(r_anchor, filepath, FILE_MAX);
+  }
 
   /* Angelo: a writer (not the interface's display of the path) makes a missing folder only where it may write
    * (BLI_angelo_writers.hh); the file itself is judged as it opens (#start_ffmpeg_impl). */
@@ -1657,8 +1664,9 @@ static bool ffmpeg_filepath_get(MovieWriter *context,
     char folder[FILE_MAX];
     BLI_path_split_dir_part(filepath, folder, sizeof(folder));
     if (!BLI_exists(folder)) {
-      if (const char *refusal = angelo_writers::refusal_folder(folder)) {
-        BKE_reportf(reports, RPT_ERROR, "%s: '%s'", refusal, folder);
+      const angelo_writers::DerivedPath output{rd->pic, filepath, false};
+      if (const char *refusal = angelo_writers::refusal_folder(folder, &output)) {
+        BKE_angelo_report_write_error(reports, refusal, folder);
         return false;
       }
     }

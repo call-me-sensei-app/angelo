@@ -7,13 +7,12 @@ Every persistent cache reuse requires a fresh fingerprint."""
 
 from collections import OrderedDict
 from itertools import islice
-import json
 import threading
 import time
 import uuid
-import zlib
 import bpy
 
+from . import exact_fence, native_scene_pass
 from .scene_spec import validate_scene
 from .refusal_codes import RefusalError, coded
 from .scene_read_values import (SceneQueryError, ReadBudget, ReadOutput,
@@ -21,11 +20,12 @@ from .scene_read_values import (SceneQueryError, ReadBudget, ReadOutput,
                                 session_uid as _uid, pointer as _pointer)
 from .scene_metadata import MetadataReader
 from .scene_geometry import GeometryReader
-from .scene_fingerprints import ObjectFingerprinter, dependency_ids, collection_memberships, membership_reader
+from .scene_fingerprints import ObjectFingerprinter, context_hash, dependency_ids, collection_memberships, membership_reader
 from .scene_relationships import RelationshipReader
-from .scene_query_results import detail_sections, matching_objects, delta_changes, payload_bound, instance_detail, hidden_rows
+from .scene_query_results import detail_sections, search_matches, delta_changes, payload_bound, instance_detail, hidden_rows
 from .scene_coverage import (SCENE, OBJECTS, OBJECTS_SCOPE, captured_row, covered_objects, discover,
                              match_fingerprint, objects_snapshot)
+from .scene_queries_cache import QueryCache, UidObjectIndex
 from .scene_stores import CursorStore, ObservationStore
 
 
@@ -49,7 +49,9 @@ MAX_MEMBERSHIP_LINKS = 4 * MAX_OBJECTS
 
 _epoch = uuid.uuid4().hex
 _identities = OrderedDict()
-_cache = OrderedDict()
+_query_cache = QueryCache(MAX_PAYLOAD_BYTES, MAX_CACHE_BYTES)
+_cache = _query_cache.entries
+_uid_index = UidObjectIndex()
 _observations = ObservationStore()
 _cursors = CursorStore(MAX_CURSORS)
 _cache_bytes = 0
@@ -101,7 +103,7 @@ def document_epoch():
 
 def _scope(window):
     _identity(window.scene)
-    return (_epoch, _uid(window.scene), _pointer(window.view_layer))
+    return (_epoch, _uid(window.scene), window.view_layer.angelo_lifetime)   # Never the view layer's address.
 
 
 def resolve_object(window, handle):
@@ -111,11 +113,11 @@ def resolve_object(window, handle):
     except ValueError:
         raise coded(SceneQueryError("Use an exact observed scene object handle"), "VALIDATION") from None
     _main_thread()
-    _scope(window)
+    scope = _scope(window)
     _, epoch, uid = checked.split(":")
     if epoch != _epoch:
         raise RefusalError("Scene object handle expired after document load/Undo ID replacement; search again", code="STALE_REVISION", details={"handles": [handle]})
-    found = next((o for o in window.scene.objects if _uid(o) == int(uid)), None)
+    found = _uid_index.resolve((scope[0], scope[1]), window.scene.objects, int(uid))
     if found is None:
         raise RefusalError("Observed object was deleted or is not in the bound scene; search again", code="STALE_REVISION", details={"handles": [handle]})
     current = object_handle(found)
@@ -126,9 +128,8 @@ def resolve_object(window, handle):
 
 def _cache_delete(key):
     global _cache_bytes
-    payload = _cache.pop(key, None)
-    if payload is not None:
-        _cache_bytes -= len(payload.encode("utf-8"))
+    _query_cache.delete(key)
+    _cache_bytes = _query_cache.bytes
 
 
 def invalidate(window=None, depsgraph=None):
@@ -144,14 +145,16 @@ def invalidate(window=None, depsgraph=None):
     if window is None and depsgraph is None:
         _epoch = uuid.uuid4().hex
         _identities.clear()
-        _cache.clear()
+        _query_cache.clear()
+        _uid_index.clear()
         _cache_bytes = 0
         _observations.clear()
+        native_scene_pass.clear_observations()
         _cursors.clear()
         _counters["epoch_resets"] += 1
         return
     if depsgraph is None:
-        _cache.clear()
+        _query_cache.clear()
         _cache_bytes = 0
         return
     _counters["depsgraph_updates"] += 1
@@ -163,41 +166,25 @@ def invalidate(window=None, depsgraph=None):
                 dirty.add(_uid(original))
     except (ReferenceError, RuntimeError, AttributeError):
         # Unknown edits fail conservatively, not by retaining a clean cache.
-        _cache.clear()
+        _query_cache.clear()
         _cache_bytes = 0
         return
     if not dirty:
-        _cache.clear()
+        _query_cache.clear()
         _cache_bytes = 0
         return
-    for key in list(_cache):
-        if dirty.intersection(key[-1]):
-            _cache_delete(key)
+    _query_cache.invalidate_uids(dirty)
+    _cache_bytes = _query_cache.bytes
 
 
 def _remember_cache(key, value):
     global _cache_bytes
-    payload = _dump(value)
-    size = len(payload.encode("utf-8"))
-    if size > MAX_PAYLOAD_BYTES:
-        return
-    _cache_delete(key)
-    _cache[key] = payload
-    _cache_bytes += size
-    while _cache and _cache_bytes > MAX_CACHE_BYTES:
-        oldest = next(iter(_cache))
-        _cache_delete(oldest)
-        _counters["evictions"] += 1
+    _query_cache.remember(key, value, _counters)
+    _cache_bytes = _query_cache.bytes
 
 
 def _cached(key):
-    payload = _cache.get(key)
-    if payload is None:
-        _counters["cache_misses"] += 1
-        return None
-    _counters["cache_hits"] += 1
-    _cache.move_to_end(key)
-    return json.loads(payload)
+    return _query_cache.get(key, _counters)
 
 
 def _resource(value, kind=None):
@@ -258,10 +245,13 @@ def _curves(action):
     return _metadata.action_curves(action)
 
 
-def object_revision(window, obj):
-    """Fail closed for over-budget or untracked mutable dependencies."""
+def object_revision(window, obj, *, detaching=()):
+    """Exact original state, optionally scoped to a program's opening Flesh detachments."""
     _bound_target(window, obj)
-    return _fingerprints.revision(window, obj, _read_budget())
+    compute = lambda: _fingerprints.revision(window, obj, _read_budget(), detaching=detaching)
+    if exact_fence.current() is not None and hasattr(window, "session_uid") and hasattr(obj, "session_uid"):
+        return exact_fence.check("revision", (window.session_uid, obj.session_uid, *detaching), compute)
+    return compute()
 
 
 def object_revision_at_frame(window, obj, frame_current):
@@ -272,8 +262,17 @@ def object_revision_at_frame(window, obj, frame_current):
 
 def _bound_target(window, obj):
     _main_thread()
-    if obj not in window.scene.objects[:]:
-        raise coded(SceneQueryError("Native program target must belong to the bound scene"), "VALIDATION")
+    objects = window.scene.objects
+    getter = getattr(objects, "get", None)
+    if getter is not None:
+        if getter(obj.name) == obj:
+            return
+        target_uid = _uid(obj)
+        if any(member == obj or _uid(member) == target_uid for member in objects):
+            return
+    elif obj in objects[:]:
+        return
+    raise coded(SceneQueryError("Native program target must belong to the bound scene"), "VALIDATION")
 
 
 def _scene_snapshot(window, deadline=None):
@@ -284,18 +283,23 @@ def _scene_pass(window, deadline=None):
     """One bounded read pass: the snapshot plus the membership reader it used."""
     initial = _scope(window)
     work = _read_budget(deadline)
+    deps = (MAX_OBJECTS, MAX_LIST, MAX_MEMBERSHIP_LINKS, _counters, _fingerprints, _cached, _remember_cache, object_handle, context_hash, collection_memberships, membership_reader, dependency_ids, _identity)
+    native_pass = native_scene_pass.capture_scene_pass(window, deps, _epoch, initial, work)
+    if native_pass is not None:
+        if _scope(window) != initial: raise SceneQueryError("Document IDs were replaced during observation; search again")
+        return native_pass
     scanned = list(islice(window.scene.objects, MAX_OBJECTS))
     memberships = collection_memberships({obj.session_uid for obj in scanned}, work.deadline, MAX_MEMBERSHIP_LINKS)
     if memberships is None:
         _counters["membership_fallbacks"] += 1
-    collections_of = membership_reader(memberships)
+    collections_of = membership_reader(memberships, work.deadline)
     entries = {}
     total = len(window.scene.objects)
     for obj in scanned:
         if time.monotonic() > work.deadline:
             break
         state = _fingerprints.capture(window, obj, work, collections_of)
-        row = {"summary": state["summary"], "fields": state["fields"], "exact": state["exact"]}
+        row = captured_row(state)
         if state["exact"]:
             key = (initial, "row", state["summary"]["object"], state["summary"]["object_revision"], dependency_ids(state))
             cached = _cached(key)
@@ -310,40 +314,30 @@ def _scene_pass(window, deadline=None):
             "membership_complete": total == len(entries),
             "exact": total == len(entries) and all(e["exact"] for e in entries.values()),
             "uncertain_count": sum(not e["exact"] for e in entries.values()),
-            "fingerprint": _hash(entries), "frame": window.scene.frame_current}, collections_of
+            "fingerprint": native_scene_pass._entries_fingerprint(entries), "frame": window.scene.frame_current}, collections_of
 
 
 def _objects_observation(window, objects, work, collections_of=None):
     """Capture exactly these objects as one OBJECTS observation."""
-    if collections_of is None:
-        memberships = collection_memberships({o.session_uid for o in objects}, work.deadline, MAX_MEMBERSHIP_LINKS)
-        collections_of = membership_reader(memberships)
-    rows = {}
-    for obj in objects:
-        state = _fingerprints.capture(window, obj, work, collections_of)
-        rows[state["summary"]["object"]] = captured_row(state)
-    return objects_snapshot(_scope(window), rows, len(window.scene.objects), window.scene.frame_current)
+    return native_scene_pass.capture_objects_observation(
+        window, objects, work, collections_of, epoch=_epoch, scope=_scope(window),
+        max_list=MAX_LIST, max_membership_links=MAX_MEMBERSHIP_LINKS, counters=_counters,
+        fingerprinter=_fingerprints, object_handle_fn=object_handle, context_hash_fn=context_hash,
+        membership_fn=collection_memberships, membership_reader_fn=membership_reader,
+        captured_row_fn=captured_row, objects_snapshot_fn=objects_snapshot)
 
 
 def _admit(snapshot):
     token = f"obs:{_epoch}:{uuid.uuid4().hex}"
-    raw = _dump(snapshot).encode("utf-8")
-    if len(raw) > MAX_SNAPSHOT_BYTES:
-        raise SceneQueryError("Scene snapshot exceeds the bounded admission byte budget; reduce scene complexity")
-    limits = ((MAX_OBJECT_OBSERVATIONS, MAX_OBJECT_OBSERVATION_BYTES) if snapshot["coverage"] == OBJECTS
-              else (MAX_OBSERVATIONS, MAX_CACHE_BYTES))
-    _counters["evictions"] += _observations.admit(token, snapshot["coverage"], zlib.compress(raw, 1), *limits)
+    count_lim, byte_lim = ((MAX_OBJECT_OBSERVATIONS, MAX_OBJECT_OBSERVATION_BYTES) if snapshot["coverage"] == OBJECTS
+                           else (MAX_OBSERVATIONS, MAX_CACHE_BYTES))
+    _counters["evictions"] += native_scene_pass.admit_observation(
+        _observations, token, snapshot, max_snapshot_bytes=MAX_SNAPSHOT_BYTES, count_limit=count_lim, byte_limit=byte_lim)
     return token
 
 
 def _observation(window, token):
-    payload = _observations.get(token)
-    if payload is None:
-        raise SceneQueryError("Observation token is unadmitted, expired or evicted; make a fresh scene query")
-    value = json.loads(zlib.decompress(payload))
-    if value["scope"] != list(_scope(window)):
-        raise SceneQueryError("Observation token belongs to another document, scene or view layer")
-    return value
+    return native_scene_pass.load_observation(_observations, token, _scope(window))
 
 
 def _query_key(name, args):
@@ -373,11 +367,11 @@ def _search(window, args):
     if args["coverage"] == "PAGE":
         return _discovery_search(window, args)
     snapshot, collections_of = _scene_pass(window)
-    matches = matching_objects(window, args, snapshot, object_handle, MAX_OBJECTS, collections_of)
-    result = _pinned_page(window, "angelo_scene_search", args, matches, snapshot["fingerprint"], lambda: _admit(snapshot),
+    matches, pinned, exact = search_matches(window, args, snapshot, object_handle, MAX_OBJECTS, collections_of)
+    result = _pinned_page(window, "angelo_scene_search", args, matches, pinned, lambda: _admit(snapshot),
                           {"scene": _name(window.scene.name), "object_count": snapshot["object_count"],
-                           "matching_count_exact": snapshot["membership_complete"], "snapshot_exact": snapshot["exact"],
-                           "uncertain_count": snapshot["uncertain_count"], "truncated": not snapshot["membership_complete"],
+                           "matching_count_exact": exact, "snapshot_exact": snapshot["exact"],
+                           "uncertain_count": snapshot["uncertain_count"], "truncated": not exact,
                            "scan_limit": MAX_OBJECTS, "scanned_count": len(snapshot["objects"]),
                            "sort": "SESSION_UID_ASCENDING", "observation_coverage": SCENE})
     result["objects"] = hidden_rows(window, result.pop("_items"), object_handle)  # How a hidden one is.
@@ -407,7 +401,7 @@ def _discovery_search(window, args):
 def _detail(window, args):
     obj = resolve_object(window, args["object"])
     deadline = time.monotonic() + MAX_READ_SECONDS
-    state = _fingerprints.capture(window, obj, _read_budget(deadline))
+    state = _fingerprints.capture(window, obj, _read_budget(deadline), include_transform="TRANSFORM" in args["sections"])
     output = _read_output(args["limit"])
     dependencies = dependency_ids(state)
     # A target/outgoing revision cannot prove incoming users or their labels.
@@ -417,7 +411,10 @@ def _detail(window, args):
     if "RELATIONSHIPS" in args["sections"]:
         relationships, complete = _relations.read(window, obj, "BOTH", None, _read_budget(deadline), MAX_OBJECTS)
         relationship_revision = _hash([relationships, complete])
-    key = (_scope(window), "detail", args["object"], state["summary"]["object_revision"], tuple(args["sections"]), args["limit"], relationship_revision, dependencies)
+    attr_inventory = None
+    if "MESH" in args["sections"] and obj.type == "MESH" and obj.mode != "EDIT":
+        attr_inventory = tuple((a.name, a.domain, a.data_type, len(a.data)) for a in islice(obj.data.attributes, MAX_LIST))
+    key = (_scope(window), "detail", args["object"], state["summary"]["object_revision"], tuple(args["sections"]), args["limit"], relationship_revision, attr_inventory, dependencies)
     cacheable = state["exact"] and complete
     result = _cached(key) if cacheable else None
     if result is None:
@@ -460,8 +457,8 @@ def _delta(window, args):
     changes, unchanged, uncertain = delta_changes(before, after)
     result = _pinned_page(window, "angelo_scene_delta", args, changes, after["fingerprint"], lambda: _admit(after),
                           {"baseline_token": args["observation_token"], "object_count_before": before["object_count"],
-                           "object_count_after": after["object_count"], "unchanged_count": unchanged,
-                           "uncertain_count": uncertain, "delta_exact": before["exact"] and after["exact"],
+                           "object_count_after": after["object_count"], "unchanged_count": unchanged, "uncertain_count":
+                           uncertain, "delta_exact": before["exact"] and after["exact"] and not uncertain,
                            "truncated": not (before["membership_complete"] and after["membership_complete"]),
                            "observation_coverage": coverage, "covered_count": len(before["objects"]),
                            "scope": (OBJECTS_SCOPE + " " if coverage == OBJECTS else "") + "BOUND_SCENE_ORIGINAL_GEOMETRY_AND_ALLOWLISTED_CONFIGURATION; no custom-property/evaluated/simulation/external-effect claims"})
@@ -479,6 +476,9 @@ def execute(window, name, args):
     if name == "angelo_scene_search":
         result = _search(window, checked)
     elif name == "angelo_scene_object":
+        if "objects" in checked:
+            from .scene_object_batch import execute_batch
+            return execute_batch(window, checked, execute_single=execute)
         result = _detail(window, checked)
     elif name == "angelo_scene_relationships":
         result = _relationships(window, checked)
@@ -491,8 +491,8 @@ def execute(window, name, args):
     result.update(document_epoch=_epoch, read_only=True,
                   cache={key: value-before[key] for key, value in _counters.items()})
     result["cache"].update(entries=len(_cache), bytes=_cache_bytes, observations=len(_observations),
-                           observation_bytes=_observations.size(), totals=dict(_counters),
-                           validation="EXACT_ORIGINAL_STATE_CHECK_BEFORE_REUSE")
+                           observation_bytes=native_scene_pass.observation_bytes(_observations),
+                           totals=dict(_counters), validation="EXACT_ORIGINAL_STATE_CHECK_BEFORE_REUSE")
     result["budgets"] = {"object_scan": MAX_OBJECTS, "elements_per_read_pass": MAX_ELEMENTS,
                          "metadata_items_per_read_pass": MAX_METADATA_ITEMS, "seconds_per_read_pass": MAX_READ_SECONDS,
                          "payload_bytes": MAX_PAYLOAD_BYTES, "detail_items": MAX_DETAIL_ITEMS}

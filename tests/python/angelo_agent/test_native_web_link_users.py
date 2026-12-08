@@ -15,6 +15,7 @@ seen once the file system's clock has passed it (its bytes never read), by its b
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+import file_times  # A stamp put back exactly, or an error (file_times.py).
 
 import os
 import sys
@@ -255,7 +256,7 @@ class FileStampTests(unittest.TestCase):
         info = target.stat()
         before = users.file_stamp(image)
         self.write("next.png", b"bbbb")
-        os.utime(self.folder / "next.png", ns=(info.st_atime_ns, info.st_mtime_ns))
+        file_times.set_path_times(self.folder / "next.png", ns=(info.st_atime_ns, info.st_mtime_ns))
         os.replace(self.folder / "next.png", target)
         self.assertNotEqual(users.file_stamp(image), before)
 

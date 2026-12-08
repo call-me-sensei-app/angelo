@@ -15,6 +15,7 @@ object it follows (parent, Mirror or Array object, focus object) that can.
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
+import itertools
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -77,9 +78,11 @@ def nla_animated():
 class Thing(SimpleNamespace):
     """A minimal object for the dependency-free predicate."""
 
+    uids = itertools.count(1)
+
     def __init__(self, kind="MESH", **values):
-        defaults = dict(type=kind, parent=None, constraints=[], modifiers=[], data=SimpleNamespace(),
-                        animation_data=None, rigid_body=None, particle_systems=[])
+        defaults = dict(type=kind, session_uid=next(self.uids), parent=None, constraints=[], modifiers=[],
+                        data=SimpleNamespace(), animation_data=None, rigid_body=None, particle_systems=[])
         defaults.update(values)
         super().__init__(**defaults)
 
@@ -184,25 +187,25 @@ class FrameIndependentTests(unittest.TestCase):
         self.assertFalse(frame_independent(chain))
 
     def test_one_object_seen_through_fresh_wrappers_is_visited_once(self):
-        """Blender may hand out a new Python wrapper per access; visits are keyed by the object's pointer.
+        """Blender may hand out a new Python wrapper per access; visits are keyed by the object's session number.
 
         Two still objects mirror each other and every access returns a new
         wrapper: keyed by wrapper, the walk would run to the object bound and
         call them dependent.
         """
         class Fresh(SimpleNamespace):
-            def __init__(self, pointer):
-                super().__init__(type="MESH", parent=None, constraints=[], data=SimpleNamespace(), pointer=pointer,
+            def __init__(self, uid):
+                super().__init__(type="MESH", parent=None, constraints=[], data=SimpleNamespace(), session_uid=uid,
                                  animation_data=None, rigid_body=None, particle_systems=[])
 
             def as_pointer(self):
-                return self.pointer
+                return 100 + self.session_uid
 
             @property
             def modifiers(self):
-                return [modifier("MIRROR", mirror_object=Fresh(pointer=3 - self.pointer))]
+                return [modifier("MIRROR", mirror_object=Fresh(uid=3 - self.session_uid))]
 
-        self.assertTrue(frame_independent(Fresh(pointer=1)))
+        self.assertTrue(frame_independent(Fresh(uid=1)))
 
 
 class RevisionContextTests(unittest.TestCase):
@@ -259,6 +262,10 @@ class RevisionContextTests(unittest.TestCase):
         """Regression (F1): stillness ran for every capture, exact or not, and rescanned shared groups."""
         class Group:  # Hashable, as Blender's node groups are.
             animation_data, nodes = None, [SimpleNamespace(bl_idname="GeometryNodeSetPosition")]
+
+            def __init__(self):
+                self.session_uid = next(Thing.uids)
+
         group = Group()
         props = [Thing(modifiers=[modifier("NODES", node_group=group)]) for _ in range(6)]
         scans = []

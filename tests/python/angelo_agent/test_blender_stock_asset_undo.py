@@ -201,12 +201,24 @@ def stock_import(mode, blend, glb, source_paths):
                     'MATERIAL': ('materials', 'AssetMaterial'), 'WORLD': ('worlds', 'AssetWorld'),
                     'GEOMETRY': ('node_groups', 'AssetGeometry'), 'SHADER': ('node_groups', 'AssetShader'),
                     'BRUSH': ('brushes', 'AssetBrush')}[mode]
-    # Exercise the installed production append/cleanup path, not a fixture copy that could
-    # suppress the protected RNA removal failure. Approval/download remain outside this suite.
+    # Exercise the production append/cleanup path, never a fixture copy that could suppress the protected RNA
+    # removal failure: the importer is the add-on package's own module, and that package is the production add-on
+    # this run named (eval_addon_source: the app's bundled one, or the checkout's, which native suite runs import by
+    # default since 6f2b13d6147; the Windows release build's run imported the checkout's and the old app-only check
+    # refused it). Approval/download remain outside this suite.
+    import angelo_agent
+    import eval_addon_source as addon_source
     from angelo_agent import blender_asset_import
-    installed = Path(bpy.utils.system_resource('SCRIPTS')) / 'addons_core' / 'angelo_agent'
-    require(Path(blender_asset_import.__file__).resolve().parent == installed.resolve(),
-            'actual installed production asset importer required')
+    package = Path(angelo_agent.__file__).resolve().parent
+    require(Path(blender_asset_import.__file__).resolve().parent == package,
+            'the asset importer is the add-on package\'s own module, never a copy')
+    installed = (Path(bpy.utils.system_resource('SCRIPTS')) / 'addons_core' / 'angelo_agent').resolve()
+    checkout = (addon_source.CHECKOUT_ROOT / 'scripts' / 'addons_core' / 'angelo_agent').resolve()
+    source = os.environ.get(addon_source.ENV)
+    named = {addon_source.APP: (installed,), addon_source.CHECKOUT: (checkout,)}.get(source, (installed, checkout))
+    require(package in named or (source == addon_source.CHECKOUT and package == installed
+                                 and addon_source.startup_twin(angelo_agent.__file__, bpy.app.binary_path)),
+            'the production add-on this run names (%s) is required, not %s' % (source or 'app or checkout', package))
     old_libraries = {item.session_uid for item in bpy.data.libraries}
     row = {'id_type': 'NODETREE' if mode in {'GEOMETRY', 'SHADER'} else mode,
            'name': name, 'origin': 'bundled', 'file': {'path': str(blend)},

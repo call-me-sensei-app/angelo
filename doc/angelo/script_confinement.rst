@@ -6,6 +6,10 @@ the actions listed under "What a confined script is refused". This covers every 
 (``angelo_execute_python``, a worker's script) and every review mode, Always allow scripts and Trust scripts for this
 chat included. The checks leave some routes open; the first section names each of them.
 
+The confinement is checks inside one process, not process isolation: an agent script runs in Blender's own process,
+next to Angelo, and the provider keys and tokens Angelo has loaded live in that same process ("Secrets Angelo holds
+in memory", below). Running scripts in a separate process is the remedy for that, planned for a later release.
+
 The maintainer's rulings:
 
 * 2026-11-14: "close it fully".
@@ -33,6 +37,10 @@ scripts run with your access and links here. An agent script can reach:
   can misbehave or show wrong state until it restarts, and aim one of Angelo's own writes at another file in a folder
   Angelo made ("What is not covered" lists how).
 * **Audio servers on Linux.** Opening sound can make the audio library start a JACK or PulseAudio server.
+* **Some private folders, in another spelling.** Angelo compares a private folder's name by its spelling, with
+  letter case folded for ASCII letters only (exactly on Linux), and by the folder's identity when it existed as
+  Angelo named it. A folder Angelo names before it is made, such as a job's staging folder, can be reached under
+  another spelling the file system takes as the same name.
 * **Network shares, through a path.** With Strict script protection off (the default), a script's lookup of a share
   nobody connected (``os.stat``, ``os.path.exists``), or of a folder under ``/net``, connects to it, and so does an
   open through a link already in a readable folder whose target is such a share; a name Angelo loads later from data
@@ -132,6 +140,15 @@ translated (``activity_text.friendly_error``; every catalogue has it):
 * "An agent script can't change how Angelo's process runs: its limits, priority, identity or what runs at fork."
 * "Not while an agent script is running: only your own click in Angelo can do this." (a grant)
 
+A private-file refusal whose path is a chat attachment's own copy (``<state>/references/<chat>/<id>.<ext>``) is said
+as what it is (2.2.0, ``attachment_refusal``): "An agent script can't open the chat's own copy of an attached file
+(reference <id>). Call angelo_attachment_file ...", without the private path, in the script's error, printed output
+and returned value, and so is the chat's private copies folder (``<state>/attachment-copies``); the person reads "A
+script tried to open an attached file where Angelo keeps it. The agent asks Angelo to bring attachments into the scene
+instead." The file stays refused: the route is Angelo's own import of the file into the scene, a packed image or
+imported objects (:doc:`agent_chat`, "Using an attachment in the scene"), never a wider confinement and never a file
+handed to a script.
+
 1. **Angelo's private folders, for reading and writing alike.** These are every folder in ``private_roots``' registry:
    the state folder, the account store, native CLI profiles and runtime homes, and the worker, headless and scratch
    families. They hold Always allow scripts, approvals and trust lists, external-app clients, keys and access,
@@ -143,8 +160,12 @@ translated (``activity_text.friendly_error``; every catalogue has it):
    * a descriptor Angelo already holds open: ``os.read``, ``write``, ``pread``, ``sendfile``, ``splice``,
      ``ftruncate`` and their siblings are wrapped in C and judge the file the descriptor has open (a socket's is
      the network);
-   * the native file entry points of modules loaded before any script: ``_cycles.osl_compile`` and ``blf.load``
-     judge their paths, ``ssl.SSLContext``'s certificate loaders too, and ``faulthandler``'s writers are refused;
+   * the native file entry points of modules loaded before any script: ``_cycles.osl_compile`` and ``maketx``
+     (each path as Cycles reads and writes it, ``maketx``'s cache folders included) and ``blf.load`` judge their
+     paths, ``ssl.SSLContext``'s certificate loaders too; ``faulthandler``'s writers are refused, and so are
+     ``_cycles.denoise`` and ``merge`` whatever their paths, because each writes through a temporary file it makes
+     beside the path it is given and renames onto it, so no path judged before the call decides where the write
+     lands (Cycles' Denoise Animation and Merge Images operators, run from the interface, are unaffected);
    * Windows' raw handles: ``_winapi.CreateFile`` is judged as a write (``ReadFile`` reads its handle with no
      descriptor to judge), ``_overlapped.ConnectPipe`` (any local service's named pipe) and
      ``_winapi.CreateNamedPipe`` are refused, and ``winsound`` (``PlaySound`` reads any file) is refused on import;
@@ -196,17 +217,141 @@ translated (``activity_text.friendly_error``; every catalogue has it):
    surrogate reparse point (a junction, mount point, symbolic or WSL link; not a OneDrive placeholder) lies on the
    way.
 
-   **The chat's own workspace is open.** Each chat's default workspace lies inside the private state folder. A
-   script uses it as the file tools do (``files.FileWorkspace(own=)`` opens it through
-   ``script_confinement.open_folder``, C ``add_open_roots``). The deepest folder decides. Inside the workspace, these
-   stay private:
+   **A script moves no protected folder.** A script can't move or rename a folder that holds, at any depth, one of
+   Angelo's private folders or private family folders, a startup folder or a folder of files Angelo's tools saved,
+   nor, inside a chat's own folder, a folder holding one with a private name (a native CLI profile's). The
+   registered folders are recognized by their identity too, however the path is spelled and wherever Angelo's own
+   code moved them; a private name counts where it is private, below a chat's own folder. This covers Python's moves
+   (``os.rename``, ``os.replace``, ``shutil.move``, ``pathlib``), Blender's own and moving to the trash;
+   ``shutil.move`` is refused before it would fall back to a copy. Moving a protected folder itself, or anything
+   inside one, is refused as a write there. A protected folder's name keeps protecting its path for the rest of
+   the session even if the folder is removed, so the folder above it stays where it is until Angelo restarts; a
+   background job's staging folder is protected only while it is registered with the confinement.
+
+   **Each chat's own folder is open to that chat's scripts alone.** A chat whose document is unsaved works in
+   ``<state>/workspaces/<chat id>`` (``chat_workspace``), inside the private state folder. ``run_confined`` is asked
+   about ``<chat id>/<call id>``, the key the authority admitted, and C parses the chat id from it (a canonical
+   lower-case UUID; anything else runs for no chat), interns it as a small handle and runs the region for that chat
+   (``RunChat``, ``bpy_angelo_guard_confine_chats.cc``). ``Folders::judge`` then treats
+   ``<registered parent>/<run chat>`` as open for that thread only (``Folders::chat_parents``, registered by
+   ``add_chat_workspaces``: add-only, refused while confined, at install and at each chat's load). Every other
+   chat's folder, the folder every chat shared before 2.2.0 and the parent itself stay inside the private state
+   folder, so another chat's script, an outside app's approved script (its conversation is a chat like any other) and
+   a parallel worker's script can't read, list, write, copy, move into or link to them. No folder is open to every
+   region any more: the process-wide open root (``add_open_roots``, ``script_confinement.open_folder``) is gone. Inside
+   a chat's own folder, these stay private:
 
    * a private folder at or inside it;
    * a temporary-folder family;
    * a folder below it named like a native CLI profile (``claude-profile``, ``codex-profile``).
 
-   Its chat folder and everything beside it stay private. Only the workspace's own spelling opens it: another
-   spelling of it is judged as the private folder, so it fails closed.
+   Only the folder's own spelling opens it: another spelling of it is judged as the private folder, so it fails
+   closed. A chat's folder is a root itself for the record (``Folders::compactable``): it is never recorded whole.
+
+   **The chat comes from the code that runs, never from the thread alone** (the break-it of 20b6e6f205f, MUST-1).
+   Every agent code object keeps the chat whose code made it (``code_chats``, beside ``counted_codes`` in
+   ``bpy_angelo_guard_confine.cc``): a script's whole tree gets the chat its call key names, and code agent code makes
+   later (``compile``, ``exec`` of text, ``code.replace``, a module it wrote and imports) gets the chat of the code
+   making it. A chat's folder opens only while every agent frame on the thread's stack is that chat's
+   (``frames_belong``, asked only when a path falls in the run chat's own folder). So code of chat A that runs inside
+   chat B's region (a finalizer the garbage collector runs there, a ``__repr__``, ``__eq__`` or ``__hash__`` a
+   dictionary probe calls, a node's ``update``, a render engine's ``render``, an operator A re-registered and B calls,
+   a generator A left) never opens B's folder, and work B puts into A's live thread (an idle ``ThreadPoolExecutor``
+   worker, an ``asyncio`` loop) never opens A's. Code with no record (a driver's, code whose count failed) is no chat's:
+   it opens none. An operator a script calls runs with the GIL released; whether foreign agent code was on the stack is
+   read when the call begins (``BPY_angelo_guard_hold``) and holds for the call.
+
+   What a region leaves keeps its chat and never borrows another's (``run_chat_for``): a trampoline (``Deferred``: a
+   timer, a handler, a thread's function), a ``WorkItem`` and a class attribute (``ConfinedAttr``: a class's methods,
+   dunders, properties and destructor) capture the chat their maker's code ran for (``code_run_chat``) and run for it
+   at the top of a thread (a method of a class a script made, called later outside any region, keeps its own chat's
+   folder); called inside another region they run for that region's chat only when it is the same chat, else
+   for none (chat A's handler fired inside chat B's region fails closed: it runs, without either folder). A
+   window-manager job a confined thread starts carries it too (``BPY_angelo_guard_thread_depth``: ``1 + 2 x
+   handle``), so a render or bake a script starts writes its chat's folder and no other; a writer's job keeps it
+   (``angelo_writers::Job::chat``), and a path a script set into data leads into that chat's own folder only, from any
+   of the job's threads ("Writers that read their path from data"). Agent code that runs outside any region (depth
+   zero, found by the stack test) runs for no chat. ``run_chat()`` and ``chat_workspace()`` are refused to agent code.
+   A path visible in shared Blender data can include a chat id. Even with that path, opening the folder requires
+   a live region for that chat. The Python stand-in gives only the
+   run's own thread the folder (``run_chat``); what a script leaves gets none.
+
+   The folder goes with its chat: Delete first retires the chat in C (``retire_chat``: what its scripts left, a timer,
+   a thread or a job, runs for no chat from then on, so nothing re-creates the folder; a restored chat runs under a
+   new handle), then normally moves the folder into Recently Deleted with the chat (``conversations._parts``).
+   Before the move, Blender's external path iterator (``bpy.utils.blend_paths``) checks the open document, including
+   images, media, linked libraries and cache folders. Delete records a permanent keep for a linked workspace when
+   the open document has a saved project path outside Angelo's private state. That keep is global to the workspace
+   and permanent, even for a link that exists only in unsaved changes to the open project. This can retain files
+   longer than the saved project needs them. An unsaved document holds the folder at its original path while it
+   links it. Delete tells the person when that folder will move later. A successful Save, Save As or Save Copy
+   also records the saved dependencies. A save from a script captures the paths in
+   memory in the handler. Angelo's main-thread pump writes the keeps on its next unconfined tick, even if the open
+   document changed in the meantime. Delete and settle drain the same queue before moving or purging folders.
+   A snapshot leaves the queue after its keep operation returns. Each snapshot is flushed on its own: one that
+   fails stays queued, is logged once and never stops the other snapshots, the pump's dispatch or shutdown. Delete
+   and settle try every snapshot and then fail closed; Delete shows its usual failure banner, which points to the
+   system console for the details.
+   Shutdown retries each previously unwritten keep record on its own.
+   The record keeps the folder at its original path after the saved project closes, the chat is deleted and its
+   entry expires. Save Copy checks the live project paths and local relative paths that could resolve beside the
+   copy. Startup files, private snapshots and recovery saves skip the record.
+
+   A person's save skips path enumeration when there are no candidate workspace folders. Save matches dependencies
+   as text against the workspace parent and the alias recorded when it was registered. This works with a state
+   folder on a share. Delete and settle check all paths lexically, including the registered alias, before trying any
+   local alias resolution for a workspace miss. The fallback skips names the guard classifies as remote, including
+   paths under an automounter. It binds the native classifier once and caches the resolved names for the current
+   document and dependency list. The first miss after a document change can resolve every local dependency.
+   A host timing test exercises this cold check with 10,000 local paths and checks that the next query reuses it.
+   A failed lookup holds the folder conservatively until that cache is invalidated. An otherwise local spelling
+   can still follow a link to a remote mount. Unregistered spellings such as macOS firmlinks, Windows short (8.3)
+   paths and ``subst`` drives, and a person's symlink can be missed at save. An open project can get a keep at
+   Delete if the fallback finds the link. ``blend_paths`` omits Geometry Nodes file-path inputs and the rigid-body
+   world's external cache. That iterator defines which dependencies are eligible for automatic retention.
+
+   If Blender cannot enumerate the paths at save time, all candidate folders Angelo can list get a keep record.
+   If listing the workspace parent fails and Blender can enumerate its dependencies, Angelo attempts keeps for the
+   linked chat IDs it can identify lexically. If a keep write fails, Angelo protects the folder in memory and
+   attempts a pending marker in the same directory. A marker that reaches disk is retried at the next start. If both
+   writes fail, the hold lasts in this process and is retried at orderly shutdown. A crash before either write
+   succeeds can lose that hold.
+
+   A folder held by an unsaved document or by a file still in use is recorded as ``workspace_left`` and stays at its
+   original path. Settle can move it later when the folder can be released. A
+   restore brings a moved folder back (an empty folder a load made again meanwhile gives way; one holding files makes
+   the restore refuse, as any part does), and purge removes it when the entry expires. Settle also removes the empty
+   folders of chats that are neither listed, loaded nor in Recently Deleted (``chat_workspace.sweep``); a folder
+   holding anything is never touched. A script may change what is in its chat's folder, and make or remove the
+   folder itself, but nothing it moves or links takes the folder's name (a link there would lead Angelo's own later
+   writes elsewhere).
+
+   To find a kept folder, look for ``<id>.workspace_kept_for_document`` under ``<state>/workspaces``. A record still
+   waiting to be written has the additional suffix ``.pending``. The files are in the sibling ``<id>`` folder. To
+   release a deleted chat's folder, first repoint or pack its dependencies in each
+   project that uses it and save those projects. Close Angelo, then move the folder and its keep record out of
+   ``workspaces``.
+
+   ``<state>/workspace`` stays as the provider
+   programs' working directory (``Controller.runtime_folder``: Claude Code's ``--resume`` and the Codex prewarm binding
+   key on it); they get only web tools there and no script or file tool opens it. At the windowed app's first launch
+   ``chat_workspace.migrate`` moves what that shared folder held (except Angelo's own ``catalogs`` listing folders) to
+   ``<state>/earlier-workspace`` (``-2``, ... for a later move) by rename, never copying or deleting; a move a crash
+   stopped finishes in the same folder, and a name it already brought keeps both (``name (2)``). What a file browser
+   leaves there (``.DS_Store``, ``Thumbs.db``, ``desktop.ini``) is never moved and never posts a card. An entry that
+   can't move now (Windows: a file still open) stays and is tried again at the next launch, into the same folder and
+   the same move record; what did move is recorded at once, so the card is posted. The next chat shown gets one card
+   saying the files moved, with **Open Earlier Files** and a close button that hides it for good
+   (``chat_workspace_notice``; the row names its moves, and the close is recorded on them in the move record, so a
+   later move posts a card of its own and never brings a closed one back). The row is saved before its moves are
+   recorded as told: a crash between repeats the card, never loses it. A file journal of a checkpoint taken before
+   then, and a 2.1.0 render job recovered after the upgrade, use that folder (``chat_workspace.moved_root``).
+
+   Only an unsaved document's chats each have a folder of their own: a chat on a saved document works in that
+   document's folder, as before 2.2.0, which every chat on the same document shares. Going back to 2.1.0 on the same
+   state folder: 2.1.0 opens ``<state>/workspace`` again, not the per-chat folders, and keeps ``workspaces/`` in a
+   Recently Deleted entry as an unknown part (it never removes it); the files stay where 2.2.0 put them. Measured cost: see
+   `Each chat's own folder: cost`_.
 
 2. **Startup folders, for changes.** These are Blender's user config (``userpref.blend``, ``startup.blend``), the
    user script, add-on, preset and extension folders, the script directories in Preferences, and the app's own
@@ -216,9 +361,16 @@ translated (``activity_text.friendly_error``; every catalogue has it):
    cached bytecode there is accepted, byte for byte, as beside its source. Bytecode the cache keeps for any other
    source (a document's folder, a script's) is that source's, never installed code.
 
+   The running executable's own folder is written by no script either (``program_folder``): it is what the person's
+   next launch runs (on Linux the package's top, with the ``angelo`` launcher, upstream's ``blender-launcher`` and the
+   executable). Angelo starts another Angelo as that executable itself, never through the launcher's shell, whose
+   programs C would not have checked (``app_launch``).
+
    So are the places the operating system or a shell runs later on its own (``os_startup``): shell startup files,
-   macOS ``LaunchAgents``, the XDG autostart and systemd user folders, the Windows Startup folder, and the user's
-   Python site-packages (``usercustomize`` and ``.pth`` files run in every Python). And the audio stack's per-user
+   macOS ``LaunchAgents``, the Windows Startup folder, a Linux desktop session's own places from their
+   specifications (``linux_session_startup``: XDG autostart, systemd user units and ``environment.d``, D-Bus session
+   services, desktop entries and ``mimeapps.list``, the X session scripts, ``~/.pam_environment``, KDE Plasma's
+   ``env`` and ``shutdown`` scripts), and the user's Python site-packages (``usercustomize`` and ``.pth`` files run in every Python). And the audio stack's per-user
    configuration, read when a sound device opens: ALSA's ``~/.asoundrc``, ``~/.asoundrc.asoundconf`` and
    ``$XDG_CONFIG_HOME/alsa``, OpenAL Soft's ``~/.alsoftrc`` and ``alsoft.conf`` (``alsoft.ini`` on Windows),
    PulseAudio's ``$XDG_CONFIG_HOME/pulse`` and legacy ``~/.pulse``, PipeWire's ``$XDG_CONFIG_HOME/pipewire`` and
@@ -288,11 +440,58 @@ translated (``activity_text.friendly_error``; every catalogue has it):
    **Compatibility:** a script that needs another program is refused. The person runs it, or approves it as its own
    step.
 
-5. **Native code.** Every ``ctypes`` event (a load, a call of a foreign function loaded earlier, memory access) is
-   refused, as is importing an extension module from outside the app's own folders.
+5. **Native code.** A confined script may describe ``ctypes`` types (define structures, unions, arrays and pointer
+   types; ``sizeof``, ``alignment``, ``POINTER``) and nothing more. It makes no ctypes object, calls no foreign function
+   (``memmove``, ``memset``, ``cast`` and ``string_at`` included) and reads or writes no memory through a ctypes object
+   (a value, a field, a pointer's target or item, an array's item, a truth test, its buffer or pickled state), whoever
+   made the object (the script, Angelo or a library before it, or a ``_ctypes`` module made during it) and however it
+   is held (a method bound before the script started included). Every ctypes event (a load, a lookup) is refused too.
+   A ``memoryview`` exported from a ctypes object outside a script is an ordinary buffer: it reaches the span the
+   object exposed when it was exported, and nothing beyond it. A ctypes object can wrap storage it does not own, so
+   Angelo's own code hands a script only buffers whose whole span is safe for it to read and write.
+   The seal holds for Angelo's own code too while it runs inside a script's region, so that code needs no ctypes call
+   there: on macOS the work clock reads the thread's CPU time through Angelo's C module
+   (``_angelo_guard.thread_cpu_ns``, the calling thread's clock and nothing else).
+
+   No Python entry takes Blender data or a native address as a number: ``_cycles``, Hydra and ``aud`` take the objects
+   themselves (checked by RNA), and a render session or Hydra engine is an object only its entry makes, kept alive
+   while it renders and destroyed once, when it is released or when Blender frees its render engine (whoever still
+   holds its Python object); ``bmesh``, ``gpu`` and ``mathutils.bvhtree``
+   accept only a real Blender object of the named type, never another object that answers ``as_pointer()``;
+   ``aud._sound_from_pointer`` and ``_bpy_hydra.cache_or_get_image_file`` take a number only outside a script. On
+   Windows, ``_winapi.UnmapViewOfFile`` and ``VirtualQuerySize`` and ``_overlapped.UnregisterWait`` and
+   ``UnregisterWaitEx`` take only a view or wait handed to the same script run, not in use by another call (``multiprocessing.shared_memory`` maps its
+   own). ``test_native_number_pointers`` lists each conversion of a number to a pointer in Blender's C and C++ that it
+   recognizes (``PyLong_AsVoidPtr``, and parse formats or integer reads cast to a pointer in the same function). Importing
+   an extension module from outside the app's own folders is refused.
+
+   The render engines' internals (``_cycles`` and ``_bpy_hydra``: sessions, engines, rendering, baking, drawing,
+   compiling, denoising) expect the order their own engines call them in. A confined thread reaches them only from
+   inside Blender's own call into a class no script registered, through the very method that class had for that
+   phase when it was registered (a function put in its place later is not), with no agent code between that call and
+   the internal: a script's
+   ``bpy.ops.render.render()`` or bake renders; a script calling them, or the stock engine's functions, itself is
+   refused (``bpy_angelo_guard_confine_render``). Any class a script registers (its own engine, a stock engine's
+   subclass, or one assembled from stock functions) never reaches them, inside the script or after it, nor does
+   anything called from inside it: it renders nothing rather than calling them out of order. Such a class is the
+   script's from before Blender publishes it, and a class registered outside scripts keeps only the callbacks it had
+   for that registration, released when it is unregistered. A session or Hydra engine is used only from a callback
+   of the render engine it belongs to. Agent scripts can't run Cycles' standalone denoise and merge writers (its
+   Denoise Animation and Merge Images operators included): they write through a temporary file beside the path they
+   are given, so they are refused outright. A script's own call of Cycles' texture-cache conversion
+   (``_cycles.maketx``) is refused; texture-cache files a render writes are covered under "What is not covered" (a
+   render's texture cache). Device and system queries, the debug flags and releasing a session stay open. When Blender
+   frees a render engine, Angelo waits a bounded time for calls on other threads still using its Cycles session or
+   Hydra engine, then lets Blender go on as stock Blender does ("What is not covered": a render engine freed by code its
+   own render runs). A build that
+   has a renderer and can't gate it runs no script.
+   These checks don't isolate the process: native code a script reaches through any other route runs in Blender's
+   process, with Angelo's memory.
 
    **Compatibility:** these work differently in a script, by design:
 
+   * ctypes describes types and does nothing else: a script that needs a native library is refused (the person runs
+     it, or approves it as its own step outside the script). Angelo's own ctypes work outside a script is unchanged;
    * ``cProfile`` and ``profile`` (``_lsprof``), ``readline``, ``dbm``, ``tkinter`` and ``curses``, and Python's
      subinterpreters (``_interpreters``) are refused on import: each opens files or runs code where no check can
      see it;
@@ -431,8 +630,9 @@ translated (``activity_text.friendly_error``; every catalogue has it):
     device than the record says: a removable or network drive), and the file is rewritten whole (a new file put in
     place, never half-written); content records stay. A script making a path again records it again. Another
     session's additions are read again when the file changes (a load looks at most every 200 ms; a change recorded
-    here looks first). **Forget Agent Changes in a Folder…** (since 2.1.0 in the chat bar's + menu under Apps and
-    settings, and on the AI Providers page under Agent permissions, as well as in the add-on's preferences;
+    here looks first). **Forget Agent Changes in a Folder…** (since 2.1.0 chat bar
+    :menuselection:`+ --> Apps and settings --> Forget Agent Changes in a Folder…`, and on the AI Providers page
+    under Agent permissions, as well as in the add-on's preferences;
     ``agent_changes_forget``; a grant: refused to an agent script and to Angelo's automatic decisions, and its C door
     ``forget_changes`` refuses any caller outside the person's own grant scope) forgets the path records in that
     folder and above it, and the files now in it by identity (a link in it is not followed), so the person's
@@ -455,6 +655,45 @@ Work that outlives the script
   * a function the script defined, and code it compiled (by object);
   * a thread it starts: the target gets the C trampoline ``Deferred``;
   * a ``bpy.app.timers``, ``bpy.msgbus``, draw-handler or ``bpy.props`` callback (update, get, set, poll, items);
+  * what Blender reads of a callable it holds this way is read from the function the trampoline runs, as stock
+    Blender reads it from the function itself, never by unwrapping the entry and without running the script's code: a
+    ``bpy.app.handlers`` entry's ``persistent`` mark (a persistent handler survives File > Open, still confined) and
+    its argument count, and a timer's identity (``is_registered`` and ``unregister`` with the script's function find
+    it; a persistent timer survives a load as before, and a timer may unregister itself while it runs). The mark is
+    read by walking the function's dictionary in its own storage, calling nothing: a string key (a ``str`` subclass
+    too) counts when its characters are the mark's, and any other key never counts, so a key that equals the mark only
+    by its own ``__eq__`` is not the mark and its ``__eq__`` never runs (stock Blender's lookup would run it). Two
+    trampolines around one callable share its timer key, as two registrations of one callable do in stock Blender;
+  * the same holds where Blender checks a callable that may be a trampoline once the script ended (its class's methods
+    become ``ConfinedAttr`` and read as trampolines): class registration and the calls Blender makes of a registered
+    class's methods (an operator's ``execute`` or ``poll``, a panel's ``draw``), property callbacks (``update``,
+    ``get``, ``set``, enum ``items`` and the rest) and a message-bus ``notify`` are checked on the callable the
+    trampoline runs and called through the trampoline, so an operator a script registered keeps running, confined,
+    after the script, and a class it defined can be registered later. A method whose function takes no argument or
+    more than the call can pass (it changed after registration) is refused at the call. While Blender is inside a
+    read-only function (a panel's or menu's ``draw``, a ``poll``, a list's ``draw_item``: making the instance, the
+    call, releasing it, converting the result, reporting an error) of an agent script's class, or from a rejected call
+    of any class, writable ones (``execute``...) included (its method and instance are released, then it is
+    reported), to the end of that call,
+    ``register_class``, ``unregister_class`` and ``bpy.ops`` are refused for any
+    caller, Angelo's own code included ("cannot run while Blender is calling a class's read-only function"); while
+    Blender is inside any class's read-only function, they are refused for a confined caller, which means a thread
+    running agent code now: inside a script or a trampoline, or with a frame of agent code anywhere on its stack. A
+    confined script's timer, button or modal operator runs outside such calls and keeps ``bpy.ops``. So Python run
+    there (an ``__init__``, a ``__del__``, an exception hook, a nested list draw, an ``update=`` a draw triggers, a
+    gizmo's ``setup`` made by its group's) can't remove a class or load a file while Blender still uses it; upstream
+    let a panel's ``__del__`` unregister the panel mid-draw (a crash), and kept a rejected call's method and
+    instance (a leak on every redraw of a panel whose ``draw`` no longer fits). Ordinary add-ons outside agent code
+    keep upstream's behaviour otherwise, and so do writable functions (``execute``...). A poll message callable
+    (``poll_message_set``) is held confined. Angelo's put-back of load handlers after a failed Restore keeps what a
+    load keeps, by the same rule (``_angelo_guard.handler_persistent``). Two bound methods of one function on one
+    object are equal through their trampolines (``handlers.remove(self.method)`` finds the entry), by identity. Not
+    covered: a class an agent script defined but did not register, registered later by Angelo's code, is kept as an
+    ordinary class (its methods still run confined, so the refusals for a confined caller still apply, but Blender
+    holds no class-lifetime lock for its calls); a refused ``bpy.ops`` call still brings the active view layer up to
+    date first, as upstream does before its own refusal in a drawing state; ``bpy.app.handlers.persistent`` applied
+    to a trampoline (mark the function before the script ends) and a trampoline as
+    ``bpy.data.file_path_foreach``'s visitor, both refused as not a function;
   * an ``atexit``, thread-exit (``threading._register_atexit``), signal, codec-search or codec error callable, and a
     ``weakref.finalize``'s function (installed code too: the arguments are the script's), which also never runs at
     interpreter exit; each is confined as it is registered, because the registry wraps or records it where no later
@@ -513,7 +752,8 @@ Work that outlives the script
 
 * **Put back or wrapped when it ends** (the sweep; findings in the result's ``confinement_restored``):
 
-  * handler and ``driver_namespace`` entries it added are wrapped;
+  * handler and ``driver_namespace`` entries it added are wrapped (a wrapped handler keeps the persistence of the
+    function it wraps across File > Open: see "Work that outlives the script");
   * a text it set to run at load stops running at load;
   * a widening Angelo setting goes back;
   * ``sys.path`` and the importers keep only installed entries;
@@ -643,13 +883,11 @@ Compatibility
 * **Refused:**
 
   * the network;
-  * other programs;
-  * a timer the script unregisters itself by the original function. It was registered as its confined form;
-    ``is_registered`` and ``unregister`` with the original find nothing.
+  * other programs.
 
 * **Angelo's own code is confined while a script runs.** That includes the handlers a script's own load or save
-  fires. Their private-file work is refused, and the refusal is printed. Lifting the confinement for Angelo's
-  handlers was rejected: a handler a script triggers can't be told apart from one it calls itself.
+  fires. Their private-file work is refused, and the refusal is printed. The save handler can read the saved
+  document's links in memory for the unconfined main-thread pump to record later.
 
 Angelo's own I/O
 ----------------
@@ -686,6 +924,16 @@ trust that state when they run:
   managed policy's extra-roots file, CA or not: an organization may trust a server's own certificate) or one from
   that folder, so a root a script added (``load_verify_locations``, a ``capath``) vouches for nothing. The WebFetch
   hook runs in its own interpreter and builds its own context.
+* **Private folders and files** (``private_io``). Angelo's scratch root (``private_roots.scratch_root``) and the Fab
+  store's folders are made only on a proved path: each existing level, walked from the root a held directory at a
+  time, is a directory the person or the system owns that no other account can write (or a sticky one, whose next
+  level is the person's own). A link is followed only where only the person or the system could have made it, and
+  its target is walked by the same rule. Each missing level is made inside its held, proved parent and opened
+  without following links. A ``..`` anywhere is refused. A refused path makes nothing (the scratch root then falls
+  back to the system's temporary folder, as before). Angelo's metadata reads and lock files open without following a
+  link and without blocking (``O_NOFOLLOW | O_NONBLOCK``), then refuse anything that is not a regular file: a FIFO
+  planted where a file belongs once held the Fab worker in ``open``. On Windows, with no ``dir_fd``, a folder is
+  made a level at a time and a level that is a junction or link is refused.
 
 Angelo's own code
 -----------------
@@ -725,7 +973,12 @@ holds, whatever its Python state says. On top of that, the code around a script 
   launcher made; a checkpoint store's entry is one name inside its anchored folder (``entry_name``); a chat lease
   closes only the lease file's own descriptor; and Windows' ``TerminateProcess`` of a sign-in child's console
   members reaches only this process's descendants (``process_ours``).
-* **Every write by C's facts** (``bpy_angelo_guard_confine_writable.cc``, ``owned_paths.may_write``/
+  On macOS a completed Fab profile purge can retire the native directory record by device and inode
+  (``retire_owned_directory``). The same recording gate applies. macOS directory registration requires an open
+  descriptor with the observed identity. The original name must be absent and the matching held descriptor
+  must attest to removal. An uncertain close preserves the identity and drops the old descriptor number from
+  that record, so a later operation on the record leaves any reused number alone.
+* **Every write by C's facts** (``bpy_angelo_guard_confine_writable_access.cc``, ``owned_paths.may_write``/
   ``require_writable``; piece 10). Not only cleanups: every write, replace or removal Angelo's own code makes to a
   path that comes from Python state (a new file's creation included: one planted at a name from state could be
   code an autostart folder runs), whatever runs it (an operator the person runs, a timer, a job's completion, an
@@ -755,22 +1008,69 @@ holds, whatever its Python state says. On top of that, the code around a script 
     began in a script region never writes over it. The window manager drops it when the operator's execute returns,
     when the browser is cancelled, and when its window refuses to close;
   - **a path the person typed** (or browsed to) in a file or folder property (a render's output, an export folder):
-    that file, or files directly in that folder, for the writer that reads that property only (C's writers pass
-    the property they read), until anything else sets the property (Python's set forgets it);
-  - **a folder named before any script region** (``register_writable``): Blender's cache updates folder, a library
-    folder the environment names.
+    that writer's outputs for the property and value they confirmed, until anything else sets the property
+    (Python's set forgets it). Render, File Output, Geometry Nodes, external texture bake, and Dynamic Paint
+    attach the derivation from their native path builders. Other typed file and folder properties use their
+    existing file or direct-child scope;
+  - **a folder named before any script region** (``register_writable``), each an entry of the one registry
+    ``fixed_folders`` (registered at startup by ``register_fixed_folders``; the only caller of ``register_writable``):
+    Media Studio's library (the one ``ANGELO_LIBRARY_DIR`` names, or the default beside the account store, which
+    ``ANGELO_CONNECTIONS_DIR`` may move outside every private folder), Blender's cache updates folder, the external
+    CLI's socket folder, Blender's online Essentials cache and an unsaved document's downloads base. C keeps these for
+    the process: a script's ``unvouch_path`` and the oldest-first trim never drop them (as programs' records), since
+    none could be named again after a region. Writability before the first script region proves nothing (C answers
+    yes to every path until one began), so ``test_blender_fixed_folders`` runs a script first, then writes into every
+    entry. A folder missing from the registry shows only where a writer uses it after a script ran: the suite runner's
+    ``--late-order`` (``ANGELO_QA_LATE_ORDER``, right after the add-on registers; the app logs once when it is on) runs
+    every suite so. It stays opt-in: about 38 suites hand their jobs a stand-in chat workspace (a plain folder the app
+    never uses), which the late order refuses as it should; they need the app's own workspace first. A
+    registration through a link an earlier session's script put on the way is refused (C's change record knows a link
+    by its own name); while that record can't be read every registration is refused and the log says why. A Temporary
+    Files folder changed after a script ran can't be named: downloads into an unsaved document then ask for a save or
+    a restart.
+
+  Angelo's own writer (``owned_paths.angelo_writes(root, ...)``: a copy's save, a job's render into its staging)
+  names the folders and files it writes, and C carries them to the job's threads (``Job::own``, a handle to them). A
+  path under one of them is Angelo's own even where a script set the data it is read from; anything else the job
+  writes on data a script set (a File Output node or a fluid cache folder its render evaluates) is judged as steered,
+  as any job's. A job with no staging names nothing.
 
   The open document's folder is never writable to Angelo's writers: a script chooses where the document is saved.
   It anchors only the file tools' own descriptors (``checkpoint_filesystem``, ``document_folder``), which write
   inside it as the person's file tools. Angelo's tools' own folders in it (``assets/downloads``, an engine
   project's ``.angelo``) are made by C part by part below that anchor (``make_dir_beside``), or adopted by identity
   when an earlier session made them (never through a link, never a folder a script made). A temporary or output beside a named file is made by C
-  (``create_beside``: exclusively, recorded as Angelo's) and renamed onto it. A file with other names (hard links)
-  is written only when it is the very file (by identity) Angelo made or the person named, unless it lies in
+  (``create_beside``: exclusively, recorded as Angelo's) and renamed onto it. A file an export writes beside its pick
+  by a name it derives (FBX clips, Pixel Art's palette) is classified by ``sibling_files.claim``. A missing file is
+  created exclusively. An existing file of the person's requires Replace in the browser for that destination and
+  file identity. A link (including a Windows name-surrogate reparse point, or a reparse point whose tag cannot be
+  read) or folder at the picked or derived name is refused; data reparse points such as cloud-provider placeholders
+  stay regular files in both ``sibling_files`` and the native write-vouch / ownership guard. Known limit: live
+  OneDrive Files On-Demand placeholder Replace with the native guard active is not exercised in automated CI (real
+  NTFS junctions and file symlinks are exercised in Windows native gtests, while cloud-provider placeholders are not
+  exercised on disk). Pixel Art writes a new file through its creating descriptor
+  and checks entry identities again at publication. The PNG uses ``require_writable``: the normal browser gives it
+  a pick for the run, and a trusted direct call may use any path the native writable check accepts. That check also
+  allows paths before the first script region. An approved palette receives a call-scope vouch only during publication.
+  Native call-scope vouches are process-wide while active. The caller filter above applies to native pick matching.
+  A file with other names (hard links) is written only when it is the very file (by identity) Angelo made or the person
+  named, unless it lies in
   Angelo's sealed private folders: a script could link a file of the person's into a folder Angelo writes. Every
   Blender writer operator (one whose file browser saves: ``check_existing`` on by default) that Angelo's own code
   calls is checked at the operator call, for every path property it is given; saving the open document over itself
   stays allowed.
+
+  **Job staging.** Angelo registers the staging name before creation. Once the directory is held, C also
+  records its identity and gives the trusted writer access while the descriptor is open. The grant ends
+  before that descriptor closes. A directory kept after failed cleanup or for recovery stays protected from
+  confined writes by name and identity, including when its parent moves. Recovery can add a verified spelling
+  for a marked directory. Its earlier spellings stay sealed and recovery gets no writer grant. On Windows,
+  cleanup removes through an identity-checked handle. On POSIX, cleanup moves the entry into a new working
+  directory before checking its identity for removal. If a different entry moved, cleanup leaves it intact
+  and tries to return it to its former name without replacing anything there. The guard releases the identity
+  and all its registered spellings together after the held descriptor shows the directory has been unlinked.
+  The registry is process-local. Recovery reestablishes protection for a marked directory it can verify
+  after restart. An external removal that Angelo cannot verify can leave the denial in place until restart.
 
   **Output paths in data: the data decides, not the place.** Blender's writers build an output path from data
   when they write (a render's pattern, its views' suffixes, a bake's and a cache's names, a node's folder and file
@@ -778,15 +1078,12 @@ holds, whatever its Python state says. On top of that, the code around a script 
   point a path anywhere it may read (relinking a texture is ordinary agent work; an operator's own arguments are
   judged by what the operator does). Instead, what it sets is tagged where it is set
   (``bpy_angelo_guard_confine_tagged.cc``): every property, from Python or from C on its thread
-  (``RNA_property_*_set``; any type, no list), by its data-block's session id, the data's RNA type (and each type it
-  refines) and the property, so a strip's file is not the render's and a node's name is not a File Output item's;
-  and every data-block a confined thread makes or copies, whose data is all the script's. Data a confined open, append or link
-  reads is the script's only when its .blend is script-made (in C's change record, or where Angelo's writers may
-  write); a person's own project a script opens stays the person's, as if they had opened it: who authored the
-  data decides, not who pressed open. A writer judges a write when any input its path is built from is tagged, its owner is the
-  script's, or its job started inside a script region (``BPY_angelo_guard_script_set``,
-  ``_script_originated``; the writers' call sites: ``bpy_angelo_guard_confine_writers.cc``), and only then: a
-  person's job on the person's own data is never judged, whatever the agent does meanwhile. It then asks
+  (``RNA_property_*_set``), by its data-block's session ID, the RNA instance address, its type (and each base type)
+  and the property. A confined thread also records the maker of each data-block it creates or copies. Data a
+  confined open, append or link reads counts as script-made when its .blend was authored by a script, as recorded
+  by C's change record or the locations Angelo's writers may use. A writer judges a write when a script set an input,
+  supplied its location data or started its job inside a script region (``bpy_angelo_guard_confine_writers.cc``). A person's job on the
+  person's own data writes as before, whatever the agent does meanwhile. A judged writer asks
   ``BPY_angelo_guard_output_allowed`` with the path it is about to write and the property it read it from: a place
   C allows, what the person typed into that very property (a typed pattern covers its own expansions: ``#`` frames,
   ``{name}`` values, and frame digits and an extension after its last part, never another name or folder), or a NEW
@@ -865,16 +1162,18 @@ its re-read of f9f24cc6ffd, round 3: "the data decides, not the place").
 
 * **Each writer declares its inputs.** Every such writer names the data its path is built from: properties of data
   in data-blocks, each with the RNA type that defines it (``BLI_angelo_writers.hh``: ``angelo_writers::Input``; the
-  render, File Output, multires and geometry-nodes bake lists are in ``BKE_angelo_writer_inputs.hh``). The first
-  input is the tag: the property the path itself is read from. A declared type and property no RNA type has is
+  render, File Output, multires and geometry-nodes bake lists are in ``BKE_angelo_writer_inputs.hh``). Each input
+  has an explicit kind. Locations include the tag (the base path or folder) and name parts such as a File Output
+  file name, a view suffix used for separate files, or an ID name used by a template. Refinements include formats,
+  flags, numeric values, EXR layer names and the target or index a writer uses. An unknown RNA property is
   judged on every write (over-judging, logged), never let through. A mesh's external multires displacements (written
   by every save and autosave), Save Sequence's frames and a packed bake's unpacking (which also removes the bake's
   folders) are writers like the others. ``c_write_sinks`` lists every place C and C++ open a file for writing:
   each asks a gate before it writes, in its function or its named caller, or says why its path is never from data
   (``test_native_c_write_sinks``).
-* **When a write is judged.** When a confined script set any input, or the data-block holding it was made, copied,
-  appended or linked inside a script region (``BPY_angelo_guard_script_set``, the v200 lane's record of what scripts
-  set), or when the writer's job began inside a script region (on a thread running agent code, or while a region
+* **When a write is judged.** When a confined script set an input of a data-driven path, when a script made,
+  copied, appended or linked the data-block holding a path or an escaping name part, or when the writer's job began inside a
+  script region (on a thread running agent code, or while a region
   ran: a script's own render, bake or viewport render, and every thread its job hands work to). Otherwise nothing
   changes: a person's render or bake of their own data writes everything while the agent works, whatever regions run
   meanwhile, and data a script set elsewhere (a relinked texture) never touches their outputs. A WM job's run begins
@@ -885,15 +1184,166 @@ its re-read of f9f24cc6ffd, round 3: "the data decides, not the place").
   (agent code writing for itself, a thread no job made) is judged by its inputs alone; a path agent code passed
   itself was judged where it passed it, and the file gate judges that write.
 * **What a judged write must be.** One Angelo's output may take for the property it was read from
-  (``BPY_angelo_guard_output_allowed`` with the tag): Angelo's own folders, what it made, what the person typed into
-  that very property, or a new file below an anchor C accepts. The tag names the data the person edits: a writer
+  (``BPY_angelo_guard_output_allowed`` with the tag): what the person typed into that very property; then Angelo's
+  own folders, what it made, or a new file below an anchor C accepts.
+* **A path a script set never leads where the script could not write** (the review of 9533c52a698, SHOULD-1).
+  Each declared RNA instance keeps a 64-bit fingerprint of every value a confined script stored there, each with
+  the chat that stored it, so a matching value follows its setter through Undo and Redo however many values came
+  since (a turntable's views, a per-frame loop). When different chats stored the same value, it grants neither chat
+  authority. A value no script stored answers as the person's, and a new value from another chat answers that
+  chat. After the first committed value beyond 65,536 distinct values on one instance, further unrecorded values
+  require judgment with no chat authority. Existing votes survive, and updates to them use in-place lookup
+  (about 768 KiB at 10,000 values, 3 MiB at the cap). An overflowed unidentified history can also mask a vote
+  on an identified instance of that owner and property. String values are compared by a 64-bit prefix of
+  their SHA-256 digest.
+
+  In 2.3.0, the native runner for ``angelo_execute_python`` opens a writer-provenance scope on the thread that runs
+  the call. An identified input's entry value and vote are the ones it holds immediately before that chat first
+  edits it in the call. Earlier operations in the call can set that value without casting a vote. Every accepted
+  store votes during the call, including a temporary destination used for a preview. After execution, result read-back
+  and confined cleanup, the runner restores the entry vote if the same live Main, owner allocation, data allocation,
+  owner session UID and instance key hold the entry value and the path context still matches. The check includes
+  the blend path, the input's library base when linked, the working directory for paths that can use it, the
+  Multires mesh, and the template variables the writer uses. Save As to a different blend path after the input's
+  first edit keeps the new vote even for an absolute destination. Replacing a File Output item keeps the new vote
+  as well. If Undo replaces the watched Main during the call, that call's scope keeps its votes. The runner
+  withdraws an entry vote the call added when none existed and otherwise puts back the prior vote, including a
+  different chat's vote or a mixed vote.
+  Other values keep their votes. Job threads, unidentified instances and stores without an effective chat keep
+  their ordinary voting behavior. An intervening store to the same instance outside the scope, a changed rejection
+  or an unreadable path context leaves its votes in force.
+
+  The runner closes the scope when the call returns or raises, including a refusal or timeout that unwinds the run.
+  A job started by the call is still judged. If the entry vote was restored, a job that reads the input after the
+  call ends uses that vote. A same-value store followed by starting a job in that call can therefore leave the
+  job with a prior chat's vote when the job reaches the writer.
+  Putting a value back in a later call is a new choice: it votes for the chat that set it, so the person's later
+  render over existing files at that path is judged. When a known path choice caused the refusal and the writer can
+  use confirmation, typing or picking the setting again records the person's own choice. An owned job's root
+  restriction gives the ordinary refusal. The person's write to a closed chat workspace asks for another destination.
+  A changed refinement alone, unknown provenance, an unbegun job, or a write from an agent's job gives the ordinary
+  refusal. Unconfined edits add no setter record. A path inherits
+  its data-block's maker when no setter answers. A name part inherits the maker if the name can leave its
+  folder through a leading separator, drive or ``..`` component. File Output
+  compares the path the compositor built from Directory, file name and item name with the expanded Directory.
+  It joins the inputs before substitution and compares normalized path components using the compositor's
+  template variables. An inherited ``{node_name}.png`` can stay inside the chosen folder, as can a leading
+  separator from ``{blend_dir}/`` after the join on POSIX. A parent component formed by expansion can take the
+  name outside Directory and bring in its maker's vote. The original RNA identities supply the setter votes,
+  and the file gate still checks the destination. An appended script-made image
+  carries its maker's provenance until a later script chooses its path. A default item name such as ``Beauty``
+  leaves that choice to the folder input.
+  The locations that carry script provenance must agree with the writing chat to reach its folder. A changed
+  refinement still triggers the destination check for a data-driven write. If only refinements were set, the
+  check grants no chat authority. Changing the render format therefore allows another chat to choose its own
+  output path, while changing the name of a File Output item still affects which chat can write its file.
+  Mixed and unknown location provenance close every chat folder. Within the data-block's session UID, the record
+  names a bake by its modifier's persistent UID and bake ID, a modifier by its persistent UID, a File Output item
+  by its node and item identifiers, and a node by its identifier. Other records use the instance's RNA path or
+  its identifier within the owning modifier. Undo and array reallocation can preserve the same instance record.
+  The records use a stable identity for each chat UUID, so a restored chat can use its earlier data with a new
+  execution handle. A retired handle opens no folder.
+  A declared store marks the input pending on its owner before the write, including changes to the instance key.
+  While pending, its provenance grants no chat authority. The gate commits the effective RNA value once, after
+  uniquification, clamping and any matching update callback. An unmatched store settles at the next declared
+  edit or confined scope exit using its captured value. An unchanged rejection or an update that puts back
+  the pre-store value changes neither the votes nor the overflow state. A changed rejection records a zero for
+  the observed value. That zero survives a later temporary store, restoration or Undo. A rejection whose value
+  cannot be read temporarily requires judgment for every value. Native callers that use ``StoreWithUpdate`` must
+  make its matching ``Update`` the next declared edit on the thread. If another store intervenes, the first
+  store settles at its captured value and a later update cannot amend that record.
+  A writer called inside a pending update can be refused before the callback finishes. Enabling disk cache on a
+  saved document with simulation frames in memory can trigger this limit during their conversion to disk. A refused
+  conversion reports the failed output, keeps the memory cache, and rolls back the disk-storage switch.
+  The place must be one the script itself could have changed: never a private folder (Angelo's state,
+  Media Studio's library, any folder kept for Angelo's own writes), a startup folder (the updates folder among them),
+  a tool-output folder (every unsaved document's downloads, in this and other Angelo processes) or a share
+  (``Folders::steered``: the confined judge's own answer, with nothing noted). This is the person's later render, bake
+  or image or text save of what a script pointed there, and a job a script started. Angelo's own writers name their
+  paths in code (a copy saved into Media Studio or a flow, a job's render into its staging, a bake's copies, a
+  reference picture): each runs inside ``owned_paths.angelo_writes()``, and a job begun there carries its declared
+  roots to its threads (``angelo_writers::Job::own``). Only those roots exempt a write from steering. An Angelo job
+  needs a declared root to write any chat folder, even with untagged data. On a confined
+  thread the scope marks nothing (``test_native_fixed_folders`` pins every copy save and the job runners' start).
+  An explicit image path passed to ``save(filepath=...)``, ``save_render(filepath=...)`` or ``image.save_as``
+  is checked at the call and by the file gate when a script writes it. Tile numbers and suffixes can refine that
+  filename. The tag names the data the person edits. A writer
   that runs on an evaluated copy (a cache, a fluid domain, a Dynamic Paint surface, a proxy build's copy of a strip)
   gives the original's, where their typed value is kept. A folder a writer fills without asking per file is judged by
   ``BPY_angelo_guard_folder_allowed``; Mantaflow writes its own files below a fluid cache's folder, so that folder is
-  what is judged. Refused, the file is not written, the job reports the refusal's text
-  and stops where the writer stops on a failed write.
-* **Cost.** A write whose inputs nobody tagged costs one lookup per input (a hash set by the data-block's session
-  uid and the property's name) and no file system call; the path is resolved only for a judged write.
+  what is judged.
+* **What confirmation covers.** The judged writer supplies the setting and the file or directory from which
+  it derived the output. The typed tag matches the original property and the confirmed spelling, including a
+  directory-only render setting's trailing separator. Templated settings also match the document path at
+  confirmation. The gate checks the writer's actual destination and its resolved containment. A link below
+  the writer's directory cannot redirect the confirmation into a different folder, and reselect guidance is
+  only shown when reselecting that setting can authorize the destination. A confirmed setting cannot
+  give a confined writer authority or open a chat workspace to the person's job.
+  An agent-chosen render output path, compositor File Output Directory or Geometry Nodes bake folder (the
+  modifier's directory or a bake's custom Path) is never confirmed: typing or picking the same value, or the
+  person's own Bake or Delete Bake, leaves the write refused, without reselect guidance, until the person sets
+  another value (whose history holds no agent vote), as in R12.
+  Known limit: on POSIX, if a confirmed templated destination (for writers that keep confirmation, such as
+  external texture bakes or Dynamic Paint) expands through an ancestor symbolic link outside the approved
+  destination, write-time containment resolves the expanded anchor after that link rather than re-checking the
+  ancestor link against an approved root.
+
+  * Render outputs, compositor File Output nodes, and Geometry Nodes disk bakes do not confirm an agent-chosen
+    or unchanged inherited destination: typing or picking the same path, or invoking Bake or Delete Bake, keeps
+    the write refused until the person changes the setting to a different value (whose history holds no agent
+    vote; a genuine native change to a new path remains confirmable even on a script-originated owner or after
+    a format-only agent edit).
+    Deleting or rebaking a Geometry Nodes disk bake removes ``meta`` and ``blobs`` directly while keeping the
+    bake root and modifier directory in place.
+    Known limit: a Geometry Nodes custom Path's control is disabled while baked, so an agent-chosen or
+    agent-duplicated custom bake folder stays refused for Delete Bake and rebaking while its bake exists.
+  * An external texture bake derives its filename from the confirmed file and its object, material and tile
+    names. A Dynamic Paint sequence uses its confirmed Output Path for that surface's own frames, including
+    subfolders supplied by its output names.
+  * A point cache with an external Path uses its own typed directory. An internal disk cache derives its
+    folder from the saved document and has no Path control. On refusal, a synchronous bake cancels
+    with the failed path in the operator's error reports. A background bake reports through its job.
+    Known limit: an internal cache's name an agent changed in one call and put back in a later call stays the
+    agent's choice, and the cache has no Path field to choose again. The person's Bake is refused until the
+    cache gets a new name or an external Path. A put-back within the same call is restored with the call.
+* **What a refused job reports.** A fluid bake refused before starting leaves the cache state and pause
+  frames untouched. Its report carries the complete diagnostic. After starting, point-cache, Geometry Nodes,
+  fluid, Dynamic Paint and Ocean bakes use the first failed output from the job's writer or an evaluation
+  task before publishing completion; Mantaflow propagates save failures and their failed filename back to
+  C++ so the cache stays unbaked, and point-cache bakes settle their baked flags after the final
+  frame-restoration evaluation so cache flags and operator status agree. A Geometry Nodes rebake or deletion
+  asks the writer gate for every requested bake before it deletes any bake or resets any cache, so one refused
+  destination leaves every bake of the batch as it was; it then deletes each bake's metadata and blobs directly
+  while keeping the bake and modifier directories in place. Known limit: a filesystem failure while deleting (a
+  read-only or locked file) is reported, but bakes deleted before it stay deleted and the failing bake can be
+  left partly removed. Known limit: on Windows, recursive deletion follows a directory junction manually placed
+  inside an authorized ``meta`` or ``blobs`` directory, because the writer gate checks the named bake
+  directories before removal rather than inspecting each descendant.
+  A File Output error identifies the failed
+  image in the render's reports, while other permitted outputs can still be written. The report retains the
+  English diagnostic beside the localized text for the agent. Files successfully written before a later
+  failure may still exist on disk.
+* **Cost.** The registry in ``BLI_angelo_writers.hh`` is shared by
+  every writer declaration and the setter. A confined set of any other property records only owner-level history
+  for diagnostics, so setting vertex coordinates builds no per-vertex RNA keys or digests. Declared inputs record
+  the owner session UID, type and property, a stable instance key and a bounded history of scalar values or string
+  digests. A call shares one Main lifetime watch. Each snapshot watches its owner and watches data separately when
+  the data is distinct. It records the blend path at the first edit and gathers any input-specific path context.
+  A local ID name needs no working-directory lookup or path-context digest. At exit, only an instance whose entry
+  value received an in-scope vote can reach read-back and path-context comparison. An unconfined RNA set makes
+  the usual confinement check without accessing the records.
+  RNA callback dispatch checks for the matching declared store before attempting to record an update. An ordinary
+  untagged path needs no path resolution. An evaluated cache writer resolves its original data only when a recorded
+  property or a judged write needs it.
+  File Output reuses its finished path and template map, with a directory comparison per item and view and one
+  extra substitution only for a templated Directory. The comparison supplies the prefix of the actual filename
+  for any later confirmation check. The setter benchmark does not measure a multi-pass, multi-view render.
+  ``test_blender_chat_writer_set_cost`` reports ns/set for a
+  million ``MeshVertex.co`` writes and 50,000 sets each of ``render.filepath`` and ``render.resolution_x`` per
+  sample, in and out of confinement. The latter two include their existing path check and update, respectively.
+  It also reports the median and p95 for 10,000 distinct ID renames followed by allocating and freeing 4,096
+  scratch meshes in the same call. Timings cover the renames, the scratch operation and the whole call, in both
+  arms. The receipt includes paired differences and raw samples for comparison across binaries.
 * **The writers that ask, and their inputs:**
 
   ===============================================  ================================================================
@@ -904,10 +1354,11 @@ its re-read of f9f24cc6ffd, round 3: "the data decides, not the place").
   ``movie_write.cc``), the viewport render         ``use_multiview``, ``views_format``; with templates the scene's
   (``render_opengl.cc``)                           ``name``, ``camera``, resolution and frame rate, and the
                                                    ``name`` of its camera and of every camera a marker binds
-  File Output node (``FileOutput::save``)          node ``directory``, ``file_name``, ``name``, item names, format;
+  File Output node (``FileOutput::save``)          node ``directory``, ``file_name``, item names, format;
                                                    the scene's view suffixes and template values
-  point caches: frames, clears, renames            cache ``filepath``, ``name``, ``index``, ``use_external``,
-  (``pointcache.cc``)                              ``use_disk_cache``, ``use_library_path``, the owner's ``name``
+  point caches: frames, clears, renames            external cache ``filepath``, cache ``name``, ``index``,
+  (``pointcache.cc``)                              ``use_external``, ``use_disk_cache``, ``use_library_path``,
+                                                   the owner's ``name`` for an unnamed internal cache
   geometry-nodes bakes: meta, blobs, removal       modifier ``bake_directory``, bake ``directory``,
   (``object_bake_simulation.cc``,                  ``use_custom_path``, ``bake_target``, names
   ``bake_items_serialize.cc``)
@@ -922,9 +1373,9 @@ its re-read of f9f24cc6ffd, round 3: "the data decides, not the place").
   (``proxy.cc``, ``movie_proxy_indexer.cc``)       file names, the editing's proxy storage
   clip proxies (``movieclip.cc``,                  clip proxy ``directory``, ``filepath``, ``use_proxy_custom_directory``
   ``clip_ops.cc``)
-  image save, Save All, the close dialog's         image ``filepath``, ``filepath_raw``, ``source``, ``name``, the
-  "save modified images" (``BKE_image_save``)      scene's view suffixes
-  text save (``text_ops.cc``)                      text ``filepath``, ``name``
+  image save, Save All, the close dialog's         image ``filepath`` (also ``filepath_raw``); sequence, movie or
+  "save modified images" (``BKE_image_save``)      tiled ``source``, tile number and separate-view suffixes when used
+  text save (``text_ops.cc``)                      text ``filepath``
   unpack to original or local files                the data-block's ``filepath``, ``filepath_raw``, ``name``
   (``packedFile.cc``)
   ===============================================  ================================================================
@@ -973,6 +1424,43 @@ its re-read of f9f24cc6ffd, round 3: "the data decides, not the place").
 What is not covered (residual risk)
 -----------------------------------
 
+* **A background job's output folders, between two checks.** A job's writer (a render, bake, cache or export, the
+  video encoder) writes into its staging folder by name, and the job checks that the folders on the way are the ones
+  it holds before the writer starts, on every progress check and before publishing (:doc:`long_jobs`, "Files"); a
+  mismatch stops the job and publishes nothing. The job registers its staging folder with the confinement as it
+  takes it and retires it when it ends; while registered, the folder is protected like Angelo's other folders: an
+  agent script can't move it or a folder holding it, and makes and moves no link. A script's move already under
+  way as the job takes its folder, and changes by the person or other programs running as the same user, are found
+  by those checks instead: the job stops at the next one. The confinement doesn't cover the person's other programs:
+  they can already write anywhere such a change could lead. (Not a route: a move the guard checks while the folder
+  is registered is refused, and a check that finds a mismatch stops the job before it publishes.)
+* **Other spellings of a private folder named before it existed.** Folder names compare by spelling (letter case
+  folded for ASCII letters on macOS and Windows, exact on Linux) and, for a folder that existed when Angelo named it,
+  by identity. A spelling the file system takes as the same name (case beyond ASCII letters, a composed or decomposed
+  accent on macOS, a case-folding volume on Linux) is matched only for such an existing folder. Comparing every
+  spelling a volume accepts is planned for a later release. (Route: Some private folders, in another spelling.)
+* **An add-on calling the render engines' internals out of order.** Outside scripts, an add-on the person installed
+  can call ``_cycles`` or ``_bpy_hydra`` in an order their own engines never do and crash Blender, as in stock
+  Blender. Scripts can't (Native code, above). (Not a route: an add-on the person installed, outside any script.)
+* **Which step of a render reaches which internal.** Inside a callback of a render engine registered outside any
+  script, the gate checks the engine, the method and the frames, not which internals that step calls: the stock
+  engines' own code decides that, with no agent code between. (Not a route: the engines' code, not a script's.)
+* **A view or wait ended outside a script while a script's maker ran (Windows).** If an add-on outside scripts
+  unmaps a view or unregisters a wait at the very moment a script's ``MapViewOfFile`` or ``RegisterWaitWithQueue``
+  returns the same number, the script can keep that number, and later end or query whatever reuses it. Ownership
+  that follows each object's native lifetime is planned for a later release. (Route: Angelo's own running state,
+  until it restarts.)
+* **A render's texture cache.** With the scene's Texture Cache and Auto Generate options on (a script can turn both
+  on), a Cycles render can write ``.tx`` files for its image textures while it renders, natively and without a
+  per-path check. Where they go follows Cycles' own rules: the texture cache folder in Preferences (resolved against
+  the open file or the image's folder when it is relative), or, with none set, a ``blender_tx`` folder beside the
+  image, so an image a script points at another folder can bring such a folder and files there. Checking these
+  writes is planned for a later release. (Route: Your scene, and files your later writes make or remove.)
+* **A render engine freed by code its own render runs.** If code running inside a render engine's own native call
+  (a render statistics handler, for example) frees that render engine, by unregistering it, Blender frees it while
+  the call may still use it, as in stock Blender, and Blender can crash. For calls on other threads, each renderer
+  waits a bounded time (about five seconds) before Blender goes on. Deferring the free until those calls end is
+  planned for a later release. (Not a route: Blender's own render order, outside the confinement; an upstream fix.)
 * **Secrets Angelo holds in memory leave through the script's output.** A script can read what Angelo's Python
   holds (a provider key loaded from its record, an access token, a local endpoint's key) and print or return it:
   the result goes to the model provider as the tool result. Refusing the network does not stop this. It is
@@ -992,6 +1480,13 @@ What is not covered (residual risk)
   It can make Angelo misbehave or show wrong state until it restarts. Full isolation (agent scripts in a helper
   process, where nothing of
   Angelo's is in reach) is planned for the release after 2.1.0. (Route: Angelo's own running state, until it restarts.)
+* **Options refused only while a script runs.** Some operators refuse an option to agent code only while it runs
+  (``grant_guard.script_running``), not by the click ticket a guarded operator needs: Face Expressions' Remake Edited
+  and Allow Large Meshes (:doc:`face_expressions`, "The agent"). A control a script leaves in the interface (in a panel,
+  menu or header it draws), set to such an option, runs with it as the person's own when they click it later.
+  Buttons a script draws never mint a click ticket, so guarded operators (:doc:`grant_operators`) are not reached
+  this way. This is the deceptive-agent class, not an honest mistake. (Route: Angelo's own running state, until it
+  restarts.)
 * **Writers judged by their data (above).** Mantaflow writes its own files below the cache folder: the folder is
   judged, not each file. Python writers (an add-on's code in a render handler, such as the Freestyle SVG exporter) are
   not Blender's C writers and are not asked. Only RNA property sets are recorded (with the data-blocks a region
@@ -1122,6 +1617,14 @@ What is not covered (residual risk)
 * **Threads that already exist**: Angelo's own pools and consumers run only ``guard_work`` items
   (``test_native_guard_work`` inventories them). An add-on's own pools are full trust.
   (Not a route: add-ons' own pools are full trust, not a script's.)
+* **Deferred unregister and card list state** (``guard_work`` sites #1 and #3, 2.3.0). Unregister unwinds the
+  deferred modules only through ``guard_work`` items, so a raw callable a script planted in that list is refused, and
+  the card list helpers call only an exact, live ``weakref.ref``. Known limits (review-ag1-0341): an exception whose
+  own formatting also raises, while unregister logs a failed module, stops the unwind before the remaining modules
+  are cleaned up (``__init__.py``, ``unregister``); and the list-state checks cover the two weakref readers
+  (``card_list_input.opening`` and ``acted``), while other readers of ``ui.list_keys`` still assume valid state:
+  pointer motion through ``ui_kit_select.open_list``, and the keyboard through ``ui_kit_select.list_key``, which
+  calls a malformed ``closed`` entry directly. (Route: Angelo's own running state, until it restarts.)
 * **Hard links another program made** to a private file. (Route: Secrets Angelo holds in memory.)
 * **A module a script reloads** gets back what it held at the region's end where the reload replaced code (a reload
   defines nothing: the script can seed the namespace it runs in), and so does a namespace a script had the import
@@ -1153,6 +1656,12 @@ Routes a script can use itself (closed by the helper process, in the release aft
   a resumed session's output through Blender's own writers whose path it sets (an image save, an unpack of packed
   data). These files are named for Angelo's own saves, and 2.0.0 does not yet tell those saves apart from a
   script's writers. (Route: Your documents, with no Angelo window open.)
+* **A script can have Angelo bring in another chat's attachment.** ``angelo_attachment_file`` reads only the
+  calling chat's snapshot folder, named by the chat's id (``attachment_file._chat_id``: its session file's name and
+  its state's id, which must agree). Both live in Python state, which a script in Angelo's process can change in
+  place, so a script that rewrites both, and adds a record of the other chat's attachment to this turn, can have the
+  tool bring that file into this scene. The confinement still refuses the snapshot to the script itself. (Route:
+  Angelo's own running state, until it restarts.)
 * **After you connect an AI app, a script can rewrite that app's MCP settings file.** Once Connect has written an
   app's settings (``~/.codex/config.toml``, Claude's or Cursor's MCP settings), an agent script can rewrite that
   file the same way, for example to add a server the app then starts. Disconnect, or check the file, if an agent
@@ -1174,24 +1683,47 @@ Routes that need your later write:
   source), ``file.find_missing_files``, collection functions (``new``, ``remove``, ``move``), ``foreach_set``, ID
   custom properties, ``marker.camera_bind``, and ``driver_add``/``keyframe_insert`` (values the animation system
   writes later). A writer whose path is built from such data does not judge the write, so your later render, bake or
-  image save can write where the script steered it, over an existing file too. Rule 4 (no ``..``, leading
-  separator, drive or share in a name) applies to property sets only, not to ``ID.rename()``.
+  image save can write where the script steered it, over an existing file too. The same rule against escaping
+  names applies at entry to ``ID.rename``, ``file_output_items.new`` and ``StripElements.append``. Those calls can
+  still supply local names without a setter record. The registry gtest inventories compiled RNA string inputs
+  whose names match declared name parts on the receiver or a returned type. It checks that each one asks the
+  gate or has a source-based reason, such as an escaped modifier name or the maker attached to a new ID.
+  Differently named parameters and operator arguments require tracing the value through to the writer.
   (Route: Your scene, and files your later writes make or remove.)
-* **Tags do not travel with the data.** They last for the running session, on the data-block a script changed.
-  After you save and reopen, revert or recover the file, or copy the data (Full Copy, duplicate, node copy and
-  paste, append from your saved file), the values a script set count as yours.
+* **Tags are kept in the current process.** They belong to the data-block's session UID and the stable instance key.
+  An RNA path can change when its enclosing data is renamed or reordered. After you save and reopen, revert or
+  recover the file, or copy the data (Full Copy, duplicate, node copy and paste, append from your saved file), the
+  new data-blocks get fresh session identities. Blender can reuse a modifier's persistent UID after a modifier is
+  replaced, a File Output item identifier after an item is removed, or a node identifier after Undo rewinds the
+  tree's seed. The earlier record can apply to a reused identifier only when the value also matches. A later edit
+  or undo can restore exactly that same value. A bounded history covers older matching values while their
+  instance key still identifies them. An unrecorded rename can change an RNA path key.
   (Route: Your scene, and files your later writes make or remove.)
+* **A running writer can read original data on a job thread.** Render, compositor, proxy and bake gathers can read
+  original lists, arrays and input values while the main thread edits them. This includes reading the values and
+  instance keys for provenance. Pending stores and changes observed during a provenance lookup withhold chat
+  authority. The writer's destination and its original RNA values are still read at different points in the job.
+  The current gathers run where the job knows which inputs it will write. A job-start snapshot would miss inputs
+  discovered later and edits the job reads during its run. (Route: Your scene, and files your later writes make or
+  remove.)
 * **A path you typed with a template accepts the template's values.** An output path you typed covers its own
   expansions: each ``{name}`` any one part, the last part extra digits and an extension. A script that renames the
   scene (``contract.pdf`` with file extensions off), sets a view's suffix or a project variable chooses which of
   your files it names. Project variables (``bpy.data.project`` variables, ``{blend_dir_lib}`` from a library's
   path) are not tagged at all. (Route: Your scene, and files your later writes make or remove.)
-* **Which File Output node runs, and its own name, are not inputs.** A script can unmute or link one of your
-  dormant File Output nodes or switch the scene's compositor node group, and rename the node a ``{node_name}``
-  template uses: your next render writes there. (Route: Your scene, and files your later writes make or remove.)
+* **Which File Output node runs is controlled by the scene and the compositor graph.** A script can unmute or link
+  one of your dormant File Output nodes or switch the scene's compositor node group. ``{node_name}`` records an
+  RNA name set when that template uses the node. Initial item names from ``file_output_items.new`` go through
+  Blender's name validation and still lack a separate set record.
+  (Route: Your scene, and files your later writes make or remove.)
 * **Some data is tagged under another type than the writer asks about.** A set through ``ImagePackedFile.filepath``
-  (unpack to the original location writes there) or through ``PointCacheItem`` (``point_cache.point_caches[i]``,
-  the same cache) is not seen by those writers. A rigid-body world's cache is set through its scene while the cache
+  (unpack to the original location writes there) is not seen by that writer. ``Image.filepath_raw``,
+  ``SceneRenderView.camera_suffix`` and ``PointCacheItem`` use their writers' corresponding RNA aliases.
+  The registry audit compares writable properties across RNA structs using the DNA field path and bit mask that
+  makesrna emits. For manual getters it can compare a shared callback or an explicitly mapped DNA field. It
+  cannot infer that distinct callbacks read the same field, that a composed getter such as ``MovieStrip.filepath``
+  reaches a field also read separately, or that unrelated setters write a field as a side effect.
+  A rigid-body world's cache is set through its scene while the cache
   names an object: a script-set external disk cache there is not judged (your bake can clear files named like it).
   (Route: Your scene, and files your later writes make or remove.)
 * **Asset library files.** Save Brush or Pose Asset writes, and Delete Asset deletes, the file an editable asset
@@ -1411,9 +1943,10 @@ agent code for the session, so Angelo's own later calls through it are refused (
 SHOULD-2); a function a script builds from installed code with crafted bytecode is called installed by the
 region's end (SHOULD-3 of the same review); both close with the helper process.
 
-Cost and races: each confined property set takes one lock and records a string per base type (not yet measured
-on set-heavy scripts; ``benchmark_confinement`` measures the common cases), and a writer's first check of a declared
-input looks its type up in RNA from the job's thread, which can race an add-on registering on the main thread.
+Cost and races: each confined property set takes one lock and records the instance's setter for each base type.
+The cost on set-heavy scripts is unmeasured. ``benchmark_confinement`` measures the common cases. A writer's
+first check of a declared input looks its type up in RNA from the job's thread, which can race an add-on
+registering on the main thread.
 
 Known limits in 2.1.0
 ---------------------
@@ -1570,12 +2103,53 @@ refusal says what to do instead.
 * With Strict script protection on, the Windows link walk's refusals above (a drive letter Windows can't name, a
   link target with ``..``, an unknown reparse tag).
 
+Known limits in 2.3.0: each chat's own folder
+---------------------------------------------
+
+The per-chat file gate runs in a process that shares Blender's in-memory document across chats. The script
+isolation design gives each helper process its chat's own read and write root.
+
+* **Shared in-process data.** Paths in Blender data can reveal another chat's folder name. The file gate checks
+  execution and setter provenance independently of who knows the path. A script can still change a shared object
+  such as a list of names that another chat's own code later uses to construct an explicit request. The receiving
+  code acts with its own chat's authority when it passes those paths to a writer.
+  (Route: Angelo's own running state, until it restarts.)
+* **Angelo's own job roots.** Angelo's own writers declare their paths in code (``owned_paths.angelo_writes``).
+  A handler can affect the names written under those roots. Paths outside the roots follow the ordinary steered
+  rule, and a chat folder always needs a declared root for an Angelo-owned job to write there. C keeps each
+  distinct set of declared roots for the rest of the session (``intern_roots``, bpy_angelo_guard_confine_writers.cc):
+  about 0.3-0.5 KB per distinct job staging folder or own save target, so roughly 0.5 MB per 1,000 such jobs or saves,
+  freed at quit; a lookup reads only its own set. (Not a route: memory only.)
+* **Chats on one saved document.** They share that document's folder, as before 2.2.0; only an unsaved document's
+  chats each have one of their own. (Not a route: one document's folder, shared as it was before.)
+
+Each chat's own folder: cost
+----------------------------
+
+What the per-chat folder adds to a script run is the chat id parsed from the call key and interned once (a lock and a
+scan of the chats seen this session), one thread-local scope pushed and popped, and, per judged path, one more key
+comparison per registered parent (one in the app). Measured on Linux (c2d-highcpu-56, release build, background
+Blender, ``tests/python/angelo_agent/bench_chat_workspace.py``: the same build, a run for a chat and a run for no
+chat alternated ABAB, 20 rounds after 3 discarded warm-ups, every round counted):
+
+* a one-line script's admitted run: 1218.0 µs for a chat, 1216.5 µs for none (median difference +0.6 µs; the
+  chat side's quartiles 1212.6 to 1223.1 µs);
+* an ``open`` and ``read`` in an ordinary folder inside a script: 35.05 µs for a chat, 34.74 µs for none (median
+  difference +0.3 µs);
+* the same in the chat's own folder: 54.8 µs (quartiles 54.6 to 55.0). The shared folder before 2.2.0, measured the
+  same way on a build from before this change: 48.7 µs (another branch's build: the judge's code for that folder
+  is the same, the rest of the build is not). The likely cause, not isolated: the folder lies one level deeper
+  (``workspaces/<chat id>``), and each judged path's folders above its open folder are verified by identity on every
+  open, one more of them. An ordinary folder's opens are unchanged.
+
 Results
 -------
 
 A script result still records ``execution_mode="trusted_unconfined"`` and ``confined=false`` (``trusted_scripts``):
 these fields say the script is not sandboxed from the person's files and scene. ``confinement_restored`` lists what
-its end put back.
+its end put back. They are the host's receipt (chat, journal, activity row): a model's copy
+of a script result never carries them, failed or not (``model_results.SCRIPT_AUTHORITY``), so a refused script reads
+its refusal, never ``confined: false`` beside it.
 
 Strict script protection
 ------------------------
@@ -1655,7 +2229,8 @@ Tests
 -----
 
 * ``test_native_script_confinement``: every attack class, in a fresh interpreter, against the Python stand-in and
-  Angelo's real private-folder registry. It also pins that every native gate is wired.
+  Angelo's real private-folder registry. ``test_native_script_confinement_wiring`` pins that every native gate
+  is wired.
 * ``test_blender_confinement_attacks``: the same attacks against the C confinement in the app, and the module's
   surface.
 * ``test_blender_script_confinement``: operators, timers, draw handlers, handlers, driver functions and load-time
@@ -1670,6 +2245,29 @@ Tests
   extension module the app bundles and every module built into it, and fails on one nobody classified.
 * gtests: ``bpy_angelo_guard_confine_paths_test`` (aliases, descriptors, case, families) and
   ``bpy_angelo_guard_sha256_test`` (FIPS 180-4 vectors).
+* ``test_native_chat_workspace_delete`` and ``test_blender_chat_folder_attacks`` cover workspace retention through
+  save, deletion, document changes and expiry. The host suite covers retry after a failed flush and the first
+  delete-time alias scan. ``test_blender_chat_folder_writers`` exercises file writes after Undo, Redo, replacement,
+  one- and two-call restoration through the native tool executor, Save As, same-value and exceptional exits, and
+  preservation of another chat's vote. It also exercises inherited File Output templates and an unsaved disk-cache
+  toggle followed by the person's Save and bake. ``ConfinementWriterRestoreTest`` checks the history, allocation
+  lifetime, key-changing stores, path context and thread boundaries of a call. The in-app suite also checks a
+  put-back followed by Undo inside a single call. ``ConfinementWritersTest`` gives the File Output template
+  test a temporary Main and records its Directory change around the mutation. ``ConfinementWriterRegistryTest`` covers
+  the pending store, both history boundaries, same-value and interleaved stores, compiled RNA name arguments and
+  the SDNA aliases.
+  ``AngeloWritersTest`` covers the refusal-message matrix and the job's first refused evaluation task.
+  ``ConfinementVouchesTest`` checks that a derived output match uses the exact confirmed spelling, property,
+  and document. ``test_blender_chat_writer_recovery_gui`` covers the two approved controller calls around Save As,
+  stereo animation retries (refusal on retype/pick of an agent-chosen path, success on a different path), a
+  refused fluid bake and retry after confirmation, templated File Output refusal on retype and success on a
+  different Directory, Geometry Nodes modifier retype refusal and new-folder bake alongside custom-path Delete
+  Bake refusal, and a refused point-cache clear in both operator modes plus disk-conversion recovery. The
+  Dynamic Paint variant checks that a refused image stays on disk until the person's confirmation allows a new
+  frame.
+  For the timing comparison, run the same ``test_blender_chat_writer_set_cost`` fixture through
+  ``run_native_suites.py`` once per binary on a quiet machine. Compare each phase and whole-call median and p95
+  with the unconfined arm and the paired differences in ``chat-writer-set-cost.json``.
 
 Cost
 ----
@@ -1732,7 +2330,7 @@ code nested deeper than any fixed bound (lambdas and ``def`` chains, in a tuple 
 drops a renamed code object before each of 64 tries to read a private file refused every time with no accounting
 error; ``test_native_confine_hot_paths`` requires every such hook to ask first, every source and renamer of agent code
 to keep the count by identity, and the three parts never to offset each other. Exact instruction counts inside the
-measured function (callgrind, Linux, angelo-lane-latency, not a shipping build; stock Blender v5.3.0, 2.0.0
+measured function (callgrind, a Linux build machine, not a shipping build; stock Blender v5.3.0, 2.0.0
 e3d0c27531a, the single count b24a865f3c1 and this fix built alike, one run on 2026-11-20):
 
 * ``foreach_set("co")`` on 750,000 vertices, three calls: stock 1,597,525,301; 2.0.0 1,685,276,138 (+5.5%); single
@@ -1762,7 +2360,7 @@ allocation script 103.1 vs 105.3 ms, bmesh 153.5 vs 154.7 ms, generators 14.66 v
 7.94 ms, ``import numpy`` 1.53 vs 1.53 ms, a leftover generator step 0.030 vs 0.031 ms, ``io.open_code`` 38.8 vs
 38.4 µs).
 
-The record of what scripts wrote by file, identity and content (guard piece 7b, 2026-11-16, angelo-lane-upstream, not
+The record of what scripts wrote by file, identity and content (guard piece 7b, 2026-11-16, a Linux build machine, not
 a shipping build), against 8fefa49f222 built the same way, six ABAB rounds (``benchmark_confinement.py``; load 1–11,
 alternating): medians unchanged within noise (``x = 1`` 1.464 vs 1.432 ms, the modeling script 39.11 vs 38.96 ms, the
 allocation script 104.5 vs 106.2 ms, bmesh 153.9 vs 153.6 ms, generators 14.82 vs 14.40 ms, coroutines 7.80 vs

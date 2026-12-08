@@ -254,6 +254,15 @@ class ANGELO_OT_crash_save_report(Operator):
     def execute(self, context):
         try:
             flow.save_to(self.filepath)
+        except crash_flow.clip_paths.NotAFile as error:
+            self.report({'ERROR'}, rpt_("{name} is a folder or a link, and Angelo never replaces one: type another "
+                                        "name for the crash report",
+                                        name=os.path.basename(error.paths[0])))
+            return {'CANCELLED'}
+        except crash_flow.clip_paths.ReplaceUnconfirmed as error:
+            self.report({'ERROR'}, rpt_("{name} is already there: to replace it, choose it in the file browser, or "
+                                        "type another name", name=os.path.basename(error.paths[0])))
+            return {'CANCELLED'}
         except OSError as error:
             self.report({'ERROR'}, iface_(COULD_NOT_SAVE, reason=error.strerror or iface_(WRITE_FAILED)))
             return {'CANCELLED'}

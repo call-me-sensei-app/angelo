@@ -19,6 +19,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+import itertools  # noqa: E402
+_WINDOW_UIDS = itertools.count(1)   # Window stand-ins' session numbers (input_policy keys by them).
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -26,7 +28,8 @@ ADDON = ROOT / "scripts/addons_core/angelo_agent"
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 import angelo_agent  # noqa: E402
-from angelo_agent import card_kit as kit, chat_hint as hint  # noqa: E402
+from angelo_agent import (card_host_input, card_kit as kit, card_room, chat_hint as hint, chat_icon,  # noqa: E402
+                          row_audience, session_rail, ui_text, view_overlap)
 from test_native_notice_cards import VIEW, controls, labels  # noqa: E402
 
 MAC = {"ctrl": True, "alt": True, "type": "N", "name": "N"}
@@ -71,6 +74,26 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(hint.key_caps({"oskey": True, "type": "SPACE", "name": "Spacebar"}, False), ("Win", "Spacebar"))
         self.assertEqual(hint.key_caps(None, True), ())
 
+    def test_key_caps_keep_angelo_translation_when_it_equals_source(self):
+        """A valid "Angelo"-context translation equal to the English key name ("Option" in Russian) must not fall
+        back to Blender's default context ("Флажки" = checkboxes, "Сдвиг" = displacement, "Kazanç" = profit)."""
+        catalogue = {
+            ("Angelo", "Ctrl"): "Ctrl", (None, "Ctrl"): "नियंत्रण",
+            ("Angelo", "Option"): "Option", (None, "Option"): "Флажки",
+            ("Angelo", "Alt"): "Alt", (None, "Alt"): "ऑल्ट",
+            ("Angelo", "Shift"): "Shift", (None, "Shift"): "Сдвиг",
+            ("Angelo", "Cmd"): "Cmd", (None, "Cmd"): "[Cmd]",
+            ("Angelo", "Win"): "Win", (None, "Win"): "Kazanç",
+        }
+        fake = lambda message, context=None: catalogue.get((context, message), message)  # noqa: E731
+        with mock.patch.dict(ui_text._pgettext, {"iface": fake}):
+            self.assertEqual(hint.key_caps(MAC, True), ("Ctrl", "Option", "N"))
+            self.assertEqual(hint.key_caps(MAC, False), ("Ctrl", "Alt", "N"))
+            self.assertEqual(hint.key_caps({"shift": True, "oskey": True, "type": "F5", "name": "F5"}, True),
+                             ("Shift", "Cmd", "F5"))
+            self.assertEqual(hint.key_caps({"oskey": True, "type": "SPACE", "name": "Spacebar"}, False),
+                             ("Win", "Spacebar"))
+
 
 class CardTests(unittest.TestCase):
     def card(self, kind="manual", state="docked", caps=("Ctrl", "Option", "N")):
@@ -83,10 +106,13 @@ class CardTests(unittest.TestCase):
         for w, h, scale in ((1400, 900, 1.0), (2800, 1800, 2.0), (520, 420, 1.0), (300, 260, 1.0), (1000, 700, 1.5)):
             plan = self.plan(self.card(), w, h, scale)
             x, y, cw, ch = plan.card
+            self.assertEqual(plan.scale, scale, "never below the interface scale (FR-12)")
             self.assertGreaterEqual(x, 0, (w, h))
             self.assertLessEqual(x + cw, w + 0.5, (w, h))
             self.assertGreaterEqual(y, -0.5, (w, h))
             self.assertLessEqual(y + ch, h + 0.5, (w, h))
+            if "card" in plan.scroll:   # Too short for it: it scrolls, never smaller (FR-12); where each control is
+                continue                  # drawn, clipped to its window, is test_native_card_draw's to check.
             for op in controls(plan):
                 rx, ry, rw, rh = op[1]
                 self.assertTrue(x <= rx and rx + rw <= x + cw + 0.5 and y <= ry and ry + rh <= y + ch + 0.5, op)
@@ -193,7 +219,7 @@ class WatchTests(unittest.TestCase):
     def setUp(self):
         hint.reset()
         self.host, self.done, self.state, self.director = FakeHost(), set(), ["docked"], [False]
-        window = SimpleNamespace(screen=SimpleNamespace(is_temporary=False), as_pointer=lambda: 1)
+        window = SimpleNamespace(screen=SimpleNamespace(is_temporary=False), as_pointer=lambda: 1, session_uid=1)
         bpy = types.ModuleType("bpy")
         bpy.context = SimpleNamespace(window_manager=SimpleNamespace(windows=[window]))
         bpy.app = SimpleNamespace(background=False)
@@ -267,6 +293,22 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(self.host.events[-1], ("withdraw", "chat_hint"))
         self.assertEqual(self.done, set())              # Never shown: not remembered.
 
+    def test_a_hint_shown_then_lost_with_its_area_is_remembered_when_the_chat_comes_back(self):
+        """A 1024 x 700 window: the hidden hint stood over the Outliner, which the docking chat took; card_host
+        requeued it as lost, and bringing the chat back withdrew it without remembering what the person read."""
+        self.done.add("manual")
+        self.tick()
+        self.tick("hidden")
+        card = self.host.visible
+        self.assertEqual(card.hint, "hidden")
+        card.opened(self.host)                          # card_host showed it (card_kit.opened).
+        self.host.visible, self.host.waiting = None, [card]   # Lost with its area: waiting again.
+        card.closed("lost")
+        self.host.pump = lambda ready: None
+        self.tick("docked")
+        self.assertEqual(self.host.events[-1], ("withdraw", "chat_hint"))
+        self.assertEqual(self.done, {"manual", "hidden"})
+
     def test_a_waiting_hidden_hint_is_withdrawn_when_the_chat_comes_back(self):
         self.done.add("manual")
         self.host.pump = lambda ready: None
@@ -317,8 +359,8 @@ class AnchorTests(unittest.TestCase):
             plan = card._place(b, w, h, 0, 0, point)
             x, y, cw, ch = plan.card
             self.assertTrue(0 <= x and x + cw <= w + 0.5 and y + ch <= h + 0.5, (w, point))
-            arrow = [op for op in plan.ops if op[0] == "kit" and op[1] == "chat_hint_arrow"]
-            self.assertEqual(len(arrow), 1, (w, point))
+            arrow = [op[1] for op in plan.ops if op[0] == "screen" and op[1][1] == "chat_hint_arrow"]
+            self.assertEqual(len(arrow), 1, (w, point))   # Drawn where laid out in every language (card_room).
             ax, ay, aw, ah = arrow[0][2]
             self.assertAlmostEqual(ay, y + ch, delta=0.5, msg="its base on the card's top edge")
             self.assertLessEqual(ay + ah, h, "its tip inside the region, under the top bar")
@@ -329,7 +371,7 @@ class AnchorTests(unittest.TestCase):
     def test_without_a_button_over_the_region_it_keeps_the_corner(self):
         card = self.card()
         plan = card._place(card._build(VIEW, 1.0, 1400, kit.UiState()), 1400, 900, 0, 0, None)
-        self.assertFalse([op for op in plan.ops if op[0] == "kit" and op[1] == "chat_hint_arrow"])
+        self.assertFalse([op for op in plan.ops if op[0] == "screen" and op[1][1] == "chat_hint_arrow"])
         self.assertLessEqual(plan.card[0] + plan.card[2], 1400 - 96)
 
     def test_shows_in_the_area_right_under_the_button(self):
@@ -337,16 +379,98 @@ class AnchorTests(unittest.TestCase):
             return SimpleNamespace(name=name, regions=[SimpleNamespace(type='WINDOW', x=x, y=y, width=w, height=h)])
         chat = area("chat", 1700, 0, 594, 1350)
         props = area("properties", 1290, 0, 405, 1100)
-        outliner = area("outliner", 1290, 1103, 405, 250)
+        outliner = area("outliner", 1290, 1103, 405, 900)
+        short = area("short outliner", 1290, 1103, 405, 60)
         view = area("view", 0, 120, 1286, 1230)
         window = SimpleNamespace(screen=SimpleNamespace(areas=[view, props, outliner, chat]))
         bpy = SimpleNamespace(context=SimpleNamespace(preferences=SimpleNamespace(system=SimpleNamespace(ui_scale=1.0))))
         with mock.patch.dict(sys.modules, {"bpy": bpy}):
-            self.assertIs(self.card((1780, 1840, 1380)).target_area(window), chat)
-            self.assertIs(self.card((1300, 1380, 1380)).target_area(window), outliner, "the topmost one under it")
-            self.assertIsNone(self.card(None).target_area(window), "no button drawn: the host's 3D view")
+            self.assertIs(self.card((1780, 1840, 1380)).target_area(window, VIEW), chat)
+            self.assertIs(self.card((1300, 1380, 1380)).target_area(window, VIEW), outliner, "the topmost one under it")
+            # An area too short for the card whole (its buttons would scroll away): the next one down takes it.
+            low = SimpleNamespace(screen=SimpleNamespace(areas=[view, props, short, chat]))
+            self.assertIs(self.card((1300, 1380, 1380)).target_area(low, VIEW), props)
+            self.assertIsNone(self.card(None).target_area(window, VIEW), "no button drawn: the host's 3D view")
             narrow = SimpleNamespace(screen=SimpleNamespace(areas=[area("narrow", 1700, 0, 200, 1350)]))
-            self.assertIsNone(self.card((1780, 1840, 1380)).target_area(narrow), "too narrow: the 3D view instead")
+            self.assertIsNone(self.card((1780, 1840, 1380)).target_area(narrow, VIEW), "too narrow: the 3D view instead")
+
+    def test_target_area_measures_candidate_insets_and_arrow_room(self):
+        # Chat fit r4 SHOULD 1: _holds must measure the candidate area with the real host's overlays/insets and
+        # actual region height/arrow placement, not a tall synthetic empty-UI layout.
+        top_region = SimpleNamespace(type='WINDOW', x=1290, y=500, width=405, height=400)
+        low_region = SimpleNamespace(type='WINDOW', x=1290, y=0, width=405, height=495)
+        shelf = SimpleNamespace(type='ASSET_SHELF', x=1290, y=500, width=405, height=180)
+        top_area = SimpleNamespace(name="top", type='VIEW_3D', as_pointer=lambda: 11, session_uid=11,
+                                   regions=[top_region, shelf])
+        low_area = SimpleNamespace(name="low", type='PROPERTIES', as_pointer=lambda: 22, session_uid=22,
+                                   regions=[low_region])
+        window = SimpleNamespace(screen=SimpleNamespace(areas=[low_area, top_area]))
+        bpy = SimpleNamespace(context=SimpleNamespace(
+            preferences=SimpleNamespace(system=SimpleNamespace(ui_scale=1.0),
+                                        view=SimpleNamespace(use_region_overlap=True))))
+        shelf_add = SimpleNamespace(places={})
+        rail = SimpleNamespace(top_inset=lambda regions, region: 0.0)
+        chat_mod = SimpleNamespace(_views={}, ui_scale=lambda: 1.0)
+        card = self.card((1320, 1380, 920))
+        # Without the 180px shelf inset, 400px easily fits the card; with the shelf inset, top_area must scroll
+        # while low_area holds it whole, so target_area must pick low_area.
+        bare = card.layout(VIEW, top_region.width, top_region.height, 1.0, kit.UiState())
+        self.assertFalse(bare.scroll, "without overlays, top_region looks tall enough")
+        fakes = {"asset_shelf_add": shelf_add, "session_rail": rail, "chat_view": chat_mod}
+        with mock.patch.dict(sys.modules, {"bpy": bpy, **{"angelo_agent." + k: v for k, v in fakes.items()}}), \
+                mock.patch.object(angelo_agent, "asset_shelf_add", shelf_add, create=True), \
+                mock.patch.object(angelo_agent, "session_rail", rail, create=True), \
+                mock.patch.object(angelo_agent, "chat_view", chat_mod, create=True):
+            self.assertIs(card.target_area(window, VIEW), low_area)
+
+    def test_target_area_measures_candidate_insets_height_and_anchor(self):
+        """A near-fit area with overlapping header, shelf, composer or sidebar must fail _holds() when the real host
+        would scroll or crowd the hint card, falling through to the next area that holds it whole."""
+        card = self.card((1340, 1400, 1380))
+        natural_span = 2000 - card.layout(VIEW, 440, 2000, 1.0, kit.UiState()).card[1]
+        # Tall enough without insets (so a tall synthetic layout with empty UiState would hold it),
+        # but an overlapping header + asset shelf leaves too little height to show the card unscrolled.
+        near_h = int(natural_span) + 12
+
+        def real_area(name, kind, ptr, x, y, w, h, extras=()):
+            win = SimpleNamespace(type='WINDOW', x=x, y=y, width=w, height=h, is_overlapping=False)
+            return SimpleNamespace(name=name, type=kind, as_pointer=lambda: ptr, session_uid=ptr,
+                                   regions=[win, *extras])
+
+        overlapped_top = real_area(
+            "overlapped_view", 'VIEW_3D', 101, 1200, 600, 440, near_h,
+            extras=(
+                SimpleNamespace(type='HEADER', x=1200, y=600 + near_h - 28, width=440, height=28, is_overlapping=True),
+                SimpleNamespace(type='ASSET_SHELF', x=1200, y=600, width=440, height=96, is_overlapping=True),
+            ))
+        side_crowded = real_area(
+            "side_crowded", 'VIEW_3D', 102, 1200, 600, 440, near_h + 20,
+            extras=(
+                SimpleNamespace(type='UI', x=1200 + 220, y=600, width=220, height=near_h + 20, is_overlapping=True),
+            ))
+        clear_below = real_area("clear_below", 'VIEW_3D', 103, 1200, 0, 440, 600)
+        bpy = SimpleNamespace(context=SimpleNamespace(
+            region=SimpleNamespace(x=0),   # Different from candidate region.x=1200 to verify candidate anchor is used!
+            preferences=SimpleNamespace(system=SimpleNamespace(ui_scale=1.0))))
+        with mock.patch.dict(sys.modules, {
+                "bpy": bpy,
+                "angelo_agent.asset_shelf_add": SimpleNamespace(places={}),
+                "angelo_agent.console": SimpleNamespace(is_chat=lambda a: getattr(a, "type", "") == 'CONSOLE')}):
+            self.assertIsNone(card.target_area(SimpleNamespace(screen=SimpleNamespace(areas=[overlapped_top])), VIEW))
+            self.assertIsNone(card.target_area(SimpleNamespace(screen=SimpleNamespace(areas=[side_crowded])), VIEW))
+            self.assertIs(card.target_area(SimpleNamespace(screen=SimpleNamespace(areas=[clear_below])), VIEW),
+                          clear_below)
+            win1 = SimpleNamespace(screen=SimpleNamespace(areas=[overlapped_top, clear_below]))
+            self.assertIs(card.target_area(win1, VIEW), clear_below)
+            win2 = SimpleNamespace(screen=SimpleNamespace(areas=[side_crowded, clear_below]))
+            self.assertIs(card.target_area(win2, VIEW), clear_below)
+            # A chat area whose composer takes the lower half also falls through even when total height looks enough.
+            chat_top = real_area("chat_top", 'CONSOLE', 104, 1200, 600, 440, near_h)
+            fake_chat_view = SimpleNamespace(_views={104: {"composer_card": (0, 0, 440, 120)}}, ui_scale=lambda: 1.0)
+            with mock.patch.dict(sys.modules, {"angelo_agent.chat_view": fake_chat_view}):
+                self.assertIsNone(card.target_area(SimpleNamespace(screen=SimpleNamespace(areas=[chat_top])), VIEW))
+                win3 = SimpleNamespace(screen=SimpleNamespace(areas=[chat_top, clear_below]))
+                self.assertIs(card.target_area(win3, VIEW), clear_below)
 
     def test_wording_places_the_button_by_what_is_beside_it(self):
         for template in [t for pair in hint.BODY.values() for t in pair]:
@@ -364,7 +488,7 @@ class LayoutTests(unittest.TestCase):
     active Blender tool before moving Coding Agent": the card's host operator counted as a tool."""
 
     def window(self, *names):
-        return SimpleNamespace(modal_operators=[SimpleNamespace(bl_idname=n, name=n) for n in names])
+        return SimpleNamespace(session_uid=next(_WINDOW_UIDS), modal_operators=[SimpleNamespace(bl_idname=n, name=n) for n in names])
 
     def host(self, modal):
         active = None if modal is None else SimpleNamespace(card=SimpleNamespace(modal=modal))
@@ -411,13 +535,14 @@ class WiringTests(unittest.TestCase):
         self.assertIn("top_bar_fit.fitted_row(layout, context, 'chat', label)", ast.unparse(draw),
                       "a measured width, so anchor_rect is exact")
         self.assertIn("row.ui_units_x = units", (ADDON / "top_bar_fit.py").read_text())
-        self.assertIn("top_bar_anchor.record(context, region, units, unit)", ast.unparse(draw))
+        self.assertIn("top_bar_anchor.record(context, region, top_bar_fit.drawn_units(label, units), unit)",
+                      ast.unparse(draw), "the button as drawn: one unit when icon-only")
         anchor = (ADDON / "top_bar_anchor.py").read_text()
         record = anchor.split("\ndef record(", 1)[1].split("\ndef ", 1)[0]
         self.assertIn("anchors[pointer] = rect", record)
         self.assertIn("_settle_anchor_later()", record, "a changed anchor redraws once and settles")
         self.assertIn("return _live_rect(pointer) or", anchor, "reads go through the region's view as it is now")
-        self.assertIn("window.screen.as_pointer() != screen", anchor, "never a region of a closed window or screen")
+        self.assertIn("int(window.screen.session_uid) != screen", anchor, "never a region of a closed window or screen")
         self.assertIn('LABEL = n_("Chat")', source)
         self.assertIn("chat_hint.observe()", source)
         self.assertIn("chat_hint.reset()", source)
@@ -429,8 +554,10 @@ class WiringTests(unittest.TestCase):
         self.assertIn("card_host.pump(", failure)
         self.assertIn("iface_(NOT_SHOWN)", failure)
 
-    def test_overlap_insets_without_blender(self):
-        self.assertEqual(hint.overlap_insets(), (0, 0))
+    def test_side_strips_from_the_hosts_measure(self):
+        """The toolbar and sidebar come from card_host's measure (UiState.room), as for every card: none, no insets."""
+        self.assertEqual(card_room.insets(kit.UiState(), 500, 1.0), (0, 0))
+        self.assertEqual(card_room.insets(kit.UiState(room=(80, 440)), 500, 1.0), (80, 60))
         card = hint.ChatHint("manual", lambda: "docked", lambda: ())
         plan = card._place(card._build(VIEW, 1.0, 400, kit.UiState()), 500, 800, left=80, right=0)
         self.assertGreaterEqual(plan.card[0], 80, "never under the toolbar")

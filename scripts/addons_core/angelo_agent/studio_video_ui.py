@@ -31,6 +31,7 @@ KEYS = ("video_first", "video_last", "video_reference_video", "video_duration", 
 FRAME_LABELS = {"video_first": n_("First frame"), "video_last": n_("Last frame")}
 ADD_FRAME = {"video_first": n_("Add first frame…"), "video_last": n_("Add last frame…")}
 PRIVACY = n_("Frames and references upload to fal (unlisted links) when you generate.")
+INLINE = n_("Images go to BytePlus inside the request; nothing is uploaded elsewhere.")   # byteplus_video's way.
 RENDERING = n_("Rendering the camera's view…")
 NOT_RENDERED = n_("The camera's view couldn't be rendered")
 REFERENCE_VIDEO = n_("Reference video")
@@ -110,7 +111,8 @@ def short_price(state, model):
     if not model or not model.get("mode"):
         return ""
     total = flow_prices.estimate(model["mode"], model["id"], price_options(state, model), len(inputs(state)["references"]))
-    return "" if total is None else f"≈ ${total:.2f}"
+    from .media_disclosure import amount
+    return "" if total is None else f"≈ ${amount(total)}"
 
 
 def rate_note(mode, model, resolution=""):
@@ -138,6 +140,11 @@ def picker_note(entry):
     return " · ".join(filter(None, (text, rate_note(entry["mode"], entry["id"]))))
 
 
+def _amount(total):
+    from .media_disclosure import amount
+    return amount(total)
+
+
 def price_line(state, model):
     """'≈ $1.21 · 5 s at 720p (estimate, prices as of 2026-10-30)', or what's unknown."""
     if not model or not model.get("mode"):
@@ -148,7 +155,7 @@ def price_line(state, model):
         if chosen["resolution"] else iface_("{seconds} s", seconds=chosen["duration"])
     if total is None:
         return iface_("Price unknown · {shape}", shape=shape)
-    return iface_("≈ ${amount} · {shape} (estimate, prices as of {date})", amount=f"{total:.2f}", shape=shape,
+    return iface_("≈ ${amount} · {shape} (estimate, prices as of {date})", amount=_amount(total), shape=shape,
                   date=flow_prices.as_of(model["mode"], model["id"]))
 
 
@@ -186,7 +193,9 @@ def frames(state, model, px, cw, top):
         button(state, (px, top, fit(iface_("Image"), 12, True, 90), 30), iface_("Image"), "reference", icon="plus")
         top = studio_media_tiles.reference_tiles(state, px, cw, top)
     top -= 22
-    top -= paragraph(iface_(PRIVACY), px, top, cw, 10, MUTED, 2) - 12
+    privacy = {"BYTEPLUS": INLINE, "FAL": PRIVACY}.get(provider(model))   # None: no provider named, nothing said.
+    if privacy:
+        top -= paragraph(iface_(privacy), px, top, cw, 10, MUTED, 3) - 12
     return top
 
 
@@ -248,7 +257,7 @@ def click(context, state, action, value, rect):
             chosen = options(state, model)["duration"]
             entries = [{"label": iface_("{seconds} seconds", seconds=s), "value": s, "selected": s == chosen}
                        for s in found["durations"]]
-            state["popover"] = {"action": "video_duration", "title": n_("Length"), "entries": entries,
+            state["popover"] = {"action": "video_duration", "kind": "VIDEO", "title": n_("Length"), "entries": entries,
                                 "anchor": (rect[0], rect[1] + rect[3]), "scroll": 0}
     elif action in {"video_resolution", "video_aspect"}:
         state[action] = value
@@ -268,7 +277,7 @@ def open_frame_menu(state, which, rect):
     images = studio.library().visible("IMAGE")[:LIBRARY_ROWS]
     entries += [{"label": (a["prompt"] or a["model"])[:60], "description": iface_("Media Studio image"), "value": a["id"]}
                 for a in images if a["status"] == "ready" and a.get("files")]
-    state["popover"] = {"action": "frame:" + which, "title": FRAME_LABELS[which], "entries": entries,
+    state["popover"] = {"action": "frame:" + which, "kind": "VIDEO", "title": FRAME_LABELS[which], "entries": entries,
                         "anchor": (rect[0], rect[1] + rect[3]), "scroll": 0}
 
 
@@ -284,7 +293,7 @@ def choose(context, state, action, choice):
     which = action.partition(":")[2]
     if choice == "file":
         bpy.ops.angelo.studio_files('INVOKE_DEFAULT', purpose="FRAME_" + which.removeprefix("video_").upper(),
-                                    area_pointer=str(context.area.as_pointer()))
+                                    area_pointer=str(context.area.session_uid))
     elif choice == "camera":
         def deliver(path, reason=None):   # The source calls it later, on the main thread.
             try:
@@ -331,7 +340,7 @@ def set_reference_video(state, path, name=None):
     state.update(video_first=None, video_last=None,
                  video_reference_video={"id": copy.stem, "path": str(copy), "name": (name or Path(path).name)[:160],
                                         "seconds": mp4_seconds(data)})
-    state["notice"] = n_("Reference video added. It's sent to fal only when you confirm Generate.")
+    state["notice"] = n_("Reference video added. It's sent only when you confirm Generate.")   # Its provider: the dialog.
 
 
 def current_options(state):
@@ -380,4 +389,19 @@ def set_frame(state, which, paths, name=None):
         reference["name"] = name
     state[which] = reference
     state["references"], state["video_reference_video"] = [], None   # Frames and references don't mix (mode_for).
-    state["notice"] = n_("Frame added. It's sent to fal only when you confirm Generate.")
+    state["notice"] = n_("Frame added. It's sent only when you confirm Generate.")   # To the chosen model's provider.
+
+
+def provider(model):
+    """The provider a video job on ``model`` goes to (``provider_registry.SPECS``: "FAL", "BYTEPLUS"), or None."""
+    from .provider_registry import SPECS
+    return SPECS.get((model or {}).get("mode"), {}).get("provider")
+
+
+def disclosure(model, images, videos=0):
+    """``[(sentence, icon)]`` for the Generate video confirmation (``studio_ops``): who bills a job on ``model`` (a
+    ``model_options`` entry), where its ``images`` (frames and references) and ``videos`` (a reference video) go and
+    what Stop can do there, for the provider the job is routed to (``media_disclosure``): fal and BytePlus differ in
+    all three (``fal_video``, ``byteplus_video``)."""
+    from . import media_disclosure
+    return media_disclosure.lines(model.get("mode"), "VIDEO", model.get("team"), images, videos)

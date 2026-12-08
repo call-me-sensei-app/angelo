@@ -38,6 +38,8 @@ def _single(tool, result, reader, observation_follows):
     failed = bool(reader.read(result, "error")) or reader.read(result, "success") is False
     if tool in M.QUERY_TOOLS and not failed:
         dropped.update(M.QUERY_DIAGNOSTICS)
+    if tool == M.SCRIPT_TOOL:
+        dropped.update(M.SCRIPT_AUTHORITY)   # As model_results: never in a script's copy, failed or not.
     script = tool == M.SCRIPT_TOOL and not failed and reader.read(result, "success") is True
     if script:
         dropped.update(M.SCRIPT_BOOKKEEPING)

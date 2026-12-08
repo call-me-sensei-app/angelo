@@ -29,6 +29,8 @@ checkout, scratch = sys.argv[1], os.path.abspath(sys.argv[2])
 sys.path.insert(0, checkout + "/scripts/addons_core")
 from angelo_agent.invocations import reserve_invocation  # noqa: E402
 from angelo_agent.sessions import SessionStore  # noqa: E402
+sys.path.insert(0, checkout + "/tests/python/angelo_agent")   # The checkout's, wherever this copy runs from.
+import file_times  # noqa: E402  A stamp put back exactly, or an error (file_times.py).
 
 
 def mounted(fs, size):
@@ -91,7 +93,7 @@ def coarse(mount):
     time.sleep(2.2)
     with open(path, "r+b") as handle:
         handle.write(b'{"protected": true }')
-    os.utime(path, ns=(before[5], before[5]))
+    file_times.set_path_times(path, ns=(before[5], before[5]))
     print("  same-size edit, time put back: every compared field unchanged:", state(path) == before,
           "| change time equals modification time:", before[5] == before[6])
 

@@ -24,7 +24,7 @@ ELLIPSIS = "…"
 
 def drawn(area):
     from angelo_agent import chat_view
-    return chat_view._views.get(area.as_pointer(), {})
+    return chat_view._views.get(area.session_uid, {})
 
 
 def _read(value):
@@ -59,13 +59,29 @@ def verdict(rows, expected, wrap_rows, max_rows, sentence_ends):
 
     * ``whole``: the hint fits ``max_rows``, so every character is drawn and no ellipsis;
     * ``sentences``: it does not, so the most whole sentences that fit, then an ellipsis (never mid-sentence);
-    * ``prefix``: not even its first sentence fits, so every row is used and the last ends with the ellipsis.
+    * ``prefix``: not even its first sentence fits, so every row is used and the last ends with the ellipsis;
+    * ``words``: a word is wider than a row (``chat_composer.WORD_MAX`` letters at most, not only Chinese or
+      Japanese; ``text_layout.word_spans``), so the most whole words before it that fit, then the ellipsis, or the first word shortened (2.2.0
+      review C-S2: "anythi / ng").
 
     Derived from the width the chat was drawn at, on every platform and at every scale alike."""
     logical = _read(expected)
     text = "".join(_read(row) for row in rows)
     if not 0 < len(rows) <= max_rows:
         return "rows", False
+    from angelo_agent.chat_composer import WORD_MAX
+    from angelo_agent.text_layout import _tight, word_spans   # Words as the wrapper breaks them (review C-S3).
+    spans = word_spans(logical)
+    words = [logical[start:end] for start, end in spans]
+    wide = next((n for n, word in enumerate(words) if 0 < len(word) <= WORD_MAX
+                 and not all(_tight(character) for character in word) and wrap_rows(word) > 1), None)
+    if wide is not None:   # Checked first: a hint that fits only by breaking a word is not whole.
+        shown = text.rstrip()
+        if not shown.endswith(ELLIPSIS):
+            return "words", False
+        kept = [logical[:spans[count - 1][1]].rstrip() for count in range(1, wide + 1)]
+        return "words", _bare(shown[:-1]) in {_bare(value) for value in kept if value} or (
+            _bare(words[0]).startswith(_bare(shown[:-1])) and len(rows) == 1)
     if wrap_rows(expected) <= max_rows:
         return "whole", ELLIPSIS not in text and _bare(text) == _bare(logical)
     shown = text.rstrip()
@@ -89,11 +105,12 @@ def as_the_chat_allows(area, expected):
 
     def wrap_rows(text):   # Measured as the composer measured it: its font, size, width and scale.
         return len(list(canvas_wrap.iter_wrap(text, width, size, chat_view._font, True, scale)))
-    regime, ok = verdict(rows, expected, wrap_rows, chat_composer.HINT_ROWS, chat_composer.sentence_ends) \
+    max_rows = state.get("composer_cap", chat_composer.HINT_ROWS)
+    regime, ok = verdict(rows, expected, wrap_rows, max_rows, chat_composer.sentence_ends) \
         if width else ("no width", False)
     ok = ok and _read(state.get("hint") or "") == _read(expected) and field[3] >= len(rows) * line_height
     return ok, {"hint": state.get("hint"), "rows": rows, "field": field, "line_height": line_height,
-                "scale": scale, "hint_width": width, "regime": regime,
+                "scale": scale, "hint_width": width, "max_rows": max_rows, "regime": regime,
                 "whole_needs_rows": wrap_rows(expected) if width else None}
 
 

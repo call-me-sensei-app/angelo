@@ -10,7 +10,9 @@ reads it once that job has ended, so the interface keeps moving (a picture rende
 reference Mac: bake_maps_job's stall check, 2026-11-20); ``check()`` renders in place, for scripts. The scene has
 linked copies (the baked one with the baked material on object-level slots), one sun and a dim uniform world,
 Cycles with a fixed seed and the denoiser, transparent film for the coverage. The person's scene, objects, mesh and
-materials are only read, and everything it adds is removed by ``close`` (also when it fails); its renders go into
+materials are only read, its scratch object copies use ``stage_copy.copy_isolated`` so rigid-body props never join a
+live Rigid Body World or outdate its cache (older binaries without the native helper fail closed as a non-fatal check
+fact), and everything it adds is removed by ``close`` (also when it fails); its renders go into
 Angelo's own Render Result slot and the person's slot is put back (``view_render_restore``), so their last render
 stays. ``facts()`` is ``bake_check.compare`` of the pictures.
 """
@@ -23,7 +25,7 @@ import numpy as np
 import bpy
 from mathutils import Vector
 
-from . import bake_check, color_spaces, edit_tool_hold, private_roots
+from . import bake_check, color_spaces, edit_tool_hold, owned_paths, private_roots
 from .view_framing import SENSOR_WIDTH_MM
 from .job_settings import DisplayNone
 from .view_render_restore import ResultSlot
@@ -105,9 +107,11 @@ class Pictures:
         self.camera = self._own(bpy.data.objects.new(SCENE_NAME + " Camera", camera_data))
         scene.collection.objects.link(self.camera)
         scene.camera = self.camera
-        # Copies share their meshes, so the originals show their own materials.
-        originals = [self._own(obj.copy()) for obj in (self.sources or (self.target,))]
-        baked = self._own(self.target.copy())
+        # Copies share their meshes, so the originals show their own materials; isolated copies never join live RBW.
+        from . import stage_copy
+        originals = [stage_copy.copy_isolated(obj, self._own, reject_override=False)
+                     for obj in (self.sources or (self.target,))]
+        baked = stage_copy.copy_isolated(self.target, self._own, reject_override=False)
         for slot in baked.material_slots:
             slot.link, slot.material = "OBJECT", self.baked
         for copy, source in [(copy, obj) for copy, obj in zip(originals, self.sources or (self.target,))] + [
@@ -186,9 +190,10 @@ class Pictures:
         self.pending, self.foreign_since = (path, which), _foreign_renders[0]
         try:
             if self.blocking:
-                bpy.ops.render.render(write_still=True, scene=self.scene.name)
+                with owned_paths.angelo_writes(self.folder):   # The path this check set: its own folder.
+                    bpy.ops.render.render(write_still=True, scene=self.scene.name)
                 return
-            with DisplayNone():
+            with DisplayNone(), owned_paths.angelo_writes(self.folder):
                 result = bpy.ops.render.render("INVOKE_DEFAULT", write_still=True, scene=self.scene.name,
                                                use_viewport=False)
             if not {"RUNNING_MODAL", "FINISHED"} & set(result):

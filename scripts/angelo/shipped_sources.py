@@ -85,7 +85,121 @@ def _git(source, *args):
 
 def is_lfs_pointer(data):
     """True for the text Git LFS leaves in place of a file it has not fetched or checked out."""
-    return len(data) < 1024 and data.startswith(LFS_POINTER)
+    # Also a pointer copied with CRLF line ends (review 206c81e33a4): the spec line without its line end.
+    return len(data) < 1024 and data.startswith(LFS_POINTER.rstrip(b"\n"))
+
+
+_REGULAR = (b"100644", b"100755")
+_LISTED = {b"100644": b"blob", b"100755": b"blob", b"120000": b"blob", b"160000": b"commit"}
+
+
+def _git_bytes(tree, args, data=None):
+    """Raw git output for the Git LFS inventory (a name of its own: _git above is the text helper release_checks
+    and source_clean use; review 206c81e33a4)."""
+    try:
+        done = subprocess.run(["git", "-C", str(tree), *args], input=data, capture_output=True)
+    except OSError as error:
+        raise ValueError("git %s could not start: %s" % (args[0], error)) from None
+    if done.returncode != 0:
+        raise ValueError("git %s exited with %d: %s" % (
+            args[0], done.returncode, done.stderr.decode("utf-8", "replace").strip()[:300]))
+    return done.stdout
+
+
+def _records(out, what):
+    """NUL-terminated records of a git -z listing; an unterminated last record is a short answer."""
+    if out and not out.endswith(b"\0"):
+        raise ValueError("git %s's last record is unterminated (a short answer)" % what)
+    return out.split(b"\0")[:-1] if out else []
+
+
+def lfs_inventory(tree, commit, index=False):
+    """{path: sha256 oid} of every Git LFS file of ``commit`` in the repository at ``tree``: the paths whose committed
+    blob is a Git LFS pointer. Read from the commit itself, never a working tree's attributes or a list a send carried.
+    Strict (reviews 9da5228e40a, d331f437af0): a git failure, a malformed or unterminated record, a mode/type pair git
+    never lists, a cat-file header that differs from ls-tree's, a short body or trailing output raises ValueError.
+    ``index``: also require the index to list exactly the same files with the same blobs (two independent git answers;
+    the build machine's index is the commit's after a receive), so a listing that silently drops a record is caught."""
+    small, files, listed_sizes = [], {}, {}
+    for entry in _records(_git_bytes(tree, ["ls-tree", "-r", "-z", "--long", "--full-tree", commit]), "ls-tree"):
+        meta, tab, raw = entry.partition(b"\t")
+        fields = meta.split()
+        if not tab or not raw or len(fields) != 4 or _LISTED.get(fields[0]) != fields[1]:
+            raise ValueError("unexpected git ls-tree record %r" % entry[:120])
+        mode, kind, sha, size = fields
+        files[raw] = (mode, sha)
+        if mode in _REGULAR:
+            if not size.isdigit():
+                raise ValueError("unexpected git ls-tree size %r" % entry[:120])
+            listed_sizes[raw] = size
+            if int(size) < 1024:
+                small.append((raw.decode("utf-8", "surrogateescape"), sha, int(size)))
+    if index:
+        staged = {}
+        for entry in _records(_git_bytes(tree, ["ls-files", "-s", "-z"]), "ls-files"):
+            meta, tab, raw = entry.partition(b"\t")
+            fields = meta.split()
+            if not tab or len(fields) != 3 or fields[2] != b"0":
+                raise ValueError("unexpected git ls-files record %r" % entry[:120])
+            staged[raw] = (fields[0], fields[1])
+        if staged != files:
+            differ = sorted(set(staged.items()) ^ set(files.items()))[:3]
+            raise ValueError("the index and the commit list different files: %r" % differ)
+    # The sizes decide which blobs are read: check every regular blob's size with git itself, so a listing that
+    # misreports a pointer's size cannot skip it (review 206c81e33a4).
+    regular = [(raw, sha, size) for raw, (mode, sha) in files.items() if mode in _REGULAR
+               for size in (listed_sizes[raw],)]
+    checked = _git_bytes(tree, ["cat-file", "--batch-check"], b"".join(sha + b"\n" for _, sha, _ in regular))
+    lines = _records(checked.replace(b"\n", b"\0"), "cat-file --batch-check")
+    if len(lines) != len(regular):
+        raise ValueError("git cat-file --batch-check answered %d of %d blobs" % (len(lines), len(regular)))
+    for line, (raw, sha, size) in zip(lines, regular):
+        if line.split() != [sha, b"blob", size]:
+            raise ValueError("git ls-tree and cat-file disagree on %r: %r" % (raw[:120], line[:120]))
+    if not small:
+        return {}
+    out = _git_bytes(tree, ["cat-file", "--batch"], b"".join(sha + b"\n" for _, sha, _ in small))
+    found, at = {}, 0
+    for path, sha, size in small:
+        end = out.find(b"\n", at)
+        if end < 0:
+            raise ValueError("git cat-file ended before %s" % path)
+        if out[at:end].split() != [sha, b"blob", str(size).encode("ascii")]:
+            raise ValueError("git cat-file gave %r for %s" % (out[at:end][:120], path))
+        body_end = end + 1 + size
+        if len(out) <= body_end or out[body_end:body_end + 1] != b"\n":
+            raise ValueError("git cat-file's record for %s is short" % path)
+        body = out[end + 1:body_end]
+        if is_lfs_pointer(body):
+            oid = re.search(rb"^oid sha256:([0-9a-f]{64})$", body, re.M)
+            if oid is None:
+                raise ValueError("a Git LFS pointer without a sha256 oid in the commit: %s" % path)
+            found[path] = oid.group(1).decode("ascii")
+        at = body_end + 1
+    if at != len(out):
+        raise ValueError("git cat-file printed %d byte(s) more than the records asked for" % (len(out) - at))
+    return found
+
+
+def lfs_rows(text, expected):
+    """``git lfs ls-files --long`` output checked row by row against ``expected`` (lfs_inventory): each row parses,
+    names no path twice and carries the commit's oid, and together they are exactly the inventory. Returns
+    {path: "*" or "-"} (real or pointer in the checkout); raises ValueError otherwise."""
+    rows = {}
+    for row in text.splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64}) ([*-]) (.+)", row)
+        if not match:
+            raise ValueError("unexpected git lfs ls-files row: %r" % row)
+        oid, state, path = match.groups()
+        if path in rows:
+            raise ValueError("git lfs ls-files lists %s twice" % path)
+        if expected.get(path) != oid:
+            raise ValueError("git lfs ls-files and the commit's Git LFS pointers disagree on %s" % path)
+        rows[path] = state
+    if set(rows) != set(expected):
+        raise ValueError("git lfs ls-files leaves out %d Git LFS file(s) of the commit: %s" % (
+            len(set(expected) - set(rows)), ", ".join(sorted(set(expected) - set(rows))[:5])))
+    return rows
 
 
 def pointer_problems(source, paths):

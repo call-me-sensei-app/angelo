@@ -126,7 +126,7 @@ class RulesStore:
             return "", {}
         try:
             with shared_replace.open_file(self.path, os.O_RDONLY | getattr(os, "O_BINARY", 0)
-                                          | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)) as handle:
+                                          | getattr(os, "O_NONBLOCK", 0), nofollow=True) as handle:
                 raw = json.loads(handle.read(MAX_FILE + 1).decode("utf-8"))
             if type(raw) is not dict or raw.get("version") != VERSION or not isinstance(raw.get("decisions"), dict):
                 raise ValueError("shape")

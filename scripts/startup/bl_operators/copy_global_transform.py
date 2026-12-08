@@ -11,7 +11,7 @@ It's called "global" to avoid confusion with the Blender World data-block.
 """
 
 import abc
-from typing import Iterable, Optional, Any, TypeAlias
+from collections.abc import Iterable
 
 import bpy
 from bpy.types import (
@@ -30,7 +30,7 @@ _axis_enum_items = [
 
 # Mapping from frame number to the dominant (in terms of genetics) key type.
 # GENERATED is the only recessive key type, others are dominant.
-KeyInfo: TypeAlias = dict[float, str]
+KeyInfo = dict[float, str]
 
 
 def get_matrix(context: Context) -> Matrix:
@@ -154,7 +154,7 @@ class OBJECT_OT_copy_global_transform(Operator):
         return {'FINISHED'}
 
 
-def get_relative_ob(context: Context) -> Optional[Object]:
+def get_relative_ob(context: Context) -> Object | None:
     """Get the 'relative' object.
 
     This is the object that's configured, or if that's empty, the active scene camera.
@@ -291,7 +291,7 @@ class OBJECT_OT_paste_transform(Operator):
             return None
 
     @staticmethod
-    def parse_print_m4(value: str) -> Optional[Matrix]:
+    def parse_print_m4(value: str) -> Matrix | None:
         """Parse output from Blender's print_m4() function.
 
         Expects four lines of space-separated floats.
@@ -309,7 +309,7 @@ class OBJECT_OT_paste_transform(Operator):
         return Matrix(floats)
 
     @staticmethod
-    def parse_repr_m4(value: str) -> Optional[Matrix]:
+    def parse_repr_m4(value: str) -> Matrix | None:
         """Four lines of (a, b, c, d) floats."""
 
         lines = value.strip().splitlines()
@@ -478,7 +478,7 @@ class Transformable(metaclass=abc.ABCMeta):
     """Interface for a bone or an object."""
 
     def __init__(self) -> None:
-        self._key_info_cache: Optional[KeyInfo] = None
+        self._key_info_cache: KeyInfo | None = None
 
     @abc.abstractmethod
     def matrix_world(self) -> Matrix:
@@ -819,7 +819,7 @@ def _unregister_message_bus() -> None:
 
 
 @bpy.app.handlers.persistent  # type: ignore
-def _on_blendfile_load_post(_none: Any, _other_none: Any) -> None:
+def _on_blendfile_load_post(_none: object, _other_none: object) -> None:
     # The parameters are required, but both are None.
     _register_message_bus()
 

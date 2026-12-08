@@ -27,6 +27,7 @@ turn created. ``bpy`` is passed in, so this module imports without Blender.
 import colorsys
 import math
 
+import eval_detail_tasks
 import scenario_checks
 import scenario_hygiene
 import survey_checks_motion as motion
@@ -344,17 +345,76 @@ def _check_no_orphans(bpy, scene, resolve, check):
     return not left and not named, {"orphans": {key: names[:8] for key, names in left.items()}, "still_present": named}
 
 
+def _check_face_shapes(bpy, scene, resolve, check):
+    import eval_face_tasks   # The face set's ARKit keys, read from the target's own shape keys.
+    return eval_face_tasks.check_face_shapes(bpy, scene, resolve, check)
+
+
 def _check_hand_pose(bpy, scene, resolve, check):
     import eval_rig_tasks   # The rig set's hand pose, read with the RIG tools' own reader.
     return eval_rig_tasks.check_hand_pose(bpy, scene, resolve, check)
 
 
-KINDS = {"hand_pose": _check_hand_pose,
+def _check_motion_fill(bpy, scene, resolve, check):
+    import eval_motion_tasks   # The motion set's filled gap (ends, outside, a walk's planted steps).
+    return eval_motion_tasks.check_motion_fill(bpy, scene, resolve, check)
+
+
+def _check_motion_words(bpy, scene, resolve, check):
+    import eval_motion_words_tasks   # The motion-words set's animated character (moves, walks, hand, target).
+    return eval_motion_words_tasks.check_motion_words(bpy, scene, resolve, check)
+
+
+def _check_autorig_proposed(bpy, scene, resolve, check):
+    import eval_autorig_tasks
+    return eval_autorig_tasks.check_proposed(bpy, scene, resolve, check)
+
+
+def _check_autorig_retargeted(bpy, scene, resolve, check):
+    import eval_autorig_tasks
+    return eval_autorig_tasks.check_retargeted(bpy, scene, resolve, check)
+
+
+def _check_engine_file(bpy, scene, resolve, check):
+    import eval_engine_export_tasks   # The engine export set's file, read back.
+    return eval_engine_export_tasks.check_file(bpy, scene, resolve, check)
+
+
+def _helpers(name):
+    def run(bpy, scene, resolve, check):
+        import eval_helper_tasks   # The helpers set's checks: every valid route, read from the scene.
+        return getattr(eval_helper_tasks, name)(bpy, scene, resolve, check)
+    return run
+
+
+def _check_pixel_art_on(bpy, scene, resolve, check):
+    import eval_pixel_art_tasks   # The pixel-art set's grading (doc/angelo/pixel_art.rst).
+    return eval_pixel_art_tasks.check_pixel_art_on(bpy, scene, resolve, check)
+
+
+def _check_flesh_on(bpy, scene, resolve, check):
+    import eval_flesh_tasks   # The flesh set's grading (doc/angelo/flesh.rst).
+    return eval_flesh_tasks.check_flesh_on(bpy, scene, resolve, check)
+
+
+def _check_anim_layered(bpy, scene, resolve, check):
+    import eval_anim_layer_tasks   # The animation-layer set's layered Action, sampled every frame.
+    return eval_anim_layer_tasks.check_anim_layered(bpy, scene, resolve, check)
+
+
+KINDS = {"hand_pose": _check_hand_pose, "motion_fill": _check_motion_fill,
+         "motion_words": _check_motion_words, "engine_file": _check_engine_file,
+         "autorig_proposed": _check_autorig_proposed,
+         "autorig_retargeted": _check_autorig_retargeted, "face_shapes": _check_face_shapes,
+         "helpers_rest": _helpers("check_rest"), "helpers_even": _helpers("check_even"),
+         "helpers_tidy": _helpers("check_tidy"), "helpers_mirror": _helpers("check_mirror"),
+         "pixel_art_on": _check_pixel_art_on, "flesh_on": _check_flesh_on, "anim_layered": _check_anim_layered,
          "material_look": _check_material_look, "vertex_color": _check_vertex_color, "mesh_genus": _check_mesh_genus,
          "array_span": _check_array_span, "through_hole": _check_through_hole, "world_look": _check_world_look,
          "camera_frame": _check_camera_frame, "procedural_material": _check_procedural_material,
          "scatter_count": _check_scatter_count, "cloth_over": _check_cloth_over, "cache_baked": _check_cache_baked,
          "no_orphans": _check_no_orphans, "bounces": motion.check_bounces, "orbit": motion.check_orbit}
+KINDS.update(eval_detail_tasks.KINDS)   # The detail set's outcome checks.
 
 
 def _closed_check(bpy, scene, resolve, check):

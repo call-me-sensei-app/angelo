@@ -6,7 +6,9 @@
 (``"Wed Nov 18 11:06:40 2026"``): with its pid it names one process, and records written by builds that ran ``ps``
 still verify. ``executable_name`` is its executable's file name, and ``user_processes`` lists this user's processes
 (``ps -U``). macOS reads them from ``sysctl`` (``KERN_PROC_PID``, the ``p_starttime`` ``ps`` reads) and libproc;
-Linux from ``/proc``, as ``ps`` does there. Elsewhere there is none (Windows has its own Win32 readers). Why not ``ps``: it started a process at every launch (``headless_window_lock``), and the main thread never starts
+Linux from ``/proc``, as ``ps`` does there; Windows the start and executable from the process itself
+(``GetProcessTimes``, ``QueryFullProcessImageNameW``; its process list is ``carry_over_processes.windows_table``). Why
+not ``ps``: it started a process at every launch (``headless_window_lock``), and the main thread never starts
 one to read an identity (doc/angelo/mcp_headless_window.rst, "Hand-over")."""
 
 import os
@@ -75,6 +77,72 @@ def _linux_start_seconds(pid):
         return None
 
 
+_FILETIME_EPOCH = 11644473600   # Seconds from 1601-01-01 (FILETIME's epoch) to 1970-01-01.
+_QUERY_LIMITED = 0x1000          # PROCESS_QUERY_LIMITED_INFORMATION: allowed on this user's elevated processes too.
+_STILL_ACTIVE = 259
+
+
+def _windows_kernel():
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(ctypes.c_uint64),) * 4
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                    ctypes.POINTER(wintypes.DWORD))
+    return ctypes, wintypes, kernel32
+
+
+def windows_start_seconds(handle):
+    """A process's creation time from its handle (``GetProcessTimes``), in whole seconds since the epoch; None for one
+    that has exited (a handle keeps an ended process's times, and its pid may already name another)."""
+    ctypes, wintypes, kernel32 = _windows_kernel()
+    code = wintypes.DWORD()
+    if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != _STILL_ACTIVE:
+        return None
+    times = [ctypes.c_uint64() for _ in range(4)]
+    if not kernel32.GetProcessTimes(handle, *(ctypes.byref(value) for value in times)):
+        return None
+    return times[0].value // 10_000_000 - _FILETIME_EPOCH
+
+
+def _windows_open(pid):
+    _ctypes, _wintypes, kernel32 = _windows_kernel()
+    return kernel32.OpenProcess(_QUERY_LIMITED, False, pid) or None
+
+
+def _windows_start_seconds(pid):
+    handle = _windows_open(pid)
+    if handle is None:
+        return None
+    try:
+        return windows_start_seconds(handle)
+    finally:
+        _windows_kernel()[2].CloseHandle(handle)
+
+
+def windows_image(handle):
+    """The full path of the process's image, read on its handle (so never another process that took the pid), or ""."""
+    ctypes, wintypes, kernel32 = _windows_kernel()
+    buffer, size = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
+    if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+        return ""
+    return buffer.value[:size.value]
+
+
+def _windows_executable(pid):
+    handle = _windows_open(pid)
+    if handle is None:
+        return ""
+    try:
+        return windows_image(handle)
+    finally:
+        _windows_kernel()[2].CloseHandle(handle)
+
+
 def started(pid, platform=None):
     """The process's start identity (see the module), or None when it can't be read or there is no such process:
     any failure reading it is "unknown", never an exception (the GUI lock reads it at register)."""
@@ -86,6 +154,8 @@ def started(pid, platform=None):
             seconds = _darwin_start_seconds(pid)
         elif platform.startswith("linux"):
             seconds = _linux_start_seconds(pid)
+        elif platform == "win32":
+            seconds = _windows_start_seconds(pid)
         else:
             return None
         return start_text(seconds) if seconds and seconds > 0 else None
@@ -106,6 +176,8 @@ def executable_name(pid, platform=None):
             path = buffer.raw[:length].decode("utf-8", "surrogateescape") if length > 0 else ""
         elif platform.startswith("linux"):
             path = os.readlink("/proc/%d/exe" % pid)
+        elif platform == "win32":
+            path = _windows_executable(pid).replace("\\", "/")
         else:
             return None
         return os.path.basename(path.removesuffix(" (deleted)")) or None

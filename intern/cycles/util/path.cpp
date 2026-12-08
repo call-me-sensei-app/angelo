@@ -1052,6 +1052,8 @@ void path_cache_kernel_mark_added_and_clear_old(const string &new_path,
   directory_iterator it(dir);
   const directory_iterator it_end;
   vector<pair<std::time_t, string>> same_kernel_types;
+  const std::time_t current_time = std::time(nullptr);
+  constexpr std::time_t kAbandonedTmpAgeSeconds = 3600;
 
   for (; it != it_end; ++it) {
     const string &path = it->path();
@@ -1060,6 +1062,17 @@ void path_cache_kernel_mark_added_and_clear_old(const string &new_path,
     }
 
     const std::time_t last_time = OIIO::Filesystem::last_write_time(path);
+    const string filename = path_filename(path);
+    if (filename.find(".tmp.") != string::npos) {
+      /* Skip active temporary write targets, but reclaim abandoned crash orphans older than 1h. */
+      if (last_time != 0 && current_time > last_time &&
+          (current_time - last_time) > kAbandonedTmpAgeSeconds)
+      {
+        path_remove(path);
+      }
+      continue;
+    }
+
     same_kernel_types.emplace_back(last_time, path);
   }
 

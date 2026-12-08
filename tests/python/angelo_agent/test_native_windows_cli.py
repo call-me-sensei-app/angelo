@@ -62,8 +62,10 @@ EXE_SHIM = '@ECHO off\r\n"%~dp0\\node_modules\\@anthropic-ai\\claude-code\\bin\\
 
 
 def which_stand_in(name, path=None):
-    """``shutil.which`` as Windows answers it: PATHEXT extensions, no executable bit."""
-    for directory in (path if path is not None else os.environ.get("PATH", "")).split(os.pathsep):
+    """``shutil.which`` as Windows answers it: PATHEXT extensions, no executable bit, a folder part searched alone."""
+    folder, name = os.path.split(name)
+    directories = [folder] if folder else (path if path is not None else os.environ.get("PATH", "")).split(os.pathsep)
+    for directory in directories:
         for suffix in ("", ".exe", ".cmd"):
             candidate = Path(directory, name + suffix) if directory else None
             if candidate and candidate.is_file() and (suffix or Path(name).suffix):
@@ -79,6 +81,12 @@ class WindowsCliTests(unittest.TestCase):
         self.home = self.root / "home"
         self.environ = {"APPDATA": str(self.home / "AppData/Roaming"), "LOCALAPPDATA": str(self.home / "AppData/Local"),
                         "ProgramFiles": str(self.root / "Program Files"), "USERPROFILE": str(self.home)}
+        # Discovery order is tested here; whether a place may run programs has its own tests on real access lists
+        # (test_native_external_cli_pipe_windows), and a temporary folder's list depends on the account running this.
+        from angelo_agent import windows_private
+        trusting = patch.object(windows_private, "program_place", side_effect=os.fspath)
+        trusting.start()
+        self.addCleanup(trusting.stop)
 
     def file(self, relative, text=""):
         path = self.root / relative
@@ -97,7 +105,9 @@ class WindowsCliTests(unittest.TestCase):
                                            str(self.home / "AppData/Local/Microsoft/WinGet/Links"),
                                            str(self.home / ".local/bin")])
         self.assertIn(str(self.root / "Program Files/nodejs"), directories)
-        versions = [Path(d).parent.name for d in directories if "fnm" in d]
+        # By folder name below the fixture root: the random temporary folder's own name may contain "fnm" (VM CI
+        # 691a5d8 win-3, 2026-11-27: every directory matched).
+        versions = [Path(d).parent.name for d in directories if "fnm" in Path(d).relative_to(self.root).parts]
         self.assertEqual(versions, ["v%d.0.0" % n for n in range(23, 17, -1)])   # Newest six only.
         self.assertTrue(all(Path(d).is_dir() for d in directories))
 
@@ -139,17 +149,50 @@ class WindowsCliTests(unittest.TestCase):
         self.assertIsNone(cli_windows.resolve_shim(self.file("gone/codex.cmd", NPM_SHIM), None))  # Target missing.
         self.assertIsNone(cli_windows.resolve_shim(exe, None))
 
+    def test_a_shims_script_and_node_path_are_checked_as_the_program_is(self):
+        """Break-it review of d0287cc5aa6, finding 2: node runs the shim's script, so a script an agent script made
+        (or one under a folder it made), a NODE_PATH folder it made, or a script C won't run refuses the launch."""
+        from unittest import mock
+        from angelo_agent import owned_paths
+        shim = self.file("npm/codex.cmd", NPM_SHIM)
+        script = self.file("npm/node_modules/@openai/codex/bin/codex.js")
+        self.assertEqual(cli_windows.shim_script(shim), str(script))
+        modules = str(self.root / "pnpm" / "node_modules")
+        made = set()
+        with mock.patch.object(owned_paths, "script_made", lambda path: os.path.normcase(path) in made), \
+                mock.patch.object(owned_paths, "may_run", lambda path: os.path.normcase(path) not in made):
+            self.assertEqual(cli_windows.launch_command([str(shim)], lambda: "node.exe", {})[0],
+                             ["node.exe", "--require", str(cli_windows.PRELOAD), str(script)])
+            for marked in (str(script), str(self.root / "npm" / "node_modules")):   # The script, or a folder above it.
+                made = {os.path.normcase(marked)}
+                with self.subTest(made=marked), self.assertRaises(PermissionError) as caught:
+                    cli_windows.launch_command([str(shim)], lambda: "node.exe", {})
+                self.assertEqual(caught.exception.run_refusal, owned_paths.RUN_AGENT_CHANGE)
+            made = {os.path.normcase(modules)}
+            with self.assertRaises(PermissionError):
+                cli_windows._require_shim_parts(["node.exe", str(script)], {"NODE_PATH": modules})
+        with mock.patch.object(owned_paths, "may_run", lambda path: path != str(script)):   # C refuses the script.
+            with self.assertRaises(PermissionError):
+                cli_windows.launch_command([str(shim)], lambda: "node.exe", {})
+
     def test_batch_files_never_receive_arguments_cmd_would_reparse(self):
         shim = self.file("npm/codex.cmd", NPM_SHIM)
         script = self.file("npm/node_modules/@openai/codex/bin/codex.js")
         json_argument = '{"fastMode":true,"hooks":{}}'
         args, _ = cli_windows.launch_command([str(shim), "--settings", json_argument], lambda: "node.exe", {})
-        self.assertEqual(args, ["node.exe", str(script), "--settings", json_argument])
+        self.assertEqual(args, ["node.exe", "--require", str(cli_windows.PRELOAD), str(script), "--settings",
+                                json_argument])
         exe = self.file("bin/codex.exe")
         self.assertEqual(cli_windows.launch_command([str(exe), json_argument], None, {})[0], [str(exe), json_argument])
         other = self.file("tools/claude.cmd", "@echo off\r\nC:\\tools\\real-claude.exe %*\r\n")
         line, _ = cli_windows.launch_command([str(other), "--version"], None, {"COMSPEC": "C:\\Windows\\System32\\cmd.exe"})
-        self.assertEqual(line, '"C:\\Windows\\System32\\cmd.exe" /d /s /c ""%s" --version"' % other)
+        self.assertEqual(line, '"C:\\Windows\\System32\\cmd.exe" /d /v:off /s /c ""%s" --version"' % other)
+        # C's start check sees what each form starts: the shell and the batch file, node.exe, the .exe itself.
+        self.assertEqual(cli_windows.started_programs(line), ["C:\\Windows\\System32\\cmd.exe", str(other)])
+        bare, _ = cli_windows.launch_command([str(other)], None, {"COMSPEC": "C:\\Windows\\System32\\cmd.exe"})
+        self.assertEqual(cli_windows.started_programs(bare), ["C:\\Windows\\System32\\cmd.exe", str(other)])
+        self.assertEqual(cli_windows.started_programs(args), ["node.exe"])
+        self.assertEqual(cli_windows.started_programs("cmd /c other"), ["cmd /c other"])   # No path any check accepts.
         for unsafe in (json_argument, "a&b", "%PATH%", "x y", 'q"', "a^b", "line\nbreak"):
             with self.subTest(argument=unsafe), self.assertRaises(cli_windows.UnsafeBatchArguments):
                 cli_windows.launch_command([str(other), unsafe], None, {})
@@ -157,12 +200,13 @@ class WindowsCliTests(unittest.TestCase):
     def test_git_bash_is_found_the_way_claude_code_finds_it(self):
         bash = self.file("Program Files/Git/bin/bash.exe")
         git = self.file("Program Files/Git/cmd/git.exe")
-        self.assertEqual(cli_windows.git_bash({}, lambda name: str(git)), str(bash))
-        self.assertEqual(cli_windows.git_bash(self.environ, lambda name: None), str(bash))   # Standard folder.
-        self.assertEqual(cli_windows.git_bash({"CLAUDE_CODE_GIT_BASH_PATH": str(bash)}, lambda name: None), str(bash))
+        with patch("shutil.which", which_stand_in):
+            self.assertEqual(cli_windows.git_bash({}, str(git.parent)), str(bash))
+        self.assertEqual(cli_windows.git_bash(self.environ, ""), str(bash))   # Standard folder.
+        self.assertEqual(cli_windows.git_bash({"CLAUDE_CODE_GIT_BASH_PATH": str(bash)}, ""), str(bash))
         self.assertIsNone(cli_windows.git_bash({"CLAUDE_CODE_GIT_BASH_PATH": str(self.root / "no.exe")},
-                                               lambda name: str(git)))
-        self.assertIsNone(cli_windows.git_bash({"ProgramFiles": str(self.root / "empty")}, lambda name: None))
+                                               str(git.parent)))
+        self.assertIsNone(cli_windows.git_bash({"ProgramFiles": str(self.root / "empty")}, ""))
 
 
 class WindowsDiscoveryTests(WindowsCliTests):
@@ -170,6 +214,11 @@ class WindowsDiscoveryTests(WindowsCliTests):
 
     def setUp(self):
         super().setUp()
+        # The stand-in node.exe can't say its version: node_has_hooks is tested on its own
+        # (test_native_windows_node_children).
+        probe = patch.object(cli_windows, "node_has_hooks", return_value=True)
+        probe.start()
+        self.addCleanup(probe.stop)
         for patcher in (patch.object(cli_runtime.shutil, "which", side_effect=which_stand_in),
                         patch.object(cli_windows, "_read_registry_path", return_value=[])):
             patcher.start()
@@ -223,7 +272,7 @@ class WindowsDiscoveryTests(WindowsCliTests):
         node = self.file("nodejs/node.exe")
         env = {"PATH": str(node.parent)}
         self.assertEqual(cli_runtime.runtime_command([str(shim), "app-server"], env, windows=True),
-                         [str(node), str(script), "app-server"])
+                         [str(node), "--require", str(cli_windows.PRELOAD), str(script), "app-server"])
         # Nothing of the machine's own may be searched (a Windows host has Node.js in Program Files).
         with patch.object(cli_runtime.Path, "home", return_value=self.home), patch.dict(os.environ, {"PATH": ""}), \
                 patch.object(cli_windows, "known_directories", return_value=[]):

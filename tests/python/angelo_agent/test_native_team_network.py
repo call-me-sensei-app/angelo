@@ -125,10 +125,12 @@ class FenceTests(unittest.TestCase):
         from angelo_agent.runtime_plan import Plans
         plans = Plans()
         plans._recorded = lambda session: set()
-        for mode, asked, expected in (("claude_team", False, True), ("claude_api", True, False)):
+        # Each mode gets its own kind of key: a team grant key is never sent to Anthropic directly (credential_binding).
+        for mode, key, asked, expected in (("claude_team", GRANT_KEY, False, True),
+                                           ("claude_api", "sk-ant-fixture-key-never-sent", True, False)):
             with self.subTest(mode=mode), platform_env.cleared({"PATH": "/usr/bin", "ANGELO_GATEWAY_URL": GATEWAY}), \
                     patch("angelo_agent.runtime_environment.require_angelo_profile"):
-                chat = SimpleNamespace(mode=mode, api_key=GRANT_KEY, store_directory="/tmp", settings={})
+                chat = SimpleNamespace(mode=mode, api_key=key, store_directory="/tmp", settings={})
                 arguments = claude_arguments("claude", dict(values, gateway=asked))[1:]
                 command, _env = plans._claude({"arguments": arguments}, chat, {}, "claude")
                 self.assertIs(launch_values(command[1:])["gateway"], expected)

@@ -288,6 +288,45 @@ class PublishedPriceTests(unittest.TestCase):
         self.assertEqual(model_profiles.rates("claude-fable-5-2", "5m")["cache_write"], 10.0)
         self.assertNotIn("claude-fable-5-2", model_profiles.MEASURED, "measured-only features stay off")
 
+    def test_minimax_m4_carries_published_flat_rates(self):
+        # MiniMax pay-as-you-go pricing (platform.minimax.io/docs/guides/pricing-paygo, read 2026-12-04):
+        # $0.80 input, $3.10 output, $0.05 cache read, automatic caching without a write charge; flat across 1M.
+        self.assertEqual(model_profiles.resolve("MiniMax-M4"), "MiniMax-M4")
+        self.assertEqual(model_profiles.resolve("MiniMax-M3"), "MiniMax-M4")
+        self.assertNotIn("MiniMax-M3", model_profiles.MODELS)
+        facts = model_profiles.MODELS["MiniMax-M4"]
+        self.assertEqual((facts["runtime"], facts["tier"], facts["context_window"], facts["images"]),
+                         ("codex", "balanced", 1000000, True))
+        self.assertNotIn("price_step_tokens", facts)
+        self.assertEqual(model_profiles.rates("MiniMax-M4", "1h"),
+                         {"input": 0.80, "output": 3.10, "cache_read": 0.05, "cache_write": 0.80})
+        self.assertEqual(model_profiles.rates("MiniMax-M4", "5m", prompt_tokens=600000),
+                         {"input": 0.80, "output": 3.10, "cache_read": 0.05, "cache_write": 0.80})
+        self.assertNotIn("MiniMax-M4", model_profiles.MEASURED, "measured-only features stay off")
+
+    def test_grok_4_7_and_kimi_k3_1_pro_carry_published_rates_and_aliases(self):
+        # Grok 4.7 (docs.grok.com/developers/grok-4-7 & /pricing, read 2026-12-04): 500K, 200K price step.
+        grok = model_profiles.MODELS["grok-4.7"]
+        self.assertEqual((grok["runtime"], grok["tier"], grok["context_window"], grok["images"],
+                          grok["price_step_tokens"]), ("codex", "balanced", 500000, True, 200000))
+        self.assertEqual(model_profiles.rates("grok-4.7", "1h", prompt_tokens=200000),
+                         {"input": 2.0, "output": 6.0, "cache_read": 0.50, "cache_write": 2.0})
+        self.assertEqual(model_profiles.rates("grok-4.7", "1h", prompt_tokens=200001),
+                         {"input": 4.0, "output": 12.0, "cache_read": 1.0, "cache_write": 4.0})
+        # Kimi K3.1 Pro (platform.kimi.ai/docs/pricing/chat & /guide/kimi-k3-1-pro-quickstart, read 2026-12-04):
+        # 1,048,576 flat across 1M; Kimi Code aliases k3.1-pro and k3 resolve to canonical rows.
+        kimi = model_profiles.MODELS["kimi-k3.1-pro"]
+        self.assertEqual((kimi["runtime"], kimi["tier"], kimi["context_window"], kimi["images"]),
+                         ("codex", "balanced", 1048576, True))
+        self.assertNotIn("price_step_tokens", kimi)
+        self.assertEqual(model_profiles.resolve("k3.1-pro"), "kimi-k3.1-pro")
+        self.assertEqual(model_profiles.resolve("k3"), "kimi-k3")
+        self.assertEqual(model_profiles.rates("kimi-k3.1-pro", "5m"),
+                         {"input": 2.0, "output": 10.0, "cache_read": 0.20, "cache_write": 2.0})
+        self.assertEqual(model_profiles.rates("kimi-k3.1-pro", "1h", prompt_tokens=600000),
+                         {"input": 2.0, "output": 10.0, "cache_read": 0.20, "cache_write": 4.0})
+        self.assertEqual(model_profiles.rates("k3.1-pro", "5m"), model_profiles.rates("kimi-k3.1-pro", "5m"))
+
     def test_every_row_is_sourced_and_tiered(self):
         for identity, facts in model_profiles.MODELS.items():
             with self.subTest(model=identity):
@@ -320,7 +359,7 @@ class ProfileValidationTests(unittest.TestCase):
                      if isinstance(node, ast.ImportFrom) and node.module}
         self.assertEqual(imported, {"dataclasses"})
         # Product code calls only these policy entry points (Auto behind its
-        # measured gate, escalation steps and the per-session TTL).
+        # measured gate, escalation steps, per-session TTL, and opt-in worker tiers).
         used = set()
         for path in (ADDON / "angelo_agent").glob("*.py"):
             if path.name == "model_routing.py":
@@ -332,7 +371,8 @@ class ProfileValidationTests(unittest.TestCase):
                     used.add((path.name, node.attr))
         self.assertEqual(used, {("controller.py", "cache_ttl"), ("controller.py", "auto_route"),
                                 ("controller.py", "next_step"), ("controller.py", "STICKY_WINDOW"),
-                                ("controller.py", "AUTOMATIC_ESCALATIONS"), ("delegation.py", "cache_ttl")})
+                                ("controller.py", "AUTOMATIC_ESCALATIONS"), ("delegation.py", "cache_ttl"),
+                                ("worker_chat_part.py", "WORKER_TIERS"), ("worker_chat_part.py", "worker_tier_model")})
 
 
 if __name__ == "__main__":

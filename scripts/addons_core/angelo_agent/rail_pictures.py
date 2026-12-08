@@ -101,7 +101,7 @@ def lead_choice(window, area, region, box, shows=None, last=None):
         candidates.append(("camera", view, projection, fitted(projection, frame, aspect)))
     found = _artist_region(area, region)
     if found is not None:
-        rv3d, width, height = found
+        rv3d, width, height, _region = found
         projection = fitted(rv3d.window_matrix, width / height, aspect)
         candidates.append(("view", rv3d.view_matrix.copy(), projection, projection))
     return _choose(candidates, box, shows, last, aspect)
@@ -147,14 +147,14 @@ def shown_share(target, offscreen, space, view, projection, view_layer, grow=0):
 
 
 def _artist_region(area, region):
-    """``(region_3d, width, height)`` of the artist's own view in ``area`` (a quad view's camera region), or None."""
+    """``(region_3d, width, height, region)`` of the artist's own view in ``area`` (a quad view's camera region), or None."""
     rv3d = getattr(area.spaces.active, "region_3d", None)
     if rv3d is None:
         return None
     pointer = rv3d.as_pointer()
     shown = next((r for r in area.regions if r.type == 'WINDOW' and getattr(r.data, "as_pointer", lambda: 0)() ==
                   pointer), region)
-    return (rv3d, shown.width, shown.height) if shown.width > 0 and shown.height > 0 else None
+    return (rv3d, shown.width, shown.height, shown) if shown.width > 0 and shown.height > 0 else None
 
 
 def _view_key(window, area, region, source=None):
@@ -166,14 +166,14 @@ def _view_key(window, area, region, source=None):
     key = ()
     if camera is not None:   # Its own transform and lens are scene data: a change marks the lead (``lead_changed``).
         render = scene.render
-        key = ("camera", camera.as_pointer(), render.resolution_x, render.resolution_y, render.pixel_aspect_x,
+        key = ("camera", camera.session_uid, render.resolution_x, render.resolution_y, render.pixel_aspect_x,
                render.pixel_aspect_y)
         if source == "camera":
             return key
     shown = _artist_region(area, region)
     if shown is None:
         return key or None
-    rv3d, width, height = shown
+    rv3d, width, height, _region = shown
     return key + ("view", tuple(map(tuple, rv3d.perspective_matrix)), width, height)
 
 
@@ -227,7 +227,7 @@ def _stages(session_id, view=None):
     full_key = None if worker else _view_key(window, area, region)
     if not worker:   # A change during the stages is then a change after this picture (REVIEW-TILE-STAGES-2 M).
         rail_changes.record(session_id, rail_changes.shown_state(getattr(window.view_layer, "depsgraph", None)))
-    camera = None if worker else getattr(getattr(window.scene, "camera", None), "as_pointer", lambda: None)()
+    camera = None if worker else getattr(getattr(window.scene, "camera", None), "session_uid", None)
     found = None
     if view is None:
         found = live_view.bounds(session_id) if worker else _scene_bounds(window)
@@ -239,16 +239,16 @@ def _stages(session_id, view=None):
             return False
     layer = None if worker else window.view_layer
     from . import live_target   # Across turns only identities are held; each resumed stage finds them live again.
-    address = lambda value: getattr(value, "as_pointer", lambda: id(value))()   # noqa: E731
-    held = (live_target.window_ref(window), address(area), address(region),
+    number = lambda value: getattr(value, "session_uid", None) or id(value)   # noqa: E731  Never an address (yields).
+    held = (live_target.window_ref(window), number(area), number(region),
             live_target.scene_ref(target), live_target.view_layer_ref(layer) if layer is not None else (lambda: None))
     current = [(window, area, region, target, layer)]   # This turn's, refreshed after every yield before any read.
 
     def resolve():   # The same window, 3D view, scene and view layer as it began with, live now; else None.
         try:
             now, shown, scene, part = _host(), held[0](), held[3](), held[4]()
-            if now is None or shown is None or now[0] != shown or address(now[1]) != held[1] or (
-                    address(now[2]) != held[2]) or scene is None:
+            if now is None or shown is None or now[0] != shown or number(now[1]) != held[1] or (
+                    number(now[2]) != held[2]) or scene is None:
                 return None
             if not worker and (shown.scene != scene or part is None or shown.view_layer != part):
                 return None
@@ -389,7 +389,7 @@ def lead_shown(session_id, host=None):
 
 
 _UNREAD = object()
-_scene_boxes = {}   # depsgraph pointer -> (its update count, the box its scene shows): read again after a change only.
+_scene_boxes = {}   # (scene, view layer lifetime), never a depsgraph address -> (update count, box): read on change.
 
 
 def _scene_bounds(window):
@@ -404,7 +404,7 @@ def _scene_bounds(window):
     count = live.update_count(depsgraph) if hasattr(live, "update_count") else None
     if count is None or not hasattr(live, "depsgraph_bounds"):
         return _UNREAD
-    key = depsgraph.as_pointer()
+    key = (window.scene.session_uid, window.view_layer.angelo_lifetime)
     kept = _scene_boxes.get(key)
     if kept is not None and kept[0] == count:
         return kept[1]

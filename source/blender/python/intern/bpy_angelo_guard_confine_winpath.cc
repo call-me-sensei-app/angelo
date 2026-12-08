@@ -10,6 +10,7 @@
  */
 
 #include "bpy_angelo_guard_confine_winpath.hh"
+#include "bpy_angelo_guard_confine_links.hh"
 #include "bpy_angelo_guard_confine_remote.hh"
 
 #include <cctype>
@@ -242,9 +243,7 @@ Link names_another_place(HANDLE handle)
   if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &info, sizeof(info))) {
     return Link::Unknown;
   }
-  return (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(info.ReparseTag) ?
-             Link::Yes :
-             Link::No;
+  return links::reparse_is_link(info.FileAttributes, true, info.ReparseTag) ? Link::Yes : Link::No;
 }
 
 /** The parent of a path in extended form, never above its root. */

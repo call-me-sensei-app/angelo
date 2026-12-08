@@ -591,14 +591,14 @@ def codex(arguments):
 
 
 def install(directory, python=None):
-    """Write ``claude`` and ``codex`` wrappers into ``directory``; return it for PATH."""
-    directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    for tool in ("claude", "codex"):
-        wrapper = directory / tool
-        wrapper.write_text('#!/bin/sh\nexec "%s" "%s" %s "$@"\n' % (python or sys.executable, Path(__file__).resolve(), tool))
-        wrapper.chmod(0o755)
-    return directory
+    """Write ``claude`` and ``codex`` wrappers into ``directory``, and every other registered provider CLI as absent
+    (``cli_stubs.complete``: never the machine's own install); return it for PATH."""
+    import cli_stubs
+    directory = Path(directory)   # Made by cli_stubs once its path is checked (never through a planted link).
+    for tool in ("claude", "codex"):   # Never written through a link at its name (cli_stubs.write_program).
+        cli_stubs.write_program(directory, tool, '#!/bin/sh\nexec "%s" "%s" %s "$@"\n'
+                                % (python or sys.executable, Path(__file__).resolve(), tool))
+    return cli_stubs.complete(directory, ("claude", "codex"))
 
 
 def sign_in(home, tool):

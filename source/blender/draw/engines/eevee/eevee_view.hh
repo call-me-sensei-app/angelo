@@ -72,6 +72,20 @@ class ShadingView {
 
   bool is_enabled_ = false;
 
+  /* Stage 2C-1: Static-frame decoupled Prepass + HiZ + GBuffer reuse. */
+  Texture cached_emission_tx_ = {"cached_emission_tx"};
+  int gbuf_reuse_stride_ = 2;
+  int gbuf_reuse_warmup_ = 18;
+  int gbuf_reuse_base_warmup_ = 18;
+  bool gbuf_warmup_override_ = false;
+  int gbuf_sample_counter_ = 0;
+  bool use_gbuf_reuse_ = false;
+  bool rbufs_held_ = false;
+  bool gbuf_held_ = false;
+  bool allow_adaptive_gbuf_skip_ = true;
+  bool use_adaptive_gbuf_skip_ = false;
+  int2 cached_gbuf_extent_ = int2(0);
+
  public:
   ShadingView(Instance &inst,
               const char *name,
@@ -89,7 +103,49 @@ class ShadingView {
 
   void sync();
 
+  void end_sync();
+
   void render();
+
+  void release_cached_gbuffer();
+
+  bool gbuf_reuse_enabled() const
+  {
+    return use_gbuf_reuse_ && gbuf_reuse_stride_ > 1;
+  }
+
+  int gbuf_reuse_stride_get() const
+  {
+    return use_gbuf_reuse_ ? gbuf_reuse_stride_ : 1;
+  }
+
+  int gbuf_reuse_warmup_get() const
+  {
+    return use_gbuf_reuse_ ? gbuf_reuse_warmup_ : 0;
+  }
+
+  bool sample_updates_gbuffer(int sample_idx) const
+  {
+    if (!use_gbuf_reuse_ || gbuf_reuse_stride_ <= 1) {
+      return true;
+    }
+    if (sample_idx < gbuf_reuse_warmup_) {
+      return true;
+    }
+    return ((sample_idx - gbuf_reuse_warmup_) % gbuf_reuse_stride_) == 0;
+  }
+
+  uint64_t gbuf_halton_index(uint64_t sample) const
+  {
+    if (!use_gbuf_reuse_ || gbuf_reuse_stride_ <= 1) {
+      return sample;
+    }
+    if (sample < uint64_t(gbuf_reuse_warmup_)) {
+      return sample;
+    }
+    return uint64_t(gbuf_reuse_warmup_) +
+           (sample - uint64_t(gbuf_reuse_warmup_)) / uint64_t(gbuf_reuse_stride_);
+  }
 
  private:
   void render_transparent_pass(RenderBuffers &rbufs);
@@ -147,11 +203,50 @@ class MainView {
     }
   }
 
+  void end_sync()
+  {
+    for (auto i : IndexRange(6)) {
+      shading_views_[i].end_sync();
+    }
+  }
+
   void render()
   {
     for (auto i : IndexRange(6)) {
       shading_views_[i].render();
     }
+  }
+
+  void release_cached_gbuffer()
+  {
+    for (auto i : IndexRange(6)) {
+      shading_views_[i].release_cached_gbuffer();
+    }
+  }
+
+  bool gbuf_reuse_enabled() const
+  {
+    return shading_views_[PANORAMIC_FACE_NEG_Z].gbuf_reuse_enabled();
+  }
+
+  int gbuf_reuse_stride_get() const
+  {
+    return shading_views_[PANORAMIC_FACE_NEG_Z].gbuf_reuse_stride_get();
+  }
+
+  int gbuf_reuse_warmup_get() const
+  {
+    return shading_views_[PANORAMIC_FACE_NEG_Z].gbuf_reuse_warmup_get();
+  }
+
+  bool sample_updates_gbuffer(int sample_idx) const
+  {
+    return shading_views_[PANORAMIC_FACE_NEG_Z].sample_updates_gbuffer(sample_idx);
+  }
+
+  uint64_t gbuf_halton_index(uint64_t sample) const
+  {
+    return shading_views_[PANORAMIC_FACE_NEG_Z].gbuf_halton_index(sample);
   }
 
 #undef shading_views_

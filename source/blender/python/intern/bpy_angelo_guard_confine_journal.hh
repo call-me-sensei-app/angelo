@@ -145,4 +145,7 @@ extern bool outside_settling;
 /** Install the journaling `type.__setattr__` (before Python starts, so every class and metaclass inherits it). */
 void types_install();
 
+/** Whether a native module's initialization is running (native_init.hh, declared here for the journal). */
+bool native_initializing();
+
 }  // namespace blender::angelo_guard

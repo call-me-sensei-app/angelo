@@ -16,9 +16,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts/addons_core'))
 import host_test_policy  # noqa: E402
-if sys.platform != 'darwin':   # The macOS browser process's record (fab_browser_process); Windows has its own.
-    raise unittest.SkipTest(host_test_policy.environment_skip(
-        'the macOS Fab browser record; Windows runs test_native_fab_windows_*, Linux has no Fab browser'))
+import fab_posix_facts  # noqa: E402  The POSIX owners: macOS and Linux (fab_posix_facts).
+fab_posix_facts.require_posix()
+setUpModule, tearDownModule = fab_posix_facts.module_fixture()
 from angelo_agent import fab_browser_diagnostics as diagnostic
 from angelo_agent import fab_browser_ownership as ownership
 from angelo_agent.fab_browser_connection import Connection
@@ -110,7 +110,7 @@ class FabBrowserDiagnosticTests(unittest.TestCase):
                                         'drain_refused', helper=dict(helper, raw_environment='forbidden'))
 
     def test_failed_close_keeps_profile_and_exact_safe_reason(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir='/private/tmp' if sys.platform == 'darwin' else '/tmp') as directory:
             folder = Path(directory);folder.chmod(0o700);info = folder.stat()
             process = BrowserProcess.__new__(BrowserProcess)
             process._lock = threading.RLock()

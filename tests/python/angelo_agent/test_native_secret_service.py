@@ -23,12 +23,13 @@ import sys
 import threading
 import time
 import unittest
+import unittest.mock
 import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parents[2] / "scripts/addons_core"), str(HERE)]
-from angelo_agent.key_store import KeyStoreError
+from angelo_agent.key_store import MUTATION_CONFIRMED, MUTATION_MAYBE, MUTATION_NONE, KeyStoreError
 from angelo_agent.saved_keys import SavedKeys, account_name
 from angelo_agent.secret_service_linux import (_FUNCTIONS, KDE_NO_COLLECTION, KDE_NO_SERVICE, NO_COLLECTION,
                                                NO_SERVICE, SCHEMA, SECRET_ITEM_CREATE_REPLACE, SECRET_SEARCH_ALL,
@@ -362,6 +363,28 @@ class SecretServiceTests(unittest.TestCase):
         self.fake.on_create = lambda: self.fake.collections["login"].update(locked=True)
         self.assertIs(self.store.write(ACCOUNT, KEY, LABEL), False)
         self.assertEqual(self.fake.prompts, 0)
+
+    def test_mutation_certainty_distinguishes_refusal_dbus_timeout_and_readback_error(self):
+        self.fake.collections["login"]["locked"] = True
+        with self.assertRaises(KeyStoreError) as caught:
+            self.store.write(ACCOUNT, KEY, LABEL)
+        self.assertEqual(caught.exception.mutated, MUTATION_NONE)
+        self.fake.collections["login"]["locked"] = False
+        self.fake.fail = {"secret_item_create_sync": (DBUS_Q, 4)}
+        with self.assertRaises(KeyStoreError) as caught:
+            self.store.write(ACCOUNT, KEY, LABEL)
+        self.assertEqual((caught.exception.kind, caught.exception.mutated), ("timeout", MUTATION_MAYBE))
+        self.fake.fail = {}
+        self.fake.on_create = lambda: self.fake.fail.update(secret_service_search_sync=(DBUS_Q, 9))
+        with self.assertRaises(KeyStoreError) as caught:
+            self.store.write(ACCOUNT, KEY, LABEL)
+        self.assertEqual(caught.exception.mutated, MUTATION_CONFIRMED)
+        self.fake.on_create = None
+        self.fake.fail = {}
+        with unittest.mock.patch.object(self.store, "read", return_value="different"):
+            with self.assertRaises(KeyStoreError) as caught:
+                self.store.write(ACCOUNT, KEY, LABEL)
+            self.assertEqual(caught.exception.mutated, MUTATION_MAYBE)
 
     def test_missing_service_or_default_keyring_is_unavailable(self):
         self.fake.aliases.clear()

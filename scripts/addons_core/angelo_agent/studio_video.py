@@ -21,7 +21,7 @@ import bpy
 from bpy.props import EnumProperty, StringProperty
 from bpy.types import Operator
 
-from . import owned_paths, video_resume
+from . import app_launch, owned_paths, video_resume
 from .fal_video import VIDEO_FILE
 from .ui_text import iface_, n_, rpt_
 
@@ -96,8 +96,9 @@ def play(library, asset):
     """Open the video in Blender's animation player, a separate process of this executable."""
     path = video_path(library, asset)
     flags = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32" else {"start_new_session": True}
-    subprocess.Popen([bpy.app.binary_path, "-a", str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, **flags)
+    subprocess.Popen([bpy.app.binary_path, "-a", str(path)], env=app_launch.child_environment(None, bpy.app.binary_path),
+                     stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **flags)
 
 
 def reveal(library, asset):

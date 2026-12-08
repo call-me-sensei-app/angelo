@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -27,6 +28,56 @@ from host_test_policy import environment_skip  # noqa: E402
 import thread_work  # noqa: E402
 
 ALL_PAUSES = [shared_replace.PAUSE * attempt for attempt in range(1, shared_replace.ATTEMPTS)]
+
+
+class CheckedWindowsReplaceTests(unittest.TestCase):
+    def test_checked_registry_replacement_requires_native_owner_and_writable_target(self):
+        owner_type = shared_replace.win32_replace.CheckedReplace
+        with (patch.object(shared_replace._owned, 'require_writable', side_effect=PermissionError) as writable,
+              patch.object(owner_type, 'replace') as replace):
+            with self.assertRaises(TypeError):
+                shared_replace.replace_checked('source', 'target', SimpleNamespace(replace=replace))
+            with self.assertRaises(PermissionError):
+                shared_replace.replace_checked('source', 'target', owner_type())
+            writable.assert_called_once_with('target')
+            replace.assert_not_called()
+
+    def test_native_close_failure_stops_checked_caller_without_changing_default_protocol(self):
+        win32 = shared_replace.win32_replace
+        for renamed in (True, False):
+            with self.subTest(renamed=renamed):
+                closes = []
+                native = SimpleNamespace(create=lambda *_: 71, set_info=lambda *_: renamed,
+                                         close=lambda handle: closes.append(handle) or False,
+                                         last_error=lambda: 87, invalid=-1)
+                checked = win32.CheckedReplace()
+                with (patch.object(win32, '_bind', return_value=native),
+                      patch.object(win32.os, 'replace') as classic,
+                      patch.object(win32, 'last'), patch.object(win32, '_logged', True)):
+                    for _ in range(2):
+                        with self.assertRaises(win32.CloseUnproved):
+                            checked.replace('fake-source', 'fake-target')
+                    self.assertTrue(checked.uncertain)
+                    self.assertEqual(closes, [71])
+                    classic.assert_not_called()
+                    win32.replace('fake-source', 'fake-target')
+                    self.assertEqual(classic.call_count, 0 if renamed else 1)
+                    self.assertEqual(closes, [71, 71])
+
+    def test_checked_native_fallback_requires_a_known_close_and_can_be_reused(self):
+        win32 = shared_replace.win32_replace
+        closes = []
+        native = SimpleNamespace(create=lambda *_: 83, set_info=lambda *_: False,
+                                 close=lambda handle: closes.append(handle) or True,
+                                 last_error=lambda: 87, invalid=-1)
+        checked = win32.CheckedReplace()
+        with (patch.object(win32, '_bind', return_value=native),
+              patch.object(win32.os, 'replace') as classic):
+            checked.replace('file-one', 'target-one')
+            checked.replace('file-two', 'target-two')
+        self.assertEqual(closes, [83, 83])
+        self.assertEqual(classic.call_count, 2)
+        self.assertFalse(checked.uncertain)
 
 
 class Case(unittest.TestCase):
@@ -180,6 +231,135 @@ class ReplaceTests(Case):
         self.assertEqual(shared.call_count, 3)
 
 
+class NativeGuardSharedReadTests(unittest.TestCase):
+    def test_windows_readers_prefer_native_guard_open_shared_read_without_ctypes(self):
+        import types
+        calls = []
+
+        def _fake_open(path, reparse_point=False):
+            calls.append((Path(path), bool(reparse_point)))
+            return os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+
+        fake_bpy = types.ModuleType("_bpy")
+        fake_bpy._angelo_guard = types.SimpleNamespace(open_shared_read=_fake_open)
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "state.json"
+            target.write_bytes(b"old")
+            with patch.object(shared_replace, "_WINDOWS", True), \
+                    patch.object(shared_replace, "_native_bpy", fake_bpy), \
+                    patch.object(session_journal, "_WINDOWS", True), \
+                    patch.object(session_journal, "_win32", side_effect=PermissionError("ctypes refused")):
+                self.assertEqual(shared_replace.read_bytes(target), b"old")
+                fd = shared_replace.open_shared(target, reparse_point=True)
+                os.close(fd)
+                fd2 = session_journal.open_shared(target)
+                os.close(fd2)
+        self.assertEqual(calls, [(target, False), (target, True), (target, False)])
+
+    def test_windows_replace_prefers_native_guard_replace_shared_without_ctypes(self):
+        import types
+        calls = []
+
+        def _fake_replace(source, target):
+            calls.append((Path(source), Path(target)))
+            os.replace(source, target)
+            return shared_replace.win32_replace.POSIX
+
+        fake_bpy = types.ModuleType("_bpy")
+        fake_bpy._angelo_guard = types.SimpleNamespace(replace_shared=_fake_replace)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "state.tmp"
+            target = root / "state.json"
+            source.write_bytes(b"new")
+            target.write_bytes(b"old")
+            with patch.object(shared_replace, "_WINDOWS", True), \
+                    patch.object(shared_replace, "_native_bpy", fake_bpy), \
+                    patch.object(shared_replace.win32_replace, "replace",
+                                 side_effect=AssertionError("ctypes fallback must not run")), \
+                    patch.object(shared_replace.win32_replace, "last", None):
+                shared_replace.replace(source, target)
+                self.assertEqual(shared_replace.win32_replace.last, shared_replace.win32_replace.POSIX)
+            self.assertEqual(target.read_bytes(), b"new")
+            self.assertFalse(source.exists())
+        self.assertEqual(calls, [(source, target)])
+
+    def test_verified_windows_retry_rechecks_witness_before_second_native_call(self):
+        import types
+        from angelo_agent import sibling_files
+
+        calls = []
+
+        def _refuse_once(source, target):
+            calls.append((Path(source), Path(target)))
+            raise PermissionError(13, "[WinError 32] held by reader")
+
+        fake_bpy = types.ModuleType("_bpy")
+        fake_bpy._angelo_guard = types.SimpleNamespace(replace_shared=_refuse_once)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "palette.part"
+            target = root / "palette.gpl"
+            other = root / "other.gpl"
+            source.write_bytes(b"new")
+            target.write_bytes(b"approved")
+            other.write_bytes(b"intervening file")
+            expected = sibling_files.observe(target)
+
+            def pause(_seconds):
+                other.replace(target)
+
+            with patch.object(shared_replace, "_WINDOWS", True), \
+                    patch.object(shared_replace, "_native_bpy", fake_bpy), \
+                    patch.object(shared_replace.time, "sleep", side_effect=pause), \
+                    patch.object(shared_replace.win32_replace, "replace",
+                                 side_effect=AssertionError("ctypes fallback must not run")):
+                with self.assertRaises(sibling_files.EntryChanged):
+                    shared_replace.replace(source, target, verify=expected.verify, told=False)
+            self.assertEqual(calls, [(source, target)])
+            self.assertEqual(target.read_bytes(), b"intervening file")
+
+    def test_script_confined_refusal_propagates_without_retry_or_refused_wrapper(self):
+        import types
+
+        class _FakeScriptConfined(PermissionError):
+            def __init__(self, reason, what=""):
+                super().__init__("%s (%s)" % (reason, what))
+                self.reason = reason
+                self.what = what
+
+        calls = []
+        told = []
+
+        def _refuse_replace(source, target):
+            calls.append((Path(source), Path(target)))
+            raise _FakeScriptConfined("private", str(target))
+
+        fake_bpy = types.ModuleType("_bpy")
+        fake_bpy._angelo_guard = types.SimpleNamespace(
+            ScriptConfined=_FakeScriptConfined,
+            replace_shared=_refuse_replace,
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "state.tmp"
+            target = root / "state.json"
+            source.write_bytes(b"new")
+            target.write_bytes(b"old")
+            with patch.object(shared_replace, "_WINDOWS", True), \
+                    patch.object(shared_replace, "_native_bpy", fake_bpy), \
+                    patch.object(shared_replace.time, "sleep", side_effect=AssertionError("must not sleep")), \
+                    patch.object(shared_replace, "on_refused", told.append):
+                with self.assertRaises(_FakeScriptConfined) as raised:
+                    shared_replace.replace(source, target)
+            self.assertNotIsInstance(raised.exception, shared_replace.Refused)
+            self.assertEqual(raised.exception.reason, "private")
+            self.assertEqual(target.read_bytes(), b"old")
+            self.assertEqual(source.read_bytes(), b"new")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(told, [])
+
+
 class FolderAtTheNameTests(unittest.TestCase):
     @unittest.skipUnless(os.path.isdir("/dev/fd"), environment_skip("descriptors are counted through /dev/fd"))
     def test_a_read_of_a_folder_names_it_and_leaks_no_descriptor(self):
@@ -316,6 +496,113 @@ class TellingTests(Case):
             with self.assertRaises(FileNotFoundError):
                 shared_replace.replace(self.folder / "missing.tmp", self.target)
         self.assertEqual(told, [])
+
+
+class PublishNewTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    @unittest.skipIf(os.name == "nt", environment_skip("POSIX link-and-unlink publish_new path"))
+    def test_publish_new_posix_is_atomic_after_verify_and_falls_back_when_hard_links_unsupported(self):
+        import errno
+        source = self.folder / "staged.part"
+        target = self.folder / "fresh.png"
+        source.write_bytes(b"fresh payload")
+        verified = []
+        shared_replace.publish_new(source, target, verify=lambda: verified.append(1))
+        self.assertEqual(verified, [1])
+        self.assertFalse(source.exists())
+        self.assertEqual(target.read_bytes(), b"fresh payload")
+        self.assertEqual(os.lstat(target).st_nlink, 1)
+
+        # Arrived entry created at os.link itself must fail atomically without touching os.replace.
+        arrived_target = self.folder / "raced.png"
+        source2 = self.folder / "staged2.part"
+        source2.write_bytes(b"overwrite attempt")
+        real_link = os.link
+        link_calls = []
+
+        def arrive_at_link(src, dst, *args, **kwargs):
+            link_calls.append((Path(src), Path(dst)))
+            self.assertFalse(arrived_target.exists())
+            arrived_target.write_bytes(b"arrived at link")
+            return real_link(src, dst, *args, **kwargs)
+
+        with patch.object(os, "link", side_effect=arrive_at_link), \
+                patch.object(os, "replace", side_effect=AssertionError("exclusive publish must not call os.replace")):
+            with self.assertRaises(FileExistsError):
+                shared_replace.publish_new(source2, arrived_target, verify=lambda: None)
+        self.assertEqual(link_calls, [(source2, arrived_target)])
+        self.assertEqual(arrived_target.read_bytes(), b"arrived at link")
+        self.assertTrue(source2.exists())
+
+        # Filesystem without hard links (FAT32/exFAT): re-checks absence and refuses arrived file, else replaces.
+        target2 = self.folder / "fat.png"
+        with patch.object(os, "link", side_effect=OSError(errno.EOPNOTSUPP, "no hard links")):
+            verified.clear()
+            shared_replace.publish_new(source2, target2, verify=lambda: verified.append(1))
+            self.assertEqual(verified, [1, 1])
+            self.assertEqual(target2.read_bytes(), b"overwrite attempt")
+            self.assertFalse(source2.exists())
+
+            source3 = self.folder / "staged3.part"
+            source3.write_bytes(b"should not overwrite")
+            with self.assertRaises(FileExistsError):
+                shared_replace.publish_new(source3, target2)
+            self.assertEqual(target2.read_bytes(), b"overwrite attempt")
+
+    def test_publish_new_windows_retries_transient_error_and_refuses_arrived_file_after_verify(self):
+        source = self.folder / "staged.part"
+        target = self.folder / "fresh.png"
+        source.write_bytes(b"win payload")
+        calls = {"n": 0}
+        verified = []
+
+        def flaky_rename(src, dst):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise PermissionError(13, "[WinError 32] transient scanner")
+            os.replace(src, dst)
+
+        with patch.object(shared_replace, "_WINDOWS", True), \
+                patch.object(os, "rename", side_effect=flaky_rename), \
+                patch.object(shared_replace.time, "sleep"):
+            shared_replace.publish_new(source, target, verify=lambda: verified.append(1))
+        self.assertEqual((calls["n"], len(verified)), (2, 2))
+        self.assertEqual(target.read_bytes(), b"win payload")
+
+        # Entry arriving at os.rename itself fails immediately without sleeping, calling on_refused, or os.replace.
+        raced_target = self.folder / "win-raced.png"
+        source2 = self.folder / "staged2.part"
+        source2.write_bytes(b"late")
+        told = []
+        rename_calls = []
+
+        def arrive_at_rename(src, dst):
+            rename_calls.append((Path(src), Path(dst)))
+            self.assertFalse(raced_target.exists())
+            raced_target.write_bytes(b"arrived at rename")
+            raise PermissionError(13, "[WinError 5] access denied")
+
+        with patch.object(shared_replace, "_WINDOWS", True), \
+                patch.object(os, "rename", side_effect=arrive_at_rename), \
+                patch.object(os, "replace", side_effect=AssertionError("exclusive publish must not call os.replace")), \
+                patch.object(shared_replace.time, "sleep", side_effect=AssertionError("must not retry")), \
+                patch.object(shared_replace, "on_refused", told.append):
+            with self.assertRaises(FileExistsError):
+                shared_replace.publish_new(source2, raced_target, verify=lambda: None)
+        self.assertEqual(rename_calls, [(source2, raced_target)])
+        self.assertEqual(told, [])
+        self.assertEqual(raced_target.read_bytes(), b"arrived at rename")
+
+    def test_discard_on_missing_path_never_calls_disown(self):
+        missing = self.folder / "already-moved.tmp"
+        with patch.object(shared_replace, "_WINDOWS", True), \
+                patch.object(shared_replace._owned, "disown",
+                             side_effect=AssertionError("missing-name discard must never disown")):
+            shared_replace.discard(missing)
 
 
 if __name__ == "__main__":

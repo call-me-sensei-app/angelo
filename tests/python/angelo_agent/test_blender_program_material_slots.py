@@ -1,18 +1,22 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""A material appended after a step that changed its object's slots is refused clearly; staging failures correct.
+"""A material appended after a step that changed its object's slots lands where planned or is refused clearly.
 
 Regression (parallel-edit live Opus run on e2e 45e28c579dc, sailboat_dock, 2026-10-25): a worker's
 angelo_scene_program applied a Boolean to $hull, then gave $hull a new material (slot -1). Applying the Boolean
 leaves the hull an empty slot for its operand, so the native operation appended the material at slot 1 while the
 program had planned slot 0, and the engine failed with error_code UNKNOWN ("did not produce its required slot"),
-which held every later edit of the worker's request. Now the operation is refused before it runs (VALIDATION,
-naming the step that changed the slots and what to change), and any other unexplained failure while a program is
-only staged is an UNSUPPORTED refusal once its binding reads back unchanged.
+which held every later edit of the worker's request. Where the step added only empty slots (a Boolean whose
+operand has no material) the material now fills the slot the program planned, as Blender's material picker fills
+an empty active slot (``program_material_slots.FILL``, 2026-11-26 build-accuracy); where a slot it added holds a
+material the operation is refused before it runs (VALIDATION, naming the step that changed the slots and what to
+change). Any other unexplained failure while a program is only staged is an UNSUPPORTED refusal once its binding
+reads back unchanged.
 
-Cases: the repro (developed on); held out: a copied material (material_assign copy_as), a Boolean UNION whose
-operand has a material, the controls that must keep working (material before the Boolean, an explicit slot, the
-same edit split over two programs), and an internal failure injected into a real staged program.
+Cases: the repro (developed on); held out: a copied material (material_assign copy_as), a reused, restated or
+``also`` material, a Boolean UNION and a TRANSFER Boolean whose operand has a material (refused), the controls that
+must keep working (material before the Boolean, an explicit slot, the same edit split over two programs), and an
+internal failure injected into a real staged program.
 Run inside Angelo: ``Angelo -b --factory-startup --python <this file>``.
 """
 
@@ -123,12 +127,20 @@ def refused_clearly(result, arguments, step):
             and bpy.data.objects.get("Boat_Hull") is None)
 
 
+def filled_where_planned(result, material, name="Boat_Hull", slot=0):
+    """The program succeeded and the material holds the slot it planned (the empty one the Boolean added), with every
+    face of the object on it and no empty slot left behind."""
+    obj = bpy.data.objects.get(name)
+    slots = [item.material.name if item.material else None for item in obj.material_slots] if obj else []
+    return (result.get("success") is True and slot < len(slots) and slots[slot] == material and None not in slots
+            and all(face.material_index == slot for face in obj.data.polygons))
+
+
 def repro():
     clear()
-    result, arguments = run([hull(), cutter(), *boolean(), paint()])
-    check("repro_is_refused_before_it_runs_naming_the_boolean", refused_clearly(result, arguments,
-                                                                                "operation 3 (modifier_apply)"))
-    return {key: result.get(key) for key in ("error_code", "error", "refusal_details")}
+    result, _ = run([hull(), cutter(), *boolean(), paint()])
+    check("repro_fills_the_empty_slot_the_boolean_added", filled_where_planned(result, "Boat_Paint"))
+    return {key: result.get(key) for key in ("success", "error_code", "error", "refusal_details")}
 
 
 def copied_material():
@@ -138,8 +150,8 @@ def copied_material():
                                  "material": "Cutter_Paint", "source": None, "slot": -1, "face_indices": [],
                                  "copy_as": "Hull_Copy", "also": [], "index_scope": "INITIAL", "topology_step": 0,
                                  "face_selector": None}}])
-    check("a_copied_material_after_the_boolean_is_refused_too", refused_clearly(result, arguments, "modifier_apply"))
-    return {key: result.get(key) for key in ("error_code", "error")}
+    check("a_copied_material_after_the_boolean_fills_the_empty_slot_too", filled_where_planned(result, "Hull_Copy"))
+    return {key: result.get(key) for key in ("success", "error_code", "error")}
 
 
 def union_with_material():
@@ -166,7 +178,7 @@ def mast():
 def reused_restated_and_also():
     """Held out from the fix's first version (break-it review): a material the program stated earlier, given to the
     hull after the Boolean by material_assign, by restating it, and as an ``also`` object of another object's
-    assignment. Each appends to the hull's slots as the new material did."""
+    assignment. Each appends to the hull's slots as the new material did, so each fills the empty slot too."""
     found = {}
     cases = {"assign_reuse": [hull(), cutter(), mast(), paint(target="$mast", name="Mast_Paint"), *boolean(),
                               assign("$hull", "Mast_Paint")],
@@ -176,10 +188,9 @@ def reused_restated_and_also():
                              assign("$mast", "Mast_Paint", also=["$hull"])]}
     for name, operations in cases.items():
         clear()
-        result, arguments = run(operations)
+        result, _ = run(operations)
         found[name] = {key: result.get(key) for key in ("success", "error_code", "error")}
-        check("%s_after_the_boolean_is_refused_clearly" % name,
-              refused_clearly(result, arguments, "operation 5 (modifier_apply)"))
+        check("%s_after_the_boolean_fills_the_empty_slot" % name, filled_where_planned(result, "Mast_Paint"))
     return found
 
 

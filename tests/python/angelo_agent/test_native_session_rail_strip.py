@@ -11,7 +11,7 @@ import suite_isolation  # noqa: F401  First: this test never sees a real provide
 
 import sys
 import unittest
-from itertools import combinations
+from itertools import combinations, product
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -164,6 +164,63 @@ class StripTests(Checks):
                             if size[1] - room["bottom"] - strip.least(1)[0] * s >= view.get("text", 0):
                                 for rect in soft:   # Below the text info wherever the view has room.
                                     self.assertFalse(overlaps(plan.panel, rect), where)
+
+    def test_a_corner_is_covered_only_where_no_room_clearing_it_is_readable(self):
+        """Through ``readable``, as the draw places it: narrow windows with the sidebar beside the gizmo, every scale,
+        both directions, two gizmo sizes. A corner is covered only where no room that clears it holds a readable panel
+        (the review's property check, 2026-11-27: 261 such covers in 20k views before the fix, 3 from a float compare
+        after). The smaller gizmo pins that compare (``EPS`` in ``crossed``): without it 664 x 550 at 1.4 beside the
+        sidebar is covered though a readable room clears it."""
+        checked = 0
+        for size in ((1024, 700), (800, 600), (664, 550), (1280, 720)):
+            width, height = size
+            for s, sidebar, count, cell, side, mirror, (gw, gh) in product(
+                    (0.56, 1.0, 1.4, 2.0), (0, 240, 378), (2, 4, 16), (72, 160), ("TOP", "BOTTOM"), (False, True),
+                    ((90, 220), (79, 165))):
+                headers = 52 * s
+                corner = ((width - sidebar - gw * s, height - headers - gh * s, gw * s, gh * s) if side == "TOP"
+                          else (width - sidebar - 92 * s, 16 * s, 76 * s, 76 * s))   # Gizmo, Angelo in the corner.
+                sides = (48 * s, sidebar)
+                if mirror:   # Right to left: the regions and the corner as the mirrored view draws them.
+                    corner, sides = (width - corner[0] - corner[2], *corner[1:]), sides[::-1]
+                if corner[0] < sides[0] or corner[0] + corner[2] > width - sides[1]:
+                    continue   # The sidebar hides the corner itself.
+                need = strip.least(count, cell)
+                found = dict(sides=sides, headers=headers, corners=[corner])
+                room = strip.readable(lambda **obstacles: strip.insets(side, size, s, more_width=cell, count=count,
+                                                                       **obstacles), size, s, need, found)
+                if room is None:
+                    continue
+                plan = strip.layout(sessions(count - 1), size, s, room, side, more_width=cell)
+                if not overlaps(plan.panel, corner):
+                    continue
+                checked += 1
+                bare = strip.insets(side, size, s, sides=sides, headers=headers, more_width=cell, count=count)
+                reach = {"left": corner[0] + corner[2], "right": width - corner[0],
+                         "top": height - corner[1], "bottom": corner[1] + corner[3]}
+                for way in ("left", "right", "top" if side == "TOP" else "bottom"):
+                    cleared = dict(bare, **{way: max(bare[way], reach[way])})
+                    fit = rail.fit(s, (height - cleared["top"] - cleared["bottom"],
+                                       width - cleared["left"] - cleared["right"]), need)
+                    self.assertLess(fit, strip.READABLE * s - 1e-9,
+                                    (size, s, sidebar, count, cell, side, mirror, (gw, gh), way))
+        self.assertGreater(checked, 0)   # Covers where nothing readable clears the corner do occur, and are checked.
+
+    def test_a_corner_is_cleared_off_the_edge_before_it_is_covered(self):
+        # Mac 1, 1024 x 700 at 1x (pixel size 0.56), 2026-11-27: the gizmo column left a top strip 147 px beside it,
+        # too narrow to read with a wide "+N more" cell, and the strip covered the gizmo. Below it a readable strip fits.
+        size, s, gizmo = (573, 602), 0.5589622641509434, (203.0, 333.2, 82.0, 206.8)
+        room = strip.insets("TOP", size, s, sides=(56, 270), headers=40, text=110, shelf=60, corners=[gizmo],
+                            more_width=160, count=2)
+        need = strip.least(2, 160)
+        scale = rail.fit(s, (size[1] - room["top"] - room["bottom"], size[0] - room["left"] - room["right"]), need)
+        self.assertGreaterEqual(scale, strip.READABLE * s)
+        band = (room["left"], room["bottom"], size[0] - room["right"] - room["left"],
+                size[1] - room["top"] - room["bottom"])   # Everything the strip may stand in.
+        self.assertFalse(overlaps(band, gizmo), (room, gizmo))
+        wide = strip.insets("TOP", (1280, 602), s, sides=(56, 270), headers=40, text=110, shelf=60,
+                            corners=[(910.0, 333.2, 82.0, 206.8)], more_width=160, count=2)
+        self.assertEqual(wide["top"], 110)   # Where beside it a readable strip fits, it keeps to its edge.
 
     def test_the_strips_pages_keep_the_main_tile_and_reach_every_worker(self):
         for size in SIZES:
@@ -322,7 +379,7 @@ class InputTests(unittest.TestCase):
         return state
 
     def test_a_minimized_panel_hands_its_circle_the_events_and_takes_none_of_its_own(self):
-        state, win = self.stubs(), SimpleNamespace(as_pointer=lambda: 7)
+        state, win = self.stubs(), SimpleNamespace(as_pointer=lambda: 7, session_uid=7)
         event = lambda kind: SimpleNamespace(type=kind, value='PRESS', mouse_x=5, mouse_y=5)
         self.assertEqual(controls.restore_event(win, event('LEFTMOUSE')), {'RUNNING_MODAL'})
         self.assertEqual(controls.restore_event(win, event('MOUSEMOVE')), {'PASS_THROUGH'})   # No panel hover.
@@ -333,7 +390,7 @@ class InputTests(unittest.TestCase):
         self.assertEqual((state.left, state.released), ([win], [True]))
 
     def test_nothing_reaches_the_circle_while_the_panel_shows(self):
-        state, win = self.stubs(minimized=False), SimpleNamespace(as_pointer=lambda: 7)
+        state, win = self.stubs(minimized=False), SimpleNamespace(as_pointer=lambda: 7, session_uid=7)
         self.assertIsNone(controls.restore_event(win, SimpleNamespace(type='LEFTMOUSE', value='PRESS')))
         self.assertEqual(state.handled, [])
 
@@ -355,14 +412,15 @@ class InputTests(unittest.TestCase):
         self.assertIn("rail_controls.leave(window)", source[source.index("    def _leave("):])
         self.assertEqual(source.count("rail_controls.release()"), 2)   # A file load and unregister.
         self.assertIn('elif found[0] == "minimize":\n' + " " * 24 + "rail_controls.minimize(self, window)", modal)
-        self.assertIn('if plan.orientation == "VERTICAL" else rail_controls.along(event, plan)', modal)
+        self.assertIn('if plan.orientation == "VERTICAL" else rail_controls.along(event, plan, mirror is not None)',
+                      modal)
         self.assertIn("under = session_rail.hover_key(found)", modal)
         draw = (ADDON / "session_rail_draw.py").read_text(encoding="utf-8")
         body = draw[draw.index("def _draw("):draw.index("def _paint(")]
         self.assertLess(body.index("session_rail_controls.minimized()"), body.index("session_rail_place.column("))
         self.assertIn("rail_minimized.draw(window, area, region, workers, waiting, scale, avoid=avoid, cramped=cramped)",
                       body)
-        self.assertIn("last[window.as_pointer()] = (area.as_pointer(), rail.Layout(scale=scale))", body)
+        self.assertIn("last[window.session_uid] = (area.session_uid, rail.Layout(scale=scale), None)", body)
         self.assertIn("_circle(window, area, region, tiles, scale, label, True)", body)   # No readable room.
         self.assertIn("session_rail_place.strip(", body)
         self.assertIn("session_rail_place.column(", body)
@@ -387,11 +445,11 @@ class InputTests(unittest.TestCase):
                 mock.patch.object(angelo_agent, "chat_launcher", launcher, create=True), \
                 mock.patch.dict(sys.modules, {"angelo_agent.rail_minimized": gizmo}), \
                 mock.patch.object(angelo_agent, "rail_minimized", gizmo, create=True):
-            window, area = SimpleNamespace(as_pointer=lambda: 7), SimpleNamespace(as_pointer=lambda: 11)
+            window, area = SimpleNamespace(as_pointer=lambda: 7, session_uid=7), SimpleNamespace(as_pointer=lambda: 11, session_uid=11)
             region = SimpleNamespace(x=10, y=20, width=1280, height=720)
             self.assertEqual(place_module.pills(window, area, region), (160, 160))
             self.assertEqual(place_module.corners(window, area, region), [(1152, 22, 76, 76), (1180, 400, 90, 260)])
-            other = SimpleNamespace(as_pointer=lambda: 8)
+            other = SimpleNamespace(as_pointer=lambda: 8, session_uid=8)
             self.assertEqual(place_module.pills(other, area, region), ())
 
 

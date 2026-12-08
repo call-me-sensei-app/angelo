@@ -125,14 +125,14 @@ def _walk(view_layer, edits):
         rows.append((depth, item))
         pending.extend((child, depth + 1) for child in reversed(list(item.children)))
     edited = _edited(rows, edits)
-    datablocks = {name: rows[index][1].collection.as_pointer() for name, index in edited.items()}
+    datablocks = {name: int(rows[index][1].collection.session_uid) for name, index in edited.items()}
     tree, chain = _Tree(), [((), (), ())]
     root_state = (False, MASTER, (), (), ())
-    tree.by_pointer[root.collection.as_pointer()] = [root_state]
+    tree.by_pointer[int(root.collection.session_uid)] = [root_state]
     tree.by_name[MASTER] = [root_state]
     for index, (depth, item) in enumerate(rows):
         collection = item.collection
-        name, pointer = collection.name, collection.as_pointer()
+        name, pointer = collection.name, int(collection.session_uid)
         layer_edit = edits.get(name, {}) if edited.get(name) == index else {}
         data_edit = edits.get(name, {}) if datablocks.get(name) == pointer else {}
         excluded = layer_edit.get("exclude", item.exclude)
@@ -182,7 +182,7 @@ class Pass:
                 states = ([state for name in collections for state in tree.by_name.get(name, ())]
                           if collections is not None else
                           [state for collection in obj.users_collection
-                           for state in tree.by_pointer.get(collection.as_pointer(), ())])
+                           for state in tree.by_pointer.get(int(collection.session_uid), ())])
             except _UNREADABLE:
                 states = []
             facts.update(tree.facts(states))
@@ -218,13 +218,13 @@ def staged(stage, view_layer):
         extras = stage.extras
         eyes = {**extras.get("live_hidden", {}), **(extras.get("visibility") or {}).get("objects", {})}
         found = Pass(view_layer, effective_collections(extras))
-        aliases = {value.as_pointer(): "$" + key.lstrip("$") for key, value in stage.context.aliases.items()}
+        aliases = {value.session_uid: "$" + key.lstrip("$") for key, value in stage.context.aliases.items()}
     except _UNREADABLE:
         return lambda handle, obj: {}
 
     def of(handle, obj):
         try:
-            reference = handle if handle is not None else aliases.get(obj.as_pointer())
+            reference = handle if handle is not None else aliases.get(obj.session_uid)
             if reference is None:
                 return {}
             original = stage.originals.get(reference)

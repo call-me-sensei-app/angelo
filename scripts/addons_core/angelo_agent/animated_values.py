@@ -46,6 +46,7 @@ rules named channels Blender leaves alone and missed ones it replaces.
 import ast
 
 from .dependency_paths import path_steps
+from .id_session import original_id, original_uid
 
 MAX_CHANNELS = 4096
 MAX_LISTED = 32
@@ -58,11 +59,6 @@ FRAME_FACT = ("Blender's frame update after this program replaced these unkeyed 
 UNMEASURED = ("Not measured: the scene animates more channels than a commit reads (%d), or NLA strips deeper than it "
               "reads them. Any unkeyed edit of an animated channel stands only until its animation is evaluated "
               "again (a frame change, or an edit of that animation)" % MAX_CHANNELS)
-
-
-def _key(value):
-    pointer = getattr(value, "as_pointer", None)
-    return pointer() if callable(pointer) else id(value)
 
 
 def _read(owner, path):
@@ -114,13 +110,16 @@ class Channels:
         from .bone_state import animated_paths
         self.entries, self.skipped, seen = [], set(), set()
         for owner in owners:
-            if owner is None or _key(owner) in seen:
+            if owner is None:
                 continue
-            seen.add(_key(owner))
+            uid = original_uid(owner)
+            if uid in seen:
+                continue
+            seen.add(uid)
             paths, controls = animated_paths(owner), strip_controls(owner)
             paths = paths | controls if controls is not None else {"*"}
             if "*" in paths or len(self.entries) + len(paths) > MAX_CHANNELS:
-                self.skipped.add(_key(owner))  # Never evaluated: what it holds unlisted would be lost.
+                self.skipped.add(uid)  # Never evaluated: what it holds unlisted would be lost.
                 continue
             self.entries.extend((owner, path) for path in sorted(paths))
         self.partial = bool(self.skipped)
@@ -133,9 +132,9 @@ class Channels:
     def rebind(self, replaced):
         """Read the IDs commit gave in place of listed ones (``replaced``: ``(old, new[, ...])`` pairs: object data,
         shape keys, Actions, Worlds, trees) from now on: the live object shows the new one."""
-        swaps = {_key(pair[0]): pair[1] for pair in replaced
+        swaps = {original_uid(pair[0]): pair[1] for pair in replaced
                  if pair[0] is not None and pair[1] is not None and pair[0] != pair[1]}
-        self.entries = [(swaps.get(_key(owner), owner), path) for owner, path in self.entries]
+        self.entries = [(swaps.get(original_uid(owner), owner), path) for owner, path in self.entries]
 
     def changes(self, before, after, only=None):
         """``[(entry index, channel index)]`` that differ between two reads (``only``: a set of those to keep)."""
@@ -201,13 +200,14 @@ def animated_ids(depsgraph):
         return []
     found, seen = [], set()
     candidates = [owner for owners in users.values() for owner in owners]
-    candidates += [evaluated.original for evaluated in depsgraph.ids]  # Drivers without an Action too.
+    candidates += [original_id(evaluated) for evaluated in depsgraph.ids]  # Drivers without an Action too.
     for owner in candidates:
         animation = getattr(owner, "animation_data", None)
-        if (animation is None or _key(owner) in seen or _key(owner.evaluated_get(depsgraph)) == _key(owner)
+        uid = original_uid(owner)
+        if (animation is None or uid in seen or not owner.evaluated_get(depsgraph).is_evaluated
                 or not (animation.action is not None or len(animation.nla_tracks) or len(animation.drivers))):
             continue
-        seen.add(_key(owner))
+        seen.add(uid)
         found.append(owner)
     return found
 
@@ -218,8 +218,8 @@ def _restore(channels, before, after):
         if first is not None and _differs(first, second):
             try:
                 _write(*channels.entries[slot], first)
-            except (ValueError, TypeError, AttributeError, KeyError, IndexError, SyntaxError):
-                continue
+            except (ValueError, TypeError, AttributeError, KeyError, IndexError, SyntaxError, ReferenceError):
+                continue  # ReferenceError: its owner was removed meanwhile (a handler); the others still go back.
 
 
 def at_frame(channels, update, view_layer):
@@ -238,7 +238,7 @@ def evaluate(channels, slots, view_layer):
     """Blender's evaluation of the animation of the IDs owning ``slots`` (each listed whole: ``Channels``) at the
     scene's time, read; the stored values are written back afterwards. For IDs the program wrote: the tag is an
     edit's, as the write already is. Returns the read."""
-    owners = {_key(channels.entries[slot][0]): channels.entries[slot][0] for slot in slots}
+    owners = {original_uid(owner): owner for owner, _path in (channels.entries[slot] for slot in slots)}
     before = channels.read()
     for owner in owners.values():
         owner.update_tag(refresh={"TIME"})

@@ -43,9 +43,16 @@ void GLUniformBuf::init()
 {
   BLI_assert(GLContext::get());
 
-  glGenBuffers(1, &ubo_id_);
-  glBindBuffer(GL_UNIFORM_BUFFER, ubo_id_);
-  glBufferData(GL_UNIFORM_BUFFER, size_in_bytes_, nullptr, GL_DYNAMIC_DRAW);
+  if (GLContext::direct_state_access_support) {
+    glCreateBuffers(1, &ubo_id_);
+    glNamedBufferData(ubo_id_, size_in_bytes_, nullptr, GL_DYNAMIC_DRAW);
+  }
+  else {
+    glGenBuffers(1, &ubo_id_);
+    glBindBuffer(GL_UNIFORM_BUFFER, ubo_id_);
+    glBufferData(GL_UNIFORM_BUFFER, size_in_bytes_, nullptr, GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_UNIFORM_BUFFER, 0);
+  }
 
   debug::object_label(GL_UNIFORM_BUFFER, ubo_id_, name_);
 }
@@ -55,9 +62,14 @@ void GLUniformBuf::update(const void *data)
   if (ubo_id_ == 0) {
     this->init();
   }
-  glBindBuffer(GL_UNIFORM_BUFFER, ubo_id_);
-  glBufferSubData(GL_UNIFORM_BUFFER, 0, size_in_bytes_, data);
-  glBindBuffer(GL_UNIFORM_BUFFER, 0);
+  if (GLContext::direct_state_access_support) {
+    glNamedBufferSubData(ubo_id_, 0, size_in_bytes_, data);
+  }
+  else {
+    glBindBuffer(GL_UNIFORM_BUFFER, ubo_id_);
+    glBufferSubData(GL_UNIFORM_BUFFER, 0, size_in_bytes_, data);
+    glBindBuffer(GL_UNIFORM_BUFFER, 0);
+  }
 }
 
 void GLUniformBuf::clear_to_zero()

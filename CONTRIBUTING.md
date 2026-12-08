@@ -203,7 +203,9 @@ scripts/angelo/build_native.sh
 python3 -m unittest discover -s tests/python/angelo_agent -p 'test_native_repo_rules.py'
 
 # Whole host suite, listing every skip. CI installs NumPy and jsonschema and
-# adds --max-skips 0 to reject unclassified skips (.github/workflows/host-tests.yml).
+# adds --max-skips 0 to reject unclassified skips, and runs it in time-balanced
+# shards with a time limit each (--shard K/N --timeout S; host_shards.py and
+# .github/workflows/host-tests.yml).
 python3 tests/python/angelo_agent/run_host_tests.py
 
 # Actual compiled native editor contract, with the default development build.

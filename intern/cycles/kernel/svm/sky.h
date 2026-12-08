@@ -151,6 +151,7 @@ ccl_device float3 sky_radiance_nishita(KernelGlobals kg,
   const float angular_diameter = sky_data[2];
   const float sun_intensity = sky_data[3];
   const float earth_intersection_angle = sky_data[4];
+  const float limb_coefficient = sky_data[5];
   const bool sun_disc = (angular_diameter >= 0.0f);
   float3 xyz = zero_float3();
   const float2 direction = direction_to_spherical(dir);
@@ -166,9 +167,14 @@ ccl_device float3 sky_radiance_nishita(KernelGlobals kg,
   {
     /* Sun interpolation */
     const float y = ((dir_elevation - sun_elevation) / angular_diameter) + 0.5f;
-    /* Limb darkening, coefficient is 0.6f */
-    const float limb_darkening = (1.0f -
-                                  0.6f * (1.0f - sqrtf(1.0f - sqr(sun_dir_angle / half_angular))));
+    /* Linear limb darkening with the star's coefficient (the sun's is 0.6, in [0, 1]), scaled so the disc's flux
+     * is the one it has at 0.6 whatever the coefficient: the law's mean over a (planar) disc is (1 - u/3). The
+     * ratio first: exactly 1 at 0.6, so the sun is drawn as before. */
+    const float limb_coefficient_clamped = clamp(limb_coefficient, 0.0f, 1.0f);
+    const float limb_scale = (1.0f - 0.6f / 3.0f) / (1.0f - limb_coefficient_clamped / 3.0f);
+    const float limb_darkening = (1.0f - limb_coefficient_clamped *
+                                             (1.0f - sqrtf(1.0f - sqr(sun_dir_angle / half_angular)))) *
+                                 limb_scale;
     xyz = mix(pixel_bottom, pixel_top, y) * sun_intensity * limb_darkening;
   }
 
@@ -248,11 +254,12 @@ ccl_device_noinline int svm_node_tex_sky(KernelGlobals kg,
         nishita.pixel_bottom_x, nishita.pixel_bottom_y, nishita.pixel_bottom_z);
     const float3 pixel_top = make_float3(
         nishita.pixel_top_x, nishita.pixel_top_y, nishita.pixel_top_z);
-    const float sky_data[5] = {nishita.sun_elevation,
+    const float sky_data[6] = {nishita.sun_elevation,
                                nishita.sun_rotation,
                                nishita.angular_diameter,
                                nishita.sun_intensity,
-                               nishita.earth_intersection_angle};
+                               nishita.earth_intersection_angle,
+                               nishita.limb_darkening};
 
     /* Compute Sky */
     rgb = sky_radiance_nishita(

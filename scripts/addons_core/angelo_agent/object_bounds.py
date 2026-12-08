@@ -181,8 +181,7 @@ def _cached(depsgraph, uid, digits, limit):
     count = _update_count(depsgraph)
     if not count:
         return False, None
-    pointer = getattr(depsgraph, "as_pointer", None)
-    key = (pointer() if callable(pointer) else id(depsgraph), count, uid, digits, limit)
+    key = (count, uid, digits, limit)
     fact = _cache.get(key, _MISSING)   # Read once: never a check and a read apart (REVIEW-INSTANCES-LATENCY L3).
     return (True, fact) if fact is not _MISSING else (False, key)
 

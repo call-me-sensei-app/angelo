@@ -10,6 +10,7 @@ from collections.abc import Mapping
 import json
 import unicodedata
 
+from .rtl_text import join_lines
 from .ui_text import iface_
 
 def _recovery_text(args, *, complete=False):
@@ -51,7 +52,7 @@ def _recovery_text(args, *, complete=False):
             break
     if not complete:
         lines.append(iface_("Open Details for every observed change and its complete values."))
-    return "\n".join(lines)
+    return join_lines(*lines)
 
 def _changed_values(before, after, path=()):
     if isinstance(before, Mapping) and isinstance(after, Mapping) and before.keys() == after.keys():
@@ -79,4 +80,4 @@ def _evidence_value(value, limit=None):
 
 def _with_recovery(message, args):
     explanation = _recovery_text(args)
-    return dict(message, body=explanation + "\n\n" + message["body"]) if explanation else message
+    return dict(message, body=join_lines(explanation, "", message["body"])) if explanation else message

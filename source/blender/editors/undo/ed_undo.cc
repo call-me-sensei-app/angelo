@@ -20,6 +20,7 @@
 #include "BLI_utildefines.hh"
 #include "BLI_vector.hh"
 
+#include "BKE_angelo_document_replacement.hh"
 #include "BKE_blender_undo.hh"
 #include "BKE_callbacks.hh"
 #include "BKE_context.hh"
@@ -89,6 +90,14 @@ static bool ed_undo_restore_admit(bContext *C, ReportList *reports = nullptr)
   BKE_report(
       reports ? reports : CTX_wm_reports(C), RPT_ERROR, BKE_undosys_restore_refusal_message());
   return false;
+}
+
+/** Angelo: an Undo/Redo step replaces the document; the one gate is asked before #ed_undo_step_pre stops jobs and
+ * runs the pre handlers, so a refused step tears nothing down (BKE_angelo_document_replacement.hh). */
+static bool ed_undo_load_admit(bContext *C, ReportList *reports)
+{
+  return ed_undo_restore_admit(C, reports) &&
+         blender::bke::document_replacement_admit(reports ? reports : CTX_wm_reports(C));
 }
 
 /* -------------------------------------------------------------------- */
@@ -191,6 +200,8 @@ void ED_undo_push(bContext *C, const char *str, UndoEncodeHints hints)
 
   if (U.undomemory != 0) {
     const size_t memory_limit = size_t(U.undomemory) * 1024 * 1024;
+    ed::sculpt_paint::undo::reconcile_step_sizes_for_memory_limit(wm->runtime->undo_stack,
+                                                                  memory_limit);
     BKE_undosys_stack_limit_steps_and_memory(wm->runtime->undo_stack, -1, memory_limit);
   }
 
@@ -205,6 +216,7 @@ void ED_undo_push(bContext *C, const char *str, UndoEncodeHints hints)
 
 /**
  * Common pre management of undo/redo (killing all running jobs, calling pre handlers, etc.).
+ * Angelo: its callers ask the gate first (#ed_undo_load_admit), so a refused step tears nothing down.
  */
 static void ed_undo_step_pre(bContext *C,
                              wmWindowManager *wm,
@@ -262,6 +274,8 @@ static void ed_undo_step_post(bContext *C,
         bmain, &scene->id, (undo_dir == STEP_UNDO) ? BKE_CB_EVT_UNDO_POST : BKE_CB_EVT_REDO_POST);
     wm->op_undo_depth--;
   }
+  /* Angelo: the handler may have replaced Main (it runs outside any resume scope). */
+  bmain = CTX_data_main(C);
 
   if (G.debug & G_DEBUG_IO) {
     if (bmain->lock != nullptr) {
@@ -315,9 +329,10 @@ static wmOperatorStatus ed_undo_step_direction(bContext *C,
                                                enum eUndoStepDir step,
                                                ReportList *reports)
 {
-  if (!ed_undo_restore_admit(C, reports)) {
+  if (!ed_undo_load_admit(C, reports)) {
     return OPERATOR_CANCELLED;
   }
+  const blender::bke::ScopedDocumentReplacement replacing; /* No holder starts holding while it runs. */
   BLI_assert(ELEM(step, STEP_UNDO, STEP_REDO));
 
   CLOG_INFO(&LOG, "Step direction=%s", (step == STEP_UNDO) ? "STEP_UNDO" : "STEP_REDO");
@@ -349,9 +364,10 @@ static wmOperatorStatus ed_undo_step_direction(bContext *C,
  */
 static int ed_undo_step_by_name(bContext *C, const char *undo_name, ReportList *reports)
 {
-  if (!ed_undo_restore_admit(C, reports)) {
+  if (!ed_undo_load_admit(C, reports)) {
     return OPERATOR_CANCELLED;
   }
+  const blender::bke::ScopedDocumentReplacement replacing; /* No holder starts holding while it runs. */
   BLI_assert(undo_name != nullptr);
 
   wmWindowManager *wm = CTX_wm_manager(C);
@@ -403,9 +419,10 @@ static int ed_undo_step_by_name(bContext *C, const char *undo_name, ReportList *
  */
 static int ed_undo_step_by_index(bContext *C, const int undo_index, ReportList *reports)
 {
-  if (!ed_undo_restore_admit(C, reports)) {
+  if (!ed_undo_load_admit(C, reports)) {
     return OPERATOR_CANCELLED;
   }
+  const blender::bke::ScopedDocumentReplacement replacing; /* No holder starts holding while it runs. */
   BLI_assert(undo_index >= 0);
 
   wmWindowManager *wm = CTX_wm_manager(C);
@@ -815,6 +832,10 @@ static void ed_undo_refresh_for_op(bContext *C)
 
 static wmOperatorStatus ed_undo_exec(bContext *C, wmOperator *op)
 {
+  /* Angelo: asked before the operator history is freed, so a refused Undo keeps it. */
+  if (!ed_undo_load_admit(C, op->reports)) {
+    return OPERATOR_CANCELLED;
+  }
   /* "last operator" should disappear, later we can tie this with undo stack nicer */
   WM_operator_stack_clear(CTX_wm_manager(C));
   wmOperatorStatus ret = ed_undo_step_direction(C, STEP_UNDO, op->reports);
@@ -987,6 +1008,10 @@ void ED_OT_undo_redo(wmOperatorType *ot)
 bool ED_undo_operator_repeat(bContext *C, wmOperator *op)
 {
   if (!ed_undo_recovery_poll(C)) {
+    return false;
+  }
+  /* Angelo: asked before the later history entries are freed, so a refused repeat keeps them. */
+  if (op && !ed_undo_load_admit(C, op->reports)) {
     return false;
   }
   bool success = false;

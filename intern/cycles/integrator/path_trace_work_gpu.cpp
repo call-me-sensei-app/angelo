@@ -105,6 +105,8 @@ PathTraceWorkGPU::PathTraceWorkGPU(Device *device,
           device, "integrator_next_shadow_path_index", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
       queued_paths_(device, "queued_paths", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
       num_queued_paths_(device, "num_queued_paths", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
+      adaptive_num_active_pixels_(
+          device, "adaptive_num_active_pixels", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
       work_tiles_(device, "work_tiles", MEM_READ_WRITE),
       display_rgba_half_(device, "display buffer half", MEM_READ_WRITE),
       max_num_paths_(0),
@@ -134,6 +136,10 @@ void PathTraceWorkGPU::alloc_integrator_soa()
   /* Free existing state, before state size estimation which takes into account free memory. */
   integrator_state_soa_.clear();
 
+  /* Clear all pointers to the memory freed above. The alloc_integrator_*() functions called after
+   * this one re-assign their own pointers every time, so the entire struct is rebuilt. */
+  memset(&integrator_state_gpu_, 0, sizeof(integrator_state_gpu_));
+
   /* Determine the number of path states. Deferring this for as long as possible allows the
    * back-end to make better decisions about memory availability. */
   const size_t single_state_size = estimate_single_state_size(
@@ -153,7 +159,6 @@ void PathTraceWorkGPU::alloc_integrator_soa()
    * TODO: store float3 in separate XYZ arrays. */
 #define KERNEL_STRUCT_BEGIN(name) for (int array_index = 0;; array_index++) {
 #define KERNEL_STRUCT_MEMBER(parent_struct, type, name, feature) \
-  integrator_state_gpu_.parent_struct.name = nullptr; \
   if (KernelFeatureRequest(feature).test(kernel_features)) { \
     string name_str = string_printf("%sintegrator_state_" #parent_struct "_" #name, \
                                     shadow ? "shadow_" : ""); \
@@ -182,7 +187,6 @@ void PathTraceWorkGPU::alloc_integrator_soa()
 #endif
 
 #define KERNEL_STRUCT_ARRAY_MEMBER(parent_struct, type, name, feature) \
-  integrator_state_gpu_.parent_struct[array_index].name = nullptr; \
   if (KernelFeatureRequest(feature).test(kernel_features)) { \
     string name_str = string_printf( \
         "%sintegrator_state_" #name "_%d", shadow ? "shadow_" : "", array_index); \
@@ -236,9 +240,9 @@ void PathTraceWorkGPU::alloc_integrator_queue()
     integrator_queue_counter_.alloc(1);
     integrator_queue_counter_.zero_to_device();
     integrator_queue_counter_.copy_from_device();
-    integrator_state_gpu_.queue_counter = (IntegratorQueueCounter *)
-                                              integrator_queue_counter_.device_pointer;
   }
+  integrator_state_gpu_.queue_counter = (IntegratorQueueCounter *)
+                                            integrator_queue_counter_.device_pointer;
 
   /* Allocate data for active path index arrays. */
   if (num_queued_paths_.size() == 0) {
@@ -257,11 +261,12 @@ void PathTraceWorkGPU::alloc_integrator_sorting()
 {
   num_sort_partitions_ = queue_->num_sort_partitions(max_num_paths_,
                                                      device_scene_->data.max_shaders);
+  use_local_atomic_sort_ = (num_sort_partitions_ > 1 && queue_->supports_local_atomic_sort());
 
   integrator_state_gpu_.sort_partition_divisor = (int)divide_up(max_num_paths_,
                                                                 num_sort_partitions_);
 
-  if (num_sort_partitions_ > 1 && queue_->supports_local_atomic_sort()) {
+  if (use_local_atomic_sort_) {
     /* Allocate array for partitioned shader sorting using local atomics. */
     const int num_offsets = (device_scene_->data.max_shaders + 1) * num_sort_partitions_;
     if (integrator_shader_sort_partition_key_offsets_.size() < num_offsets) {
@@ -292,6 +297,7 @@ void PathTraceWorkGPU::alloc_integrator_sorting()
       integrator_shader_raytrace_sort_counter_.zero_to_device();
     }
 
+    integrator_state_gpu_.sort_partition_key_offsets = nullptr;
     integrator_state_gpu_.sort_key_counter[DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE] =
         (int *)integrator_shader_sort_counter_.device_pointer;
     integrator_state_gpu_.sort_key_counter[DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE] =
@@ -304,19 +310,17 @@ void PathTraceWorkGPU::alloc_integrator_path_split()
   if (integrator_next_shadow_path_index_.size() == 0) {
     integrator_next_shadow_path_index_.alloc(1);
     integrator_next_shadow_path_index_.zero_to_device();
-
-    integrator_state_gpu_.next_shadow_path_index =
-        (int *)integrator_next_shadow_path_index_.device_pointer;
   }
+  integrator_state_gpu_.next_shadow_path_index =
+      (int *)integrator_next_shadow_path_index_.device_pointer;
 
   if (integrator_next_main_path_index_.size() == 0) {
     integrator_next_main_path_index_.alloc(1);
     integrator_next_shadow_path_index_.data()[0] = 0;
     integrator_next_main_path_index_.zero_to_device();
-
-    integrator_state_gpu_.next_main_path_index =
-        (int *)integrator_next_main_path_index_.device_pointer;
   }
+  integrator_state_gpu_.next_main_path_index = (int *)
+                                                   integrator_next_main_path_index_.device_pointer;
 }
 
 void PathTraceWorkGPU::alloc_work_memory()
@@ -371,7 +375,8 @@ void PathTraceWorkGPU::render_samples(RenderStatistics &statistics,
    * schedules work in halves of available number of paths. */
   work_tile_scheduler_.set_max_num_path_states(max_num_paths_ / 8);
   work_tile_scheduler_.set_accelerated_rt(
-      (device_->get_bvh_layout_mask(device_scene_->data.kernel_features) & BVH_LAYOUT_OPTIX) != 0);
+      (device_->get_bvh_layout_mask(device_scene_->data.kernel_features) &
+       (BVH_LAYOUT_OPTIX | BVH_LAYOUT_METAL | BVH_LAYOUT_HIPRT | BVH_LAYOUT_EMBREEGPU)) != 0);
   work_tile_scheduler_.reset(effective_buffer_params_,
                              start_sample,
                              samples_num,
@@ -387,7 +392,7 @@ void PathTraceWorkGPU::render_samples(RenderStatistics &statistics,
   while (true) {
     /* Enqueue work from the scheduler, on start or when there are not enough
      * paths to keep the device occupied. */
-    bool finished;
+    bool finished = false;
     if (enqueue_work_tiles(finished)) {
       if (!update_queue_counter_and_cache()) {
         break; /* Stop on error. */
@@ -495,6 +500,72 @@ bool PathTraceWorkGPU::enqueue_path_iteration()
     return false;
   }
 
+  /* Helper to find an independent secondary kernel that can be chained in the same GPU command
+   * buffer without an intermediate host synchronization. Shadow kernels and non-shadow-creating
+   * main kernels operate on disjoint path states and disjoint queue counter slots, so chaining
+   * one of each in an in-order queue preserves exact host-known launch sizes and counters. */
+  auto find_chainable_kernel = [&](const DeviceKernel primary_kernel) -> DeviceKernel {
+    const int primary_queued = queue_counter->num_queued[primary_kernel];
+    if (kernel_is_shadow_path(primary_kernel)) {
+      /* Primary is a shadow kernel: look for an eligible non-shadow-creating main kernel. */
+      const int total_main = num_active_main_paths_paths();
+      const bool allow_intersect_closest = (total_main >= min_num_active_main_paths_);
+      DeviceKernel best = DEVICE_KERNEL_NUM;
+      int best_queued = 0;
+      for (int i = 0; i < DEVICE_GPU_KERNEL_INTEGRATOR_NUM; i++) {
+        if (i == DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING) {
+          continue;
+        }
+        const DeviceKernel candidate = (DeviceKernel)i;
+        if (kernel_is_shadow_path(candidate) || kernel_creates_shadow_paths(candidate)) {
+          continue;
+        }
+        if (candidate == DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST && !allow_intersect_closest) {
+          continue;
+        }
+        const int q = queue_counter->num_queued[i];
+        if (q > best_queued) {
+          best = candidate;
+          best_queued = q;
+        }
+      }
+      if (best != DEVICE_KERNEL_NUM &&
+          (best_queued >= primary_queued / 4 ||
+           (best_queued == total_main && total_main < min_num_active_main_paths_)))
+      {
+        return best;
+      }
+    }
+    else if (!kernel_creates_shadow_paths(primary_kernel)) {
+      /* Primary is a non-shadow-creating main kernel: look for the largest queued shadow kernel.
+       */
+      static constexpr DeviceKernel shadow_kernels[3] = {
+          DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_NEE,
+          DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW,
+          DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW,
+      };
+      const int total_main = num_active_main_paths_paths();
+      int total_shadow = 0;
+      DeviceKernel best = DEVICE_KERNEL_NUM;
+      int best_queued = 0;
+      for (const DeviceKernel candidate : shadow_kernels) {
+        const int q = queue_counter->num_queued[candidate];
+        total_shadow += q;
+        if (q > best_queued) {
+          best = candidate;
+          best_queued = q;
+        }
+      }
+      if (best != DEVICE_KERNEL_NUM &&
+          (best_queued >= primary_queued / 4 ||
+           (best_queued == total_shadow && total_main < min_num_active_main_paths_)))
+      {
+        return best;
+      }
+    }
+    return DEVICE_KERNEL_NUM;
+  };
+
   /* For kernels that add shadow paths, check if there is enough space available.
    * If not, schedule shadow kernels first to clear out the shadow paths. */
   int num_paths_limit = INT_MAX;
@@ -508,16 +579,23 @@ bool PathTraceWorkGPU::enqueue_path_iteration()
     int available_shadow_paths = max_num_paths_ - integrator_next_shadow_path_index_.data()[0];
 
     if (available_shadow_paths < queue_counter->num_queued[kernel] * shadow_paths_per_path) {
+      DeviceKernel shadow_kernel = DEVICE_KERNEL_NUM;
       if (queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_NEE]) {
-        enqueue_path_iteration(DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_NEE);
-        return true;
+        shadow_kernel = DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_NEE;
       }
-      if (queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW]) {
-        enqueue_path_iteration(DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW);
-        return true;
+      else if (queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW]) {
+        shadow_kernel = DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW;
       }
-      if (queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW]) {
-        enqueue_path_iteration(DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
+      else if (queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW]) {
+        shadow_kernel = DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW;
+      }
+
+      if (shadow_kernel != DEVICE_KERNEL_NUM) {
+        enqueue_path_iteration(shadow_kernel);
+        const DeviceKernel chained = find_chainable_kernel(shadow_kernel);
+        if (chained != DEVICE_KERNEL_NUM) {
+          enqueue_path_iteration(chained);
+        }
         return true;
       }
 
@@ -544,6 +622,13 @@ bool PathTraceWorkGPU::enqueue_path_iteration()
 
   /* Schedule kernel with maximum number of queued items. */
   enqueue_path_iteration(kernel, num_paths_limit);
+
+  /* Chain an independent secondary kernel (shadow <-> non-shadow-creating main) in the same
+   * command buffer to eliminate redundant CPU-GPU synchronization round-trips. */
+  const DeviceKernel chained_kernel = find_chainable_kernel(kernel);
+  if (chained_kernel != DEVICE_KERNEL_NUM) {
+    enqueue_path_iteration(chained_kernel);
+  }
 
   /* Update next shadow path index for kernels that can add shadow paths. */
   if (kernel_creates_shadow_paths(kernel)) {
@@ -603,8 +688,9 @@ void PathTraceWorkGPU::enqueue_path_iteration(DeviceKernel kernel, const int num
       queue_->enqueue(kernel, work_size, args);
       break;
     }
-    case DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST: {
-      /* Closest ray intersection kernels with integrator state and render buffer. */
+    case DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST:
+    case DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW: {
+      /* Closest and shadow ray intersection kernels with integrator state and render buffer. */
       const DeviceKernelArguments args(
           &d_path_index, &buffers_->buffer.device_pointer, &work_size);
 
@@ -612,7 +698,6 @@ void PathTraceWorkGPU::enqueue_path_iteration(DeviceKernel kernel, const int num
       break;
     }
 
-    case DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW:
     case DEVICE_KERNEL_INTEGRATOR_INTERSECT_SUBSURFACE:
     case DEVICE_KERNEL_INTEGRATOR_INTERSECT_VOLUME_STACK:
     case DEVICE_KERNEL_INTEGRATOR_INTERSECT_DEDICATED_LIGHT:
@@ -651,21 +736,26 @@ void PathTraceWorkGPU::compute_sorted_queued_paths(DeviceKernel queued_kernel,
 {
   int d_queued_kernel = queued_kernel;
 
-  /* Launch kernel to fill the active paths arrays. */
-  if (num_sort_partitions_ > 1 && queue_->supports_local_atomic_sort()) {
+  /* Launch kernel to fill the active paths arrays using the snapshotted sort mode. */
+  if (use_local_atomic_sort_) {
     const int work_size = kernel_max_active_main_path_index(queued_kernel);
     device_ptr d_queued_paths = queued_paths_.device_pointer;
 
     int partition_size = (int)integrator_state_gpu_.sort_partition_divisor;
+    /* divide_up() is size_t; the partition count is an int (it scales the int work size below), as
+     * sort_partition_divisor is cast where it is set. A size_t beside an int makes max() ambiguous
+     * on GCC (Linux). */
+    const int active_partitions = min(num_sort_partitions_,
+                                      max((int)divide_up(work_size, partition_size), 1));
 
     const DeviceKernelArguments args(
         &work_size, &partition_size, &num_paths_limit, &d_queued_paths, &d_queued_kernel);
 
     queue_->enqueue(DEVICE_KERNEL_INTEGRATOR_SORT_BUCKET_PASS,
-                    GPU_PARALLEL_SORT_BLOCK_SIZE * num_sort_partitions_,
+                    GPU_PARALLEL_SORT_BLOCK_SIZE * active_partitions,
                     args);
     queue_->enqueue(DEVICE_KERNEL_INTEGRATOR_SORT_WRITE_PASS,
-                    GPU_PARALLEL_SORT_BLOCK_SIZE * num_sort_partitions_,
+                    GPU_PARALLEL_SORT_BLOCK_SIZE * active_partitions,
                     args);
     return;
   }
@@ -799,6 +889,11 @@ void PathTraceWorkGPU::compact_paths(const int num_active_paths,
                                      DeviceKernel compact_paths_kernel,
                                      DeviceKernel compact_kernel)
 {
+  const int max_compact_paths = min(num_active_paths, max_active_path_index - num_active_paths);
+  if (max_compact_paths <= 0) {
+    return;
+  }
+
   /* Compact fragmented path states into the start of the array, moving any paths
    * with index higher than the number of active paths into the gaps. */
   device_ptr d_compact_paths = queued_paths_.device_pointer;
@@ -828,26 +923,23 @@ void PathTraceWorkGPU::compact_paths(const int num_active_paths,
     queue_->enqueue(compact_paths_kernel, work_size, args);
   }
 
-  queue_->copy_from_device(num_queued_paths_);
-  queue_->synchronize();
-
-  const int num_compact_paths = num_queued_paths_.data()[0];
-
-  /* Move paths into gaps. */
-  if (num_compact_paths > 0) {
-    int work_size = num_compact_paths;
+  /* Move paths into gaps without synchronizing back to the host: the compact kernel reads
+   * the exact compacted count directly from d_num_queued_paths on the device. */
+  {
     int active_states_offset = 0;
     int terminated_states_offset = num_active_paths;
 
     const DeviceKernelArguments args(
-        &d_compact_paths, &active_states_offset, &terminated_states_offset, &work_size);
+        &d_compact_paths, &active_states_offset, &terminated_states_offset, &d_num_queued_paths);
 
-    queue_->enqueue(compact_kernel, work_size, args);
+    queue_->enqueue(compact_kernel, max_compact_paths, args);
   }
 }
 
 bool PathTraceWorkGPU::enqueue_work_tiles(bool &finished)
 {
+  finished = false;
+
   /* If there are existing paths wait them to go to intersect closest kernel, which will align the
    * wavefront of the existing and newly added paths. */
   /* TODO: Check whether counting new intersection kernels here will have positive affect on the
@@ -866,8 +958,6 @@ bool PathTraceWorkGPU::enqueue_work_tiles(bool &finished)
     }
     return false;
   }
-
-  finished = false;
 
   vector<KernelWorkTile> work_tiles;
 
@@ -982,6 +1072,25 @@ void PathTraceWorkGPU::enqueue_work_tiles(DeviceKernel kernel,
   queue_->enqueue(kernel, max_tile_work_size * num_work_tiles, args);
 
   max_active_main_path_index_ = path_index_offset + num_predicted_splits;
+
+  /* When starting from an empty wavefront with a standard perspective/orthographic camera outside
+   * volumes and no converged adaptive pixels yet, every initialized camera path is guaranteed to
+   * proceed straight to INTERSECT_CLOSEST with contiguous indices [0, path_index_offset). Chain
+   * INTERSECT_CLOSEST into the same command buffer to avoid an extra CPU<->GPU synchronization. */
+  if (num_active_paths == 0 && kernel == DEVICE_KERNEL_INTEGRATOR_INIT_FROM_CAMERA &&
+      path_index_offset > 0 && !device_scene_->data.cam.is_inside_volume &&
+      (device_scene_->data.cam.type == CAMERA_PERSPECTIVE ||
+       device_scene_->data.cam.type == CAMERA_ORTHOGRAPHIC) &&
+      (device_scene_->data.film.pass_adaptive_aux_buffer == PASS_UNUSED ||
+       !adaptive_sampling_has_converged_))
+  {
+    device_ptr d_null_path_index = 0;
+    int intersect_work_size = path_index_offset;
+    const DeviceKernelArguments intersect_args(
+        &d_null_path_index, &d_render_buffer, &intersect_work_size);
+    queue_->enqueue(
+        DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST, intersect_work_size, intersect_args);
+  }
 }
 
 int PathTraceWorkGPU::num_active_main_paths_paths()
@@ -1181,15 +1290,16 @@ int PathTraceWorkGPU::adaptive_sampling_converge_filter_count_active(const float
 int PathTraceWorkGPU::adaptive_sampling_convergence_check_count_active(const float threshold,
                                                                        bool reset)
 {
-  device_vector<uint> num_active_pixels(device_, "num_active_pixels", MEM_READ_WRITE);
-  num_active_pixels.alloc(1);
-
-  queue_->zero_to_device(num_active_pixels);
-
   const int work_size = effective_buffer_params_.width * effective_buffer_params_.height;
   if (!work_size) {
     return 0;
   }
+
+  if (adaptive_num_active_pixels_.size() == 0) {
+    adaptive_num_active_pixels_.alloc(1);
+  }
+
+  queue_->zero_to_device(adaptive_num_active_pixels_);
 
   const int reset_int = reset; /* No bool kernel arguments. */
 
@@ -1202,19 +1312,21 @@ int PathTraceWorkGPU::adaptive_sampling_convergence_check_count_active(const flo
                                    &reset_int,
                                    &effective_buffer_params_.offset,
                                    &effective_buffer_params_.stride,
-                                   &num_active_pixels.device_pointer);
+                                   &adaptive_num_active_pixels_.device_pointer);
 
   queue_->enqueue(DEVICE_KERNEL_ADAPTIVE_SAMPLING_CONVERGENCE_CHECK, work_size, args);
 
-  queue_->copy_from_device(num_active_pixels);
+  queue_->copy_from_device(adaptive_num_active_pixels_);
   queue_->synchronize();
 
-  return num_active_pixels.data()[0];
+  adaptive_sampling_has_converged_ = true;
+
+  return adaptive_num_active_pixels_.data()[0];
 }
 
 void PathTraceWorkGPU::enqueue_adaptive_sampling_filter_x()
 {
-  const int work_size = effective_buffer_params_.height;
+  const int work_size = effective_buffer_params_.width * effective_buffer_params_.height;
   DCHECK_GT(work_size, 0);
 
   const DeviceKernelArguments args(&buffers_->buffer.device_pointer,
@@ -1230,7 +1342,7 @@ void PathTraceWorkGPU::enqueue_adaptive_sampling_filter_x()
 
 void PathTraceWorkGPU::enqueue_adaptive_sampling_filter_y()
 {
-  const int work_size = effective_buffer_params_.width;
+  const int work_size = effective_buffer_params_.width * effective_buffer_params_.height;
   DCHECK_GT(work_size, 0);
 
   const DeviceKernelArguments args(&buffers_->buffer.device_pointer,
@@ -1301,6 +1413,7 @@ bool PathTraceWorkGPU::copy_render_buffers_from_device()
 
 bool PathTraceWorkGPU::copy_render_buffers_to_device()
 {
+  adaptive_sampling_has_converged_ = true;
   queue_->copy_to_device(buffers_->buffer);
 
   /* NOTE: The direct device access to the buffers only happens within this path trace work. The
@@ -1312,6 +1425,7 @@ bool PathTraceWorkGPU::copy_render_buffers_to_device()
 
 bool PathTraceWorkGPU::zero_render_buffers()
 {
+  adaptive_sampling_has_converged_ = false;
   queue_->zero_to_device(buffers_->buffer);
 
   return true;

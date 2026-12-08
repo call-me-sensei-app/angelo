@@ -10,6 +10,7 @@ touches mesh data while one does (a render started mid-layout reads it on its th
 runs or starts, then ``"DONE"`` with the receipt in ``Layout.receipt``, ``"STOPPED"`` after ``stop``, or ``"FAILED"``
 with the reason in ``Layout.error``. A stopped or failed layout puts the meshes back as they were; one it could not
 (changed or removed meanwhile) is named in ``Layout.unrestored`` and the error, and the layout ends ``"FAILED"``.
+``forget`` ends one whose file is gone without touching data.
 Nothing it calls ends it unfinished: a refused pack or a failed restore ends it ``"FAILED"`` with its cleanup done.
 """
 
@@ -29,10 +30,13 @@ class Layout:
         self._steps = uv_layout.steps(self.objects, self.spec)
         self._packing = False
         self._stopping = False
+        self._started = False
         self._closed = False
         self.done, self.tiles = 0, 1
         self.receipt = None
         self.error = None
+        self.failure = None   # The exception behind ``error``: a refusal the operator reports translated.
+        self.cleanup = None   # A cleanup failure after a refusal: reported beside it, never instead of it.
         self.unrestored = []
 
     def fraction(self, pack_progress=0.0):
@@ -53,16 +57,22 @@ class Layout:
             self._close(restore=True)
             return ("FAILED" if self.error else "STOPPED", self.fraction())
         try:
+            if not self._started:
+                uv_layout.verify_state(self._state)
+                self._started = True
             step = next(self._steps)
             self.done, self.tiles = step["done"], step["tiles"]
             uv_layout.pack(self.spec, step, job=True)   # Refused when its poll fails (mode or object changed).
         except StopIteration as done:
             self.receipt = done.value
             self._close(restore=False)
+            if self.error:   # Its settings could not go back: FAILED, the meshes put back as for any failure.
+                self.receipt = None
+                return ("FAILED", 1.0)
             return ("DONE", 1.0)
         except Exception as error:   # A refusal (ValueError) or a fault: either way, the meshes go back.
-            self.error = str(error) or type(error).__name__
-            self._close(restore=True)
+            self.error, self.failure = str(error) or type(error).__name__, error
+            self._close(restore=True, meshes_gone=not self._started)
             return ("FAILED", self.fraction())
         self._packing = True
         return ("PACKING", self.fraction())
@@ -87,21 +97,34 @@ class Layout:
         """End now, failed: with ``restore``, putting the meshes back (never while a pack runs); without, when they
         are gone. The person's settings come back either way."""
         self.error = self.error or reason
-        self._close(restore=restore)
+        self._close(restore=restore, meshes_gone=not restore)
 
-    def _close(self, restore):
+    def forget(self, reason):
+        """End without touching any data: the meshes' file is gone (a file loaded while the layout ran), so there is
+        nothing to put back and no scene to restore the setting on."""
+        self.error = self.error or reason
+        self._closed = True
+        self._steps.close()   # steps() holds no cleanup of its own: closing it touches no data.
+
+    def _close(self, restore, *, meshes_gone=False):
         if self._closed:
             return
         self._closed = True
         try:
             self._steps.close()
-            self.unrestored = uv_layout.finish(self._state, restore)
+            self.unrestored = uv_layout.finish(self._state, restore, meshes_gone=meshes_gone)
         except Exception as error:   # The cleanup itself failed: say so, never leave the caller half way.
-            self.unrestored = [obj.name for obj in self.objects if _alive(obj)] or ["the meshes"]
-            self.error = self.error or (str(error) or type(error).__name__)
+            # finish names the meshes it could not put back when only the settings failed (it put the rest back).
+            missed = getattr(error, "unrestored", None)
+            self.unrestored = missed if missed is not None else (
+                [obj.name for obj in self.objects if _alive(obj)] or ["the meshes"])
+            cleanup = str(error) or type(error).__name__   # Kept beside a refusal already reported, never instead.
+            if self.error is None:
+                self.failure = error
+            self.cleanup = cleanup if self.error else None
+            self.error = "%s; cleanup failed: %s" % (self.error, cleanup) if self.error else cleanup
         if self.unrestored:
-            self.error = "%s; not put back (changed or removed while it was laid out): %s" % (
-                self.error or "UV Layout stopped", ", ".join(self.unrestored))
+            self.error = "%s; not put back: %s" % (self.error or "UV Layout stopped", ", ".join(self.unrestored))
 
 
 def _alive(obj):

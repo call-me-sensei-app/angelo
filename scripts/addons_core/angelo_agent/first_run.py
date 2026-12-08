@@ -47,6 +47,18 @@ CONNECT = {
         "phases": {"checking": n_("Checking your ChatGPT sign-in…"),
                    "signing_in": n_("Finish signing in to ChatGPT in your browser…"),
                    "loading": n_("Loading ChatGPT models…")}},
+    # Offered only to an eligible person whose official Antigravity CLI was found (``runtime_available``), and never
+    # as a reuse of a computer's sign-in: each connection signs in for itself (antigravity_signin).
+    "gemini_subscription": {
+        "provider": "GOOGLE", "cli": "Antigravity CLI",  # i18n: product name matched against status text
+        "title": n_("Gemini subscription"), "connect": n_("Connect Gemini"), "use": n_("Use Gemini"),
+        "signed_in": n_("Opens Google sign-in in your browser for your personal account"),
+        "browser": n_("Opens Google sign-in in your browser for your personal account"),
+        "install": n_("Install Google's Antigravity CLI first, then restart Angelo"),
+        "retry": n_("Sign-in didn't finish. Click Connect Gemini to try again."),
+        "phases": {"checking": n_("Checking your Gemini sign-in…"),
+                   "signing_in": n_("Finish signing in with your personal Google account in your browser…"),
+                   "loading": n_("Loading Gemini models…")}},
 }
 ALREADY_CONNECTED = n_("Already connected · switch this chat to it")
 API_KEY = {"label": n_("Use an API key"), "note": n_("Claude, OpenAI, Grok, MiniMax or Kimi, billed to that API account")}
@@ -108,7 +120,11 @@ def built_in(mode):
 
 
 def runtime_available(mode, status):
-    """The connect card offers ``mode``: its CLI was found, or Angelo carries the runtime."""
+    """The connect card offers ``mode``: its CLI was found, or Angelo carries the runtime. A Gemini subscription
+    only while the person is eligible and its CLI was last found (``gemini_subscription.offerable``)."""
+    if mode == "gemini_subscription":
+        from . import gemini_subscription
+        return gemini_subscription.offerable()
     return cli_installed(status) or built_in(mode)
 
 

@@ -95,7 +95,7 @@ def check_start(lead, parts, first, slug, platform=None):
     Its workers' chats keep the lead's state folder (``worker_sessions._new_chat``); off Windows nothing is read."""
     if (sys.platform if platform is None else platform) != "win32":
         return
-    from . import private_roots
+    from . import private_io, private_roots
     state = getattr(getattr(lead, "store", None), "directory", None)
     if state is None:
         from . import ui
@@ -104,6 +104,9 @@ def check_start(lead, parts, first, slug, platform=None):
         for index, part in enumerate(parts):
             folder = part_folder(state, lead.state["id"], first + index, slug(part["name"]), "x" * 8)
             check(private_roots.scratch_root(), folder / "part.blend", state, platform)
+    except private_io.PrivatePathRefused:
+        raise RefusalError("The private scratch folder could not be verified. The workers did not start.",
+                           code="CHECK_FAILED") from None
     except PathTooLong as error:
         row = dict(error.notice(), role="system")
         messages = lead.state.get("messages") or []

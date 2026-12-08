@@ -182,6 +182,7 @@ class IMAGE_MT_select_all_by_trait(Menu):
         layout.operator("uv.select_pinned", text="Pinned")
         layout.operator("uv.select_overlap", text="Overlap")
         layout.operator("uv.select_by_winding", text="Winding")
+        layout.operator_menu_enum("uv.inspect_select", "type", text="Inspection")
 
 
 class IMAGE_MT_select_linked(Menu):
@@ -1693,6 +1694,65 @@ class IMAGE_PT_overlay_uv_stretch(Panel):
         subrow.prop(uvedit, "stretch_opacity", text="Opacity")
 
 
+class IMAGE_PT_overlay_uv_inspect(Panel):
+    """Angelo: the UV inspection overlay (doc/angelo/uv_inspect.rst)."""
+    bl_space_type = 'IMAGE_EDITOR'
+    bl_region_type = 'HEADER'
+    bl_label = "UV Inspection"
+    bl_parent_id = "IMAGE_PT_overlay"
+
+    # (toggle, face count, operator type)
+    _problems = (
+        ("inspect_overlap", "inspect_overlap_faces", 'OVERLAP'),
+        ("inspect_padding", "inspect_padding_faces", 'PADDING'),
+        ("inspect_flipped", "inspect_flipped_faces", 'FLIPPED'),
+        ("inspect_bounds", "inspect_bounds_faces", 'BOUNDS'),
+    )
+
+    @classmethod
+    def poll(cls, context):
+        sima = context.space_data
+        return (sima and (sima.show_uvedit))
+
+    def draw_header(self, context):
+        self.layout.prop(context.space_data.uv_editor, "show_inspect", text="")
+
+    def draw(self, context):
+        layout = self.layout
+
+        sima = context.space_data
+        uvedit = sima.uv_editor
+        overlay = sima.overlay
+
+        layout.active = overlay.show_overlays and uvedit.show_inspect
+
+        col = layout.column(align=True)
+        for toggle, count, kind in self._problems:
+            row = col.row(align=True)
+            row.prop(uvedit, toggle)
+            sub = row.row(align=True)
+            sub.alignment = 'RIGHT'
+            sub.label(text=str(getattr(uvedit, count)) if uvedit.show_inspect else "")
+            props = sub.operator("uv.inspect_select", text="", icon='RESTRICT_SELECT_OFF')
+            props.type = {kind}
+
+        col = layout.column()
+        sub = col.column(align=True)
+        sub.active = uvedit.inspect_padding
+        sub.prop(uvedit, "inspect_texture_size")
+        sub.prop(uvedit, "inspect_mips")
+        sub.label(text=iface_("Gap: {pixels} px").format(pixels=2 ** (uvedit.inspect_mips + 1)), translate=False)
+        col.prop(uvedit, "inspect_opacity", text="Opacity")
+
+        if uvedit.show_inspect:
+            if uvedit.inspect_is_current:
+                text = iface_("Islands: {islands}, stacked: {stacked}")
+            else:
+                text = iface_("Islands: {islands}, stacked: {stacked} (updating)")
+            col.label(text=text.format(islands=uvedit.inspect_islands, stacked=uvedit.inspect_stacked_islands),
+                      translate=False)
+
+
 class IMAGE_PT_overlay_uv_edit_geometry(Panel):
     bl_space_type = 'IMAGE_EDITOR'
     bl_region_type = 'HEADER'
@@ -1908,6 +1968,7 @@ classes = (
     IMAGE_PT_overlay,
     IMAGE_PT_overlay_guides,
     IMAGE_PT_overlay_uv_stretch,
+    IMAGE_PT_overlay_uv_inspect,
     IMAGE_PT_overlay_uv_edit_geometry,
     IMAGE_PT_overlay_uv_display,
     IMAGE_PT_overlay_image,

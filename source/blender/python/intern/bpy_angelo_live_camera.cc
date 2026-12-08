@@ -37,7 +37,11 @@
 
 #include <Python.h>
 
+#include "BKE_angelo_stage_links.hh"
 #include "BKE_camera.h"
+#include "BKE_global.hh"
+#include "BKE_layer.hh"
+#include "BKE_main.hh"
 #include "BKE_scene.hh"
 #include "BKE_screen.hh"
 
@@ -240,6 +244,99 @@ PyObject *live_region_tabs(PyObject * /*self*/, PyObject *py_area)
     Py_DECREF(rect);
   }
   return result;
+}
+
+PyObject *live_depsgraph_evaluated(PyObject * /*self*/, PyObject *args)
+{
+  /* Whether a forced view-layer update (`ViewLayer.update`, an operator's pre-call refresh: #scene_graph_update_tagged
+   * without `only_if_tagged`) would do nothing, read only (program_context.settle): the depsgraph exists for this
+   * scene and layer, is fully evaluated (relations and every ID tag up to date), holds no pending ID-type notification
+   * (#DEG_id_type_any_updated: what makes that update run the depsgraph handlers, also with nothing tagged, such as
+   * after an unlinked ID was created), the scene is not an agent stage (its handlers run on every update), and every
+   * view layer of the file is synced (that update syncs them all first). False otherwise, or when it does not exist.
+   * `notifications` False asks only whether this graph has work of its own: it exists, is fully evaluated and its view
+   * layer is synced (final_checks: did the live settle change the stage it already proved?). */
+  PyObject *py_scene = nullptr, *py_view_layer = nullptr;
+  int notifications = 1;
+  if (!PyArg_ParseTuple(args, "OO|p:depsgraph_evaluated", &py_scene, &py_view_layer, &notifications)) {
+    return nullptr;
+  }
+  if (!live_require_main_thread()) {
+    return nullptr;
+  }
+  Scene *scene = static_cast<Scene *>(PyC_RNA_AsPointer(py_scene, "Scene"));
+  if (scene == nullptr) {
+    return nullptr;
+  }
+  ViewLayer *view_layer = static_cast<ViewLayer *>(PyC_RNA_AsPointer(py_view_layer, "ViewLayer"));
+  if (view_layer == nullptr) {
+    return nullptr;
+  }
+  bool owned = false;
+  for (const ViewLayer &layer : scene->view_layers) {
+    owned = owned || &layer == view_layer;
+  }
+  if (!owned) {
+    PyErr_SetString(PyExc_ValueError, "depsgraph_evaluated: the view layer is not one of the scene's");
+    return nullptr;
+  }
+  const Depsgraph *depsgraph = BKE_scene_get_depsgraph(scene, view_layer);
+  if (depsgraph == nullptr || !DEG_is_fully_evaluated(depsgraph) || !BKE_view_layer_is_synced(*view_layer)) {
+    Py_RETURN_FALSE;
+  }
+  if (!notifications) {
+    /* Only this graph's own work: nothing of it is pending now. Type-level notifications are shared by every graph of
+     * the file and say nothing about this one's data. Whether it was evaluated again since a proof is its generation's
+     * question (#live_depsgraph_update_count). */
+    Py_RETURN_TRUE;
+  }
+  if (DEG_id_type_any_updated(depsgraph) || BKE_angelo_is_stage_scene(*scene)) {
+    Py_RETURN_FALSE;
+  }
+  for (const Scene &each : G_MAIN->scenes) {
+    for (const ViewLayer &layer : each.view_layers) {
+      if (!BKE_view_layer_is_synced(layer)) {
+        Py_RETURN_FALSE;
+      }
+    }
+  }
+  Py_RETURN_TRUE;
+}
+
+PyObject *live_depsgraph_update_count(PyObject * /*self*/, PyObject *args)
+{
+  /* The evaluation generation of the scene's depsgraph for this view layer (#DEG_get_update_count: a new value at each
+   * evaluation that had work), or None when it does not exist. final_checks reads a stage's before and after the live
+   * settle: a handler that changed the stage and evaluated it there leaves no pending work, only a new generation, and
+   * the stage's proofs no longer hold (AUD-W4-12 r6 review M1). Read only. */
+  PyObject *py_scene = nullptr, *py_view_layer = nullptr;
+  if (!PyArg_ParseTuple(args, "OO:depsgraph_update_count", &py_scene, &py_view_layer)) {
+    return nullptr;
+  }
+  if (!live_require_main_thread()) {
+    return nullptr;
+  }
+  Scene *scene = static_cast<Scene *>(PyC_RNA_AsPointer(py_scene, "Scene"));
+  if (scene == nullptr) {
+    return nullptr;
+  }
+  ViewLayer *view_layer = static_cast<ViewLayer *>(PyC_RNA_AsPointer(py_view_layer, "ViewLayer"));
+  if (view_layer == nullptr) {
+    return nullptr;
+  }
+  bool owned = false;
+  for (const ViewLayer &layer : scene->view_layers) {
+    owned = owned || &layer == view_layer;
+  }
+  if (!owned) {
+    PyErr_SetString(PyExc_ValueError, "depsgraph_update_count: the view layer is not one of the scene's");
+    return nullptr;
+  }
+  const Depsgraph *depsgraph = BKE_scene_get_depsgraph(scene, view_layer);
+  if (depsgraph == nullptr) {
+    Py_RETURN_NONE;
+  }
+  return PyLong_FromUnsignedLongLong(uint64_t(DEG_get_update_count(depsgraph)));
 }
 
 }  // namespace blender

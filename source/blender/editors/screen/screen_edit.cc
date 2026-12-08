@@ -487,18 +487,32 @@ static ScrArea *screen_area_trim(
   return newsa;
 }
 
-/* Join any two neighboring areas. Might create new areas, kept if over min_remainder. */
-static bool screen_area_join_ex(bContext *C,
-                                ReportList *reports,
-                                bScreen *screen,
-                                ScrArea *sa1,
-                                ScrArea *sa2,
-                                bool close_all_remainders)
+/** Angelo: whether a protected restore refuses a layout change now (reported). Asked once, when a join or close
+ * starts: the context's area is still alive then. The remainders a join closes run inside it unasked, because by
+ * then the area being closed may be freed and #CTX_data_main consults the context area's own callback (a
+ * use-after-free that the guarded allocator turned into a crash at `--factory-startup -d`, `screen.area_close`
+ * from a script, b6edc4dae33). */
+static bool screen_layout_change_refused(bContext *C, ReportList *reports)
 {
   if (BKE_undosys_restore_protects_main(CTX_data_main(C))) {
     BKE_report(reports, RPT_ERROR, BKE_undosys_restore_refusal_message());
-    return false;
+    return true;
   }
+  return false;
+}
+
+static bool screen_area_close_admitted(
+    bContext *C, ReportList *reports, bScreen *screen, ScrArea *area, ScrArea *not_area);
+
+/* Join any two neighboring areas. Might create new areas, kept if over min_remainder.
+ * Angelo: admitted by the caller (#screen_layout_change_refused). */
+static bool screen_area_join_admitted(bContext *C,
+                                      ReportList *reports,
+                                      bScreen *screen,
+                                      ScrArea *sa1,
+                                      ScrArea *sa2,
+                                      bool close_all_remainders)
+{
   const eScreenDir dir = area_getorientation(sa1, sa2);
   if (dir == SCREEN_DIR_NONE) {
     return false;
@@ -523,7 +537,7 @@ static bool screen_area_join_ex(bContext *C,
     if (side1) {
       rcti rect = {side1->v1->vec.x, side1->v3->vec.x, side1->v1->vec.y, side1->v3->vec.y};
       /* Close side1 but not by joining with the area that we just split. */
-      if (screen_area_close(C, reports, screen, side1, sa1)) {
+      if (screen_area_close_admitted(C, reports, screen, side1, sa1)) {
         screen_animate_area_highlight(
             CTX_wm_window(C), CTX_wm_screen(C), &rect, inner, nullptr, AREA_CLOSE_FADEOUT);
         if (sa1->spacetype == SPACE_OUTLINER) {
@@ -535,7 +549,7 @@ static bool screen_area_join_ex(bContext *C,
     if (side2) {
       rcti rect = {side2->v1->vec.x, side2->v3->vec.x, side2->v1->vec.y, side2->v3->vec.y};
       /* Close side2 but not by joining with the area that we just split. */
-      if (screen_area_close(C, reports, screen, side2, sa1)) {
+      if (screen_area_close_admitted(C, reports, screen, side2, sa1)) {
         screen_animate_area_highlight(
             CTX_wm_window(C), CTX_wm_screen(C), &rect, inner, nullptr, AREA_CLOSE_FADEOUT);
         if (sa1->spacetype == SPACE_OUTLINER) {
@@ -563,7 +577,10 @@ static bool screen_area_join_ex(bContext *C,
 
 int screen_area_join(bContext *C, ReportList *reports, bScreen *screen, ScrArea *sa1, ScrArea *sa2)
 {
-  return screen_area_join_ex(C, reports, screen, sa1, sa2, false);
+  if (screen_layout_change_refused(C, reports)) {
+    return false;
+  }
+  return screen_area_join_admitted(C, reports, screen, sa1, sa2, false);
 }
 
 bool screen_area_close(
@@ -572,6 +589,15 @@ bool screen_area_close(
   if (area == nullptr) {
     return false;
   }
+  if (screen_layout_change_refused(C, reports)) {
+    return false;
+  }
+  return screen_area_close_admitted(C, reports, screen, area, not_area);
+}
+
+static bool screen_area_close_admitted(
+    bContext *C, ReportList *reports, bScreen *screen, ScrArea *area, ScrArea *not_area)
+{
 
   ScrArea *sa2 = nullptr;
   float best_alignment = 0.0f;
@@ -599,7 +625,7 @@ bool screen_area_close(
   }
 
   /* Join from neighbor into this area to close it. */
-  return sa2 && screen_area_join_ex(C, reports, screen, sa2, area, true);
+  return sa2 && screen_area_join_admitted(C, reports, screen, sa2, area, true);
 }
 
 void screen_area_spacelink_add(const Scene *scene, ScrArea *area, eSpace_Type space_type)
@@ -894,6 +920,7 @@ void ED_region_exit(bContext *C, ARegion *region)
 
   WM_event_remove_handlers(C, &region->runtime->handlers);
   WM_event_modal_handler_region_replace(win, region, nullptr);
+  WM_tooltip_script_region_exit(C, win, region); /* Angelo: the script tip it asked for goes with it. */
 
   /* Stop panel animation in this region if there are any. */
   for (Panel &panel : region->panels) {
@@ -963,6 +990,9 @@ void ED_screen_exit(bContext *C, wmWindow *window, bScreen *screen)
   screen->scrubbing = false;
 
   screen->active_region = nullptr;
+
+  /* Angelo: its tooltip (a temporary region in `regionbase`) and the tooltip's timer go first, before the walk. */
+  WM_tooltip_screen_exit(C, window, screen);
 
   for (ARegion &region : screen->regionbase) {
     ED_region_exit(C, &region);

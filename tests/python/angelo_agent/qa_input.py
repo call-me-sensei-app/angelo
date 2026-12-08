@@ -43,6 +43,36 @@ NUDGES = 5
 STEP = 20      # Most pixels a dragging pointer moves per event on its way (a person's moves are this small).
 
 
+def focus_armed(since):
+    """Whether a key may activate a granting control that got keyboard focus at ``since`` (``time.monotonic()``): C
+    mints its ticket for a real Return, Space or keypad Enter only once the shield has passed since focus arrived
+    (grant_operators.rst, "The keyboard"), so a person who tabs onto Go reads it before pressing. A key sooner is a
+    refusal, never a slow grant (test_blender_plan_card_states_gui's keyboard scene: 2.1.0 UI phase runs of
+    2026-11-26/27 and the b6edc4dae33 Mac 1 run)."""
+    from angelo_agent.approval_wait import SHIELD_SECONDS
+    return time.monotonic() - since >= SHIELD_SECONDS + DELAY
+
+
+def resize_area(window, area, width, cap=5.0):
+    """Drag ``area``'s left edge so it is ``width`` pixels wide, as a person does, and return area_move's result: a
+    generator (``yield from``), its yields the seconds to wait. ``screen.area_move`` polls false while the pointer is
+    in any region (``ED_operator_screen_mainwinactive``: the screen's active region), so where an earlier simulated
+    move left the pointer decided whether a suite's resize ran (attachment_file_gui's chip layout on the b6edc4dae33
+    Mac 1 recheck: "poll() failed, context is incorrect"). The pointer first rests on that edge, in no region, until
+    the poll passes; after ``cap`` seconds the operator runs anyway and its own error names the cause."""
+    import bpy
+    x, y = area.x - 1, area.y + area.height // 2   # On the edge: area.x is the first pixel inside the area.
+    started = time.monotonic()
+    while True:
+        window.event_simulate(type='MOUSEMOVE', value='NOTHING', x=x, y=y)
+        with bpy.context.temp_override(window=window, area=area):
+            if bpy.ops.screen.area_move.poll() or time.monotonic() - started > cap:
+                break
+        yield 0.05
+    with bpy.context.temp_override(window=window, area=area):
+        return bpy.ops.screen.area_move('EXEC_DEFAULT', x=area.x, y=y, delta=area.width - width)
+
+
 def press(window, x, y=None, delay=DELAY):
     """Move ``window``'s pointer next to (x, y) now; ``delay`` seconds later move it onto (x, y), a real move, and press
     and release there. A grant control mints its C ticket only for a press after a real move inside it once it has
@@ -52,12 +82,12 @@ def press(window, x, y=None, delay=DELAY):
     import bpy   # Here, so drag_path needs no Blender (host tests).
     where = x if callable(x) else (lambda: (x, y))
     x, y = (int(v) for v in where())
-    pointer = window.as_pointer()
+    pointer = window.session_uid
     window.event_simulate(type='MOUSEMOVE', value='NOTHING', x=x - 1, y=y)   # Arriving; the press moves the last pixel.
 
     def click():
         _sent_one()
-        target = next((w for w in bpy.context.window_manager.windows if w.as_pointer() == pointer), None)
+        target = next((w for w in bpy.context.window_manager.windows if w.session_uid == pointer), None)
         if target is None:
             return None
         x, y = (int(v) for v in where())
@@ -84,14 +114,14 @@ def aim(window, rect, delay=None, ready=None):
     from angelo_agent.approval_wait import SHIELD_SECONDS
     where = rect if callable(rect) else (lambda: rect)
     wait = SHIELD_SECONDS + DELAY if delay is None else delay
-    pointer, started = window.as_pointer(), time.monotonic()
+    pointer, started = window.session_uid, time.monotonic()
 
     def points():
         x, y, w, h = where()
         return (int(x + w / 2), int(y - 6)), (int(x + w / 2), int(y + h / 2))   # Just below it, then its middle.
 
     def click():
-        target = next((w for w in bpy.context.window_manager.windows if w.as_pointer() == pointer), None)
+        target = next((w for w in bpy.context.window_manager.windows if w.session_uid == pointer), None)
         if target is None:
             _sent_one()
             return None
@@ -154,12 +184,15 @@ def region_button(window, operator, text=None):
                  and w > 0 and h > 0), None)
 
 
-def blank_header_point(window):
-    """A point of ``window``'s largest editor's header where a click does nothing: no button drawn there or one pixel
-    left of it (``press`` arrives from there), nearest the header's middle. None when the header has no such point."""
+def blank_header_point(window, *, header=None):
+    """A blank point in the given header or the largest editor's header, nearest its middle.
+
+    The point and the pixel just left of it (where ``press`` arrives) have no drawn button. None when no point fits.
+    """
     from _bpy import _angelo_jobs
-    area = max(window.screen.areas, key=lambda a: a.width * a.height)
-    header = next((r for r in area.regions if r.type == 'HEADER' and r.width > 0 and r.height > 0), None)
+    if header is None:
+        area = max(window.screen.areas, key=lambda a: a.width * a.height)
+        header = next((r for r in area.regions if r.type == 'HEADER' and r.width > 0 and r.height > 0), None)
     if header is None:
         return None
     buttons = [(x, y, w, h) for pointer, _block, _label, _idname, x, y, w, h in _angelo_jobs.region_buttons()
@@ -187,7 +220,7 @@ def forward(window):
     until C took it (returning clears) before it opens what it clicks next. Never inside a popup: a click outside an
     open menu closes it."""
     from angelo_agent import approval_arming
-    if not approval_arming.window_state(window.as_pointer())[1]:
+    if not approval_arming.window_state(window.session_uid)[1]:
         return False
     point = blank_header_point(window)
     assert point is not None, "no blank spot in the largest editor's header to bring the window forward"
@@ -223,23 +256,29 @@ def after_clicks(callback):
     return tick
 
 
-def drag_path(start, end, scale=1.0, button='LEFTMOUSE', release=True, linger=False):
+def drag_path(start, end, scale=1.0, button='LEFTMOUSE', release=True, linger=False, *, jump=False):
     """The events of a drag from ``start`` to ``end`` as (type, value, (x, y)): the pointer arrives on what it
     presses, presses ``button``, moves past the drag threshold in small moves still on it, then travels in moves of
     at most ``STEP`` x ``scale`` pixels and releases at ``end``. A suite sends one per event-loop pass (a drag and
     drop), or all at once with ``send`` (a modal drag: an area edge, a scrollbar, a view navigation). Without
     ``release`` the button stays held (a capture mid-drag; the suite releases with ``release_at``); ``linger`` adds a
-    1 px move off ``end`` and back before the release, so a drop target under the pointer draws its highlight."""
+    1 px move off ``end`` and back before the release, so a drop target under the pointer draws its highlight.
+    ``jump=True`` sends one single move straight to ``end`` (or none when ``start == end``) for a suite that tests a
+    tool's own interpolation across a single large pointer jump."""
     (x0, y0), (x1, y1) = start, end
     events = [('MOUSEMOVE', 'NOTHING', (x0 - 2 * scale, y0)), ('MOUSEMOVE', 'NOTHING', (x0, y0)),
               (button, 'PRESS', (x0, y0))]
     distance = max(abs(x1 - x0), abs(y1 - y0))
-    if distance:
-        ux, uy = (x1 - x0) / distance, (y1 - y0) / distance
-        for n in range(1, NUDGES + 1):
-            reach = min(NUDGE * scale * n, distance)
-            events.append(('MOUSEMOVE', 'NOTHING', (x0 + ux * reach, y0 + uy * reach)))
-    events += _travel(events[-1][2], end, scale)
+    if jump:
+        if distance:
+            events.append(('MOUSEMOVE', 'NOTHING', end))
+    else:
+        if distance:
+            ux, uy = (x1 - x0) / distance, (y1 - y0) / distance
+            for n in range(1, NUDGES + 1):
+                reach = min(NUDGE * scale * n, distance)
+                events.append(('MOUSEMOVE', 'NOTHING', (x0 + ux * reach, y0 + uy * reach)))
+        events += _travel(events[-1][2], end, scale)
     if linger:
         events += [('MOUSEMOVE', 'NOTHING', (x1 + scale, y1)), ('MOUSEMOVE', 'NOTHING', (x1, y1))]
     if release:
@@ -303,8 +342,13 @@ GRANT_ACTIONS = frozenset({"approve", "review", "script_session_allow", "script_
                            # Plan mode (plan_mode.rst): a plan card's Go, the planning chip's Stop planning and the
                            # plan chip's Revise plan.
                            "plan_go", "plan_chip_stop", "plan_chip_revise",
+                           # The + menu's rows for the composer's folded controls (chat_destinations.folded_rows):
+                           # Approvals, Voice, AI Model and Send dispatch as the toolbar's own controls do.
+                           "popup_add_composer",
                            # A reference folder's card makes it the chat's working folder (agent_chat.rst).
                            "notice_context_folder_working",
+                           # The add-on server notice's team Sign in (addon_server_notice; enterprise_policy.rst).
+                           "sign_in",
                            # Reached one call deeper (the reader follows the add-on's calls; 2.1.0's final evidence
                            # slot: team_chat clicked the team row in one pass and its sign-in never started): the
                            # welcome's team row (its sign-in), the composer's Fast and model pills (the Fast card
@@ -350,3 +394,35 @@ def chat_point(target, rect, scale=None, rtl=None):
     """The window pixel at the centre of a chat canvas rect (``chat_rect``), as ints for ``press``/``event_simulate``."""
     x, y, width, height = chat_rect(target, rect, scale, rtl)
     return int(x + width / 2), int(y + height / 2)
+
+
+def settled(state, rect):
+    """Whether a click at the centre of ``rect`` (chat points, as ``hits`` gives them) lands: no connection control
+    moved into or out of that place in the last ``connect_settle.SETTLE`` seconds. The chat drops such a press (a
+    person aiming at what was there before), so a suite clicks, as a person does, where the rows have settled."""
+    tracker = state.get("connect_settle") if isinstance(state, dict) else None
+    if tracker is None:
+        return True
+    x, y, width, height = rect
+    return tracker.lands(x + width / 2, y + height / 2)
+
+
+def click_settled(state, find, fire, cap=3.0):
+    """``fire(rect)`` on the control ``find()`` returns (its rect in chat points, None while not drawn) once its place
+    has settled (``settled``): at once when it has, else from a timer that looks again, reading the rect anew. Capped:
+    after ``cap`` seconds it fires anyway, so a layout that never settles fails in the suite's own check."""
+    import bpy
+    started = time.monotonic()
+
+    def attempt():
+        rect, late = find(), time.monotonic() - started > cap
+        if rect is not None and (late or settled(state() if callable(state) else state, rect)):
+            fire(rect)
+            return None
+        if late:   # Never drawn within the cap: no click; the suite's own check reports what it waited for.
+            print("qa_input.click_settled: no target to click after %.1f s" % cap, flush=True)
+            return None
+        return 0.05
+
+    if attempt() is not None:
+        bpy.app.timers.register(attempt, first_interval=0.05, persistent=True)

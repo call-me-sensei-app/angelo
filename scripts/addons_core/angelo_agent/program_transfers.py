@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Per-family live transfers the commit uses: settings path by path, modifier and constraint
-stacks by value, and appended NLA tracks, each journaled for rollback."""
+"""Ordered settings replay and the typed transfers for modifier stacks and NLA tracks."""
+import copy
 import math
-
 from .program_jobs import ProgramError
 from .program_dependencies import _RNA_SKIP
-from .action_properties import data_family, holder_and_name, plain
+from .action_properties import PropertyPathError, data_family, plain, setting_value, value_kind
+from .rna_fields import property_declarations
+
+AUTOMATIC_MODE = "AUTO"  # The enum item that makes a paired setting's getter compute its value.
 
 
 _SETTINGS_UI_FIELDS = frozenset({"is_active", "show_expanded"})
@@ -19,7 +21,7 @@ def _settings(value, depth=0):
     from .rna_rules import DENIED_STRUCTS
     result = {}
     nested = depth or getattr(value, "type", None) in NESTED_SETTINGS_TYPES
-    for prop in value.bl_rna.properties:
+    for prop in property_declarations(value.bl_rna).values():
         if (nested and depth < 2 and prop.type == "POINTER" and prop.is_readonly and prop.identifier not in _RNA_SKIP
                 and not getattr(prop, "is_runtime", False)):
             # Simulation settings structs (cloth, soft body, collision): copied field by field.
@@ -43,7 +45,9 @@ def _settings(value, depth=0):
 
 
 def _live_id(value, mapping):
-    return mapping.get(value.as_pointer(), value) if value is not None and hasattr(value, "as_pointer") else value
+    # ``mapping`` (commit's ``source_map``) is keyed by session number: only data-blocks have one.
+    uid = getattr(value, "session_uid", None) if value is not None else None
+    return value if uid is None else mapping.get(int(uid), value)
 
 
 def held_exactly(current, expected):
@@ -98,55 +102,238 @@ def modified_row(handle, name, resources):
     return row(handle, name, resources)
 
 
-def _transfer_settings(live, staged, paths, mapping, journal, *, commit_scope=None):
-    """Copy allow-listed settings from a validated staged owner to its live owner.
+SETTINGS_WRITES = "settings_writes"
 
-    Each previous value is journaled before the write; an object pointer maps
-    its staged copy to the live object. A value that does not read back
-    exactly raises, and the caller's rollback restores the journal.
+
+class _Computed:
+    """A settings value the kernel computes: the log records what it left (``record_settings``)."""
+    __slots__ = ()
+
+    def __repr__(self):
+        return "COMPUTED"
+
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+COMPUTED = _Computed()
+# A computed object pointer to a new object without a program reference: "#<stage-local number>"
+# (stage_new_objects.identity), which a file-backed suspension keeps while session numbers change.
+UID_REFERENCE = "#"
+
+
+def settings_steps(operation):
+    """Ordered (target, path, value) rows for every settings path the kernel declares writing.
+
+    The declaration is the kernel's ``resource_dependencies(...)["properties"]``, so every kernel that writes settings
+    reaches the replay, never only the kinds listed here. The value is the authored one when the operation carries
+    it (``parameters.values``); otherwise it is ``COMPUTED``: the kernel computes it (a framed camera, a turntable's
+    frame range, a lighting preset's Look) and the log records the value the kernel left.
     """
-    for path in paths:
-        holder, name = holder_and_name(live, path)
-        source, _ = holder_and_name(staged, path)
-        value = getattr(source, name)
-        pointer = holder.bl_rna.properties[name].type == "POINTER"
-        value = _live_id(value, mapping) if pointer else plain(value)
-        if isinstance(getattr(holder, name), (set, frozenset)):
-            value = set(value)  # A flag enum.
-        previous = getattr(holder, name)
-        if commit_scope is not None and path == "render.engine" and live is commit_scope.backend.scene:
-            commit_scope.engine_transfer(live, previous, value, journal)
-        else:
-            journal.append((holder, name, previous if pointer or isinstance(previous, (set, frozenset)) else plain(previous)))
-            setattr(holder, name, value)
-        actual = getattr(holder, name)
-        if (actual != value) if pointer or isinstance(value, set) else (plain(actual) != value):
-            raise ProgramError("A committed setting did not retain its staged value: " + path, code='INTERNAL_ERROR')
-        if commit_scope is not None:
-            commit_scope.record_transfer(getattr(source, "id_data", staged), getattr(holder, "id_data", live),
-                                         "property_owner", path)
+    from .action_catalog import resource_dependencies
+
+    parameters = operation.get("parameters")
+    values = parameters.get("values") if isinstance(parameters, dict) else None
+    authored = values if isinstance(values, dict) else {}
+    if operation.get("kind") in {"property_set", "property_keyframe"}:
+        paths = list(authored)  # Their declared properties are exactly the authored values.
+    else:
+        try:
+            paths = resource_dependencies(operation)["properties"]
+        except (ValueError, KeyError, TypeError):
+            # Not a valid operation: its kernel never runs, so it logs nothing; a logged write
+            # it would hide fails the log comparison closed.
+            return []
+    return [(operation["target"], path, authored[path] if path in authored else COMPUTED) for path in paths]
 
 
-def transfer_scene_settings(scene, stage, mapping, journal, isolated, replaced_worlds, kept_worlds, commit_scope=None):
-    """Copy the bound scene's written settings to the live ``scene``; give it its staged World when that is the edit.
+def _left_value(context, target, path):
+    """The value a kernel left at ``path`` on its staged owner, in the authored (JSON) form."""
+    from .action_property import _reference_of
 
-    ``world.`` paths ride in the staged World copy when the scene takes it:
-    ``world_configure``'s copy (assigned by the caller) or the edited copy of
-    a World other scenes share (``program_preimages.assign_isolated_world``),
-    so the World the other scenes keep is never written.
+    scene = target in getattr(context, "scene_handles", ())
+    owner = context.scene if scene else context.resolve(target)
+
+    def reference_of(obj):
+        from .stage_new_objects import identity
+        return _reference_of(context, obj) or UID_REFERENCE + str(identity(context.extras, obj))
+    return reported_setting(owner, path, reference_of)
+
+
+def record_settings(context, operation):
+    """The successful kernel has written these exact values in this order."""
+    rows = settings_steps(operation)
+    if not rows:
+        return
+    log = context.extras.setdefault(SETTINGS_WRITES, [])
+    for target, path, value in rows:
+        if value is COMPUTED:
+            value = _left_value(context, target, path)
+        log.append((target, path, copy.deepcopy(value)))
+
+
+def checked_settings_log(stage):
+    """A retained stage may replay exactly the checked program, once and in kernel order.
+
+    Every written setting path (``prop:`` in ``stage.changes``) must be in the log, so no kernel's settings write can
+    skip replay and the storage seal, an empty log included.
     """
-    from .program_preimages import assign_isolated_world, isolated_world
-    changes = stage.changes[stage.binding["scene"]["handle"]]
-    paths = touched_paths(changes)
-    copied = "world" in changes or isolated_world(stage)
-    if copied:
-        paths = [path for path in paths if data_family(path) != "world"]
-    _transfer_settings(scene, stage.scene, paths, mapping, journal, commit_scope=commit_scope)
-    if copied and "world" not in changes:
-        pair = assign_isolated_world(scene, stage, journal, isolated,
-                                     commit_scope.record_transfer if commit_scope is not None else None)
-        replaced_worlds.append(pair)
-        kept_worlds.append(pair[1])
+    expected = [step for operation in getattr(stage, "binding", {}).get("program", {}).get("operations", ())
+                for step in settings_steps(operation)]
+    writes = stage.extras.get(SETTINGS_WRITES, [])
+    if len(writes) != len(expected) or any(
+            (target, path) != (want_target, want_path) or (want is not COMPUTED and value != want)
+            for (target, path, value), (want_target, want_path, want) in zip(writes, expected)):
+        raise ProgramError("The staged settings writes differ from the approved program", code="OWNERSHIP")
+    logged = {}
+    for target, path, _value in writes:
+        logged.setdefault(target, set()).add(path)
+    for target, resources in getattr(stage, "changes", {}).items():
+        missing = {field[5:] for field in resources if field.startswith("prop:")} - logged.get(target, set())
+        if missing:
+            raise ProgramError("A staged settings write is missing from the replay log: " + ", ".join(sorted(missing)),
+                               code="OWNERSHIP")
+    return writes
+
+
+def reported_setting(owner, path, reference_of):
+    from .rna_rules import resolve
+
+    holder, prop = resolve(owner, path, allocate=False)
+    value = setting_value(holder, prop)
+    if prop.type == "POINTER":
+        reference = reference_of(value) if value is not None else None
+        return reference if value_kind(path) == "object" or reference is None else {"object": reference}
+    return plain(value)
+
+
+def settings_delta(backend, stage, live, staged, resources):
+    """Display authored values and other readable scene changes. The storage seal is independent."""
+    paths = touched_paths(resources)
+    if not paths:
+        return {}
+    from .scene_settings import SCENE_PATHS, generic_values
+    candidates = dict.fromkeys(paths)
+    if live is backend.scene and any(data_family(path) is None for path in paths):
+        candidates.update(dict.fromkeys(SCENE_PATHS + tuple(generic_values(live))))
+    result = {}
+    for path in candidates:
+        try:
+            before = backend._live_value(live, path)
+            after = backend._staged_value(stage, staged, path)
+        except (PropertyPathError, AttributeError):
+            continue  # A holder can legitimately appear or disappear during the edit.
+        if path in paths or not held_exactly(before, after) and not (computed_by_mode(live, path)
+                                                                     or computed_by_mode(staged, path)):
+            result[path] = {"before": before, "after": after}
+    return result
+
+
+def computed_by_mode(owner, path):
+    """Whether ``path`` reads a computed value because its ``<name>_mode`` sibling is AUTO on ``owner``.
+
+    Blender pairs a setting with an enum ``<name>_mode`` whose AUTO item makes the setting's getter report a value it
+    computes (``render.threads`` reports the machine's core count while ``threads_mode`` is AUTO). That read is not
+    stored state, so a difference beside an AUTO side is not an effect of the commit; a path the program wrote is
+    always shown. Display only: the storage seal compares the stored bytes.
+    """
+    from .rna_rules import resolve
+    try:
+        holder, prop = resolve(owner, path + "_mode", allocate=False)
+    except (PropertyPathError, AttributeError):
+        return False
+    return prop.type == "ENUM" and getattr(holder, prop.identifier, None) == AUTOMATIC_MODE
+
+
+class SettingsReplay:
+    """Resolve the same path for each setter, so replacement of a holder is safe."""
+
+    def __init__(self, backend, stage, scope):
+        self.scene, self.stage, self.scope = backend.scene, stage, scope
+        self.scene_binding = stage.binding.get("scene")
+        self.live = {**stage.context.aliases, **stage.originals}
+        self.copied_data = set()
+
+    def resolve(self, reference):
+        if reference.startswith(UID_REFERENCE):
+            # A new object a kernel made without a program reference: it commits as itself (commit's source_map).
+            from .stage_new_objects import holder
+            return holder(self.stage, int(reference[len(UID_REFERENCE):]))
+        return self.live.get(reference)
+
+    def apply(self, writes, isolated, replaced_worlds, kept_worlds):
+        from .action_property import _write
+        from .program_identities import settings_material
+        from .program_preimages import isolated_world
+
+        world_copy = None
+        for reference, path, value in writes:
+            scene_target = self.scene_binding is not None and reference == self.scene_binding["handle"]
+            if not scene_target and reference not in self.stage.originals:
+                continue  # New IDs are adopted with the result of their staged writes.
+            owner = self.scene if scene_target else self.live[reference]
+            staged = self.stage.scene if scene_target else self.stage.objects[reference]
+            family = data_family(path)
+            if family == "data":
+                if not self._copy_data(reference, owner, isolated):
+                    continue  # Another kernel owns the complete data replacement, including animation.
+            elif family == "material":
+                material = settings_material(staged.active_material, self.stage)
+                from .material_sharing import record_property_edit
+                record_property_edit(self.stage, material)
+                if material is None:
+                    continue  # A newly created material is adopted with its staged settings.
+                if owner.active_material != material:
+                    raise ProgramError("The edited material is no longer in its bound slot", code="STALE_SETTING")
+            elif family == "world" and isolated_world(self.stage) and world_copy is None:
+                live_world = owner.world
+                world_copy = self._copy_world(live_world, isolated)
+                owner.world = world_copy
+                replaced_worlds.append((live_world, world_copy))
+                kept_worlds.append(world_copy)
+            if path == "render.engine" and self.scope is not None:
+                self.scope.replay_engine(owner, value)
+            else:
+                _write(self, owner, path, value)
+            if self.scope is not None:
+                self.scope.record_transfer(settings_owner(staged, family), settings_owner(owner, family),
+                                           "property_owner", path)
+        return self.copied_data
+
+    def _copy_world(self, world, isolated):
+        from .scene_read_values import label
+
+        isolated.append({"name": label(world.name), "data_users_before": world.users})
+        copy = world.copy()
+        if self.scope is not None:
+            self.scope.record_transfer(self.stage.scene.world, copy, "world_assigned", self.scene_binding["handle"])
+        return copy
+
+    def _copy_data(self, reference, owner, isolated):
+        if reference in self.copied_data:
+            return True
+        from .action_catalog import resource_dependencies
+        from .program_commit import DATA_SWAP_RESOURCES
+        from .scene_read_values import label
+
+        for operation in self.stage.binding["program"]["operations"]:
+            if (operation["target"] == reference and operation["kind"] != "property_set"
+                    and DATA_SWAP_RESOURCES.intersection(resource_dependencies(operation)["mutates"])):
+                return False
+        block = owner.data
+        if block.users > 1:
+            isolated.append({"name": label(self.stage.logical_names[reference]), "data_users_before": block.users})
+        owner.data = block.copy()
+        self.copied_data.add(reference)
+        return True
+
+
+def settings_owner(root, family):
+    attribute = {"data": "data", "material": "active_material", "world": "world"}.get(family)
+    return getattr(root, attribute, None) if attribute else root
 
 
 def _sync_stack(original, staged, journal):
@@ -177,6 +364,68 @@ def _sync_stack(original, staged, journal):
                 original.modifiers.move(current, index)
     if [modifier.name for modifier in original.modifiers] != names:
         raise ProgramError("The committed modifier stack does not match its validated staged order", code='INTERNAL_ERROR')
+
+
+def _active_shape_key_name(obj):
+    active = getattr(obj, "active_shape_key", None)
+    return active.name if active is not None else None
+
+
+def _shape_key_index(blocks, name):
+    if hasattr(blocks, "find"):
+        return blocks.find(name)
+    return next((index for index, block in enumerate(blocks) if block.name == name), -1)
+
+
+def _journal_shape_key_index(obj):
+    """Previous ``active_shape_key_index`` that restores ``ob->shapenr`` exactly on rollback.
+
+    Blender's RNA getter returns ``max(ob->shapenr - 1, 0)``, collapsing ``shapenr == 0`` (no active key)
+    and ``shapenr == 1`` (``Basis``) onto ``0``, while the setter writes ``ob->shapenr = value + 1``.
+    When ``obj`` holds shape keys and ``active_shape_key`` is ``None`` at index ``0``, ``ob->shapenr`` is
+    ``0``, so journaling ``-1`` restores ``ob->shapenr = 0`` cleanly (matching the native fingerprint).
+
+    Limit: when an object has no shape keys (``data.shape_keys is None``), Blender RNA exposes
+    ``active_shape_key is None`` and ``active_shape_key_index == 0`` for both ``ob->shapenr == 0`` and
+    ``ob->shapenr == 1``. If a program explicitly writes ``active_shape_key_index`` (e.g. ``= 0``) on a
+    keyless mesh, the preimage is ambiguous and the journal records ``0``; rolling back that write leaves
+    ``ob->shapenr == 1`` on an object that started at ``0``, which the native mesh fingerprint detects
+    even though both states expose no active key.
+    """
+    index = obj.active_shape_key_index
+    keys = getattr(getattr(obj, "data", None), "shape_keys", None)
+    if index == 0 and keys is not None and len(keys.key_blocks) and getattr(obj, "active_shape_key", None) is None:
+        return -1
+    return index
+
+
+def transfer_active_shape_key(original, staged, journal, error_type=None):
+    """Copy the staged active shape key onto a live object that has shape keys, journaled for rollback.
+
+    Compares the active key by name (including ``None``) rather than ``active_shape_key_index`` alone:
+    Blender reports index ``0`` both when no key is active (``shapenr == 0``, right after swapping in
+    data that gained its first shape keys) and when ``Basis`` is active (``shapenr == 1``).
+    """
+    keys = getattr(getattr(original, "data", None), "shape_keys", None)
+    if keys is None or not len(keys.key_blocks):
+        return
+    staged_name = _active_shape_key_name(staged)
+    live_name = _active_shape_key_name(original)
+    if staged_name == live_name:
+        return
+    if staged_name is None:
+        if staged.active_shape_key_index != 0:
+            return
+        target_index = -1
+    else:
+        target_index = _shape_key_index(keys.key_blocks, staged_name)
+        if target_index < 0:
+            return
+    journal.append((original, "active_shape_key_index", _journal_shape_key_index(original)))
+    original.active_shape_key_index = target_index
+    if _active_shape_key_name(original) != staged_name:
+        raise (error_type or (lambda msg: ProgramError(msg, code='INTERNAL_ERROR')))(
+            "A committed active shape key did not retain its staged value")
 
 
 def active_state(obj):

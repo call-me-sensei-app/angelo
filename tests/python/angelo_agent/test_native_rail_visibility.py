@@ -35,8 +35,8 @@ class CursorTests(unittest.TestCase):
         with patch.dict(sys.modules, {'bpy': SimpleNamespace()}):
             from angelo_agent import session_rail_draw as draw, session_rail_place, session_rail
         cursor = []
-        window = SimpleNamespace(as_pointer=lambda: WINDOW, cursor_modal_restore=lambda: cursor.append('restore'))
-        area = SimpleNamespace(as_pointer=lambda: 11)
+        window = SimpleNamespace(as_pointer=lambda: WINDOW, session_uid=WINDOW, cursor_modal_restore=lambda: cursor.append('restore'))
+        area = SimpleNamespace(as_pointer=lambda: 11, session_uid=11)
         view = SimpleNamespace(chip_rect=lambda *args: None)
         chat = SimpleNamespace(ui_scale=lambda: 1)
         setting = SimpleNamespace(rail_minimized=lambda: False, rail_position=lambda: 'LEFT')
@@ -60,7 +60,7 @@ class CursorTests(unittest.TestCase):
 
     def test_cramped_to_roomy_releases_hover_press_and_cursor_before_dispatch(self):
         cursors = []
-        window = SimpleNamespace(as_pointer=lambda: WINDOW, cursor_modal_set=cursors.append,
+        window = SimpleNamespace(as_pointer=lambda: WINDOW, session_uid=WINDOW, cursor_modal_set=cursors.append,
                                  cursor_modal_restore=lambda: cursors.append('restore'))
         event = lambda kind, value='NOTHING': SimpleNamespace(type=kind, value=value, mouse_x=100, mouse_y=100)
         with visibility(), patch.object(circle, '_redraw'):
@@ -97,7 +97,7 @@ class RedrawTests(unittest.TestCase):
         with visibility(), world() as w:
             w.sessions.lead = 'lead'
             manager = sys.modules['bpy'].context.window_manager
-            other = SimpleNamespace(as_pointer=lambda: 8, screen=SimpleNamespace(is_temporary=False))
+            other = SimpleNamespace(as_pointer=lambda: 8, session_uid=8, screen=SimpleNamespace(is_temporary=False))
             manager.windows.append(other)
             circle.cramp(WINDOW, True)
             for pointer in (WINDOW, 8):
@@ -125,7 +125,7 @@ class PictureTests(unittest.TestCase):
                 moved.assert_called_once()
                 self.assertEqual(w.sessions.stale, {'lead': 3}, 'interrupted work stays owed')
                 self.assertEqual(rail_pictures._staged, {})
-                other = SimpleNamespace(as_pointer=lambda: 8, screen=SimpleNamespace(is_temporary=False))
+                other = SimpleNamespace(as_pointer=lambda: 8, session_uid=8, screen=SimpleNamespace(is_temporary=False))
                 sys.modules['bpy'].context.window_manager.windows.append(other)
                 rail_pictures._tick()
                 refresh.assert_called_once()

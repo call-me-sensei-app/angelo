@@ -15,7 +15,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -291,10 +291,39 @@ class PromotionTests(Working):
 
 class RouteTests(Working):
     def test_the_persons_approve_runs_it_without_an_undo_step(self):
-        """S1: the Approve went through the Undo operator (refused with Global Undo off, an empty undo step per
-        note). It runs as task memory's notes do."""
-        source = (Path(cw.__file__).with_name("ui.py")).read_text(encoding="utf-8")
-        self.assertIn('{"angelo_memory_update", "angelo_discard_preview", "angelo_context_folder_write"}', source)
+        from test_native_dispatch_fixes import ui_class
+
+        folder = self.call(action="CREATE", path="notes.md", content="A note")
+        folder.approval = True
+        scene_edit = SimpleNamespace(id="scene", name="angelo_create_cube", approval=True, arguments={})
+        self.chat.pending = {call.id: call for call in (folder, scene_edit)}
+        self.chat.expire_tool = Mock(return_value=False)
+        self.chat.execute_tool = Mock(side_effect=lambda call, *_: cw.run(self.chat, call))
+        self.chat.finish_tool = Mock()
+        undo = Mock()
+        window = SimpleNamespace(scene=SimpleNamespace(session_uid=12))
+        executor = Mock()
+        approve = ui_class("ANGELO_OT_approve", {
+            "get_controller": lambda: self.chat, "document_scene": SimpleNamespace(refused=lambda *_: False),
+            "bpy": SimpleNamespace(ops=SimpleNamespace(angelo=undo)), "STUDIO_NAMES": set(),
+            "main_window": lambda: window, "_document_serial": 3, "BlenderExecutor": executor,
+        })()
+        approve.session_id, approve.call_id = "", folder.id
+        context = SimpleNamespace(preferences=SimpleNamespace(edit=SimpleNamespace(use_global_undo=False)))
+        self.assertEqual(approve.execute(context), {'FINISHED'})
+        executor.assert_called_once_with(window)
+        self.chat.execute_tool.assert_called_once_with(folder, executor.return_value, (3, 12))
+        self.chat.finish_tool.assert_not_called()
+        self.assertEqual((self.work / "notes.md").read_text(encoding="utf-8"), "A note")
+
+        approve.call_id = scene_edit.id
+        self.assertEqual(approve.execute(context), {'CANCELLED'})
+        self.chat.finish_tool.assert_called_once()
+        refused_call, result = self.chat.finish_tool.call_args.args
+        self.assertIs(refused_call, scene_edit)
+        self.assertEqual((result["error_code"], result["scene_changed"]), ("UNSUPPORTED", False))
+        self.assertEqual(self.chat.execute_tool.call_count, 1)
+        self.assertFalse(undo.mock_calls)
 
     def test_a_workers_chat_has_no_folders_on_either_path(self):
         """S2: a chat its worker hosts (design A′) has no remote executor and its store is the lead's state folder:

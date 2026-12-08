@@ -138,7 +138,9 @@ class ContractTests(unittest.TestCase):
         self.assertFalse(tool["annotations"]["destructiveHint"])
         self.assertNotIn("angelo_view", DEFERRED_TOOLS)
         self.assertIn("angelo_view", COLLABORATOR_TOOLS)
-        plan = json.dumps(native_plan_schema(), separators=(",", ":"))
+        from angelo_agent import claude_plan_guidance
+        self.assertIn('"RENDERED"', claude_plan_guidance.for_tools(None))
+        plan = json.dumps(native_plan_schema(lean=False), separators=(",", ":"))
         self.assertIn('"RENDERED"', plan)
         core = [item for item in codex_tools(None, short_identifiers=True, defer=True) if item.get("type") == "function"]
         view = next(item for item in core if item["name"] == "angelo_view")

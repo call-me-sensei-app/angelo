@@ -18,6 +18,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from host_test_policy import required_skip
+
 QUEUE = Path(__file__).resolve().parents[3] / "scripts/angelo/windows_command_queue.ps1"
 LOADER = Path(__file__).resolve().parents[3] / "scripts/angelo/windows_queue_loader.ps1"
 BOOTSTRAP = Path(__file__).resolve().parents[3] / "scripts/angelo/windows_cloud_bootstrap.ps1"
@@ -88,7 +90,7 @@ class Queue(unittest.TestCase):
 
     def test_a_failed_download_keeps_the_command_and_the_next_look_runs_it_once(self):
         if not self.pwsh:
-            return
+            self.skipTest(required_skip("needs pwsh to exercise queued PowerShell commands"))
         self.queue("probe", "'ran' | Add-Content '%s'" % (self.root / "marker.txt"))
         self.inject(cp=1)
         said = self.invoke()
@@ -102,7 +104,7 @@ class Queue(unittest.TestCase):
 
     def test_a_command_that_cannot_be_fetched_says_so_where_the_sender_waits(self):
         if not self.pwsh:
-            return
+            self.skipTest(required_skip("needs pwsh to exercise queued PowerShell commands"))
         self.queue("probe", "'ran' | Add-Content '%s'" % (self.root / "marker.txt"))
         self.inject(cp=5)
         self.assertIn("RAN 0", self.invoke(looks=3))
@@ -113,7 +115,7 @@ class Queue(unittest.TestCase):
 
     def test_a_command_that_does_not_parse_never_runs(self):
         if not self.pwsh:
-            return
+            self.skipTest(required_skip("needs pwsh to exercise queued PowerShell commands"))
         self.queue("broken", "if ($true) { 'unclosed'")
         self.invoke(looks=3)
         self.assertEqual(self.out("cmd-cmd-broken.log.exit"), "fetch-failed")
@@ -121,7 +123,7 @@ class Queue(unittest.TestCase):
 
     def test_a_failed_listing_is_said_and_an_empty_one_is_not(self):
         if not self.pwsh:
-            return
+            self.skipTest(required_skip("needs pwsh to exercise queued PowerShell commands"))
         self.assertNotIn("queue problem", self.invoke())   # "matched no objects" is an empty queue.
         self.inject(ls=1)
         said = self.invoke()
@@ -130,7 +132,7 @@ class Queue(unittest.TestCase):
 
     def test_a_command_whose_removal_failed_runs_once(self):
         if not self.pwsh:
-            return
+            self.skipTest(required_skip("needs pwsh to exercise queued PowerShell commands"))
         self.queue("probe", "'ran' | Add-Content '%s'" % (self.root / "marker.txt"))
         self.inject(rm=1)
         self.assertIn("RAN 1", self.invoke(looks=3))
@@ -153,35 +155,78 @@ class Loader(unittest.TestCase):
         (self.root / "b/tools").mkdir(parents=True)
         (self.root / "state").mkdir()
 
-    def publish(self, body, digest=None):
+    def publish(self, body, digest=None, commit=None):
         import hashlib
         import json
         (self.root / "b/tools/windows_command_queue.ps1").write_bytes(body.encode())
         digest = digest or hashlib.sha256(body.encode()).hexdigest()
-        (self.root / "b/tools/manifest.json").write_text(json.dumps({"windows_command_queue.ps1": {"sha256": digest}}))
+        (self.root / "b/tools/manifest.json").write_text(json.dumps(
+            {"windows_command_queue.ps1": {"sha256": digest, "commit": commit}}))
 
-    def resolve(self):
+    def resolve(self, boot="", confirmed="", boot_digest="", succeeds=True):
         text = LOADER.read_text(encoding="utf-8")
         start = text.index("function Resolve-QueueTool")
         function = text[start:text.index("\n}\n", start) + 3]
-        command = function + "\n$p = Resolve-QueueTool '%s' b '%s' '%s'; Write-Host \"CHOSE $p\"" % (
-            self.root / "gcloud.ps1", self.root / "src", self.root / "state")
+        command = function + f"\nfunction Get-SentCommit {{ '{confirmed}' }}\n"
+        command += "$p = Resolve-QueueTool '%s' b '%s' '%s' '%s' '%s'; Write-Host \"CHOSE $p\"" % (
+            self.root / "gcloud.ps1", self.root / "src", self.root / "state", boot, boot_digest)
         done = subprocess.run([self.pwsh, "-NoProfile", "-NonInteractive", "-Command", command], capture_output=True,
                               text=True, env=dict(os.environ, FAKE_ROOT=str(self.root)), timeout=120)
+        if not succeeds:
+            self.assertNotEqual(done.returncode, 0, done.stdout)
+            return done.stderr, None
         self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
         chosen = (self.root / "state/queue-tool.txt").read_text(encoding="utf-8").strip()
         return done.stdout, Path(chosen)
 
-    def test_every_send_carries_the_loader_and_the_boot_runs_it_with_the_tree_as_its_default(self):
+    def test_every_send_carries_the_loader_and_only_unpinned_boots_default_to_the_tree(self):
         sender, boot = SENDER.read_text(encoding="utf-8"), BOOTSTRAP.read_text(encoding="utf-8")
-        self.assertEqual(sender.count("windows_cloud_bootstrap.ps1$(queue_loader)"), 2)   # up and redo
-        self.assertIn("angelo-queue-loader=$ROOT/scripts/angelo/windows_queue_loader.ps1", sender)
-        self.assertIn('Get-Meta "angelo-queue-loader" ". (Join-Path `$src', boot)
-        self.assertTrue(LOADER.read_text(encoding="utf-8").rstrip().endswith(". (Resolve-QueueTool $gcloud $bucket $src $state)"))
+        provision = SENDER.with_name("gcp_windows_provision.sh").read_text(encoding="utf-8")
+        for caller in (sender, provision):
+            self.assertIn('$(boot_metadata_files "$work/boot")', caller)
+            self.assertIn('angelo-queue-sha256=$queue_digest', caller)
+        self.assertIn("angelo-queue-loader=%s/windows_queue_loader.ps1", sender)
+        self.assertIn('$loader = Get-Meta "angelo-queue-loader" ""', boot)
+        self.assertIn('if ($wantNonce -or $sentCommit -or $haveNonce) {', boot)
+        self.assertIn('throw "Pinned boot needs queue loader, source commit and digest metadata"', boot)
+        self.assertIn('} elseif (-not $loader) { $loader = ". (Join-Path `$src', boot)
+        self.assertIn('$state $sentCommit (Get-Meta "angelo-queue-sha256"', LOADER.read_text(encoding="utf-8"))
+
+    def test_manifest_commit_and_digest_must_belong_to_the_boot_or_its_verified_tree(self):
+        if not self.pwsh:
+            self.skipTest(required_skip("needs pwsh to exercise the PowerShell queue loader"))
+        import hashlib
+        boot = "1" * 40
+        body = "function Published {}"
+        digest = hashlib.sha256(body.encode()).hexdigest()
+        self.publish(body, commit=boot)
+        _, chosen = self.resolve(boot, boot_digest=digest)
+        self.assertEqual(chosen.parent, self.root / "state/tools")
+        self.publish(body, commit="2" * 40)
+        tree = self.tree / "windows_command_queue.ps1"
+        said, chosen = self.resolve(boot, confirmed=boot, boot_digest=hashlib.sha256(tree.read_bytes()).hexdigest())
+        self.assertEqual(chosen, tree)
+        self.assertIn("manifest does not name boot commit", said)
+        errors, _ = self.resolve(boot, confirmed="2" * 40, boot_digest=digest, succeeds=False)
+        self.assertIn("Cannot load a queue tool for boot commit", errors)
+        self.publish(body, commit=boot)
+        errors, _ = self.resolve(boot, confirmed=boot, boot_digest="3" * 64, succeeds=False)
+        self.assertIn("does not match the boot digest", errors)
+
+    def test_pinned_boot_with_missing_or_unreadable_digest_refuses_before_using_manifest(self):
+        if not self.pwsh:
+            self.skipTest(required_skip("needs pwsh to exercise the PowerShell queue loader"))
+        boot = "1" * 40
+        self.publish("function Published {}", commit=boot)
+        for digest in ("", "unreadable"):
+            with self.subTest(digest=digest):
+                errors, _ = self.resolve(boot, confirmed=boot, boot_digest=digest, succeeds=False)
+                self.assertIn("Missing or invalid boot digest", errors)
+        self.assertFalse((self.root / "state/queue-tool.txt").exists())
 
     def test_the_published_copy_is_loaded_when_its_digest_and_syntax_check_out(self):
         if not self.pwsh:
-            return
+            self.skipTest(required_skip("needs pwsh to exercise the PowerShell queue loader"))
         self.publish("function Published {}")
         said, chosen = self.resolve()
         self.assertEqual(chosen.parent, self.root / "state/tools")
@@ -189,7 +234,7 @@ class Loader(unittest.TestCase):
 
     def test_anything_else_falls_back_to_the_trees_copy_and_says_why(self):
         if not self.pwsh:
-            return
+            self.skipTest(required_skip("needs pwsh to exercise the PowerShell queue loader"))
         cases = {"none published": None, "is not the manifest's": ("function Published {}", "0" * 64),
                  "does not parse": ("function Broken {", None)}
         for why, published in cases.items():

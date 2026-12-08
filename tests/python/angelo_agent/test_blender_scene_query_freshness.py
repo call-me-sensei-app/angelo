@@ -24,7 +24,8 @@ import bmesh
 
 assert "--factory-startup" in sys.argv and bpy.app.background
 # test_blender_runtime_recovery.py accepts the same names: Angelo, or angelo.exe on Windows.
-assert Path(bpy.app.binary_path).name.lower() in {"angelo", "angelo.exe"}, "Do not use the adjacent stale Blender.app"
+from own_binary import is_angelo  # noqa: E402  Angelo, never the stale Blender beside it (own_binary.py)
+assert is_angelo(bpy.app.binary_path), "Do not use the adjacent stale Blender.app: %s" % bpy.app.binary_path
 OUT = Path(os.environ.get("ANGELO_QA_DIR") or Path(tempfile.gettempdir(), "angelo-scene-query-freshness"))
 OUT.mkdir(parents=True, exist_ok=True)
 os.environ.update(ANGELO_DISABLE_DEFAULT_CHAT="1", ANGELO_CONNECTIONS_DIR=str(OUT / "accounts"),

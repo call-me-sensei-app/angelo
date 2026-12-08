@@ -31,6 +31,7 @@ from collections import OrderedDict
 from . import learn_cards
 from .learn_routes import EDIT, NODE_EDITOR, OBJECT, POSE, PROPERTIES, UV_EDITOR, VIEW_3D
 from .ui_text import iface_, n_
+from .rna_fields import property_declarations
 
 _EVERYWHERE = ("Window", "Screen", "User Interface")   # i18n: Blender's keymap names
 _VIEW = ("3D View", "3D View Generic")   # i18n: Blender's keymap names
@@ -115,17 +116,17 @@ class Lookup:
 
     def enum_label(self, idname, name, value):
         rna = self._operator(idname)
-        prop = rna.properties.get(name) if rna is not None else None
+        prop = property_declarations(rna).get(name) if rna is not None else None
         item = _item(prop, value) if prop is not None and prop.type == 'ENUM' else None
         if item is None and (idname, name) in _CHOICES:
             owner, field = _CHOICES[idname, name]
-            prop = getattr(self._bpy.types, owner).bl_rna.properties.get(field)
+            prop = property_declarations(getattr(self._bpy.types, owner).bl_rna).get(field)
             item = _item(prop, value) if prop is not None else None
         return _translate(item.name, prop.translation_context) if item is not None else None
 
     def setting(self, idname, name, value):
         rna = self._operator(idname)
-        prop = rna.properties.get(name) if rna is not None else None
+        prop = property_declarations(rna).get(name) if rna is not None else None
         if prop is None or not prop.name:
             return None
         return _translate(prop.name, prop.translation_context), self._value(prop, value)
@@ -157,7 +158,7 @@ class Lookup:
         return _translate(text, "Operator")
 
     def _enum(self, owner, field, value):
-        item = _item(getattr(self._bpy.types, owner).bl_rna.properties[field], value)
+        item = _item(property_declarations(getattr(self._bpy.types, owner).bl_rna)[field], value)
         return _translate(item.name) if item is not None else ""
 
     def editor_label(self, editor):
@@ -192,7 +193,7 @@ class Lookup:
         if not all(given.is_property_set(name) for name in fixed if name in given.bl_rna.properties):
             return False
         wanted = dict(properties)
-        for prop in given.bl_rna.properties:
+        for prop in property_declarations(given.bl_rna).values():
             name = prop.identifier
             if name == "rna_type" or prop.type in {'POINTER', 'COLLECTION'} or not given.is_property_set(name):
                 continue
@@ -205,7 +206,7 @@ class Lookup:
         rna = self._operator(idname)
         found = []
         for name, value in properties:
-            prop = rna.properties.get(name) if rna is not None and name not in free else None
+            prop = property_declarations(rna).get(name) if rna is not None and name not in free else None
             if prop is not None and name != "rna_type" and not _same(_default(prop), value):
                 found.append(name)
         return tuple(found)

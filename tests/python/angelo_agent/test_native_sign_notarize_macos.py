@@ -436,9 +436,10 @@ class NotarizationTests(ToolCase):
     def test_the_release_staples_the_app_before_the_image_and_checks_the_ticket_inside(self):
         built = []
 
-        def build(staged, out, work, identity, styled, runner):
+        def build(staged, out, work, identity, styled, runner, promote_image=True):
             built.append([argv for argv in runner.log if argv[:3] == ["xcrun", "stapler", "staple"]])
-            image = out / "Angelo-1.0.0-macos-arm64.dmg"
+            self.assertFalse(promote_image, "the signer checks the image before it takes its release name")
+            image = out / (dmg_macos.PARTIAL + "Angelo-1.0.0-macos-arm64.dmg")
             image.write_bytes(b"image")
             return image, None
 
@@ -460,6 +461,10 @@ class NotarizationTests(ToolCase):
         self.assertTrue(contents.call_args.kwargs["gatekeeper"])
         receipt = json.loads((self.folder / "out" / tool.RECEIPT).read_text())
         self.assertTrue(receipt["notarized"])
+        self.assertEqual(receipt["dmg"]["name"], "Angelo-1.0.0-macos-arm64.dmg")
+        self.assertEqual(sorted(p.name for p in (self.folder / "out").glob("*.dmg")), ["Angelo-1.0.0-macos-arm64.dmg"])
+        self.assertTrue(submitted[1].endswith(dmg_macos.PARTIAL + "Angelo-1.0.0-macos-arm64.dmg"),
+                        "notarized under its temporary name, promoted after the last check")
         self.assertEqual((receipt["app_notarization"]["status"], receipt["app_notarization"]["stapled"]),
                          ("Accepted", True))
 

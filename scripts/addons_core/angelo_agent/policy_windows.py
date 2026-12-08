@@ -77,3 +77,58 @@ class Variables:
                 break
             value = expanded
         return value
+
+
+NO_MORE_ITEMS = 259   # ERROR_NO_MORE_ITEMS: ``EnumValue`` past the last value, the normal end of a key.
+
+
+def sources(policy_key, registry=None, failed=None, opened=None):
+    """``[(label, {name: value})]`` of the policy values under ``policy_key``, HKLM then HKCU (``managed_policy
+    .windows_sources``); ``registry`` is ``winreg`` (a fake in tests). ``failed(label)`` hears of each level whose key
+    is there, or may be, but couldn't be opened or listed to its end (read as no policy, or only part of it): a
+    caller that must refuse on an unreadable policy (``gemini_subscription``) watches it. A missing key and the
+    normal end of a listing are not failures. ``opened(label)`` hears of each level whose key opened, empty or not."""
+    if registry is None:
+        import winreg as registry
+    output, machine = [], Variables(registry)
+    for hive, label in ((registry.HKEY_LOCAL_MACHINE, "HKEY_LOCAL_MACHINE"),
+                        (registry.HKEY_CURRENT_USER, "HKEY_CURRENT_USER")):
+        try:
+            key = registry.OpenKey(hive, policy_key, 0, registry.KEY_READ | getattr(registry, "KEY_WOW64_64KEY", 0))
+        except FileNotFoundError:
+            continue  # No policy at this level.
+        except OSError:
+            if failed is not None:
+                failed(label)
+            continue  # There, but it can't be opened: read as no policy (``failed`` heard).
+        if opened is not None:
+            opened(label)
+        values = {}
+        try:
+            index = 0
+            while index < 256:
+                try:
+                    name, value, kind = registry.EnumValue(key, index)
+                except OSError as error:
+                    if failed is not None and getattr(error, "winerror", None) != NO_MORE_ITEMS:
+                        failed(label)
+                    break
+                if kind == registry.REG_EXPAND_SZ and isinstance(value, str):
+                    # Group Policy's "expandable string" (e.g. %ProgramData%\roots.pem), from the machine alone.
+                    value = machine.expand(value)
+                if kind in {registry.REG_DWORD, registry.REG_SZ, registry.REG_EXPAND_SZ, registry.REG_MULTI_SZ}:
+                    values[name] = value
+                index += 1
+            else:   # At the cap: complete only if nothing follows; values past it are never read (r10).
+                try:
+                    registry.EnumValue(key, index)
+                    complete = False
+                except OSError as error:
+                    complete = getattr(error, "winerror", None) == NO_MORE_ITEMS
+                if failed is not None and not complete:
+                    failed(label)
+        finally:
+            registry.CloseKey(key)
+        if values:
+            output.append(("%s\\%s" % (label, policy_key), values))
+    return output

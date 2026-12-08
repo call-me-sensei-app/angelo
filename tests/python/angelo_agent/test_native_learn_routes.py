@@ -23,7 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 BL_UI = ROOT / "scripts/startup/bl_ui"
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
-from angelo_agent import action_operator_spec, action_schemas, learn_cards, learn_routes  # noqa: E402
+from angelo_agent import (action_mesh_hygiene_spec, action_operator_spec, action_schemas, learn_cards,  # noqa: E402
+                          learn_routes)
 from angelo_agent.learn_routes import EDIT, OBJECT, POSE, PROPERTIES, Route  # noqa: E402
 import learn_menu_paths_source  # noqa: E402  (the header menus each editor and mode show)
 
@@ -55,6 +56,12 @@ SAMPLES = {
     "visibility_set": [{"hidden": True}, {"hidden": False}],
     "mesh_delete": [{"mode": "FACES"}, {"mode": "FACES_ONLY"}, {"mode": "FACES_KEEP_BOUNDARY"}],
     "mesh_separate": [{"mode": mode} for mode in learn_routes._SEPARATE],
+    # From the schemas, so a deleted route leaves a sample without one (test_native_learn_routes_steps).
+    # From the schema, every operation with and without Angelo's normals pass (test_native_learn_routes_steps
+    # expects each one's route or reason).
+    "mesh_bridge_fill": [{"operation": operation, "recalculate_normals": normals, **chosen}
+                         for operation in action_mesh_hygiene_spec.BRIDGE_FILL_OPERATIONS for normals in (False, True)
+                         for chosen in ({}, {"edge_indices": [1, 2]})],
     "modifier_add": [{"type": kind} for kind in learn_routes.MODIFIER_PAGE] + [{"type": "NODES"}],
     "material_assign": [{"face_indices": [0]}],
     "uv_project": [{"method": method} for method in learn_routes._UV_PROJECT],
@@ -394,7 +401,8 @@ class Cards(unittest.TestCase):
         self.assertTrue(learn_cards.has_card(recipe))
         many = row(*[{"kind": "transform", "parameters": {"location": [0, 0, 1], "rotation": [0, 0, 1], "scale": [1, 1, 2]}}] * 32)
         lookup = Lookup(operators={"transform.translate", "transform.rotate", "transform.resize"})
-        self.assertEqual(len(learn_cards.steps(many, lookup)), learn_cards.MAX_STEPS)
+        # Bounded, and on whole operations: 21 transforms of three commands each (test_native_learn_routes_steps).
+        self.assertEqual(len(learn_cards.steps(many, lookup)), learn_cards.MAX_STEPS - learn_cards.MAX_STEPS % 3)
 
     def test_an_operator_run_step_is_the_recorded_operator_with_its_own_settings(self):
         bridge = {"kind": "operator_run", "target": "scn:x:1",

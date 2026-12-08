@@ -24,7 +24,7 @@ source that is neither marked nor made before the row joins the chat.
 import time
 from contextlib import contextmanager
 
-from . import activity_rows, session_lease, session_writer
+from . import activity_rows, chat_changes, session_lease, session_writer
 from .session_journal import JournalTaken
 
 
@@ -45,6 +45,7 @@ def changing(controller, row):
             index = next((index for index in range(len(rows) - 1, -1, -1) if rows[index] is row), None)
             if index is not None:
                 controller.store.touch(index)
+                chat_changes.invalidate(controller)
                 _locked(controller, index)
 
 
@@ -52,7 +53,7 @@ class TranscriptRows:
     __slots__ = ()
     _save_owed = False   # A durable change the pump's save throttle has not written yet (tool_finalization.save_if_owed).
 
-    def save(self, *, compact=False, compact_if_due=False, leave=False, changes_only=False):
+    def save(self, *, compact=False, compact_if_due=False, leave=False, changes_only=False, barrier=None):
         """Make the conversation durable: append what changed (``SessionStore.save``).
 
         ``changes_only``: compare only the rows new or touched since the last write (the pump's owed save,
@@ -68,21 +69,21 @@ class TranscriptRows:
             self.state["updated"] = time.time()
             try:
                 try:
-                    self._write(compact, compact_if_due, leave, changes_only)
+                    self._write(compact, compact_if_due, leave, changes_only, barrier)
                 except JournalTaken:
                     # Another writer's content in the open chat's file: kept beside it, then this chat's state
                     # is written whole (``GuardedWriter.take_back``). Not this chat's to take (another live
                     # Angelo has it open, a worker's hosted chat, a superseded store): the refusal stands.
                     if not self.store._writer.take_back():
                         raise
-                    self._write(compact, compact_if_due, leave, changes_only)
+                    self._write(compact, compact_if_due, leave, changes_only, barrier)
             finally:
                 if compact:
                     session_lease.release(self.store)
             self._last_save = time.monotonic()
             self._save_owed = False   # Everything noted is written: the pump owes no save.
 
-    def _write(self, compact, compact_if_due, leave, changes_only):
+    def _write(self, compact, compact_if_due, leave, changes_only, barrier=None):
         if compact:
             self.store.compact(self.state)
         elif leave:
@@ -91,6 +92,13 @@ class TranscriptRows:
             self.store.compact_if_due(self.state)
         elif changes_only:
             self.store.save(self.state, changes_only=True)
+        elif barrier is True:
+            prev = getattr(self.store, "_force_barrier", 0)
+            self.store._force_barrier = prev + 1
+            try:
+                self.store.save(self.state)
+            finally:
+                self.store._force_barrier = prev
         else:
             self.store.save(self.state)
 
@@ -110,6 +118,7 @@ class TranscriptRows:
         clean = self.redact(text)
         if clean != text and previous and not clean.startswith(previous):
             self.store.invalidate()
+            chat_changes.dispose(self)
         return clean
 
     def _append_row(self, row):
@@ -120,6 +129,7 @@ class TranscriptRows:
     def _touched(self, index):
         """Row ``index`` was just changed in place (or moved), under ``lock``: the next save writes it."""
         self.store.touch(index)
+        chat_changes.invalidate(self)
         _locked(self, index)
 
     def _change_row(self, index, **fields):

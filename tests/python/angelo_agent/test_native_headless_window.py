@@ -7,6 +7,7 @@ Angelo runs, its life and relayed answers on one pipe. Contract: doc/angelo/mcp_
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -36,7 +37,7 @@ class FakeChild:
 
     def __init__(self, command, env, pass_fds, quits=True, pid=900001):
         self.command, self.env, self.pass_fds, self.pid = command, env, pass_fds, pid
-        self.read = os.dup(int(env[ENV_PIPE]))   # The child's own end, as an inherited fd would be.
+        self.read = _inherit(int(env[ENV_PIPE]))   # The child's own end, as an inherited fd or handle would be.
         self.code, self.quits, self.lines, self.ended, self.first = None, quits, [], None, None
 
     def poll(self):
@@ -61,16 +62,34 @@ class FakeChild:
         self.quits = True
         self.wait()
 
+    def kill(self):
+        self.ended, self.quits = "kill", True
+        self.wait()
+
+
+def _inherit(token):
+    """The child's own copy of the pipe's read end: a dup of the descriptor (POSIX) or of the handle (Windows), as
+    inheritance gives it; the launcher closes its own after the start."""
+    if os.name != "nt":
+        return os.dup(token)
+    import _winapi
+    import msvcrt
+    process = _winapi.GetCurrentProcess()
+    copy = _winapi.DuplicateHandle(process, token, process, 0, False, _winapi.DUPLICATE_SAME_ACCESS)
+    return msvcrt.open_osfhandle(copy, os.O_RDONLY)
+
 
 class Launch:
     """A stand-in ``Popen`` and the endpoint's ``status``: answers as the session once the app ``answers``."""
 
-    def __init__(self, answers=True, quits=True):
+    def __init__(self, answers=True, quits=True, shown=None):
         self.children, self.answers, self.quits, self.state = [], answers, quits, None
+        self.shown = shown   # {"visible", "front"} the app reports once shown (headless_window_reveal), or None.
 
     def popen(self, command, **options):
         self.options = options
-        child = FakeChild(command, options["env"], options["pass_fds"], self.quits, pid=900001 + len(self.children))
+        child = FakeChild(command, options["env"], options.get("pass_fds"), self.quits,
+                          pid=900001 + len(self.children))
         self.children.append(child)
         if self.state is not None:   # The hidden app's lock record: its session and its pid (headless_window_lock).
             self.state.mkdir(parents=True, exist_ok=True)
@@ -80,22 +99,25 @@ class Launch:
 
     def status(self):
         child = self.children[-1] if self.children else None
-        if child is None or not self.answers or child.poll() is not None:
+        if child is None or child.poll() is not None:
+            return None
+        if self.shown is not None and child.env.get("shown"):
+            return {"file": "digest", "shown": dict(self.shown, session=child.env[ENV_SESSION])}
+        if not self.answers:
             return None
         return {"file": "digest", "hidden_session": child.env[ENV_SESSION]}
 
 
-# The launcher's process control (an inherited pipe, POSIX signals to the app it started) runs on macOS only: off it
-# the launcher refuses before anything starts (OffMacTest, which runs everywhere).
-POSIX_LAUNCH = environment_skip("the hidden window is macOS-only: its launcher passes a pipe and POSIX signals to the "
-                                "app it starts, and refuses on Windows (OffMacTest)")
+# The launcher's process control runs on this host's own terms: a POSIX host as macOS does (pass_fds, signals), a
+# Windows host as Windows does (a handle list, named events), so both run every test here.
+HOST = "win32" if os.name == "nt" else "darwin"
 
 
-@unittest.skipIf(os.name == "nt", POSIX_LAUNCH)
 class HiddenWindowTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="shw-")).resolve()
         self.addCleanup(shutil.rmtree, self.root, True)
+        (self.root / "state").mkdir()   # The state folder exists wherever a session runs (its lock is there).
         self.source = self.root / "scene.blend"
         self.source.write_bytes(SOURCE_BYTES)
         self.clock = [0.0]
@@ -107,16 +129,59 @@ class HiddenWindowTest(unittest.TestCase):
         path = self.root / "state" / "gui.lock"
         path.write_text(json.dumps(dict(json.loads(path.read_text()), **fields)))
 
-    def window(self, launch, others=False, platform="darwin", environ=None):
+    def window(self, launch, others=False, platform=HOST, environ=None):
         def sleep(seconds):
             self.clock[0] += seconds
         launch.state = self.root / "state"
+        children = launch.children
+
+        def windows_send(pid, request, session, start):   # The session's END event, as its listener takes it.
+            child = next(child for child in children if child.pid == pid)
+            child.send_signal(__import__("signal").SIGTERM)
+            return True
+        patcher = unittest.mock.patch("angelo_agent.headless_window_signal._windows_send", windows_send)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # The app's hand-over decision on a show line (headless_window_handover), as its pipe thread makes it: accepted
+        # unless a test says otherwise (self.handover), read only for a session this launch started.
+        shown_sessions = set()
+        send = HiddenWindow._send
+
+        def sending(window, message):   # The show lines this launch sent: only those sessions decide (as the app).
+            if message.get("show"):
+                shown_sessions.add(window.session)
+            return send(window, message)
+        sends = unittest.mock.patch.object(HiddenWindow, "_send", sending)
+        sends.start()
+        self.addCleanup(sends.stop)
+        decided = unittest.mock.patch(
+            "angelo_agent.headless_window_handover.read",
+            lambda state, session: getattr(self, "handover", "accepted") if session in shown_sessions else None)
+        decided.start()
+        self.addCleanup(decided.stop)
         window = HiddenWindow("claude-code", self.root / "state", status=launch.status, binary="/Apps/Angelo",
                               environ={"HOME": "/home/person"} if environ is None else environ, platform=platform,
                               popen=launch.popen, clock=lambda: self.clock[0], sleep=sleep,
-                              others_running=lambda binary: others)
+                              others_running=lambda binary: others, desktop=lambda platform: True)
         self.addCleanup(window.close)
         return window
+
+    @unittest.skipUnless(sys.platform == "win32", environment_skip("a window station is Windows'"))
+    def test_the_desktop_check_reads_this_window_station(self):
+        from angelo_agent import headless_window_win32
+        self.assertIsInstance(headless_window_win32.interactive_desktop(), bool)
+        self.assertIs(headless_window._desktop("win32"), headless_window_win32.interactive_desktop())
+
+    def test_no_start_where_no_person_sees_a_window(self):
+        launch = Launch()
+        window = self.window(launch)
+        window.desktop = lambda platform: False   # An SSH or service session's launcher (break-it MUST-1).
+        with self.assertRaises(HeadlessUnavailable) as caught:
+            window.open(str(self.source))
+        self.assertEqual(caught.exception.code, "no_desktop")
+        self.assertEqual(launch.children, [], "nothing started that could never show")
+        self.assertEqual(sorted(p.name for p in self.root.iterdir() if p.name != "state"), ["scene.blend"])
+        self.assertTrue(headless_window._desktop("darwin"))
 
     def test_starts_the_real_app_on_a_working_copy_with_the_sessions_environment(self):
         launch = Launch()
@@ -135,8 +200,12 @@ class HiddenWindowTest(unittest.TestCase):
         self.assertEqual(child.env[ENV_CLIENT], "claude-code")
         self.assertEqual(json.loads(child.env[ENV_CAPS])["usd"], 2)
         self.assertEqual(child.env["HOME"], "/home/person", "the person's own environment: it is the window's app")
-        self.assertEqual(child.pass_fds, (int(child.env[ENV_PIPE]),))
-        self.assertTrue(launch.options["start_new_session"])
+        if HOST == "win32":
+            self.assertEqual(launch.options["startupinfo"].lpAttributeList["handle_list"], [int(child.env[ENV_PIPE])])
+            self.assertTrue(launch.options["creationflags"] & headless_window.CREATE_NO_WINDOW)
+        else:
+            self.assertEqual(child.pass_fds, (int(child.env[ENV_PIPE]),))
+            self.assertTrue(launch.options["start_new_session"])
         self.assertEqual(launch.options["stdin"], subprocess.DEVNULL)
         self.assertTrue(window.opened)
 
@@ -147,11 +216,12 @@ class HiddenWindowTest(unittest.TestCase):
             window.open(str(self.source))
         self.assertEqual(caught.exception.code, "window_running")
         self.assertEqual(launch.children, [])
-        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["scene.blend"], "no working copy left")
+        self.assertEqual(sorted(p.name for p in self.root.iterdir() if p.name != "state"), ["scene.blend"],
+                         "no working copy left")
 
-    def test_macos_only_in_this_build(self):
+    def test_macos_and_windows_only_in_this_build(self):
         with self.assertRaises(HeadlessUnavailable):
-            self.window(Launch(), platform="win32").open(str(self.source))
+            self.window(Launch(), platform="linux").open(str(self.source))
 
     def test_a_start_that_never_answers_as_this_session_ends_and_leaves_nothing(self):
         launch = Launch(answers=False)
@@ -161,6 +231,103 @@ class HiddenWindowTest(unittest.TestCase):
         self.assertFalse(window.opened)
         self.assertIsNotNone(launch.children[0].code)
         self.assertEqual(sorted(p.name for p in self.root.iterdir() if p.name != "state"), ["scene.blend"])
+
+    def never_registered(self, shows=False, seen=False):
+        """A Windows app that never runs its session (break-it MUST-1): no lock record, never reads its pipe."""
+        launch = Launch(answers=seen, quits=False)
+        window = self.window(launch)
+        launch.state = None   # It never takes the state folder's lock.
+        with unittest.mock.patch.object(HiddenWindow, "shows", return_value=shows), \
+                unittest.mock.patch.object(headless_window, "HIDES_FROM_START", (HOST,)):   # As GHOST does on Windows.
+            if seen:
+                window.open(str(self.source))
+                launch.answers = False
+                window.close()
+            else:
+                with self.assertRaises(HeadlessUnavailable) as caught:
+                    window.open(str(self.source))
+                self.assertEqual(caught.exception.code, "unavailable")
+        return launch.children[0], window
+
+    def test_an_app_that_never_runs_its_session_is_ended_not_orphaned(self):
+        child, window = self.never_registered()
+        self.assertEqual(child.ended, "kill", "through the child's own handle")
+        self.assertEqual(window.released, [], "nothing left that blocks every later open")
+        self.assertEqual(sorted(p.name for p in self.root.iterdir() if p.name != "state"), ["scene.blend"],
+                         "its working copy is discarded")
+        self.assertIsNone(window.timer, "never ready: no cap timer was started (break-it delta2 NIT-8)")
+
+    def test_a_window_that_comes_up_during_the_grace_is_never_ended(self):
+        """Break-it delta2 NIT-2: read again after the grace, right before the end."""
+        launch = Launch(answers=False, quits=False)
+        window = self.window(launch)
+        launch.state = None
+        with unittest.mock.patch.object(HiddenWindow, "shows", side_effect=[False, True]), \
+                unittest.mock.patch.object(headless_window, "HIDES_FROM_START", (HOST,)):
+            with self.assertRaises(HeadlessUnavailable):
+                window.open(str(self.source))
+        child = launch.children[0]
+        self.assertIsNone(child.ended, "it showed meanwhile: someone can see it now")
+        self.assertEqual(window.released, [child])
+        child.quits = True
+        child.wait()
+
+    def test_one_that_answered_or_shows_a_window_is_never_ended_that_way(self):
+        child, window = self.never_registered(seen=True)
+        self.assertIsNone(child.ended, "it ran its session once: the lock record decides, and it names no session")
+        self.assertEqual(window.released, [child])
+        self.setUp()
+        child, window = self.never_registered(shows=True)
+        self.assertIsNone(child.ended, "a window shows: someone can see and use it")
+        self.assertEqual(window.released, [child])
+
+    def test_hidden_start_is_the_flag_and_a_session_as_the_launcher_makes_it(self):
+        good = "0123456789abcdef" * 2
+        self.assertTrue(headless_window.hidden_start({ENV_FLAG: "1", ENV_SESSION: good}))
+        for environ in ({ENV_FLAG: "1"}, {ENV_FLAG: "1", ENV_SESSION: ""}, {ENV_FLAG: "1", ENV_SESSION: good[:-1]},
+                        {ENV_FLAG: "1", ENV_SESSION: good.upper()}, {ENV_FLAG: "1", ENV_SESSION: "g" * 32},
+                        {ENV_FLAG: "0", ENV_SESSION: good}, {ENV_SESSION: good}):
+            with self.subTest(environ=environ):
+                self.assertFalse(headless_window.hidden_start(environ))
+        ghost = (Path(__file__).resolve().parents[3] / "intern/ghost/intern/GHOST_SystemWin32.cc").read_text("utf-8")
+        rule = ghost[ghost.index("static bool hidden_start_from_environment("):]
+        rule = rule[:rule.index("\n}\n")]
+        # GHOST hides by the same rule, part by part (break-it delta2 NIT-1): the flag "1", the session read whole
+        # (no longer than its buffer), exactly 32 characters, each 0-9 or a-f, lowercase only.
+        for part in ('L"ANGELO_HIDDEN_AGENT"', "length != 1 || value[0] != L'1'", 'L"ANGELO_HIDDEN_SESSION"',
+                     "session_length != 32", "(c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f')"):
+            self.assertIn(part, rule)
+        self.assertNotIn("L'A'", rule, "never upper case: the launcher's ids are lowercase hex")
+        self.assertEqual(len(re.findall(r"return true;", rule)), 1, "one way to hide")
+
+    def test_an_unclaimed_hidden_start_ends_itself_after_the_launchers_own_wait(self):
+        """Break-it delta2 S1: GHOST's watchdog acts only once a living launcher would already have."""
+        ghost = (Path(__file__).resolve().parents[3] / "intern/ghost/intern/GHOST_SystemWin32.cc").read_text("utf-8")
+        wait_ms = int(re.search(r"HIDDEN_CLAIM_WAIT_MS = (\d+);", ghost).group(1))
+        self.assertGreaterEqual(wait_ms / 1000, headless_window.START_SECONDS + headless_window.UNCLAIMED_SECONDS + 30)
+        from angelo_agent import headless_window_win32
+        prefix = headless_window_win32.CLAIM_EVENT.split("%s")[0]
+        self.assertIn('L"%s" + hidden_session' % prefix.replace("\\", "\\\\"), ghost, "one claim event's name")
+        self.assertIn("hidden_start_pending.load()", ghost, "a window shown meanwhile ended the hidden start")
+        watch = ghost[ghost.index("static void watch_hidden_start("):ghost.index("GHOST_SystemWin32::endHiddenStart()")]
+        self.assertNotIn("*", watch.split("{")[0], "the thread holds no pointer into the system it may outlive")
+        ending = ghost[ghost.index("void GHOST_SystemWin32::endHiddenStart()"):][:200]
+        self.assertIn("hidden_start_pending = false", ending, "every way a window is shown stands the watchdog down")
+        source = (Path(__file__).resolve().parents[3] / "scripts/addons_core/angelo_agent/headless_window_app.py")
+        register = source.read_text("utf-8").split("def register(")[1]
+        self.assertLess(register.index("display().claim(session())"), register.index("headless_window_lock.take("),
+                        "claimed before anything else can fail")
+
+    def test_a_session_that_cannot_start_shows_its_window(self):
+        shown = []
+        with unittest.mock.patch.object(headless_window, "display",
+                                        return_value=SimpleNamespace(show_app=lambda: shown.append(True))):
+            headless_window.fail_visible(RuntimeError("register failed"), platform="win32")
+            headless_window.fail_visible(RuntimeError("register failed"), platform="darwin")
+        self.assertEqual(shown, [True], "Windows reveals; a macOS app was never hidden yet")
+        source = (Path(__file__).resolve().parents[3] / "scripts/addons_core/angelo_agent/__init__.py").read_text(
+            encoding="utf-8")
+        self.assertIn("headless_window_reveal.abandon(error)", source, "as the person's window, no session left")
 
     def test_the_persons_window_answering_is_not_this_session(self):
         window = self.window(Launch())
@@ -208,7 +375,8 @@ class HiddenWindowTest(unittest.TestCase):
             window.show()   # Nothing open.
         window.open(str(self.source))
         copy = Path(launch.children[0].command[-1])
-        self.assertEqual(window.show(), self.source)
+        self.assertEqual(window.show(), {"file": self.source, "shown": False, "front": False},
+                         "nothing the app confirmed is claimed")
         self.assertFalse(window.opened)
         window.close()   # The launcher's exit: never ends the person's window nor removes its file.
         self.assertIsNone(launch.children[0].ended)
@@ -255,6 +423,52 @@ class HiddenWindowTest(unittest.TestCase):
             launch.children[0].quits = True
             launch.children[0].wait()
 
+    def shown_by_app(self, shown):
+        launch = Launch(quits=False, shown=shown)
+        window = self.window(launch)
+        window.open(str(self.source))
+        launch.children[0].env["shown"] = True   # The app brought its window up and says so in its status.
+        result = window.show()
+        launch.children[0].quits = True
+        launch.children[0].wait()
+        return result
+
+    def test_show_says_what_the_app_reports_for_this_session(self):
+        """Break-it SHOULD-1: shown once the app says its window is up, front only when it is in front."""
+        self.assertEqual(self.shown_by_app({"visible": True, "front": True}),
+                         {"file": self.source, "shown": True, "front": True})
+        self.setUp()
+        self.assertEqual(self.shown_by_app({"visible": True, "front": False}),
+                         {"file": self.source, "shown": True, "front": False})
+        self.assertGreaterEqual(self.clock[0], headless_window.SHOWN_SECONDS, "waited for it to come to the front")
+
+    def test_show_lets_the_app_take_the_foreground_before_it_is_told_to_show(self):
+        """Break-it SHOULD-4: through show() itself, before the show line reaches the pipe."""
+        launch = Launch(quits=False)
+        window = self.window(launch)
+        window.open(str(self.source))
+        order, child, pipe = [], launch.children[0], window.pipe
+
+        class Recorder:   # The launcher's end of the pipe, recording each line as it goes.
+            def write(self, text):
+                order.append(("write", text.strip()))
+                return pipe.write(text)
+
+            def flush(self):
+                pipe.flush()
+
+            def close(self):
+                pipe.close()
+        window.pipe = Recorder()
+        with unittest.mock.patch.object(headless_window, "_allow_foreground",
+                                        side_effect=lambda target, platform=None: order.append(("allow", target.pid))
+                                        or True):
+            window.show()
+        self.assertEqual(order[0], ("allow", child.pid))
+        self.assertEqual(order[1], ("write", '{"show": true}'))
+        child.quits = True
+        child.wait()
+
     def test_a_hung_session_is_ended_only_while_its_record_still_names_it(self):
         launch = Launch(quits=False)
         window = self.window(launch)
@@ -267,13 +481,12 @@ class HiddenWindowTest(unittest.TestCase):
         window = self.window(launch)
         window.open(str(self.source))
         copy = Path(launch.children[0].command[-1])
-        first = (window.child, window.pipe)
-        window.child = None   # As while another close() (the cap's timer) waits for the app.
-        window.close()
+        detached = window._detach()   # The first close() took the session out; its waits run outside the lock.
+        self.assertIsNone(window.close(), "a second close (the cap's timer) finds nothing of that session")
         self.assertTrue(copy.exists(), "the first close() owns the end and the copy")
-        window.child, window.pipe = first
         launch.children[0].quits = True
-        window.close()
+        self.assertEqual(window._end(detached), "ended")
+        self.assertFalse(copy.exists(), "the untouched copy goes with its end")
 
     def test_a_read_only_folder_is_refused_before_anything_starts(self):
         from unittest.mock import patch
@@ -320,17 +533,33 @@ class SessionFactsTest(unittest.TestCase):
                          {ENV_FLAG, ENV_PIPE, ENV_SESSION, ENV_SOURCE, ENV_CAPS, ENV_CLIENT})
         self.assertFalse(any("KEY" in name or "TOKEN" in name for name in environment))
 
-    def test_another_angelo_that_cannot_be_listed_counts_as_running(self):
+    def test_a_process_list_that_cannot_be_read_starts_nothing_and_says_so(self):
+        """Break-it delta2 S4: refused, under its own code, never as an Angelo that isn't there."""
         from unittest.mock import patch
         from angelo_agent import carry_over_processes
         with patch.object(carry_over_processes, "process_table", side_effect=OSError("ps")):
-            self.assertTrue(headless_window._others_running("/Apps/Angelo"))
+            with self.assertRaises(HeadlessUnavailable) as caught:
+                headless_window._others_running("/Apps/Angelo")
+        self.assertEqual(caught.exception.code, "process_list_unreadable")
+        self.assertIn("list of running programs", str(caught.exception))
 
 
 class FakeHidden:
-    def __init__(self, opened=False, overdue=False, refuse=None):
+    """HiddenWindow's surface as the tools use it: a ticket binds each call to the session it began on."""
+
+    def __init__(self, opened=False, overdue=False, refuse=None, shown=None):
         self.opened, self._overdue, self.refuse, self.calls = opened, overdue, refuse, []
-        self.source = Path("/f/scene.blend")
+        self.shown = shown or {"shown": True, "front": True}
+        self.source, self.epoch, self.taken_over, self.outcome = Path("/f/scene.blend"), 1, None, "ended"
+
+    def ticket(self, starting=False):
+        return (self.epoch, self.source) if self.opened else None
+
+    def phase_of(self, epoch):
+        return "ready" if self.opened and epoch == self.epoch else None
+
+    def session_of(self, epoch):
+        return "s" * 32
 
     def open(self, path, caps):
         self.calls.append(("open", path, caps))
@@ -339,14 +568,25 @@ class FakeHidden:
         self.opened = True
         return {"ok": True, "file": path, "hidden": True, "caps": caps}
 
-    def show(self):
+    def show(self, epoch=None):
         self.calls.append(("show",))
         self.opened = False
-        return self.source
+        return dict(self.shown, file=self.source)
 
-    def close(self):
+    def close(self, epoch=None):
         self.calls.append(("close",))
+        if epoch is not None and epoch != self.epoch:
+            return None
         self.opened = False
+        return self.outcome
+
+    def close_if_overdue(self):
+        if self.opened and self._overdue:
+            return self.close()
+        return None
+
+    def decline(self, card, epoch=None):
+        self.calls.append(("decline", card))
 
     def overdue(self):
         return self._overdue
@@ -366,6 +606,21 @@ class Launcher(HiddenTools):
         return {"code": "ok", "result": {"turn": "idle", "approval": None}}
 
 
+class ForegroundTest(unittest.TestCase):
+    def test_show_lets_the_hidden_app_take_the_foreground_on_windows_only(self):
+        """As the person's own launch does: without it Windows may refuse and flash the taskbar (2026-11-27)."""
+        from angelo_agent import headless_window
+        user32 = unittest.mock.Mock()
+        user32.AllowSetForegroundWindow.return_value = 1
+        child = SimpleNamespace(pid=4242)
+        with unittest.mock.patch("ctypes.WinDLL", create=True, return_value=user32):
+            self.assertTrue(headless_window._allow_foreground(child, platform="win32"))
+            self.assertFalse(headless_window._allow_foreground(child, platform="darwin"))
+            self.assertFalse(headless_window._allow_foreground(None, platform="win32"))
+        self.assertEqual(user32.AllowSetForegroundWindow.call_count, 1)
+        self.assertEqual(user32.AllowSetForegroundWindow.call_args.args[0].value, 4242)
+
+
 class LauncherWiringTest(unittest.TestCase):
     def launcher(self, hidden, connected=True):
         """A launcher for this app, connected or not (a stand-in key: Windows refuses a real one until its named
@@ -376,12 +631,16 @@ class LauncherWiringTest(unittest.TestCase):
                                     return_value="k" * 32 if connected else None)
         keyed.start()
         self.addCleanup(keyed.stop)
+        # What the app's decline did, as it records it beside the lock record (headless_window_handover): declined.
+        outcome = unittest.mock.patch("angelo_agent.headless_window_handover.read_decline", return_value="declined")
+        outcome.start()
+        self.addCleanup(outcome.stop)
         return launcher
 
     def test_approve_answers_needs_person_and_decline_goes_to_the_hidden_app(self):
         hidden = FakeHidden(opened=True)
         declined = []
-        hidden.decline = declined.append
+        hidden.decline = lambda card, epoch=None: declined.append(card)
         launcher = self.launcher(hidden)
         refused = launcher.hidden_tool("angelo_answer_approval", {"card": "a" * 16, "answer": "approve"})
         self.assertEqual(refused["structuredContent"]["code"], "needs_person")
@@ -395,12 +654,31 @@ class LauncherWiringTest(unittest.TestCase):
 
     def test_a_decline_no_read_confirmed_is_unknown_not_untrue(self):
         hidden = FakeHidden(opened=True)
-        hidden.decline = lambda card: None
+        hidden.decline = lambda card, epoch=None: None
         launcher = self.launcher(hidden)
         launcher.agent_request = lambda args, wait=0.0: {"code": "busy", "message": "Too many calls"}
         with unittest.mock.patch("time.sleep"):
             result = launcher.hidden_tool("angelo_answer_approval", {"card": "a" * 16, "answer": "decline"})
         self.assertEqual(result["structuredContent"]["code"], "unknown")
+
+    def test_a_decline_is_read_back_for_its_time_not_a_number_of_reads(self):
+        """Reads that return early (the running turn's rows) still show the card until the app's next tick applies
+        the decline: six of them, then it is gone, is declined (four reads gave up first on a Windows test machine,
+        2026-11-26)."""
+        hidden = FakeHidden(opened=True)
+        hidden.decline = lambda card, epoch=None: None
+        launcher = self.launcher(hidden)
+        answers = iter([{"code": "ok", "result": {"turn": "running", "approval": {"card": "a" * 16}}}] * 6)
+        launcher.agent_request = lambda args, wait=0.0: next(answers, {"code": "ok", "result": {"turn": "idle"}})
+        with unittest.mock.patch("time.sleep"):
+            result = launcher.hidden_tool("angelo_answer_approval", {"card": "a" * 16, "answer": "decline"})
+        self.assertTrue(result["structuredContent"]["declined"])
+        stuck = self.launcher(FakeHidden(opened=True))
+        stuck._hidden.decline = lambda card, epoch=None: None
+        stuck.agent_request = lambda args, wait=0.0: {"code": "ok", "result": {"approval": {"card": "a" * 16}}}
+        with unittest.mock.patch("time.sleep"):
+            kept = stuck.hidden_tool("angelo_answer_approval", {"card": "a" * 16, "answer": "decline"})
+        self.assertEqual(kept["structuredContent"]["code"], "not_declined", "still there when the time is up")
 
     def test_open_says_what_to_do_next(self):
         launcher = self.launcher(FakeHidden())
@@ -432,7 +710,14 @@ class LauncherWiringTest(unittest.TestCase):
         result = launcher.hidden_tool("angelo_show", {})
         self.assertFalse(result["isError"])
         self.assertTrue(result["structuredContent"]["shown"])
+        self.assertTrue(result["structuredContent"]["front"])
         self.assertIn("person's window", result["structuredContent"]["next"])
+        for shown, says in (({"shown": True, "front": False}, "taskbar button"),
+                            ({"shown": False, "front": False}, "current step finishes")):
+            launcher = self.launcher(FakeHidden(opened=True, shown=shown))
+            told = launcher.hidden_tool("angelo_show", {})["structuredContent"]
+            self.assertEqual((told["shown"], told["front"]), (shown["shown"], False))
+            self.assertIn(says, told["next"], "said plainly, never claimed as up and in front")
 
     def test_the_launchers_end_ends_the_hidden_session(self):
         launcher = self.launcher(FakeHidden(opened=True))
@@ -461,17 +746,18 @@ class LauncherWiringTest(unittest.TestCase):
 
 
 class OffMacTest(unittest.TestCase):
-    """Off macOS nothing of a hidden session starts: the launcher refuses before anything, and the add-on never
-    registers one even when its environment says so (a forged or inherited environment)."""
+    """Off macOS and Windows nothing of a hidden session starts: the launcher refuses before anything, and the add-on
+    never registers one even when its environment says so (a forged or inherited environment)."""
 
-    def test_only_macos_is_supported(self):
+    def test_only_macos_and_windows_are_supported(self):
         self.assertTrue(headless_window.supported("darwin"))
-        for platform in ("win32", "linux", "cygwin"):
+        self.assertTrue(headless_window.supported("win32"))
+        for platform in ("linux", "cygwin", "freebsd14"):
             self.assertFalse(headless_window.supported(platform), platform)
 
-    def test_the_launcher_refuses_off_macos_before_anything_starts(self):
+    def test_the_launcher_refuses_elsewhere_before_anything_starts(self):
         started = []
-        window = HiddenWindow("claude-code", tempfile.gettempdir(), binary="Angelo", platform="win32",
+        window = HiddenWindow("claude-code", tempfile.gettempdir(), binary="Angelo", platform="linux",
                               popen=lambda *a, **k: started.append(a), others_running=lambda binary: False)
         with self.assertRaises(HeadlessUnavailable):
             window.open(str(Path(tempfile.gettempdir()) / "scene.blend"))
@@ -482,6 +768,88 @@ class OffMacTest(unittest.TestCase):
         source = (Path(__file__).resolve().parents[3] / "scripts/addons_core/angelo_agent/__init__.py").read_text(
             encoding="utf-8")
         self.assertIn("if headless_window_app.active() and headless_window.supported():", source)
+
+
+class WindowsLaunchTest(unittest.TestCase):
+    """How the hidden app starts on Windows (``launch_options``), with stand-ins for the handle calls: the pipe's read
+    end is its one inherited handle, and nothing shows (no console, no busy cursor)."""
+
+    def options(self):
+        marked = []
+        info = lambda: SimpleNamespace(dwFlags=0, wShowWindow=1, lpAttributeList=None)
+        options, token = headless_window.launch_options(7, "win32", handle_of=lambda fd: 1000 + fd,
+                                                        inheritable=lambda *args: marked.append(args),
+                                                        startupinfo=info)
+        return options, token, marked
+
+    def test_the_pipe_is_the_one_inherited_handle_and_its_token(self):
+        options, token, marked = self.options()
+        self.assertEqual(token, 1007, "the app finds the pipe by its handle")
+        self.assertEqual(marked, [(1007, True)], "handle_list admits inheritable handles only")
+        self.assertEqual(options["startupinfo"].lpAttributeList, {"handle_list": [1007]})
+        self.assertTrue(options["close_fds"])
+        self.assertNotIn("pass_fds", options)
+
+    def test_nothing_shows_and_the_client_can_neither_interrupt_nor_end_it(self):
+        options, _token, _marked = self.options()
+        info, flags = options["startupinfo"], options["creationflags"]
+        self.assertTrue(info.dwFlags & headless_window.STARTF_FORCEOFFFEEDBACK, "no busy cursor")
+        self.assertEqual(info.wShowWindow, 0, "SW_HIDE")
+        for flag in (headless_window.CREATE_NO_WINDOW, headless_window.CREATE_NEW_PROCESS_GROUP,
+                     headless_window.CREATE_BREAKAWAY_FROM_JOB):
+            self.assertTrue(flags & flag, hex(flag))
+
+    def test_a_job_that_forbids_breaking_away_starts_it_inside_the_job(self):
+        options, _token, _marked = self.options()
+        calls = []
+
+        def popen(command, **given):
+            calls.append(given["creationflags"])
+            if given["creationflags"] & headless_window.CREATE_BREAKAWAY_FROM_JOB:
+                error = OSError("access denied")
+                error.winerror = 5
+                raise error
+            return "child"
+        self.assertEqual(headless_window._popen_windows(popen, ["Angelo.exe"], options), ("child", True),
+                         "inside the client's job: said to the app (break-it NIT-5)")
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(calls[1] & headless_window.CREATE_BREAKAWAY_FROM_JOB)
+        self.assertEqual(headless_window._popen_windows(lambda command, **given: "free", ["Angelo.exe"], options),
+                         ("free", False))
+        hidden = FakeHidden(opened=True, shown={"shown": True, "front": True, "ends_with_app": True,
+                                                "warning": headless_window.IN_JOB})
+        launcher = LauncherWiringTest.launcher(self, hidden)
+        told = launcher.hidden_tool("angelo_show", {})["structuredContent"]
+        self.assertTrue(told["ends_with_app"])
+        self.assertIn("save in Angelo", told["warning"])
+
+        def missing(command, **given):
+            raise FileNotFoundError(2, "no such file")
+        with self.assertRaises(FileNotFoundError):
+            headless_window._popen_windows(missing, ["Angelo.exe"], options)
+
+    def test_posix_passes_the_descriptor_in_a_session_of_its_own(self):
+        self.assertEqual(headless_window.launch_options(7, "darwin"),
+                         ({"pass_fds": (7,), "start_new_session": True}, 7))
+
+    def test_the_app_finds_the_pipe_by_its_token(self):
+        self.assertEqual(headless_window.pipe_descriptor("12", "darwin"), 12)
+        self.assertEqual(headless_window.pipe_descriptor("1007", "win32", open_handle=lambda h, mode: h - 1000), 7)
+        for token in (None, "", "x", "-1", "1.5"):
+            self.assertIsNone(headless_window.pipe_descriptor(token, "win32", open_handle=lambda h, mode: 1), token)
+        self.assertIsNone(headless_window.pipe_descriptor("1007", "win32",
+                                                          open_handle=lambda h, mode: (_ for _ in ()).throw(OSError())))
+
+    def test_the_executable_is_angelo_exe_in_the_install_folder(self):
+        root = Path(tempfile.mkdtemp(prefix="shwin-")).resolve()
+        self.addCleanup(shutil.rmtree, root, True)
+        python = root / "2.2" / "python" / "bin" / "python.exe"
+        python.parent.mkdir(parents=True)
+        python.write_bytes(b"")
+        (root / headless_window.windows_executable_name()).write_bytes(b"")
+        (root / headless_window.windows_executable_name()).chmod(0o755)
+        self.assertEqual(headless_window.windows_executable_name(), "Angelo.exe", "angelo_identity.json")
+        self.assertEqual(headless_window.angelo_binary(python, "win32"), root / "Angelo.exe")
 
 
 class ToolContractTest(unittest.TestCase):

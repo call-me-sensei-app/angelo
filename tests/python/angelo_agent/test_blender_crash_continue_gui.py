@@ -142,7 +142,7 @@ def chat():
 
 def hits():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {}).get("hits", [])
+    return chat_view._views.get(chat()[0].session_uid, {}).get("hits", [])
 
 
 def point(action, value=None):

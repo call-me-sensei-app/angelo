@@ -13,6 +13,7 @@ one for 3D); 3D with a reference is the Image to 3D template's shape, filled in;
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
+import contextlib
 import sys
 import types
 import unittest
@@ -106,9 +107,17 @@ class WiringTests(unittest.TestCase):
     def test_the_bar_says_steps_can_be_added_until_one_is(self):
         tree = SimpleNamespace(name="Media Studio flow", nodes=[1, 2])
         flow_window.hint(tree, studio_to_flow.HINT)
-        with mock.patch.dict(sys.modules, {"angelo_agent.flow_host": SimpleNamespace(_cache={}, active_runs=lambda name: []),
-                                           "angelo_agent.flow_open": SimpleNamespace(size_text=lambda t: "%d steps" % len(t.nodes))}), \
-                mock.patch.object(flow_window, "blocking", lambda tree: None):
+        host = SimpleNamespace(_cache={}, active_runs=lambda name: [], refusal=lambda name: "")
+        opener = SimpleNamespace(size_text=lambda t: "%d steps" % len(t.nodes))
+        # ``from . import flow_host`` takes the package's attribute first: a real flow_host an earlier test imported in
+        # the same process (the whole host suite) would otherwise run against this file's stand-in bpy.
+        package = sys.modules.get("angelo_agent")
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(sys.modules, {"angelo_agent.flow_host": host, "angelo_agent.flow_open": opener}))
+            if package is not None:
+                stack.enter_context(mock.patch.object(package, "flow_host", host, create=True))
+                stack.enter_context(mock.patch.object(package, "flow_open", opener, create=True))
+            stack.enter_context(mock.patch.object(flow_window, "blocking", lambda tree: None))
             self.assertEqual(flow_window.status(tree), (studio_to_flow.HINT, False))
             tree.nodes.append(3)
             self.assertNotEqual(flow_window.status(tree)[0], studio_to_flow.HINT, "a step was added")
@@ -125,6 +134,38 @@ class WiringTests(unittest.TestCase):
                       "Studio's model even before an account is connected (the step asks for the account)")
         flow = studio_to_flow.definition("IMAGE", {"id": "img-model", "connection": ""}, "a fox", {}, [])
         self.assertEqual((nodes(flow)["Image"]["model"], nodes(flow)["Image"]["connection_id"]), ("img-model", ""))
+
+    def test_the_pill_is_offered_only_on_a_tab_it_converts(self):
+        """2.3.0: the pill drew on Media Studio's Video tab, whose setup maps to no flow step; its click raised a
+        KeyError past Studio's refusal handler (refusable catches RuntimeError), which ends Studio's input."""
+        self.assertEqual([kind for kind in ("IMAGE", "3D", "VIDEO", "WORKFLOW") if studio_to_flow.converts(kind)],
+                         ["IMAGE", "3D"])
+        self.assertEqual(set(studio_to_flow.GENERATOR), set(studio_to_flow.STEP), "one rule for both maps")
+        made = []
+        groups = SimpleNamespace(new=lambda *a: made.append(a))
+        with mock.patch.object(studio_to_flow.bpy, "data", SimpleNamespace(node_groups=groups)):
+            self.assertIsNone(studio_to_flow.turn_into_flow(SimpleNamespace(window=None), {"kind": "VIDEO"}))
+        self.assertEqual(made, [], "nothing built on a tab it doesn't convert")
+        for kind, drawn in (("IMAGE", True), ("3D", True), ("VIDEO", False), ("WORKFLOW", False)):
+            self.assertEqual([hit[1] for hit in self.top_row(kind)["hits"]], [studio_to_flow.ACTION] if drawn else [],
+                             kind)
+
+    def top_row(self, kind):
+        """Studio's own ``top_row_end`` run on ``kind``'s state at a width where the pill fits: its code from studio.py,
+        with the drawing canvas and the package's studio_to_flow."""
+        import ast
+        source = (ADDON / "studio.py").read_text(encoding="utf-8")
+        function = next(node for node in ast.parse(source).body
+                        if isinstance(node, ast.FunctionDef) and node.name == "top_row_end")
+        canvas = SimpleNamespace(measure=lambda text, size: 7.0 * len(text), text=lambda *a: None,
+                                 shape=lambda *a: None, stroke=lambda *a: None)
+        namespace = {"__name__": "angelo_agent.studio", "__package__": "angelo_agent", "canvas": canvas,
+                     "iface_": lambda text, **fields: text, "tokens": SimpleNamespace(MUTED=(0, 0, 0, 1))}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), "studio.py", "exec"), namespace)
+        state = {"kind": kind, "hits": [], "hover": None, "tabs_end": 400}
+        with mock.patch.dict(sys.modules, {"angelo_agent.studio_to_flow": studio_to_flow}):   # This file's module.
+            namespace["top_row_end"](state, 1200, 800)
+        return state
 
     def test_the_pill_draws_as_studio_calls_it(self):
         call = (ADDON / "studio.py").read_text().split("def top_row_end(", 1)[1].split("\ndef ", 1)[0]

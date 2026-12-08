@@ -8,11 +8,14 @@ build sees. ``wm_angelo_file_identity.cc`` is kept free of Blender headers so th
 ``-fsyntax-only``, ``WIN32`` defined, the real ``utfconv.hh`` and stand-in Win32 declarations whose signatures follow
 the Windows SDK (types, constants and the four calls the file makes). It proves the code compiles as written for
 Windows, not its behaviour on NTFS or ReFS. The file's native branch is compiled the same way.
+
+The compiler is ``host_cxx``'s: one that compiles its own standard library here (on Windows, Visual Studio's own
+clang before an LLVM clang the newer MSVC STL refuses), and a machine whose compilers all mismatch their standard
+library skips as an environment problem, never fails as a fault of the file.
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +23,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host_cxx  # noqa: E402
 from host_test_policy import environment_skip  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -67,16 +71,14 @@ int CompareStringOrdinal(LPCWCH, int, LPCWCH, int, BOOL);
 """
 
 
-def compiler():
-    return shutil.which("clang++") or shutil.which("g++")
-
-
 class WindowsFileIdentityCompileTests(unittest.TestCase):
     def compile(self, *defines, stand_in=None):
-        found = compiler()
+        found, failures = host_cxx.find()
+        if found is None and failures:
+            self.skipTest(environment_skip(host_cxx.mismatch_reason(failures)))
         if found is None:
             self.skipTest(environment_skip("no C++ compiler (clang++ or g++) to syntax-check the Windows branch"))
-        command = [found, "-std=c++17", "-fsyntax-only", "-Werror=return-type", *defines,
+        command = [*found, "-std=c++17", "-fsyntax-only", "-Werror=return-type", *defines,
                    *(f"-I{path}" for path in INCLUDES)]
         if stand_in is not None:
             command.append(f"-I{stand_in}")

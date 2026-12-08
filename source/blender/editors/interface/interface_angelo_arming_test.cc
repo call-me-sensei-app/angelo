@@ -771,4 +771,107 @@ TEST(AngeloArming, ATooltipsCloseRestartsItsOwnControlThatStartedAgainUnderIt)
   BPY_angelo_guard_forget_window(&win);
 }
 
+TEST(AngeloArming, DialogDisclosureBindsToItsOwnBuildingBlockOnly)
+{
+  /* Review r3 MUST 3: a foreign layout (e.g. WindowManager.popup_menu() drawn inside a dialog's
+   * draw callback while the outer dialog's factory is active) must receive -1 before either flag
+   * is set, rather than reading the outer dialog's measurement or guarding the inner block. */
+  ARegion region{};
+  region.runtime = MEM_new<bke::ARegionRuntime>(__func__);
+  PopupBlockHandle building{};
+  building.region = &region;
+  building.can_refresh = true;
+  building.angelo_disclosure[0] = 420.0f;
+  building.angelo_disclosure[1] = 300.0f;
+  building.angelo_disclosure[2] = 40.0f;
+  building.angelo_disclosure[3] = 40.0f;
+
+  Block own{};
+  own.active = true;
+  BLI_addhead(&region.runtime->uiblocks, &own);
+
+  /* Foreign popup_menu / popover block: its own pre-allocated handle, not in building's region. */
+  Block foreign_menu{};
+  foreign_menu.active = true;
+  PopupBlockHandle foreign_handle{};
+  foreign_menu.handle = &foreign_handle;
+  float measure[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  for (const bool disclosing : {false, true}) {
+    ui_angelo_dialog_disclosure_for(&building, &foreign_menu, disclosing, measure);
+    EXPECT_FLOAT_EQ(measure[0], -1.0f);
+    EXPECT_FLOAT_EQ(measure[1], -1.0f);
+    EXPECT_FLOAT_EQ(measure[2], -1.0f);
+    EXPECT_FLOAT_EQ(measure[3], -1.0f);
+    EXPECT_FALSE(foreign_menu.angelo_guarded);
+    EXPECT_FALSE(foreign_menu.angelo_disclosing);
+    EXPECT_FLOAT_EQ(foreign_menu.angelo_measure_seen[0], 0.0f);
+    EXPECT_TRUE(UI_angelo_dialog_confirm_armed(&foreign_menu));
+  }
+
+  /* Foreign pie / other-region block: null handle, not in building's region. */
+  Block foreign_region{};
+  foreign_region.active = true;
+  ui_angelo_dialog_disclosure_for(&building, &foreign_region, true, measure);
+  EXPECT_FLOAT_EQ(measure[0], -1.0f);
+  EXPECT_FALSE(foreign_region.angelo_guarded);
+  EXPECT_FALSE(foreign_region.angelo_disclosing);
+
+  /* Stale ended block from an earlier build (even if its handle still points to building). */
+  Block ended{};
+  ended.active = true;
+  ended.endblock = true;
+  ended.handle = &building;
+  ui_angelo_dialog_disclosure_for(&building, &ended, true, measure);
+  EXPECT_FLOAT_EQ(measure[0], -1.0f);
+  EXPECT_FALSE(ended.angelo_guarded);
+  EXPECT_FALSE(ended.angelo_disclosing);
+
+  /* Non-refreshable build: rejected even for its own block. */
+  building.can_refresh = false;
+  ui_angelo_dialog_disclosure_for(&building, &own, true, measure);
+  EXPECT_FLOAT_EQ(measure[0], -1.0f);
+  EXPECT_FALSE(own.angelo_guarded);
+  EXPECT_FALSE(own.angelo_disclosing);
+  building.can_refresh = true;
+
+  /* Owned create_func dialog block: disclosing=false guards it; disclosing=true marks it. */
+  ui_angelo_dialog_disclosure_for(&building, &own, false, measure);
+  EXPECT_FLOAT_EQ(measure[0], 420.0f);
+  EXPECT_FLOAT_EQ(measure[1], 300.0f);
+  EXPECT_FLOAT_EQ(measure[2], 40.0f);
+  EXPECT_FLOAT_EQ(measure[3], 40.0f);
+  EXPECT_TRUE(own.angelo_guarded);
+  EXPECT_FALSE(own.angelo_disclosing);
+  EXPECT_FALSE(UI_angelo_dialog_confirm_armed(&own)) << "guarded until painted";
+  own.angelo_painted = true;
+  EXPECT_TRUE(UI_angelo_dialog_confirm_armed(&own)) << "armed once painted and settled";
+  own.angelo_unsettled = true;
+  EXPECT_FALSE(UI_angelo_dialog_confirm_armed(&own)) << "unsettled retry stays unarmed";
+
+  ui_angelo_dialog_disclosure_for(&building, &own, true, measure);
+  EXPECT_FLOAT_EQ(measure[0], 420.0f);
+  EXPECT_TRUE(own.angelo_disclosing);
+  EXPECT_FLOAT_EQ(own.angelo_measure_seen[1], 300.0f);
+
+  /* Owned handle_create_func block (e.g. refreshable popup menu before block_region_set). */
+  Block own_handle_block{};
+  own_handle_block.active = true;
+  own_handle_block.handle = &building;
+  ui_angelo_dialog_disclosure_for(&building, &own_handle_block, true, measure);
+  EXPECT_FLOAT_EQ(measure[0], 420.0f);
+  EXPECT_TRUE(own_handle_block.angelo_guarded);
+  EXPECT_TRUE(own_handle_block.angelo_disclosing);
+
+  /* Outside any popup build (angelo_building == nullptr): returns -1, sets neither flag. */
+  Block outside{};
+  outside.active = true;
+  UI_angelo_dialog_disclosure(&outside, true, measure);
+  EXPECT_FLOAT_EQ(measure[0], -1.0f);
+  EXPECT_FALSE(outside.angelo_guarded);
+  EXPECT_FALSE(outside.angelo_disclosing);
+
+  BLI_listbase_clear(&region.runtime->uiblocks);
+  MEM_delete(region.runtime);
+}
+
 }  // namespace blender::ui::tests

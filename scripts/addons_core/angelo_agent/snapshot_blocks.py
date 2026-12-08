@@ -186,3 +186,25 @@ class BlendSegmenter:
             self._position += len(piece)
             remaining -= len(piece)
             yield piece
+
+
+def _native_segmenter():
+    try:
+        import _bpy
+    except ImportError:
+        return None
+    checkpoint = getattr(_bpy, "_angelo_checkpoint", None)
+    return getattr(checkpoint, "_segment_blend_file", None)
+
+
+CANCELLED = object()   # ``segment_file_native``'s answer when ``cancelled()`` stopped it.
+
+
+def segment_file_native(descriptor, size, cancelled=None):
+    """Return ``(segments, file_digest, format, blocks, fallback, read_bytes)`` via C++, None without it, or
+    ``CANCELLED``: the native read asks ``cancelled()`` every 64 MiB (it holds no GIL meanwhile)."""
+    fn = _native_segmenter()
+    if fn is None or descriptor is None or descriptor < 0:
+        return None
+    result = fn(descriptor, size, cancelled)
+    return CANCELLED if result is None else result

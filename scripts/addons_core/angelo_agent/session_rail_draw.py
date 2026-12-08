@@ -23,12 +23,12 @@ PANEL_FILL = (*kit.CARD[:3], 0.94)
 _image_shader = None
 PAGING = ("scroll", "page")   # Hit actions that move a paged rail: an arrow's step, a "+N more" line's page.
 _view = None       # The tooltip's view (card_host._View), made at its first tip.
-last = {}          # window pointer -> (area pointer, Layout) as last drawn (input and fixtures read it).
-hover = {}         # window pointer -> session id under the pointer
-pressed = {}       # window pointer -> (action, value) pressed: released on the same, it acts (P1-18 L8)
-text_kept = {}     # area pointer -> (its text settings, the deepest text inset since they changed): rail.steady_inset
-scroll = {}        # window pointer -> (first a paged rail shows, the active worker last brought into view, paged)
-pan = {}           # window pointer -> trackpad travel not yet turned into a step (``scroll_pan``)
+last = {}          # window session number -> (area session number, Layout) as last drawn (input and fixtures read it).
+hover = {}         # window session number -> session id under the pointer
+pressed = {}       # window session number -> (action, value) pressed: released on the same, it acts (P1-18 L8)
+text_kept = {}     # area number -> (its text settings, the deepest text inset since they changed): rail.steady_inset
+scroll = {}        # window number -> (first a paged rail shows, the active worker last brought into view, paged)
+pan = {}           # window session number -> trackpad travel not yet turned into a step (``scroll_pan``)
 last_error = None
 
 
@@ -148,23 +148,28 @@ def draw():
     try:
         from . import rail_redraw
         version, tiles = parallel_sessions.version, states()
+        from . import canvas_rtl
+        canvas_rtl.begin(region.width)   # The panel reads from the right in a right-to-left language (start side).
         try:
-            _draw(window, area, region, tiles)
+            _draw(window, area, region, tiles, canvas_rtl.axis())
         finally:   # Layout decides whether this window shows tiles or only the cramped button.
-            rail_redraw.note_drawn(window.as_pointer(), version, tiles, area.as_pointer())
+            canvas_rtl.end()
+            rail_redraw.note_drawn(window.session_uid, version, tiles, area.session_uid)
     except Exception as error:   # noqa: BLE001 - a failing tile never takes the 3D view down; said once.
         if last_error != str(error):
             last_error = str(error)
             print("Angelo: session rail:", error)
 
 
-def _draw(window, area, region, tiles):
+def _draw(window, area, region, tiles, mirror=None):
     """The rail where the person keeps it (``parallel_setting.rail_position``: the column on the left, or a strip
-    across the top or bottom, ``session_rail_strip``), or, minimized, only its round button (``rail_minimized``)."""
+    across the top or bottom, ``session_rail_strip``), or, minimized, only its round button (``rail_minimized``).
+    ``mirror``: the axis of the mirrored draw in a right-to-left language: the column stands at the start side (the
+    screen's right) and a strip's sessions run from the right; the round button keeps Blender's top right."""
     from . import chat_view, live_view_draw, parallel_setting, session_rail_controls
     from . import session_rail_place, session_rail_strip
     scale = chat_view.ui_scale()
-    key, drawn = window.as_pointer(), {tile.session for tile in tiles}   # A tile gone holds nothing (P1-16 L3).
+    key, drawn = window.session_uid, {tile.session for tile in tiles}   # A tile gone holds nothing (P1-16 L3).
     label = live_view_draw.chip_rect(window, area, region)   # The live view's label while it shows, if any.
     if session_rail_controls.minimized() is not None:   # Nothing of the panel shows or takes a click.
         _circle(window, area, region, tiles, scale, label, False)
@@ -181,9 +186,9 @@ def _draw(window, area, region, tiles):
     position = parallel_setting.rail_position()
     if position in session_rail_strip.SIDES:   # Every position clears one obstacle set (session_rail_place).
         plan = session_rail_place.strip(window, area, region, position, tiles, scale, text, first, keep,
-                                        _more_width(len(tiles)))
+                                        _more_width(len(tiles)), mirror)
     else:
-        plan = session_rail_place.column(window, area, region, tiles, scale, text, first, keep, label)
+        plan = session_rail_place.column(window, area, region, tiles, scale, text, first, keep, label, mirror)
     if plan is None:   # No readable panel fits this view (session_rail_strip.readable): its round button stands in.
         _circle(window, area, region, tiles, scale, label, True)
         return
@@ -191,7 +196,7 @@ def _draw(window, area, region, tiles):
     rail_minimized.cramp(key, False)
     rail_minimized.leave(window)   # The cramped button disappeared: release its cursor and any unfinished press.
     scroll[key] = (plan.first, active_id, plan.paged)
-    last[key] = (area.as_pointer(), plan)
+    last[key] = (area.session_uid, plan, mirror)   # Input maps the pointer back about ``mirror``.
     if plan.tiles:
         _paint(plan, tiles, key, region)
 
@@ -199,12 +204,13 @@ def _draw(window, area, region, tiles):
 def _circle(window, area, region, tiles, scale, label, cramped):
     """The panel's round button (``rail_minimized``) in its stead: minimized, or ``cramped`` (no room for a readable
     panel); clear of the live view's ``label``, Angelo in the corner and the shelf's pills. No tile takes a click."""
-    from . import parallel_sessions, rail_minimized, session_rail_place
-    last[window.as_pointer()] = (area.as_pointer(), rail.Layout(scale=scale))
+    from . import canvas_rtl, parallel_sessions, rail_minimized, session_rail_place
+    last[window.session_uid] = (area.session_uid, rail.Layout(scale=scale), None)
     workers, waiting = rail_minimized.counts(tiles, parallel_sessions.lead)   # The workers, Main excluded.
     avoid = tuple(rect for rect in (label, session_rail_place.angelo(window, area, region),
                                     *session_rail_place.pill_rects(window, area, region)) if rect)
-    rail_minimized.draw(window, area, region, workers, waiting, scale, avoid=avoid, cramped=cramped)
+    with canvas_rtl.unmirrored():   # Blender's top right, beside its own (unmirrored) navigation gizmo.
+        rail_minimized.draw(window, area, region, workers, waiting, scale, avoid=avoid, cramped=cramped)
 
 
 def _paint(plan, tiles, pointer, region):
@@ -286,7 +292,9 @@ def _minimize(plan, pointer, region):
     hovered, down = hover.get(pointer) == rail.MINIMIZE_KEY, pressed.get(pointer) == ("minimize", None)
     if hovered or down:
         chat_view.shape(x, y, w, h, kit.LINE_PRESSED if down else kit.PANEL_HOVER, w / 2)
-    rail_glyph.minimize(x + w / 2, y + h / 2, 10 * scale, kit.TEXT)
+    from . import canvas_rtl
+    with canvas_rtl.upright(x, w) as left:   # Into the screen's top right, where the button goes in every language.
+        rail_glyph.minimize(left + w / 2, y + h / 2, 10 * scale, kit.TEXT)
     if hovered:
         from . import canvas_controls, card_host
         _view = _view or card_host._View()
@@ -413,9 +421,9 @@ def _steady_text(window, area, region, held):
     document's text is covered but its room is kept, so the rail stands still across a switch."""
     if len(text_kept) > 64:   # Areas closed since: each draw writes its own again.
         text_kept.clear()
-    kept = rail.steady_inset(text_kept.get(area.as_pointer()), _text_settings(window, area),
+    kept = rail.steady_inset(text_kept.get(area.session_uid), _text_settings(window, area),
                              rail.text_inset(region.height, _text_end(region)), held)
-    text_kept[area.as_pointer()] = kept
+    text_kept[area.session_uid] = kept
     return kept[1]
 
 
@@ -454,12 +462,13 @@ def _image(texture, rect, radius):
     global _image_shader
     import gpu
     from gpu_extras.batch import batch_for_shader
-    from . import canvas_controls
+    from . import canvas_controls, canvas_rtl
     x, y, w, h = rect
     outline = canvas_controls._contour(x, y, w, h, radius)
     points = [(x + w / 2, y + h / 2)] + [(px, py) for px, py, *_rest in outline]
     points.append(points[1])
-    coords = [((px - x) / w, (py - y) / h) for px, py in points]
+    flip = canvas_rtl.mirrored()   # Mirrored geometry with mirrored coordinates: the picture reads upright.
+    coords = [((x + w - px) / w if flip else (px - x) / w, (py - y) / h) for px, py in points]
     if _image_shader is None:
         _image_shader = gpu.shader.from_builtin('IMAGE')
     batch = batch_for_shader(_image_shader, 'TRI_FAN', {"pos": points, "texCoord": coords})

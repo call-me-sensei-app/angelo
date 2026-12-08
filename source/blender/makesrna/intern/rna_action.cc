@@ -31,9 +31,9 @@
 
 namespace blender {
 
-/* Disabled for now, see comment in `rna_def_action_layer()` for more info. */
-#if 0
-const EnumPropertyItem rna_enum_layer_mix_mode_items[] = {
+/* Angelo enables the layer blend settings upstream keeps disabled (early adoption of layered
+ * animation, doc/angelo/animation_layers.rst); see `rna_def_action_layer()`. */
+static const EnumPropertyItem rna_enum_layer_mix_mode_items[] = {
     {int(animrig::Layer::MixMode::Replace),
      "REPLACE",
      0,
@@ -61,7 +61,6 @@ const EnumPropertyItem rna_enum_layer_mix_mode_items[] = {
      "Channels in this layer are multiplied with underlying layers on a per-channel basis"},
     {0, nullptr, 0, nullptr, nullptr},
 };
-#endif
 
 const EnumPropertyItem rna_enum_strip_type_items[] = {
     {int(animrig::Strip::Type::Keyframe),
@@ -97,6 +96,7 @@ const EnumPropertyItem default_ActionSlot_target_id_type_items[] = {
 
 #  include "BKE_animsys.hh"
 #  include "BKE_fcurve.hh"
+#  include "BKE_library.hh" /* ID_IS_EDITABLE reads the library's runtime flags. */
 #  include "BKE_main.hh"
 #  include "BKE_report.hh"
 
@@ -104,6 +104,7 @@ const EnumPropertyItem default_ActionSlot_target_id_type_items[] = {
 #  include "DEG_depsgraph_build.hh"
 
 #  include "ANIM_action.hh"
+#  include "ANIM_action_layers.hh"
 #  include "ANIM_animdata.hh"
 #  include "ED_anim_api.hh"
 
@@ -140,14 +141,96 @@ static animrig::Strip &rna_data_strip(const PointerRNA *ptr)
   return reinterpret_cast<ActionStrip *>(ptr->data)->wrap();
 }
 
-/* Disabled for now, see comment in `rna_def_action_layer()` for more info. */
-#  if 0
 static void rna_Action_tag_animupdate(Main * /*main*/, Scene * /*scene*/, PointerRNA *ptr)
 {
   animrig::Action &action = rna_action(ptr);
   DEG_id_tag_update(&action.id, ID_RECALC_ANIMATION);
 }
-#  endif
+
+static void rna_ActionLayer_flag_set(PointerRNA *ptr, const animrig::Layer::Flags flag, bool value)
+{
+  animrig::Layer &layer = rna_data_layer(ptr);
+  if (value) {
+    layer.layer_flags |= uint8_t(flag);
+  }
+  else {
+    layer.layer_flags &= ~uint8_t(flag);
+  }
+}
+
+static bool rna_ActionLayer_mute_get(PointerRNA *ptr)
+{
+  return rna_data_layer(ptr).is_muted();
+}
+static void rna_ActionLayer_mute_set(PointerRNA *ptr, bool value)
+{
+  rna_ActionLayer_flag_set(ptr, animrig::Layer::Flags::Mute, value);
+}
+static bool rna_ActionLayer_solo_get(PointerRNA *ptr)
+{
+  return rna_data_layer(ptr).is_solo();
+}
+static void rna_ActionLayer_solo_set(PointerRNA *ptr, bool value)
+{
+  rna_ActionLayer_flag_set(ptr, animrig::Layer::Flags::Solo, value);
+}
+
+static PointerRNA rna_ActionLayers_active_get(PointerRNA *ptr)
+{
+  animrig::Action &action = rna_action(ptr);
+  animrig::Layer *layer = action.layer_active();
+  if (layer == nullptr) {
+    return {};
+  }
+  return RNA_pointer_create_discrete(&action.id, RNA_ActionLayer, layer);
+}
+
+static void rna_ActionLayers_active_set(PointerRNA *ptr, PointerRNA value, ReportList *reports)
+{
+  animrig::Action &action = rna_action(ptr);
+  ActionLayer *dna_layer = static_cast<ActionLayer *>(value.data);
+  if (dna_layer == nullptr) {
+    BKE_report(reports, RPT_ERROR, "The Action always has an active layer while it has layers");
+    return;
+  }
+  animrig::Layer &layer = dna_layer->wrap();
+  if (action.layer_index(layer) < 0) {
+    BKE_report(reports, RPT_ERROR, "This layer does not belong to this Action");
+    return;
+  }
+  action.layer_active_set(layer);
+}
+
+static int rna_ActionLayers_active_index_get(PointerRNA *ptr)
+{
+  animrig::Action &action = rna_action(ptr);
+  const animrig::Layer *layer = action.layer_active();
+  return layer ? int(action.layer_index(*layer)) : -1;
+}
+
+static void rna_ActionLayers_active_index_set(PointerRNA *ptr, int value)
+{
+  animrig::Action &action = rna_action(ptr);
+  if (value >= 0 && value < action.layers().size()) {
+    action.layer_active_index = value;
+  }
+}
+
+static void rna_ActionLayers_active_index_range(
+    PointerRNA *ptr, int *min, int *max, int * /*softmin*/, int * /*softmax*/)
+{
+  animrig::Action &action = rna_action(ptr);
+  *min = 0;
+  *max = std::max(int(action.layers().size()) - 1, 0);
+}
+
+static void rna_ActionLayers_active_update(Main * /*main*/, Scene * /*scene*/, PointerRNA *ptr)
+{
+  /* The editors show the active layer's channels; the animation itself does not change. */
+  animrig::Action &action = rna_action(ptr);
+  DEG_id_tag_update(&action.id, ID_RECALC_ANIMATION_NO_FLUSH);
+  WM_main_add_notifier(NC_ANIMATION | ND_ANIMCHAN | NA_EDITED, nullptr);
+}
 
 static animrig::Channelbag &rna_data_channelbag(const PointerRNA *ptr)
 {
@@ -242,24 +325,230 @@ static int rna_iterator_action_layers_length(PointerRNA *ptr)
   return action.layers().size();
 }
 
+/**
+ * Angelo: layer edits through these RNA functions skip bpy's editability check (which covers
+ * properties only), so they refuse a linked or overridden Action here, as keying does (upstream's
+ * rule for animation data, `rna_access.cc`): the edit would be lost when the file is reopened.
+ */
+static bool rna_Action_layers_editable(const ID &action_id, ReportList *reports)
+{
+  if (!ID_IS_EDITABLE(&action_id) || ID_IS_OVERRIDE_LIBRARY(&action_id)) {
+    BKE_reportf(reports,
+                RPT_ERROR,
+                "Action \"%s\" is linked or overridden, so its layers cannot change here",
+                action_id.name + 2);
+    return false;
+  }
+  return true;
+}
+
 static ActionLayer *rna_Action_layers_new(bAction *dna_action,
                                           bContext *C,
                                           ReportList *reports,
                                           const char *name)
 {
   animrig::Action &action = dna_action->wrap();
-
-  if (action.layers().size() >= 1) {
-    /* Not allowed to have more than one layer, for now. This limitation is in
-     * place until working with multiple animated IDs is fleshed out better. */
-    BKE_report(reports, RPT_ERROR, "An Action may not have more than one layer");
+  if (!rna_Action_layers_editable(action.id, reports)) {
     return nullptr;
   }
 
+  /* Angelo: any number of layers (upstream refuses a second one); the new layer is on top and
+   * becomes the active layer. */
   animrig::Layer &layer = action.layer_add(name);
 
   WM_event_add_notifier(C, NC_ANIMATION | ND_ANIMCHAN, nullptr);
+  DEG_id_tag_update(&action.id, ID_RECALC_ANIMATION);
   return &layer;
+}
+
+static void rna_Action_layers_move(bAction *dna_action,
+                                   bContext *C,
+                                   ReportList *reports,
+                                   PointerRNA *layer_ptr,
+                                   const int to_index)
+{
+  animrig::Action &action = dna_action->wrap();
+  animrig::Layer &layer = rna_data_layer(layer_ptr);
+  if (!rna_Action_layers_editable(action.id, reports)) {
+    return;
+  }
+  if (action.layer_index(layer) < 0) {
+    BKE_report(reports, RPT_ERROR, "This layer does not belong to this Action");
+    return;
+  }
+  if (!action.layer_move(layer, to_index)) {
+    BKE_report(reports, RPT_ERROR, "The index is outside the layer list");
+    return;
+  }
+  WM_event_add_notifier(C, NC_ANIMATION | ND_ANIMCHAN, nullptr);
+  DEG_id_tag_update(&action.id, ID_RECALC_ANIMATION);
+}
+
+static void rna_ActionLayer_name_set(PointerRNA *ptr, const char *value)
+{
+  animrig::Action &action = reinterpret_cast<bAction *>(ptr->owner_id)->wrap();
+  animrig::Layer &layer = rna_data_layer(ptr);
+  STRNCPY_UTF8(layer.name, value);
+  animrig::layer_name_ensure_unique(action, layer);
+}
+
+static ActionLayer *rna_ActionLayer_keying_anchor(ID *action_id,
+                                                  ActionLayer *dna_layer,
+                                                  ReportList *reports,
+                                                  const ActionSlot *dna_slot,
+                                                  const char *data_path,
+                                                  const int index)
+{
+  if (!dna_slot) {
+    BKE_report(reports, RPT_ERROR, "Cannot find an anchor when slot is None");
+    return nullptr;
+  }
+  animrig::Action &action = reinterpret_cast<bAction *>(action_id)->wrap();
+  /* A slot handle is only meaningful within its own Action: another Action's slot could share
+   * this one's handle and answer for an unrelated slot. */
+  if (!action.slots().contains(const_cast<animrig::Slot *>(&dna_slot->wrap()))) {
+    BKE_report(reports, RPT_ERROR, "This slot does not belong to this Action");
+    return nullptr;
+  }
+  return animrig::layer_keying_anchor(
+      action, dna_layer->wrap(), dna_slot->wrap().handle, data_path, index);
+}
+
+static float rna_ActionLayer_anchor_value(ID *action_id,
+                                          ActionLayer *dna_layer,
+                                          ReportList *reports,
+                                          ID *animated_id,
+                                          const ActionSlot *dna_slot,
+                                          const char *data_path,
+                                          const int index,
+                                          const float frame)
+{
+  animrig::Action &action = reinterpret_cast<bAction *>(action_id)->wrap();
+  if (!dna_slot || !action.slots().contains(const_cast<animrig::Slot *>(&dna_slot->wrap()))) {
+    BKE_report(reports, RPT_ERROR, "This slot does not belong to this Action");
+    return 0.0f;
+  }
+  PointerRNA id_ptr = RNA_id_pointer_create(animated_id);
+  PointerRNA ptr;
+  PropertyRNA *prop;
+  if (!RNA_path_resolve_property(&id_ptr, data_path, &ptr, &prop) ||
+      !ELEM(RNA_property_type(prop), PROP_BOOLEAN, PROP_INT, PROP_FLOAT, PROP_ENUM))
+  {
+    BKE_reportf(reports, RPT_ERROR, "Cannot resolve \"%s\" to an animatable value", data_path);
+    return 0.0f;
+  }
+  const int size = RNA_property_array_check(prop) ? RNA_property_array_length(&ptr, prop) : 1;
+  if (index >= size) {
+    BKE_reportf(reports, RPT_ERROR, "\"%s\" has no element %d", data_path, index);
+    return 0.0f;
+  }
+  Vector<float> current(size);
+  for (const int i : current.index_range()) {
+    const int element = RNA_property_array_check(prop) ? i : -1;
+    switch (RNA_property_type(prop)) {
+      case PROP_BOOLEAN:
+        current[i] = float(element < 0 ? RNA_property_boolean_get(&ptr, prop) :
+                                         RNA_property_boolean_get_index(&ptr, prop, element));
+        break;
+      case PROP_INT:
+        current[i] = float(element < 0 ? RNA_property_int_get(&ptr, prop) :
+                                         RNA_property_int_get_index(&ptr, prop, element));
+        break;
+      case PROP_ENUM:
+        current[i] = float(RNA_property_enum_get(&ptr, prop));
+        break;
+      default:
+        current[i] = element < 0 ? RNA_property_float_get(&ptr, prop) :
+                                   RNA_property_float_get_index(&ptr, prop, element);
+        break;
+    }
+  }
+  /* A discrete value as the stack plays it raw: the anchor keeps every other frame. */
+  animrig::layer_keying_targets(
+      id_ptr, action, dna_slot->wrap().handle, frame, data_path, ptr, prop, current);
+  Vector<bool> unsolved(size, false);
+  const Vector<float> solved = animrig::layer_keying_values(id_ptr,
+                                                            action,
+                                                            dna_layer->wrap(),
+                                                            dna_slot->wrap().handle,
+                                                            frame,
+                                                            data_path,
+                                                            prop,
+                                                            current,
+                                                            nullptr,
+                                                            unsolved);
+  if (unsolved[index]) {
+    BKE_reportf(reports,
+                RPT_ERROR,
+                "\"%s\"[%d] cannot be anchored at its current value in this layer: its mix mode "
+                "cannot reach it",
+                data_path,
+                index);
+    return 0.0f;
+  }
+  return solved[index];
+}
+
+/* A collection function, not an #ActionLayer method: the merge frees the layer, and only a
+ * PARM_RNAPTR parameter lets the caller's Python wrapper be invalidated (as `layers.remove` does),
+ * so a later access raises ReferenceError instead of reading freed memory. */
+static int rna_Action_layers_merge_down(bAction *dna_action,
+                                        Main *bmain,
+                                        bContext *C,
+                                        ReportList *reports,
+                                        PointerRNA *layer_ptr,
+                                        const float frame_start,
+                                        const float frame_end,
+                                        const float step)
+{
+  animrig::Action &action = dna_action->wrap();
+  if (!rna_Action_layers_editable(action.id, reports)) {
+    return 0;
+  }
+  if (layer_ptr->owner_id != &action.id) {
+    BKE_report(reports, RPT_ERROR, "This layer does not belong to this Action");
+    return 0;
+  }
+  animrig::LayerMergeSettings settings;
+  settings.frame_start = frame_start;
+  settings.frame_end = frame_end;
+  settings.step = step;
+  const animrig::LayerMergeResult result = animrig::layer_merge_down(
+      *bmain, action, rna_data_layer(layer_ptr), settings);
+  if (!result.ok) {
+    BKE_report(reports, RPT_ERROR, result.error.c_str());
+    return 0;
+  }
+  layer_ptr->invalidate();
+  WM_event_add_notifier(C, NC_ANIMATION | ND_ANIMCHAN | NA_EDITED, nullptr);
+  DEG_id_tag_update(&action.id, ID_RECALC_ANIMATION);
+  return result.keys;
+}
+
+static int rna_Action_layers_flatten(bAction *dna_action,
+                                     Main *bmain,
+                                     bContext *C,
+                                     ReportList *reports,
+                                     const float frame_start,
+                                     const float frame_end,
+                                     const float step)
+{
+  animrig::Action &action = dna_action->wrap();
+  if (!rna_Action_layers_editable(action.id, reports)) {
+    return 0;
+  }
+  animrig::LayerMergeSettings settings;
+  settings.frame_start = frame_start;
+  settings.frame_end = frame_end;
+  settings.step = step;
+  const animrig::LayerMergeResult result = animrig::layer_flatten(*bmain, action, settings);
+  if (!result.ok) {
+    BKE_report(reports, RPT_ERROR, result.error.c_str());
+    return 0;
+  }
+  WM_event_add_notifier(C, NC_ANIMATION | ND_ANIMCHAN | NA_EDITED, nullptr);
+  DEG_id_tag_update(&action.id, ID_RECALC_ANIMATION);
+  return result.keys;
 }
 
 void rna_Action_layers_remove(bAction *dna_action,
@@ -269,6 +558,9 @@ void rna_Action_layers_remove(bAction *dna_action,
 {
   animrig::Action &action = dna_action->wrap();
   animrig::Layer &layer = rna_data_layer(layer_ptr);
+  if (!rna_Action_layers_editable(action.id, reports)) {
+    return;
+  }
   if (!action.layer_remove(layer)) {
     BKE_report(reports, RPT_ERROR, "This layer does not belong to this Action");
     return;
@@ -962,6 +1254,8 @@ static void rna_ActionGroup_channels_begin(CollectionPropertyIterator *iter, Poi
   custom_iter->array.length = group->fcurve_range_length;
 
   iter->valid = group->fcurve_range_length > 0;
+  /* Angelo: the channel bag's F-Curve array, which removing an F-Curve replaces (CollectionPropertyIterator). */
+  iter->storage = iter->valid ? custom_iter->array.ptr : nullptr;
 }
 
 static void rna_ActionGroup_channels_end(CollectionPropertyIterator *iter)
@@ -1001,6 +1295,15 @@ static void rna_ActionGroup_channels_next(CollectionPropertyIterator *iter)
       }
       break;
     }
+  }
+  if (!iter->valid) {
+    iter->storage = nullptr;
+  }
+  else if (custom_iter->tag == ActionGroupChannelsIterator::ARRAY) {
+    iter->storage = custom_iter->array.ptr;
+  }
+  else {
+    iter->storage = custom_iter->listbase.link;
   }
 }
 
@@ -1799,8 +2102,7 @@ static void rna_def_action_layers(BlenderRNA *brna, PropertyRNA *cprop)
   func = RNA_def_function(srna, "new", "rna_Action_layers_new");
   RNA_def_function_flag(func, FUNC_USE_CONTEXT | FUNC_USE_REPORTS);
   RNA_def_function_ui_description(
-      func,
-      "Add a layer to the Animation. Currently an Animation can only have at most one layer.");
+      func, "Add a layer on top of the Action's layers; it becomes the active layer");
   parm = RNA_def_string(func,
                         "name",
                         nullptr,
@@ -1819,6 +2121,87 @@ static void rna_def_action_layers(BlenderRNA *brna, PropertyRNA *cprop)
   parm = RNA_def_pointer(
       func, "anim_layer", "ActionLayer", "Animation Layer", "The layer to remove");
   RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED | PARM_RNAPTR);
+
+  /* Animation.layers.merge_down(layer, frame_start, frame_end, step) */
+  func = RNA_def_function(srna, "merge_down", "rna_Action_layers_merge_down");
+  RNA_def_function_flag(func, FUNC_USE_MAIN | FUNC_USE_CONTEXT | FUNC_USE_REPORTS);
+  RNA_def_function_ui_description(
+      func,
+      "Merge the layer into the layer below it and remove it: the layer below is keyed over "
+      "the frame range so that it alone plays what both did");
+  parm = RNA_def_pointer(func, "layer", "ActionLayer", "Layer", "The layer to merge down");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED | PARM_RNAPTR);
+  parm = RNA_def_float(
+      func, "frame_start", 1.0f, -1048574.0f, 1048574.0f, "Start", "First frame", -1e5f, 1e5f);
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  parm = RNA_def_float(
+      func, "frame_end", 250.0f, -1048574.0f, 1048574.0f, "End", "Last frame", -1e5f, 1e5f);
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  RNA_def_float(func, "step", 1.0f, 0.01f, 1000.0f, "Step", "Frames between keys", 0.1f, 100.0f);
+  parm = RNA_def_int(func,
+                     "key_count",
+                     0,
+                     0,
+                     INT_MAX,
+                     "",
+                     "Keys written (a refusal raises an error and changes nothing)",
+                     0,
+                     INT_MAX);
+  RNA_def_function_return(func, parm);
+
+  /* Animation.layers.flatten(frame_start, frame_end, step) */
+  func = RNA_def_function(srna, "flatten", "rna_Action_layers_flatten");
+  RNA_def_function_flag(func, FUNC_USE_MAIN | FUNC_USE_CONTEXT | FUNC_USE_REPORTS);
+  RNA_def_function_ui_description(
+      func,
+      "Merge every playing layer into one in a single pass: the lowest playing layer is keyed over "
+      "the frame range so that it alone plays what all did, becomes the bottom layer, and the "
+      "others are removed (references to them must not be used afterwards)");
+  parm = RNA_def_float(
+      func, "frame_start", 1.0f, -1048574.0f, 1048574.0f, "Start", "First frame", -1e5f, 1e5f);
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  parm = RNA_def_float(
+      func, "frame_end", 250.0f, -1048574.0f, 1048574.0f, "End", "Last frame", -1e5f, 1e5f);
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  RNA_def_float(func, "step", 1.0f, 0.01f, 1000.0f, "Step", "Frames between keys", 0.1f, 100.0f);
+  parm = RNA_def_int(func,
+                     "key_count",
+                     0,
+                     0,
+                     INT_MAX,
+                     "",
+                     "Keys written (a refusal raises an error and changes nothing)",
+                     0,
+                     INT_MAX);
+  RNA_def_function_return(func, parm);
+
+  /* Animation.layers.move(layer, to_index) */
+  func = RNA_def_function(srna, "move", "rna_Action_layers_move");
+  RNA_def_function_flag(func, FUNC_USE_CONTEXT | FUNC_USE_REPORTS);
+  RNA_def_function_ui_description(
+      func, "Move the layer in the blend order (index 0 is the bottom layer)");
+  parm = RNA_def_pointer(func, "layer", "ActionLayer", "Layer", "The layer to move");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED | PARM_RNAPTR);
+  parm = RNA_def_int(func, "to_index", 0, 0, INT_MAX, "Index", "New index", 0, 10000);
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+
+  /* Animation.layers.active */
+  PropertyRNA *prop = RNA_def_property(srna, "active", PROP_POINTER, PROP_NONE);
+  RNA_def_property_struct_type(prop, "ActionLayer");
+  RNA_def_property_flag(prop, PROP_EDITABLE);
+  RNA_def_property_pointer_funcs(
+      prop, "rna_ActionLayers_active_get", "rna_ActionLayers_active_set", nullptr, nullptr);
+  RNA_def_property_ui_text(
+      prop, "Active Layer", "The layer keys go into and the animation editors show");
+  RNA_def_property_update(prop, NC_ANIMATION | ND_ANIMCHAN, "rna_ActionLayers_active_update");
+
+  prop = RNA_def_property(srna, "active_index", PROP_INT, PROP_UNSIGNED);
+  RNA_def_property_int_funcs(prop,
+                             "rna_ActionLayers_active_index_get",
+                             "rna_ActionLayers_active_index_set",
+                             "rna_ActionLayers_active_index_range");
+  RNA_def_property_ui_text(prop, "Active Layer Index", "Index of the active layer");
+  RNA_def_property_update(prop, NC_ANIMATION | ND_ANIMCHAN, "rna_ActionLayers_active_update");
 }
 
 static void rna_def_action_slot(BlenderRNA *brna)
@@ -1983,13 +2366,15 @@ static void rna_def_action_layer(BlenderRNA *brna)
 
   prop = RNA_def_property(srna, "name", PROP_STRING, PROP_NONE);
   RNA_def_struct_name_property(srna, prop);
+  /* Angelo: unique within the Action (DNA_action_types.h), so a name identifies one layer. */
+  RNA_def_property_string_funcs(prop, nullptr, nullptr, "rna_ActionLayer_name_set");
+  RNA_def_property_ui_text(prop, "Name", "The layer's name, unique within the Action");
+  RNA_def_property_update(prop, NC_ANIMATION | ND_ANIMCHAN, nullptr);
 
-  /* Disabled in RNA until layered animation is actually implemented.
-   *
-   * The animation evaluation already takes these into account, but there is no guarantee that the
-   * mixing that is currently implemented is going to be mathematically identical to the eventual
-   * implementation. */
-#  if 0
+  /* Upstream keeps these disabled in RNA until layered animation is implemented ("there is no
+   * guarantee that the mixing that is currently implemented is going to be mathematically
+   * identical to the eventual implementation"). Angelo enables them with upstream's own NLA blend
+   * math (ANIM_action_layers.hh), the most likely eventual implementation; early adoption. */
   prop = RNA_def_property(srna, "influence", PROP_FLOAT, PROP_FACTOR);
   RNA_def_property_range(prop, 0.0f, 1.0f);
   RNA_def_property_ui_text(
@@ -2005,7 +2390,65 @@ static void rna_def_action_layer(BlenderRNA *brna)
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_enum_items(prop, rna_enum_layer_mix_mode_items);
   RNA_def_property_update(prop, NC_ANIMATION | ND_ANIMCHAN, "rna_Action_tag_animupdate");
-#  endif
+
+  prop = RNA_def_property(srna, "mute", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_funcs(prop, "rna_ActionLayer_mute_get", "rna_ActionLayer_mute_set");
+  RNA_def_property_ui_text(prop, "Mute", "Leave this layer out of the animation");
+  RNA_def_property_ui_icon(prop, ICON_CHECKBOX_HLT, -1);
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_ANIMATION | ND_ANIMCHAN, "rna_Action_tag_animupdate");
+
+  prop = RNA_def_property(srna, "solo", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_funcs(prop, "rna_ActionLayer_solo_get", "rna_ActionLayer_solo_set");
+  RNA_def_property_ui_text(
+      prop, "Solo", "While any layer is soloed, only soloed layers are part of the animation");
+  RNA_def_property_ui_icon(prop, ICON_SOLO_OFF, 1);
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_ANIMATION | ND_ANIMCHAN, "rna_Action_tag_animupdate");
+
+  /* ActionLayer.keying_anchor(slot, data_path, index) */
+  {
+    FunctionRNA *func = RNA_def_function(srna, "keying_anchor", "rna_ActionLayer_keying_anchor");
+    RNA_def_function_flag(func, FUNC_USE_SELF_ID | FUNC_USE_REPORTS);
+    RNA_def_function_ui_description(
+        func,
+        "The layer that anchors an element keyed into this layer at its current value when no "
+        "playing layer below animates it (the bottom playing layer), or None: keying from the "
+        "viewport anchors the same way");
+    PropertyRNA *parm = RNA_def_pointer(func, "slot", "ActionSlot", "Slot", "The animated slot");
+    RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+    parm = RNA_def_string(func, "data_path", nullptr, 0, "Data Path", "The element's data path");
+    RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+    /* Any element of any array (a custom property's may be longer than 64): the element is looked up
+     * directly, so a large index costs one lookup per layer. */
+    parm = RNA_def_int(func, "index", 0, 0, INT_MAX, "Index", "The element's array index", 0, 63);
+    parm = RNA_def_pointer(func, "layer", "ActionLayer", "Layer", "The anchor layer, or None");
+    RNA_def_function_return(func, parm);
+  }
+
+  /* ActionLayer.anchor_value(id, slot, data_path, index, frame) */
+  {
+    FunctionRNA *func = RNA_def_function(srna, "anchor_value", "rna_ActionLayer_anchor_value");
+    RNA_def_function_flag(func, FUNC_USE_SELF_ID | FUNC_USE_REPORTS);
+    RNA_def_function_ui_description(
+        func,
+        "The value this layer keys for an element so that the stack shows the element's current "
+        "value at the frame: an anchor's key, solved through the layer's own blend and those "
+        "above it as they are, as keying from the viewport anchors (an error when its mix mode "
+        "cannot reach the value)");
+    PropertyRNA *parm = RNA_def_pointer(func, "id", "ID", "ID", "The animated data-block");
+    RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED);
+    parm = RNA_def_pointer(func, "slot", "ActionSlot", "Slot", "The animated slot");
+    RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+    parm = RNA_def_string(func, "data_path", nullptr, 0, "Data Path", "The element's data path");
+    RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+    parm = RNA_def_int(func, "index", 0, 0, INT_MAX, "Index", "The element's array index", 0, 63);
+    parm = RNA_def_float(
+        func, "frame", 1.0f, -1048574.0f, 1048574.0f, "Frame", "The frame keyed", -1e5f, 1e5f);
+    RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+    parm = RNA_def_float(func, "value", 0.0f, -FLT_MAX, FLT_MAX, "", "The layer's value", -FLT_MAX, FLT_MAX);
+    RNA_def_function_return(func, parm);
+  }
 
   /* Collection properties. */
   prop = RNA_def_property(srna, "strips", PROP_COLLECTION, PROP_NONE);

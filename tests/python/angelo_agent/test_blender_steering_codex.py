@@ -66,8 +66,8 @@ def as_angelos_runtime():
     from angelo_agent import providers
     command = providers.CodexProvider._command
 
-    def ready(self, executable, controller):
-        result = command(self, executable, controller)
+    def ready(self, executable, controller, *args, **kwargs):
+        result = command(self, executable, controller, *args, **kwargs)
         self.steer_ready = True
         return result
     providers.CodexProvider._command = ready
@@ -88,7 +88,7 @@ def chat():
 
 def view_state():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def actions():

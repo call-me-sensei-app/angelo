@@ -9,7 +9,7 @@ import math
 import numpy as np
 import bpy
 import bmesh
-from mathutils import Vector
+from mathutils import Matrix, Vector
 from .refusal_codes import RefusalError
 from .action_catalog import estimated_work
 from .action_schemas import TOPOLOGY_KINDS
@@ -17,7 +17,7 @@ from .action_context import (
     _mesh, _check_counts, _selected, _face_selection, _edge_selection,
     _readback, _set_initial_transform,
 )
-from .action_budget import _modifier_bound
+from .action_budget import _modifier_bound, _update_stage
 from .action_edit_context import _edit_override
 from .program_names import name_created
 
@@ -39,6 +39,105 @@ def _torus(bm, params):
         for j in range(minor):
             a, b = rings[i], rings[(i + 1) % major]
             bm.faces.new((a[j], b[j], b[(j + 1) % minor], a[(j + 1) % minor]))
+
+
+def _pipe(bm, params):
+    """Parametric hollow cylinder (genus=1, watertight, all-quads, zero booleans)."""
+    n = params['segments']
+    r_out, r_in = params['outer_radius'], params['inner_radius']
+    z_lo, z_hi = -0.5 * params['depth'], 0.5 * params['depth']
+    ob, ot, ib, it = [], [], [], []
+    for i in range(n):
+        theta = 2.0 * math.pi * i / n
+        c, s = math.cos(theta), math.sin(theta)
+        ob.append(bm.verts.new((r_out * c, r_out * s, z_lo)))
+        ot.append(bm.verts.new((r_out * c, r_out * s, z_hi)))
+        ib.append(bm.verts.new((r_in * c, r_in * s, z_lo)))
+        it.append(bm.verts.new((r_in * c, r_in * s, z_hi)))
+    # Verify inner/outer rings and bottom/top rings remain distinct at float32 mesh precision.
+    if any((ob[i].co - ib[i].co).length <= 0.0 or (ot[i].co - ob[i].co).length <= 0.0 for i in range(n)):
+        raise RefusalError('PIPE wall thickness or depth collapses at float32 mesh precision', code='VALIDATION')
+    annular = []
+    for i in range(n):
+        j = (i + 1) % n
+        bm.faces.new((ob[i], ob[j], ot[j], ot[i]))  # Outer wall (+r)
+        bm.faces.new((ib[j], ib[i], it[i], it[j]))  # Inner bore (-r)
+        annular.append(bm.faces.new((ot[i], ot[j], it[j], it[i])))  # Top annulus (+z)
+        annular.append(bm.faces.new((ob[j], ob[i], ib[i], ib[j])))  # Bottom annulus (-z)
+    if any(face.calc_area() <= 0.0 for face in annular):
+        raise RefusalError('PIPE annular faces collapse to zero area at float32 mesh precision', code='VALIDATION')
+
+
+def _f32_distinct(a, b):
+    return any(float(np.float32(a[i])) != float(np.float32(b[i])) for i in range(3))
+
+
+def _pattern_linear(bm, obj, params):
+    """Duplicate base mesh geometry linearly ``count`` times along a world-space ``offset``."""
+    if not len(bm.verts):
+        raise RefusalError('pattern_linear requires a non-empty mesh', code='VALIDATION')
+    count = params['count']
+    _check_counts(len(bm.verts) * count, len(bm.edges) * count, len(bm.faces) * count)
+    world = obj.matrix_world.copy()
+    if abs(world.determinant()) <= 1e-12:
+        raise RefusalError('pattern_linear target has a singular world transform', code='VALIDATION')
+    local_offset = world.inverted().to_3x3() @ Vector(params['offset'])
+    seed_center = sum((v.co for v in bm.verts), Vector((0.0, 0.0, 0.0))) / len(bm.verts)
+    if not _f32_distinct(seed_center, seed_center + local_offset):
+        raise RefusalError('pattern_linear offset collapses to zero displacement at mesh float32 precision',
+                           code='VALIDATION')
+    base = list(bm.verts) + list(bm.edges) + list(bm.faces)
+    for step in range(1, count):
+        dup = bmesh.ops.duplicate(bm, geom=base)['geom']
+        verts = [el for el in dup if isinstance(el, bmesh.types.BMVert)]
+        bmesh.ops.translate(bm, verts=verts, vec=local_offset * step)
+
+
+def _pattern_radial(bm, obj, params):
+    """Duplicate base mesh geometry radially ``count`` times around a world-space ``axis`` and ``center``."""
+    if not len(bm.verts):
+        raise RefusalError('pattern_radial requires a non-empty mesh', code='VALIDATION')
+    count = params['count']
+    _check_counts(len(bm.verts) * count, len(bm.edges) * count, len(bm.faces) * count)
+    world = obj.matrix_world.copy()
+    if abs(world.determinant()) <= 1e-12:
+        raise RefusalError('pattern_radial target has a singular world transform', code='VALIDATION')
+    world_inv = world.inverted()
+    axis, center = params['axis'], Vector(params['center'])
+    axis_vec = {'X': Vector((1.0, 0.0, 0.0)), 'Y': Vector((0.0, 1.0, 0.0)), 'Z': Vector((0.0, 0.0, 1.0))}[axis]
+    perp_default = {'Z': Vector((1.0, 0.0, 0.0)), 'X': Vector((0.0, 1.0, 0.0)), 'Y': Vector((0.0, 0.0, 1.0))}[axis]
+    local_centroid = sum((v.co for v in bm.verts), Vector((0.0, 0.0, 0.0))) / len(bm.verts)
+    world_centroid = world @ local_centroid
+    rel = world_centroid - center
+    axial = axis_vec * rel.dot(axis_vec)
+    radial = rel - axial
+    radial_len = radial.length
+    radius, angle = params['radius'], params['angle']
+    if radius is not None:
+        if radius <= 1e-6:
+            raise RefusalError('pattern_radial radius must be strictly positive to avoid stacked copies', code='VALIDATION')
+        radial_dir = (radial / radial_len) if radial_len > 1e-7 else perp_default
+        desired_world = center + axial + radial_dir * radius
+        bmesh.ops.translate(bm, verts=list(bm.verts), vec=world_inv.to_3x3() @ (desired_world - world_centroid))
+        world_centroid, rel, radial_len = desired_world, desired_world - center, radius
+    elif radial_len <= 1e-5:
+        raise RefusalError(
+            'pattern_radial seed centroid lies on the rotation axis with radius=null; pass radius or offset center',
+            code='VALIDATION',
+        )
+    full = abs(abs(angle) - 2.0 * math.pi) <= 1e-5
+    step_angle = angle / count if full else angle / (count - 1)
+    first_world = center + (Matrix.Rotation(step_angle, 4, axis) @ rel)
+    if not _f32_distinct(world_inv @ world_centroid, world_inv @ first_world):
+        raise RefusalError('pattern_radial copies collapse to identical float32 positions', code='VALIDATION')
+    base = list(bm.verts) + list(bm.edges) + list(bm.faces)
+    for idx in range(1, count):
+        rot = Matrix.Rotation(step_angle * idx, 4, axis)
+        verts = [el for el in bmesh.ops.duplicate(bm, geom=base)['geom'] if isinstance(el, bmesh.types.BMVert)]
+        if params['rotate_items']:
+            bmesh.ops.transform(bm, matrix=world_inv @ Matrix.Translation(center) @ rot @ Matrix.Translation(-center) @ world, verts=verts)
+        else:
+            bmesh.ops.translate(bm, verts=verts, vec=world_inv.to_3x3() @ ((rot @ rel) - rel))
 
 
 def _primitive(context, operation):
@@ -72,6 +171,8 @@ def _primitive(context, operation):
                                     segments=params['segments'], radius=params['radius'])
         elif primitive == 'TORUS':
             _torus(bm, params)
+        elif primitive == 'PIPE':
+            _pipe(bm, params)
         bm.normal_update()
         bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
         _check_counts(len(bm.verts), len(bm.edges), len(bm.faces))
@@ -192,6 +293,12 @@ def _mesh_edit(context, obj, operation):
             bmesh.ops.recalc_face_normals(bm, faces=[bm.faces[face.index] for face in _face_selection(mesh, params)])
         elif kind == 'mesh_bend':
             bent = {'bend': _bend(bm, obj, params)}
+        elif kind == 'pattern_linear':
+            _update_stage(context)
+            _pattern_linear(bm, obj, params)
+        elif kind == 'pattern_radial':
+            _update_stage(context)
+            _pattern_radial(bm, obj, params)
         _check_counts(len(bm.verts), len(bm.edges), len(bm.faces))
         if any(not math.isfinite(value) or abs(value) > 100000 for vertex in bm.verts for value in vertex.co):
             raise RefusalError('Mesh edit generated nonfinite or unbounded coordinates', code='VALIDATION')

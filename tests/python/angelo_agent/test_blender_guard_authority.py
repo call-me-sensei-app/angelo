@@ -200,6 +200,7 @@ attempt("take", lambda: G.take("angelo.approve", "d"))
 attempt("automatic", lambda: G.automatic(G.set, "trusted_scripts", "chat-confined", True))
 attempt("widen", lambda: G.set("trusted_scripts", "chat-confined", True))
 attempt("regions", lambda: G.consent_regions(1, "script", ((0, 0, 10, 10, "angelo.approve", "d", True),), 2))
+attempt("clear_regions", lambda: G.consent_regions(1, "script", (), 2))
 attempt("cover", lambda: G.cover(1, "script", (0, 0, 10, 10), 2))
 attempt("define", lambda: G.define("script_namespace", True))
 attempt("narrow", lambda: G.set("trusted_scripts", "chat-held", False))
@@ -230,6 +231,8 @@ attempt("remove_call", lambda: G.remove("approved_calls", "chat-held/7"))
         self.assertEqual(results["take"], ("ok", False))
         for name in ("automatic", "widen", "regions", "cover", "define", "narrow", "remove", "remove_call"):
             self.assertEqual(results[name][0], "PermissionError", name)
+        # Clearing a surface's regions only narrows: taken while a script runs (card-rtl-corner review N3).
+        self.assertEqual(results["clear_regions"], ("ok", True))
         self.assertIsNone(G.get(TRUSTED, "chat-confined") or None)
         self.assertIs(G.get(TRUSTED, "chat-held"), True, "a script narrows nothing")
         self.assertIs(G.get("always_allow", "on"), True, "a script removes nothing")
@@ -300,7 +303,7 @@ for name, wrapper in ENTRIES.items():
         import inspect
         GUARD_NAMES = {"refusal", "admission", "script_running", "inside_agent_code", "granting", "Refused",
                        "NOT_YOURS", "person_set", "take", "peek", "carry", "hold_dialog"}
-        from angelo_agent import grant_guard
+        from angelo_agent import addon_servers, grant_guard
         held, unsealed, seen = [], [], set()
 
         def guards(function):
@@ -320,7 +323,11 @@ for name, wrapper in ENTRIES.items():
                 if type(value).__name__ == "Sealed":
                     held.append(value)
                 elif inspect.isfunction(value) or inspect.ismethod(value):
-                    if guards(function) and name not in ("names", "widens"):
+                    # This edge supplies the PermissionError's translated text. Still walk the callback.
+                    translates_refusal = (name == "refusal" and value is addon_servers.message
+                                          and function.__globals__ is vars(addon_servers)
+                                          and function.__code__.co_qualname == "build.<locals>.refuse")
+                    if guards(function) and name not in ("names", "widens") and not translates_refusal:
                         unsealed.append("%s -> %s (%s)" % (where, name, getattr(value, "__qualname__", value)))
                     walk(value, where + "." + name, depth + 1)
 

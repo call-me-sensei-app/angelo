@@ -40,40 +40,44 @@ _shader = None
 
 
 class Builder(kit.Builder):
+    """``card_kit.Builder`` with ``custom`` and ``popup``. A custom is an item of the card like any other, so it moves
+    and is clipped with the card's scroll section (``card_kit_fit.auto_scroll``: at 4x in a 1024 x 700 window the
+    setup card scrolled and its row panels, added after placing, stayed where they were laid out, below the card;
+    2.2.0 card kit review). One beneath the text is kept ahead of the card's other items (drawn first); an overlay is
+    one of the card's open popovers (``kit_overlays``): drawn last, its hit first, moved with its place."""
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.customs = []   # (x, top, w, h, painter, args, hit)
-        self.overlay_hits = []
+        self._under = 0   # How many customs beneath the text lead the item list.
 
-    def custom(self, x, top, w, h, painter, *args, hit=None, focus=True, overlay=False):
+    def custom(self, x, top, w, h, painter, *args, hit=None, focus=True, overlay=False, select_key=None):
         """``overlay``: above the card's text and controls (an open menu); otherwise beneath its text."""
         overlay = overlay or getattr(painter, "popup", False)
-        self.customs.append((x, top, w, h, painter, args, hit, overlay))
-        if hit is not None:
-            (self.overlay_hits if overlay else self.hits).append((x, top, w, h) + tuple(hit))
-            if focus:
-                self.focus.append(tuple(hit))
+        state = kit._state(self.ui, hit[0], hit[1], True) if hit else (False, False, False, True)
+        params = {"painter": painter, "state": state, "args": tuple(args)}
+        if overlay and select_key is not None:
+            params["select_key"] = select_key
+        item = ("kit", "firstlaunch", x, top, w, h, params)
+        if overlay:
+            self.kit_overlays().append((item, [(x, top, w, h) + tuple(hit)] if hit is not None else []))
+        else:
+            if self.section is None:
+                self.items.insert(self._under, item)
+                self._under += 1
+            else:   # Inside a card's own scroll section: in order, so the section's indexes hold.
+                self.items.append(item)
+            if hit is not None:
+                self.hits.append((x, top, w, h) + tuple(hit))
+        if hit is not None and focus:
+            self.focus.append(tuple(hit))
 
-    def popup(self, x, top, w, h, close):
+    def popup(self, x, top, w, h, close, *, select_key=None):
         """An open menu: a click-away catcher over the card, then the menu's opaque panel, both above everything."""
-        self.custom(0, 0, self.width, self.height(), _nothing, hit=(close, None), focus=False, overlay=True)
+        if select_key is not None and select_key not in self.kit_selects():
+            raise ValueError(f"Popup {select_key!r} must be registered via register_picker before opening")
+        self.custom(0, 0, self.width, self.height(), _nothing, hit=(close, None), focus=False, overlay=True,
+                    select_key=select_key)
         self.custom(x, top, w, h, menu_panel, overlay=True)
-
-    def place(self, x0, y_top, modal, region):
-        plan = super().place(x0, y_top, modal, region)
-        s, ui = self.s, self.ui
-        under, over = [], []
-        for x, top, w, h, painter, args, hit, overlay in self.customs:
-            state = kit._state(ui, hit[0], hit[1], True) if hit else (False, False, False, True)
-            (over if overlay else under).append(("kit", "firstlaunch", (x0 + x, y_top - top - h, w, h),
-                                                 {"painter": painter, "state": state, "args": tuple(args)}, None, s))
-        # Beneath the text, just above the card's own background (the last op before its content).
-        base = next(index for index, op in enumerate(plan.ops) if op[0] == "shape" and op[1] == plan.card) + 1
-        plan.ops[base:base] = under
-        plan.ops.extend(over)
-        for x, top, w, h, action, value in self.overlay_hits:   # Hit last, so an open menu wins its clicks.
-            plan.hits.append(((x0 + x, y_top - top - h, w, h), action, value))
-        return plan
 
 
 def _nothing(*args):

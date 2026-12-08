@@ -174,6 +174,7 @@ set(SRC
   GPU_shader_builtin.hh
   GPU_shader_shared.hh
   GPU_state.hh
+  GPU_state_snapshot.hh
   GPU_storage_buffer.hh
   GPU_texture.hh
   GPU_texture_pool.hh

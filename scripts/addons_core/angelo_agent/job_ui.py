@@ -53,7 +53,7 @@ APP_CLOSED_PUBLISHING = n_("Angelo closed while this job was publishing its outp
 def _reconcile(jobs):
     """Jobs a previous run left active: interrupted. An animation render keeps the frames it finished
     (``job_recovery``); any other job's staging is removed (only a folder carrying its marker)."""
-    from . import job_outputs, job_recovery
+    from . import job_outputs, job_recovery, job_staging_sweep
     interrupted = jobs.store.interrupted(now=time.time())
     for record in interrupted:
         publishing = record["detail"].pop("publishing", None)   # Saved before its first link (Runner._announce).
@@ -77,6 +77,7 @@ def _reconcile(jobs):
             record["receipt"] = {"note": job_recovery.LEFT_HIDDEN}
     for identity in [identity for identity, record in jobs.store.records.items() if record["kind"] == PREVIEW]:
         del jobs.store.records[identity]  # A look left by a crash: its call is gone, its settings are restored below.
+    job_staging_sweep.start(jobs.store)   # A staging a quit took from its clean-up thread: removed off this thread.
     jobs.store.save()
 
 
@@ -143,10 +144,10 @@ def _notice(record, ui):
     controller = ui._controllers.get(record["session"])
     if controller is None:
         return
-    from .job_chat import stored_notice
+    from .job_chat import stored_notice_row
     with controller.lock:  # Rows change only under the chat's lock, which every save holds (session_writer).
-        controller.state["messages"].append({"role": "system", "notice": True, "text": stored_notice(record),
-                                             "job": record["id"]})
+        controller.state["messages"].append({"role": "system", "notice": True, "job": record["id"],
+                                             **stored_notice_row(record)})
     controller.version += 1
     try:
         controller.save()
@@ -186,11 +187,34 @@ def running_jobs():
     return {jobs.running} if jobs is not None and jobs.running else set()
 
 
-@persistent
-def _load_pre(_):
+def document_changing():
+    """Angelo's jobs end as a file load ends them (``JobManager.document_closed``): at ``load_pre``, and before a
+    Restore's safety capture, so what an ending job removes (a motion job's work scene and actions) is gone before the
+    capture rather than during the read, when the document would no longer be the one captured (2.2.0 ai-motion v6
+    review r3 M3)."""
     jobs = manager(create=False)
     if jobs is not None and jobs.has_work():
         jobs.document_closed()
+
+
+@persistent
+def _load_pre(_):
+    document_changing()
+
+
+@persistent
+def _exit_pre(*_args):
+    """Before a quit writes the session file (quit.blend): a running job that stages data in the file
+    (``quit_cleanup``: a motion job's work scene and actions) removes it, so the recovered file never holds it
+    (2.2.0 ai-motion v6 review r5 MUST 10)."""
+    jobs = manager(create=False)
+    runner = jobs.runners.get(jobs.running) if jobs is not None and jobs.running else None
+    cleanup = getattr(runner, "quit_cleanup", None)
+    if callable(cleanup):
+        try:
+            cleanup()
+        except Exception:   # noqa: BLE001 - the quit goes on; a work scene left is swept on the next load.
+            pass
 
 
 @persistent
@@ -203,11 +227,21 @@ def _load_post(_):
         bpy.app.timers.register(_keep_pending, first_interval=0.1, persistent=True)
 
 
+_UNDO_GENERATION = [0]   # Undos and redos so far this session (undo_generation).
+
+
+def undo_generation():
+    """How many times Undo or Redo ran this session: a queued job bound to Blender data identities it cannot prove
+    across one (a node Undo recreates may get the same identifier) compares this (bake_maps_nodes.check_bindings)."""
+    return _UNDO_GENERATION[0]
+
+
 @persistent
 def _undo_post(*_args):
     """Undo or Redo can go back to a state saved while a job ran: its temporary settings and nodes (a texture
     bake's image node, a texture set's emission graph) and their record come back with it. Put them back as after a
     load; a scene whose job still runs keeps them."""
+    _UNDO_GENERATION[0] += 1
     from . import job_settings
     if any(job_settings.TAG in scene for scene in bpy.data.scenes):
         job_settings.restore_tags(busy_scenes())
@@ -408,7 +442,8 @@ def status_item(jobs, now):
             from .job_chat import STATUS_LABELS
             text = join([title(record), iface_(STATUS_LABELS[record["status"]])])
             return text, 'CHECKMARK' if record["status"] == "done" else 'INFO', "open" if output_path(record) else "", record["id"]
-    return None
+    from .job_settings import recovery_status
+    return recovery_status(bpy.context.scene)
 
 
 def draw_status(self, context):
@@ -435,6 +470,7 @@ def register():
     bpy.types.STATUSBAR_HT_header.append(draw_status)
     bpy.app.handlers.load_pre.append(_load_pre)
     bpy.app.handlers.load_post.append(_load_post)
+    bpy.app.handlers.exit_pre.append(_exit_pre)
     bpy.app.handlers.undo_post.append(_undo_post)
     bpy.app.handlers.redo_post.append(_undo_post)
     bpy.app.timers.register(_startup, first_interval=1.0, persistent=True)  # Even if a file loads first.
@@ -454,7 +490,8 @@ def unregister():
         if bpy.app.timers.is_registered(timer):
             bpy.app.timers.unregister(timer)
     for collection, handler in ((bpy.app.handlers.load_pre, _load_pre), (bpy.app.handlers.load_post, _load_post),
-                                (bpy.app.handlers.undo_post, _undo_post), (bpy.app.handlers.redo_post, _undo_post)):
+                                (bpy.app.handlers.undo_post, _undo_post), (bpy.app.handlers.redo_post, _undo_post),
+                                (bpy.app.handlers.exit_pre, _exit_pre)):
         if handler in collection:
             collection.remove(handler)
     bpy.types.STATUSBAR_HT_header.remove(draw_status)

@@ -39,9 +39,9 @@ Numbers, booleans and enums are read a whole collection at a time
 (``foreach_get``, one call per property) and compared byte for byte; only when
 something differs is it mapped back to data-blocks to name them. Strings,
 data-block pointers and custom properties are read one by one, within
-``MAX_READS``. Never read: an add-on's property groups (their getters are
-Python) and arrays without a fixed length (an image's pixels). Not compared:
-animation curves, node links and pixels. So ``claims`` says a scene is
+``MAX_READS``. The writable RNA walk skips Python getters, dynamic arrays
+and image buffer metadata such as resolution and format. Animation curves,
+node links and pixels are outside this comparison. So ``claims`` says a scene is
 unchanged only when the check found nothing and no add-on Python ran; with
 add-on Python and no difference found, ``scene_changed`` is null, never false.
 ``benchmark_blender_view_scene_check.py`` measures both kinds of check, and the
@@ -54,7 +54,8 @@ import zlib
 from array import array
 from itertools import islice
 
-from . import live_target
+from . import live_target, view_scene_check_native
+from .rna_fields import property_declarations
 
 COLLECTIONS = ("objects", "meshes", "curves", "materials", "worlds", "lights", "cameras", "node_groups",
                "collections", "scenes", "textures", "images", "actions", "armatures", "grease_pencils", "particles",
@@ -99,10 +100,14 @@ def _plan(rna):
     key = (rna.identifier, len(rna.properties))  # An add-on registering a property makes a new plan.
     plan = _plans.get(key)
     if plan is None:
+        from .data_read_values import IMAGE_LOADING
+        image_fields = IMAGE_LOADING if rna.identifier == "Image" else ()
         native, python = [], []
         for prop in rna.properties:
             if prop.identifier in {"rna_type", "name"} or getattr(prop, "is_runtime", False) or prop.is_readonly:
                 continue  # Add-on (Python) properties are never read: their getters would run. Names: inventory.
+            if prop.identifier in image_fields:
+                continue
             if prop.type in NATIVE:
                 length = prop.array_length if getattr(prop, "is_array", False) else 1  # Enums have no arrays.
                 if 0 < length <= MAX_ARRAY:  # An array without a fixed length (Image.pixels) has length 0.
@@ -248,7 +253,7 @@ def _links(objects, links, budget):
 def _item_rna(data, name):
     """The struct every item of ``bpy.data.<name>`` is (a light's subtype adds properties), or None."""
     try:
-        return data.bl_rna.properties[name].fixed_type
+        return property_declarations(data.bl_rna)[name].fixed_type
     except (AttributeError, KeyError):
         return None
 
@@ -295,11 +300,21 @@ class SceneCheck:
 
     def __init__(self, window, *, deep=False):
         import bpy
+        data = getattr(bpy, "data", None)
         self.window, self.scene, self.deep = window, window.scene, deep
-        self.before = self._read(getattr(bpy, "data", None))
+        # Shallow checks on large scenes are faster via bulk foreach_get than building
+        # and diffing one Python dict entry per ID from C++ (view_check/large/no_handlers).
+        self._use_native = self.deep or data is None or len(getattr(data, "objects", ())) <= 200
+        self.before = self._read(data)
 
     def _read(self, data):
         budget = _Budget()
+        native = (view_scene_check_native.try_snapshot(
+            self.scene, self.deep, MAX_OBJECTS, MAX_VERTICES, MAX_READS) if self._use_native else None)
+        if native is not None:
+            snap, native_complete = native
+            return {"native_snapshot": snap, "settings": _settings(self.scene, budget),
+                    "deep": self.deep, "complete": native_complete and not budget.exceeded}
         inventory = _inventory(data)
         objects = _objects(data, self.scene, self.deep, budget)
         reading = {"inventory": inventory, "settings": _settings(self.scene, budget), "objects": objects,
@@ -388,6 +403,11 @@ def _changed_blocks(before, after, bound):
 
 def compare(before, after, own=(), bound=None):
     """Readable differences, at most ``MAX_LISTED`` of each kind; ``bound``: the bound scene's session UID."""
+    if "native_snapshot" in before and "native_snapshot" in after:
+        return view_scene_check_native.compare_native(
+            before["native_snapshot"], after["native_snapshot"],
+            before["settings"], after["settings"], own, bound,
+            bool(before.get("deep") or after.get("deep")), MAX_LISTED, _differ)
     added, removed = _added_removed(before["inventory"], after["inventory"])
     changes = ["added " + label for label in added[:MAX_LISTED]]
     changes += ["removed " + label for label in removed[:MAX_LISTED]]

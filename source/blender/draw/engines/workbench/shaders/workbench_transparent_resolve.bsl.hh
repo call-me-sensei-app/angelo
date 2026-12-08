@@ -38,8 +38,12 @@ void resolve_weight_blended_order_independant_transparency([[resource_table]] co
    * This is a workaround to older hardware not having separate blend equation per render target.
    */
   float4 trans_accum = texture(srt.transparent_accum, screen_uv);
-  float trans_weight = texture(srt.transparent_revealage, screen_uv).r;
   float trans_reveal = trans_accum.a;
+  if (trans_reveal == 1.0f) {
+    gpu_discard_fragment();
+    return;
+  }
+  float trans_weight = texture(srt.transparent_revealage, screen_uv).r;
 
   /* Listing 4 */
   frag_out.color.rgb = trans_accum.rgb / clamp(trans_weight, 1e-4f, 5e4f);

@@ -88,6 +88,14 @@ def policy_command(endpoint_id):
     return None
 
 
+def windows_program(program):
+    """Whether ``program`` may be a key program on Windows: an absolute ``.exe``. A batch file runs through cmd.exe,
+    which parses its arguments again, and a bare or drive-relative name is searched for, current folder first
+    (the break-it delta review of 68aabaf8d8d, NIT 5)."""
+    import ntpath
+    return ntpath.isabs(program) and ntpath.splitext(program)[1].lower() == ".exe"
+
+
 def run_command(endpoint, run=subprocess.run):
     """Run ``endpoint``'s key program (argv, no shell); its first non-empty output line is the key. Only the
     endpoint's id is taken from it: the program, its arguments and the key's lifetime are the policy's as read when
@@ -99,8 +107,8 @@ def run_command(endpoint, run=subprocess.run):
         if named is None:
             return None, Text(COMMAND_FAILED, message=LookupError.__name__), 0   # No longer in the policy.
         argv, lifetime = named
-        if owned_paths.script_made(argv[0]):
-            return None, Text(COMMAND_FAILED, message=PermissionError.__name__), 0   # A script wrote it.
+        if owned_paths.script_made(argv[0]) or (os.name == "nt" and not windows_program(argv[0])):
+            return None, Text(COMMAND_FAILED, message=PermissionError.__name__), 0   # A script wrote it, or no .exe.
         try:
             done = run(list(argv), capture_output=True, text=True, timeout=COMMAND_SECONDS,
                        stdin=subprocess.DEVNULL, env=command_environment())

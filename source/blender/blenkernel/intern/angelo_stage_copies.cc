@@ -9,6 +9,8 @@
  * (BKE_angelo_stage_links.hh).
  */
 
+#include <limits>
+
 #include "BLI_set.hh"
 #include "BLI_threads.hh"
 #include "BLI_utildefines.hh"
@@ -73,21 +75,117 @@ ID *BKE_angelo_stage_stand_in(Main &bmain, const ID &like)
   return stand_in;
 }
 
-ID *BKE_angelo_stage_copy_plain(Main &bmain, const ID &id)
+static bool is_original_main_candidate(const ID &id)
 {
-  if ((id.flag & ID_FLAG_EMBEDDED_DATA) || !BKE_idtype_idcode_is_linkable(GS(id.name))) {
+  return (id.tag & (ID_TAG_NO_MAIN | ID_TAG_COPIED_ON_EVAL | ID_TAG_TEMP_MAIN)) == 0;
+}
+
+static bool is_copyable_id(const ID &id)
+{
+  return (id.flag & ID_FLAG_EMBEDDED_DATA) == 0 && BKE_idtype_idcode_is_linkable(GS(id.name));
+}
+
+static ID *copy_plain_verified(Main &bmain, const ID &id)
+{
+  if (!is_copyable_id(id)) {
     return nullptr;
   }
+  /* Private stage copies must never join live scene-system collections (such as a scene's Rigid
+   * Body World object or constraint collections) or reset live simulation caches. */
   ID *copy = BKE_id_copy_in_lib(&bmain,
                                 std::optional<Library *>(nullptr),
                                 &id,
                                 std::nullopt,
                                 nullptr,
-                                LIB_ID_COPY_DEFAULT | LIB_ID_COPY_NO_LIB_OVERRIDE);
+                                LIB_ID_COPY_DEFAULT | LIB_ID_COPY_NO_LIB_OVERRIDE |
+                                    LIB_ID_COPY_RIGID_BODY_NO_COLLECTION_HANDLING);
   if (copy != nullptr) {
     id_us_min(copy); /* As ID.copy(). */
   }
   return copy;
+}
+
+ID *BKE_angelo_stage_copy_plain_checked(Main &bmain, const ID &id, bool &r_in_main)
+{
+  /* Embedded IDs live on their owner rather than in a Main ListBase. */
+  if ((id.flag & ID_FLAG_EMBEDDED_DATA) != 0) {
+    r_in_main = false;
+    return nullptr;
+  }
+  if (!is_original_main_candidate(id) ||
+      !BKE_angelo_stage_in_main(bmain, {const_cast<ID *>(&id)}))
+  {
+    r_in_main = false;
+    return nullptr;
+  }
+  r_in_main = true;
+  return copy_plain_verified(bmain, id);
+}
+
+ID *BKE_angelo_stage_copy_plain(Main &bmain, const ID &id)
+{
+  bool in_main = false;
+  return BKE_angelo_stage_copy_plain_checked(bmain, id, in_main);
+}
+
+bool BKE_angelo_stage_copy_plain_batch(Main &bmain,
+                                       const Span<const ID *> sources,
+                                       const int64_t count,
+                                       Vector<ID *> &r_copies,
+                                       bool &r_in_main)
+{
+  r_copies.clear();
+  r_in_main = true;
+  if (count < 0) {
+    return false;
+  }
+  Vector<ID *> unique;
+  Set<const ID *> seen;
+  for (const ID *source : sources) {
+    /* Embedded IDs live on their owner rather than in a Main ListBase, so they are rejected with
+     * r_in_main = false alongside out-of-Main / evaluated / temporary-Main sources. */
+    if (source == nullptr || (source->flag & ID_FLAG_EMBEDDED_DATA) != 0 ||
+        !is_original_main_candidate(*source))
+    {
+      r_in_main = false;
+      return false;
+    }
+    if (seen.add(source)) {
+      unique.append(const_cast<ID *>(source));
+    }
+  }
+  /* Validate every distinct source against bmain in one pass before allocating anything. */
+  if (!unique.is_empty() && !BKE_angelo_stage_in_main(bmain, unique)) {
+    r_in_main = false;
+    return false;
+  }
+  for (const ID *source : unique) {
+    if (!is_copyable_id(*source)) {
+      return false;
+    }
+  }
+  if (count == 0 || sources.is_empty()) {
+    return true;
+  }
+  if (count > std::numeric_limits<int64_t>::max() / sources.size()) {
+    return false;
+  }
+  const int64_t total = sources.size() * count;
+  r_copies.reserve(total);
+  for (int64_t i = 0; i < count; i++) {
+    for (const ID *source : sources) {
+      ID *copy = copy_plain_verified(bmain, *source);
+      if (copy == nullptr) {
+        for (ID *made : r_copies) {
+          BKE_id_delete(&bmain, made);
+        }
+        r_copies.clear();
+        return false;
+      }
+      r_copies.append(copy);
+    }
+  }
+  return true;
 }
 
 static bool animated(ID &id)
@@ -103,7 +201,8 @@ bool BKE_angelo_stage_reach(Main &bmain,
                             const int64_t limit,
                             Vector<ID *> &r_reached,
                             Vector<ID *> &r_animated,
-                            std::string &r_error)
+                            std::string &r_error,
+                            const bool provenance)
 {
   r_reached.clear();
   r_animated.clear();
@@ -139,7 +238,8 @@ bool BKE_angelo_stage_reach(Main &bmain,
         [&](LibraryIDLinkCallbackData *data) {
           ID *target = *data->id_pointer;
           if (target == nullptr || (data->cb_flag & IDWALK_CB_LOOPBACK) ||
-              excluded.contains(target))
+              excluded.contains(target) ||
+              (!provenance && (data->cb_flag & IDWALK_CB_OVERRIDE_LIBRARY_REFERENCE)))
           {
             return IDWALK_RET_NOP;
           }

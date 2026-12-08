@@ -234,7 +234,8 @@ class EdgeTests(AccountCase):
         self.assertIn("Sign out, then sign in again", str(account.view().message))
         account.sign_out()
         wait_for(lambda: not account._pending, timeout=10)
-        self.assertEqual(account._record.state()[1], frozenset(), "a new record")
+        account._record.state()   # A new record: readable again. Its only marks are the erased items' (repair).
+        self.assertIsNone(account._stored.vault.token, "the signed-out sign-in's token was erased")
         self.sign_in(account)
         self.refresh(account)
         self.assert_no_reuse()

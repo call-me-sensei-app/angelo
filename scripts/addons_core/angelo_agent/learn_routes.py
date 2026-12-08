@@ -127,7 +127,7 @@ _MODIFIER_PAGES = {
         "GREASE_PENCIL_SIMPLIFY", "GREASE_PENCIL_SUBDIV", "LINEART", "MASK", "MESH_TO_VOLUME", "MIRROR",
         "MULTIRES", "REMESH", "SCREW", "SKIN", "SOLIDIFY", "SUBSURF", "TRIANGULATE", "VOLUME_TO_MESH",
         "WELD", "WIREFRAME"),
-    "deform": ("ARMATURE", "CAST", "CORRECTIVE_SMOOTH", "CURVE", "DISPLACE", "GREASE_PENCIL_ARMATURE",
+    "deform": ("ARMATURE", "CAST", "CORRECTIVE_SMOOTH", "CURVE", "DISPLACE", "FLESH", "GREASE_PENCIL_ARMATURE",
         "GREASE_PENCIL_HOOK", "GREASE_PENCIL_LATTICE", "GREASE_PENCIL_NOISE", "GREASE_PENCIL_OFFSET",
         "GREASE_PENCIL_SHRINKWRAP", "GREASE_PENCIL_SMOOTH", "GREASE_PENCIL_THICKNESS", "HOOK",
         "LAPLACIANDEFORM", "LAPLACIANSMOOTH", "LATTICE", "MESH_DEFORM", "SHRINKWRAP", "SIMPLE_DEFORM",
@@ -186,6 +186,21 @@ def _modifier_add(p):
     page = MODIFIER_PAGE.get(kind)
     return (Route("object.modifier_add", PROPERTIES, tab="MODIFIER",
                   menus=(MODIFIER_MENU,) + ((page,) if page else ()), properties=(("type", kind),), choice="type"),)
+
+
+def _bridge_fill(p):
+    """Fill Holes is Angelo's CAP_HOLES exactly (bmesh holes_fill with the same Sides on the same edges) when the
+    record names its edges and Angelo added no pass of its own after it (``recalculate_normals`` repairs windings
+    beyond Recalculate Outside). Without named edges Angelo passes only the mesh's boundary edges: by hand that is a
+    separate boundary-edge selection before Fill Holes (Select All also fills a loose closed outline), a second step
+    the card does not carry, so the kind's reason stands. Its other operations (bridge, grid fill,
+    solidify, poke) build what no stock command reproduces from the record: other profiles, rails, corners and
+    selections (W-25 reviews of 66220d0dae4, 55b7ead2602 and 3eca14a82f7)."""
+    chosen = bool(p.get("edge_indices")) or p.get("edge_selector") is not None
+    if p.get("operation") != "CAP_HOLES" or p.get("recalculate_normals", True) or not chosen:
+        return ()
+    return (Route("mesh.fill_holes", mode=EDIT, menus=_MESH + ("VIEW3D_MT_edit_mesh_clean",),
+                  settings=(("max_hole_sides", "sides"),), differs=BY_CLICK),)
 
 
 def _parent_set(p):
@@ -349,6 +364,7 @@ ROUTES = {
                                      menus=_MESH + ("VIEW3D_MT_edit_mesh_normals",), properties=(("inside", False),),
                                      item="Recalculate Outside"),   # i18n: Blender's menu text
     "mesh_separate": _mesh_separate,
+    "mesh_bridge_fill": _bridge_fill,
     "modifier_add": _modifier_add,
     "modifier_configure": _settings(T_MODIFIER, "MODIFIER"),
     "modifier_apply": _one("object.modifier_apply", PROPERTIES, tab="MODIFIER", differs=IN_THE_STACK),
@@ -388,7 +404,8 @@ ROUTES = {
     "operator_run": _operator_run,
 }
 
-# kind -> why there is no single hand command. Also the answer for a ROUTES kind whose parameters have none.
+# kind -> why there is no single hand command. Also the answer for a ROUTES kind whose parameters have none, unless
+# ``REASONS`` names one for its parameters.
 NO_ROUTE = {
     "mesh_bend": OWN_TOOL,
     "create_object": OWN_TOOL,
@@ -405,10 +422,46 @@ NO_ROUTE = {
     "fcurve_modifier": KEY_BY_KEY,
     "marker_edit": KEY_BY_KEY,
     "nla_edit": KEY_BY_KEY,
+    "anim_layer": KEY_BY_KEY,
     "nla_push_down": KEY_BY_KEY,
     "batch": AS_A_PATTERN,
+    "hand_grab_prop": OWN_TOOL,
     "transform": IN_A_FIELD,   # A transform that states no channel.
+    # Wave 4-5 kinds (W-25): one step of Angelo's own, or a pattern (a merged mirror has its own reason, REASONS).
+    **dict.fromkeys(("anime_cel_shader", "anime_character_base", "anime_character_check", "anime_eye_kit",
+                     "anime_face_normals", "anime_face_sdf_shader", "anime_garment_fit", "anime_hair_strand",
+                     "anime_hair_style", "anime_lighting", "anime_lineart", "anime_outline", "create_lathe",
+                     "create_sweep", "material_pbr_preset", "mesh_cleanup", "object_place_on_surface",
+                     "scene_studio_setup", "shape_key_batch", "shape_key_cleanup", "shape_key_sync",
+                     # Stock commands that differ from Angelo's in ways a card cannot carry (W-25 reviews of
+                     # 66220d0dae4, 55b7ead2602): Align Objects moves a child in its parent's frame and has no gap;
+                     # a Boolean modifier's solver, material slots and operands; mesh_bridge_fill but Fill Holes.
+                     "mesh_bridge_fill", "mesh_boolean", "object_align"), OWN_TOOL),
+    **dict.fromkeys(("object_arrange", "pattern_linear", "pattern_radial"), AS_A_PATTERN),
 }
+
+
+def _wrapped(operator):
+    """A wrapped kind runs one of Angelo's own operators: the person runs that operator (its menu entry or search)."""
+    return lambda p: (Route(operator, VIEW_3D, OBJECT, menus=_header_entry(operator, {})[0],
+                            item=_header_entry(operator, {})[1]),)
+
+
+def _add_wrapped():
+    from .wrapped_op_kinds import agent_declarations
+    ROUTES.update({kind: _wrapped(item["operator"]) for kind, item in agent_declarations().items()})
+
+
+_add_wrapped()
+
+
+def _arrange_reason(p):
+    """A mirror merged into its source welds one mesh, Angelo's own tool; the other arrangements repeat a step."""
+    return OWN_TOOL if p.get("mode") == "MIRROR_GEOMETRY" and p.get("merge_into_target") else None
+
+
+# kind -> the reason for these parameters when the kind's own (NO_ROUTE) would be wrong for them.
+REASONS = {"object_arrange": _arrange_reason}
 
 
 @dataclass(frozen=True)
@@ -430,7 +483,8 @@ def hand(operation):
             routes = ()
         if routes:
             return Hand(routes)
-    return Hand(reason=NO_ROUTE.get(kind, OWN_TOOL))
+    reason = REASONS[kind](parameters) if kind in REASONS and isinstance(parameters, dict) else None
+    return Hand(reason=reason or NO_ROUTE.get(kind, OWN_TOOL))
 
 
 def answered():

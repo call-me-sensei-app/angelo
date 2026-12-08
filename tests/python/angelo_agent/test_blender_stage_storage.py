@@ -24,7 +24,7 @@ assert bpy.app.background and "--factory-startup" in sys.argv
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from angelo_agent import native_programs as native, program_storage as storage, scene_queries as queries
+from angelo_agent import native_programs as native, program_cleanup as cleanup, program_storage as storage, scene_queries as queries
 from angelo_agent.program_jobs import PREVIEWS
 from angelo_agent.request_recovery import RecoveryBarrier
 from program_qa_helpers import args_for, move, no_stages, spent_budget, FullStore
@@ -301,12 +301,13 @@ def resume_failures():
                 if partial:
                     fake = SimpleNamespace(types=bpy.types, data=FailingBatchData())
                     with patch.object(storage, "_bpy", return_value=fake), \
+                            patch.object(cleanup, "_bpy", return_value=fake), \
                             patch.object(job.backend, "_remove_ids", side_effect=fail_after_first):
                         result = job.poll()
                         check("native_partial_cleanup_retains_ownership", result.get("cleanup_pending") and
-                              storage.has_pending_cleanup() and native.runtime_is_staging() and job.stage is None)
+                              cleanup.has_pending_cleanup() and native.runtime_is_staging() and job.stage is None)
                         try:
-                            storage.require_cleanup_complete()
+                            cleanup.require_cleanup_complete()
                         except native.ProgramError:
                             check("native_partial_cleanup_blocks_admission", True)
                         else:
@@ -346,9 +347,9 @@ def resume_failures():
                       and barrier.pending["closed"] is True)
             else:
                 check("resume_failure_refusal_holds_nothing", barrier.pending is None)
-            storage.cleanup_pending()
+            cleanup.cleanup_pending()
             check("resume_failure_recovers_exact_owned_ids_%s" % partial,
-                  set(native._main_ids()) == baseline and not storage.has_pending_cleanup())
+                  set(native._main_ids()) == baseline and not cleanup.has_pending_cleanup())
 
         job = native.begin(window, "angelo_scene_program", move(window, source))
         with spent_budget():
@@ -432,7 +433,7 @@ def bulk_commit():
     created = window.scene.objects["Bulk committed cube"]
     after = set(native._main_ids())
     check("bulk_cleanup_preserves_transferred_ids", result.get("success") and
-          created.as_pointer() in after and created.data.as_pointer() in after and len(created.data.vertices) == 8)
+          created.session_uid in after and created.data.session_uid in after and len(created.data.vertices) == 8)
     check("bulk_cleanup_preserves_every_artist_id", before <= after and
           native._fingerprint(source) == fingerprint and all(block.name.startswith("Bulk cleanup artist") for block in outsiders))
     mesh = created.data
@@ -458,7 +459,7 @@ def light_subtype_ownership():
         check('light_subtype_yield_owns_every_id_%s' % memory, set(native._main_ids()) == before)
         check('light_subtype_cancel_has_no_orphans_%s' % memory,
               job.cancel().get('cancelled') and set(native._main_ids()) == before and
-              native._fingerprint(source) == fingerprint and not storage.has_pending_cleanup())
+              native._fingerprint(source) == fingerprint and not cleanup.has_pending_cleanup())
 
         operations = [operation,
                       {'kind': 'light_configure', 'target': queries.object_handle(source),
@@ -495,7 +496,7 @@ def light_subtype_ownership():
                 raise AssertionError('Wrapper refresh granted ownership of artist data')
         result = job.commit()
         created = window.scene.objects['Subtype alias fixture']
-        owned = {created.as_pointer(), created.data.as_pointer()}
+        owned = {created.session_uid, created.data.session_uid}
         check('created_light_commit_preserves_exact_ids_%s' % memory,
               result.get('success') and created.data.type == 'AREA' and created.data.energy == 350 and
               set(native._main_ids()) == before | owned)

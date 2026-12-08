@@ -82,7 +82,7 @@ def window():
 
 
 def area():
-    return next(a for a in window().screen.areas if a.as_pointer() == pointer)
+    return next(a for a in window().screen.areas if a.session_uid == pointer)
 
 
 def region():
@@ -91,7 +91,7 @@ def region():
 
 def drawn_frame():
     request = capture_request
-    if request is not None and bpy.context.area.as_pointer() == pointer:
+    if request is not None and bpy.context.area.session_uid == pointer:
         w, h = bpy.context.region.width, bpy.context.region.height
         pixels = gpu.state.active_framebuffer_get().read_color(0, 0, w, h, 4, 0, 'UBYTE')
         pixels.dimensions = w * h * 4
@@ -181,7 +181,7 @@ def tick():
             import qa_boot   # Angelo's start-up rebuilds the window: an area taken before it ends is gone after.
             if not qa_boot.started():
                 return .2
-            pointer = next(a for a in window().screen.areas if a.type == 'VIEW_3D').as_pointer()
+            pointer = next(a for a in window().screen.areas if a.type == 'VIEW_3D').session_uid
             select("CONSOLE")
             state["phase"] = "python_initial"
             return .3
@@ -191,7 +191,7 @@ def tick():
                 bpy.ops.console.execute()
             area().spaces.active.history[-1].body = "print('separate Python draft')"
             select(GENERATIVE_AI)
-            handler = qa_operator.stand_in(studio.ANGELO_OT_studio_input, window_pointer=window().as_pointer(),
+            handler = qa_operator.stand_in(studio.ANGELO_OT_studio_input, window_pointer=window().session_uid,
                                            focus_area=None, dragging=False)
             studio.library()
             state["checks"]["entry_below_coding_agent"] = dict(EDITOR_GROUPS)["AI"][1][0] == GENERATIVE_AI
@@ -294,14 +294,16 @@ def tick():
             studio_key('RET')
             state["phase"] = "prompt_code"
             return .2
-        if state["phase"] == "prompt_code":   # Return in a field code focused: Generate's grant refuses it.
-            if not waited("prompt_code", 1.0):
-                return .1
+        if state["phase"] == "prompt_code":   # Return in a field code focused: Generate's grant refuses it, quietly,
+            if not waited("prompt_code", 1.0):   # with the click hint on the field (grant_hints: a key on a focus C does
+                return .1                        # not hold says what works, never "Only your own click…").
             v = studio.view(area())
-            from angelo_agent import grant_guard
+            from angelo_agent import grant_guard, grant_hints
             from angelo_agent.ui_text import rpt_
+            hints = [grant_hints._texts.get(pointer) for pointer in grant_hints.showing()]
             state["checks"]["return_in_a_prompt_code_focused_is_refused"] = (
-                rpt_(grant_guard.NOT_YOURS) in str(v.get("notice") or "") and not qa_canvas_grant.dialog_open())
+                not qa_canvas_grant.dialog_open() and grant_hints.HINT in hints
+                and rpt_(grant_guard.NOT_YOURS) not in str(v.get("notice") or ""))
             v.update(notice=None, field_focus=None)
             redraw()
             qa_canvas_grant.press(window(), region(), v["hits"], "focus", "prompt")   # The person's press into it.

@@ -195,6 +195,29 @@ class CardTests(CopyCase):
                     actions = [button[1] for button in row["buttons"]]
                     self.assertEqual(len(actions), len(set(actions)), (row["name"], actions))
 
+    def test_a_failed_connect_reads_as_an_error_and_a_done_one_as_a_line(self):
+        """UI audit 2.2.0: a Connect whose settings could not be written read as more of the row's description, and
+        Windows' own words stayed English in every language (MW-4b): the reason is Angelo's translated sentence for
+        the error's number, Windows' words in the system console only."""
+        import errno
+        ui_module, setup = self.m["external_ui"], self.m["external_setup"]
+        from angelo_agent import display_text
+        failed = setup.failure_line("codex", PermissionError(errno.EACCES, "Access is denied."), ui_module.NOT_CHANGED)
+        self.assertEqual(failed[2]["reason"].template, display_text.FILE_REASONS[errno.EACCES])
+        unknown = setup.failure_line("codex", OSError(1234, "Das Gerät ist nicht bereit."), ui_module.NOT_CHANGED)
+        self.assertEqual(unknown[2]["reason"].template, display_text.FAILED)
+        done = (True, ui_module.ADDED_SESSION, {"app": "Claude Code"})
+        with patch.dict(ui_module.results, {"codex": failed, "claude_code": done}):
+            rows = {row["name"]: row for row in self.rows(installed=True)}
+        codex, claude = rows["Codex"], rows["Claude Code"]
+        self.assertEqual([tone for _glyph, _label, tone in codex.get("facts", ())], ["coral"])
+        self.assertIn("isn't allowed to use a file or folder", codex["facts"][0][1])
+        self.assertNotIn("Access is denied", codex["facts"][0][1])
+        self.assertNotIn(codex["facts"][0][1], codex["lines"])
+        self.assertEqual([button[1] for button in codex["buttons"]][0], "mcp_copy")   # Its way out, first.
+        self.assertFalse(claude.get("facts"))
+        self.assertIn("Added Angelo to Claude Code.", " ".join(claude["lines"]))
+
     def test_an_app_copied_before_it_was_installed_offers_connect_again(self):
         """S3: once Codex is installed without Angelo's entry, Connect writes it."""
         self.copy("codex")
@@ -207,10 +230,21 @@ class CardTests(CopyCase):
         self.copy("other")
         self.copy("other")
         names = [row["name"] for row in self.rows()]
-        self.assertIn("MCP app 2", names)
-        self.assertEqual(names.count("MCP app"), 2, "the first one's row, and the row that adds another")
+        self.assertEqual([name for name in names if "MCP app" in name], ["MCP app 1", "MCP app 2", "Other MCP app"])
         for name in ("Claude Desktop", "Cursor", "VS Code"):
             self.assertIn(name, names)
+
+    def test_a_connected_app_is_named_as_it_names_itself(self):
+        """UI audit 2.2.0, MW-5: the row takes the name the app gave in its MCP handshake (clientInfo), cleaned."""
+        self.copy("other")
+        server = self.m["external_mcp"].Server("mcp-app", str(self.state))
+        server.answer("initialize", {"clientInfo": {"name": "zed", "title": "Zed\u202e Editor\n"}})
+        names = [row["name"] for row in self.rows()]
+        self.assertIn("Zed Editor", names)   # Direction override and newline gone.
+        self.assertNotIn("MCP app 1", names)
+        clients = self.m["external_clients"]
+        self.assertEqual(clients.clean_reported("x" * 90), "x" * clients.REPORTED_LIMIT)
+        self.assertEqual(clients.reported(str(self.state), "../escape"), "")
 
 
 class RefusalTests(CopyCase):
@@ -223,15 +257,13 @@ class RefusalTests(CopyCase):
         self.assertEqual((done(True), done(False)), (ui_module.REMOVED, ui_module.DISCONNECTED_ONLY))
         self.assertFalse(self.served("mcp-app"))
 
-    def test_windows_refuses_copy_setup_as_it_refuses_connect(self):
-        """N1."""
+    def test_windows_copies_setup_as_every_platform_does(self):
+        """N1's Windows refusal ended in 2.2.0: Windows listens on its named pipe (external_cli.rst, "Windows named
+        pipe"), so Copy setup registers the app and turns access on there too."""
         with patch.object(sys, "platform", "win32"):
-            for name, app in (("ANGELO_OT_external_app_copy_setup", "other"),
-                              ("ANGELO_OT_external_app_connect", "codex")):
-                result, _context, _op = self.run_operator(name, app=app)
-                self.assertEqual(result, {'CANCELLED'})
-        self.assertEqual(self.registry().load(), {})
-        self.assertFalse(self.prefs.allow_local_cli)
+            self.copy("other")
+        self.assertTrue(self.served("mcp-app"))
+        self.assertTrue(self.prefs.allow_local_cli)
 
     def test_a_connection_that_cant_be_saved_leaves_nothing_behind(self):
         """N6: an OSError used to escape as a traceback and could leave a key without its record."""
@@ -285,8 +317,16 @@ class KeyFileTests(unittest.TestCase):
 
     def test_a_key_is_read_where_owner_ids_exist_and_where_they_do_not(self):
         self.assertEqual(self.protocol.read_key(self.key), bytes.fromhex("ab" * 32))
-        with self.without_owner_ids():
-            self.assertEqual(self.protocol.read_key(self.key), bytes.fromhex("ab" * 32))
+        # Where owner IDs don't exist (Windows) the access-list rule decides, never an AttributeError: its verdict is
+        # the answer here, asked of the very descriptor whose bytes are read, never of the name
+        # (windows_private.private_descriptor runs for real on the Windows legs).
+        windows_private = self.protocol.windows_private
+        for private, expected in ((True, bytes.fromhex("ab" * 32)), (False, None)):
+            with self.without_owner_ids(), patch.object(windows_private, "private_descriptor",
+                                                        return_value=private) as asked:
+                self.assertEqual(self.protocol.read_key(self.key), expected)
+            asked.assert_called_once()
+            self.assertIsInstance(asked.call_args.args[0], int)   # A descriptor, not a path.
 
     @unittest.skipIf(sys.platform == "win32", "[environment] POSIX mode bits (Windows has none)")
     def test_a_key_others_can_read_is_refused_where_modes_exist(self):
@@ -298,8 +338,8 @@ class KeyFileTests(unittest.TestCase):
         link = self.folder / "linked"
         link.symlink_to(self.key)
         self.assertIsNone(self.protocol.read_key(link))   # POSIX: O_NOFOLLOW.
-        with self.without_owner_ids():
-            self.assertFalse(self.protocol._private_file(link, self.os.stat(link)))   # Windows: lstat.
+        with self.without_owner_ids(), patch.object(self.protocol.nofollow, "FLAG", 0):   # Windows: the open's looks.
+            self.assertIsNone(self.protocol.read_key(link))
 
 
 if __name__ == "__main__":

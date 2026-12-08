@@ -114,6 +114,11 @@ Order of a release
    the release notes to read; decide which corrective release this one takes
    and note a new series for the next base move (CONTRIBUTING.md, "Newer
    Blender first").
+   Each release ships its own showcase art, as Blender's splash does: the picture behind the first-launch setup
+   card and beside the chat's connect options (``connect_hero.MEDIA``, ``ai_providers.rst``). Make it in Angelo,
+   ideally showing the release's new features, give its entry the release (major.minor), credit and caption, and
+   translate the caption. ``test_native_connect_hero`` fails while the entry is older than the version in
+   ``scripts/modules/angelo_identity.json``, so a release can't ship the previous release's art.
    Then date ``CHANGELOG.md``'s entry (``## 1.0.0 — <YYYY-MM-DD>``), run
    ``python3 scripts/angelo/changelog.py export``, merge, and **tag** the commit:
    ``git tag -s v1.0.0 <commit>`` (signing the tag is optional).
@@ -375,6 +380,13 @@ publish the source archive together with the installers, never after them.
 * ``/source``: each version's source archive, dependency manifest, library
   sources, offer text and ``SHA256SUMS``; the website's ``LINKS.source`` points
   here (``urls.source`` in ``angelo_identity.json``; ``source_offer.txt`` names it).
+  Upload exactly the files ``SHA256SUMS`` lists, and only when it is present
+  and ``shasum -a 256 -c SHA256SUMS`` passes in its folder (an earlier run's
+  file it does not list, such as a dependency-sources tar from a run with
+  ``--dependency-sources``, is never uploaded): ``source_release.py``
+  writes that file last, after every file was checked under a temporary name
+  and renamed (``release_files.promoted``), and removes it when a run starts,
+  so a failed run leaves no set it vouches for.
 * ``/updates/v1/stable.json``: last, byte for byte as signed
   (``updates_and_reports.rst``, "What the website must serve").
 
@@ -413,9 +425,15 @@ What it does, refusing at the first problem:
    ``Contents/Resources/agent-runtime-release.json``, the release marker
    (``release_marker_problems``); ``--allow-no-agent-runtime`` accepts a build
    without them, for rehearsals, and is refused with notarization; every Mach-O file is an executable, dylib or bundle; no
-   dependency or ``LC_RPATH`` is an absolute path outside the system; no
-   symbolic link leaves the bundle; no nested bundle type other than the Quick
-   Look ``.appex``.
+   dependency or ``LC_RPATH`` is an absolute path outside the system; no file
+   loads an ``@rpath`` library beside it that no ``LC_RPATH`` reaches (the
+   build's ``macos_reach_siblings.py`` gives such files ``@loader_path``, read
+   from their own load commands, then signs each ad hoc again: Blender's
+   precompiled Python extensions search only the bundle's ``lib`` folder, so
+   MaterialX's renderers loaded only after an earlier import had loaded their
+   sibling, and the build then imports every extension module alone with
+   ``python_import_each.py``); no symbolic link leaves the bundle; no nested
+   bundle type other than the Quick Look ``.appex``.
 3. **Sign inside out** with ``--options runtime --timestamp``: the dylibs
    and Python modules (deepest first), the bundled ``python3.13`` with
    ``release/darwin/entitlements.plist``, ``Contents/Helpers/codex`` and
@@ -597,6 +615,23 @@ System > Register) adds the desktop entry, the icon, the thumbnailer and the
 registering or unregistering Angelo never replaces or removes a stock
 Blender's registration.
 
+**Starting.** ``angelo`` runs upstream's ``blender-launcher``, which puts the
+package's ``lib`` folder first on ``LD_LIBRARY_PATH`` and preloads the system's
+TBB when it is newer than the bundled one; both look their tools up in the
+system's folders first (``/usr/bin:/bin``), so a program planted in a folder of
+the person's ``PATH`` never runs in a launch, and the app gets the person's
+``PATH`` back. The executable keeps the launcher's preload in
+``ANGELO_LAUNCH_LD_PRELOAD`` before it restores ``LD_PRELOAD`` for the programs
+it starts; only the first Angelo after the launcher records it (the launcher
+clears an inherited record), so an Angelo started from another one with any
+environment keeps it. Angelo starts another Angelo (a render, a worker, a bake,
+the animation player) as the executable itself with that environment
+(``app_launch.child_environment``), never through the launcher: what C checked
+is what runs. The update helper runs with the system's tool folders as its
+``PATH``. If the display connection is lost (the compositor or X server ends),
+Angelo writes its session recovery file (File > Recover > Last Session) and
+exits on its own.
+
 **Build.** In Blender's Linux release environment (Rocky Linux 8: glibc 2.28,
 gcc-toolset-14, made by upstream's ``linux_rocky8_setup.sh``), on any Linux
 host with podman or docker::
@@ -633,7 +668,12 @@ package_archive``: the manifest has to be signed between staging and packing,
 and the tarball has to be the same bytes from the same tree.
 ``stage`` copies the portable install into one top folder named after the
 package, leaving out bytecode Python wrote at run time (the build's hash-based
-bytecode stays). From then on the tree is final: the signed manifest lists
+bytecode stays). Every ELF file that needs a library beside it gets ``$ORIGIN``
+first on its search path (``reach-siblings``, which the container build runs
+where Blender's Rocky 8 environment has ``patchelf``): Blender's precompiled
+Python extensions search only the package's ``lib`` folder
+(``harvest_rpath_python``), so MaterialX's renderers loaded only after another
+import had loaded the sibling they need. From then on the tree is final: the signed manifest lists
 every file, and an update is accepted only when every file matches it.
 ``pack`` writes nothing into the tree; it makes the same bytes from the same
 tree on any machine (entries sorted, every time the commit's, root owner with
@@ -643,8 +683,11 @@ unless ``--unsigned`` (development; the receipt says so). ``--debug-symbols``
 packs the split symbols as ``Angelo-<v>-linux-x64.debug.tar.xz`` beside it, for
 the release kit only. ``check`` refuses a package whose ELF files are not
 x86-64, need a glibc newer than 2.28, ``GLIBC_PRIVATE`` or a libstdc++ newer
-than Rocky 8's (unless bundled), or search a path that does not start with
-``$ORIGIN``; whose links leave the package; that ships run-time bytecode, or
+than Rocky 8's (unless bundled), search a path that does not start with
+``$ORIGIN``, or need a library the package holds that their search path does
+not reach; one of whose Python extension modules does not import alone in a
+fresh, isolated process of the package's Python (a library that does not
+load); whose links leave the package; that ships run-time bytecode, or
 lacks the licences, the source offer, the update keys, the pinned agent runtime
 and its release marker, or a verifying signed manifest; or that carries a
 builder path. ``--launch`` starts ``angelo --background --factory-startup``.
@@ -655,6 +698,40 @@ with only a graphical session's base client libraries added (GL/EGL, X11,
 Wayland, xkbcommon, fontconfig, D-Bus), and requires every ELF file to resolve
 every library and the app to start in the background. GPU, display server and
 desktop behaviour are the Linux QA's, on the final candidate only.
+
+**Known Linux gaps.** Linux has the same features as macOS and Windows except
+these, each shown to the person where it applies:
+
+* **Voice** is macOS only (``platform_features``), as on Windows.
+* **Input methods (CJK).** Use a Wayland session: GHOST's Wayland backend takes
+  input methods through text-input-v3 (``GHOST_kCapabilityInputIME``), as
+  upstream Blender. On X11 typing works, but text composed through IBus or
+  Fcitx5 never arrives: the input method takes the keys and GHOST receives its
+  commit as ``XLookupNone`` and drops it (measured on the Linux QA's T4,
+  2026-11-26; upstream main's X11 code is the same). The Linux QA records it as
+  a gap (``ime x11``) and requires plain typing (``keys x11``).
+* **Saved API keys** need a running Secret Service (GNOME Keyring, KWallet 5.97
+  or later, KeePassXC); without one keys stay in memory for the session and
+  AI Providers says why (``ai_providers.rst``, "Linux keyrings, KDE, Flatpak and
+  Snap").
+* **Updates.** Angelo updates itself only in a release folder the person owns
+  and extracted as released (``update_stage_linux.support``); an install in
+  ``/opt`` or a folder others may write is a download offer, with the reason.
+  There is no distribution package, Flatpak, Snap or AppImage, and no Arm build.
+* **MCP and the CLI** use Unix sockets, as on macOS; MCP clients are found
+  under ``$XDG_CONFIG_HOME`` (``external_setup``).
+* **GPU coverage.** Each release's Linux QA runs on an NVIDIA T4 (Turing) in
+  the cloud, with virtual displays (Xorg on the GPU and a headless Weston), on
+  Ubuntu and in a Fedora userland. The AMD leg runs only on hardware whose
+  shipping driver works: the cloud's Radeon PRO V620 has no working Linux driver
+  (``amdgpu`` times out on the VM's flushes; AMD's DKMS driver does not build on
+  its kernel), so the coverage record says ``NOT_RUN`` for AMD until a working
+  AMD machine runs it. Intel Arc (oneAPI), physical monitors, desktops other
+  than Weston and fractional scaling are not tested; the release notes say what
+  was.
+* **Window placement on Wayland.** Wayland compositors place windows
+  themselves, so Angelo's floating windows open where the compositor puts
+  them.
 
 Publishing the installers
 =========================
@@ -850,6 +927,299 @@ again; for an addition, run it again, and it refuses naming every object the
 cut-off left (its ``.sha256`` and whichever of its files went up): delete exactly
 those and run it once more. The tool never overwrites an object. The website
 links the files only after the verification succeeds.
+
+Tagged publisher input handoff
+------------------------------
+
+The Studio cut kit supplies a descriptor manifest to the publisher extracted
+from the peeled release tag. The child takes exactly these four option and
+value pairs, in any order.
+
+.. code-block:: text
+
+   scripts/angelo/publish_installers.sh --bound-inputs-v1 MANIFEST_FD \
+     --cut FULL_COMMIT --version RELEASE_VERSION --verified-sha256 VERIFIED_SHA256
+
+The equivalent Python child is ``python3 -I -B scripts/angelo/publish_installers.py``
+with the same arguments. Each option occurs once and uses a separate value.
+The version must match the tagged identity. The cut is 40 lower-case hex
+digits. The VERIFIED SHA-256 is 64 lower-case hex digits.
+
+The manifest is a UTF-8 JSON object with exactly the following fields.
+
+* ``kind`` is ``angelo-publisher-inputs-1``.
+* ``cut``, ``version``, and ``verified_sha256`` repeat the independently
+  supplied command values.
+* ``files`` is an object keyed by the five canonical basenames
+  ``Angelo-<version>-macos-arm64.dmg``,
+  ``Angelo-<version>-windows-x64.msi``, ``verify.json``,
+  ``Angelo-<version>-windows-x64.msi.signing.json``, and
+  ``Angelo-<version>-windows-x64.msi.builder-paths.json``.
+  Each entry has exactly ``fd``, ``device``, ``inode``, ``size``, and
+  ``sha256``. The first four are JSON integers, with ``device`` and
+  ``inode`` taken from ``fstat`` on the handed-off descriptor. ``size`` is
+  in bytes and ``sha256`` is 64 lower-case hex digits.
+
+The six descriptors, including the manifest, are distinct inherited
+read-only regular file descriptors numbered 3 through 2147483647. Each
+names a distinct file object. The manifest and each witness are limited to
+4 MiB, and each installer to 5,000,000,000 bytes. The child rejects duplicate
+JSON fields, foreign options, path operands, dry run, verify-only, and
+signing overrides. Version 1 requires the pair of installers and all three
+Windows witnesses. The legacy path CLI continues to publish optional Linux
+tarballs with the same detached signature, manifest, and builder-path checks.
+
+The kit owns VERIFIED, the tag check, and the exact selection of all five
+files. It must compare the captured objects and their digests with VERIFIED,
+check that the selected file identities have remained unchanged through
+capture, and supply the resulting manifest and command pins under the
+publication and Windows primary locks. It holds both locks until the child
+and any subject-consuming subprocesses have exited. The child checks the
+manifest tags against those command pins and duplicates the inherited
+descriptors before use. A set of replacements supplied together with new
+manifest and command pins would require the kit to reject the handoff.
+
+The v1 descriptor implementation requires Linux kernel-enforced
+``F_SEAL_WRITE``, ``F_SEAL_GROW``, ``F_SEAL_SHRINK``, and
+``F_SEAL_SEAL``. The kit can populate a memfd with the locked, captured
+bytes, seal it, then pass a read-only descriptor for that sealed object. The
+manifest records the identity of the actual sealed object sent to the child.
+Create and seal the manifest after recording the five inputs. A file mode or
+an open read-only descriptor alone does not constrain other writable handles.
+The child hashes all five objects, checks the MSI's signature stream and
+the three Windows witnesses, and uses the captured installer streams for
+any PUT. The canonical name supplies the public key and content type.
+The bound success record adds ``bound_inputs`` with the cut, VERIFIED digest,
+and name-to-size-and-digest map. Feed inputs come from the kit's own custody,
+so the bound result reports an empty ``feed_downloads`` list.
+
+**Bound publication remains disabled on every host.** Version 1 has no native
+DMG path. The Darwin candidate below has a source qualification gate that
+refuses before manifest intake, native checks, credential lookup or R2. The
+kit must keep its dispatch guard closed.
+
+Darwin named custody candidate
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The candidate uses ``--bound-inputs-v2`` in place of ``--bound-inputs-v1``
+with the same four option-value pairs, cut/version/VERIFIED pins, five file
+records, descriptor ownership, size limits and result format. Its manifest
+kind is ``angelo-publisher-inputs-2``. It adds exactly one top-level field,
+``custody``, with these six fields.
+
+* ``staging_directory`` gives the normalized absolute path of the
+  custodian's dedicated read-only-to-the-publisher staging directory. Its
+  entries include the five canonical filenames and the manifest as
+  ``publisher-inputs.json``.
+* ``recovery_workspace`` gives the normalized absolute path of a fresh
+  per-attempt directory on the same class of local APFS storage. The
+  unprivileged publisher owns it with mode ``0700`` and an empty ACL. Its
+  parent is controlled by the custodian. The child creates only
+  ``native-dmg.jsonl`` and the temporary ``mount`` directory there.
+* ``staging_volume_uuid`` and ``workspace_volume_uuid`` pin the provisioned
+  local APFS volumes. The launcher obtains the expected values independently
+  of the submitted paths. Both can identify the same volume.
+* ``payload_volume_uuid`` pins the HFS volume of the selected exact DMG.
+  Obtain it from trusted release evidence for the pinned DMG bytes before
+  dispatch. A volume UUID identifies the filesystem, and attachment
+  authority comes from the custodian.
+* ``mount_owner`` gives the expected Darwin mount owner UID, either root or
+  the isolated publisher UID. Supply the qualified value for the attach
+  arrangement. UUIDs use canonical lower-case format and are nonzero.
+
+The v2 candidate also requires the macOS and Windows pair. A future bound
+Linux addition needs a versioned or explicitly typed descriptor contract
+covering the tarball, detached signature and builder-path receipt. The kit
+must pin all three, the verifier must check the detached signature and signed
+inner manifest against the same frozen tarball that the child streams, and
+the detached signature must be published with it. Continue to use the
+existing historical signed-Linux path under its existing release policy.
+
+The kit and a trusted root staging custodian have separate roles. The kit
+selects the locked source objects and checks their identities and VERIFIED
+pins. For a same-volume APFS capture the custodian can use
+``fclonefileat(source_fd, staging_dir_fd, canonical_name, flags)`` with a
+fresh destination, ``CLONE_NOOWNERCOPY``, and
+``CLONE_NOFOLLOW_ANY``. The clone has independent metadata and file
+identity. The kit checks the selected source identity through capture and
+compares the clone's size and digest with the original independent pins.
+The custodian freezes the clone before the kit records its actual identity
+in the manifest. It applies the same final custody checks to the other
+four objects, then freezes the manifest and staging directory before launch.
+The kit hands off independently opened read-only descriptors for those exact
+named inodes. Copy-on-write isolates later writes to the source. The kit
+must qualify immutability of the named clone itself, including writes
+through aliases, pre-existing writable descriptors and mappings, relevant
+extended attributes, hard links, ancestor substitution, and the durability
+of recovery records. The custodian must keep writable handles and mappings
+to the staged objects out of request-controlled processes.
+
+The child requires local, root-mounted APFS with ownership enforced for
+each component. Staged files must be regular, root-owned, single-link,
+system-immutable objects. The staging directory must be root-owned and
+system-immutable. Ancestors are opened relative to checked directory
+descriptors from ``/``, refusing symlinks. They must be root-owned and
+either on a read-only mount, system-immutable, or free of group/other write
+mode and extended ACL grants (the implementation accepts only an empty or
+absent ACL in that last case). The named and absolute opens and the
+retained descriptor must agree on the staging volume, inode, device, size
+and captured modification and change times. The child verifies the staging
+and workspace UUIDs through their directory descriptors and checks the mount
+identity of all retained and named inputs against the staging mount. The
+child hashes the frozen descriptor
+against the manifest. It rechecks the named subject and protected ancestry
+at native command and stream boundaries. After native verification it
+rechecks the launch pins, workspace, manifest and all five input bindings
+before Keychain lookup or R2. PUTs continue to read the retained descriptor.
+
+Pinned Darwin launcher
+~~~~~~~~~~~~~~~~~~~~~~
+
+Only native arm64 CPython is a candidate. The shell wrapper refuses v2.
+The kit would invoke the absolute, canonical CPython executable directly
+with ``-I -B -S``, under the isolated publisher UID and with the protected
+extracted ``scripts/angelo`` directory as working directory. It must keep
+the peeled tag, entry point, imported code, identity, allowlist, interpreter
+and its libraries, developer tools, and operating system stable through
+child and helper exit.
+
+.. code-block:: text
+
+   PINNED_ABSOLUTE_CPYTHON -I -B -S ./publish_installers.py \
+     --bound-inputs-v2 MANIFEST_FD --cut FULL_COMMIT \
+     --version RELEASE_VERSION --verified-sha256 VERIFIED_SHA256
+
+The child verifies the running executable path through dyld and checks the
+loaded Mach-O CPU type before resolving Darwin
+``fstatfs``. Native arm64 is the only admitted ABI.
+
+Start with a cleared environment. Supply ``PATH=/usr/bin:/bin:/usr/sbin:/sbin``,
+``LC_ALL=C``, and the publisher account's ``HOME``. If supplied, ``USER``
+and ``LOGNAME`` must match that account. Set ``ANGELO_PUBLISH_PYTHON`` to
+the exact executable path, and set ``ANGELO_PUBLISH_PYTHON_SHA256`` and
+``ANGELO_PUBLISH_STAPLER_SHA256`` to the independently qualified tool
+digests. Supply the absolute Xcode ``DEVELOPER_DIR`` and the existing
+``ANGELO_XCODE_PIN`` in version/build form. The child checks Xcode's
+``version.plist`` and pins ``DEVELOPER_DIR/usr/bin/stapler``. It invokes
+that executable with ``/usr/bin/arch -arm64``. The canonical DMG basename
+reaches system ``codesign``, pinned stapler, system ``spctl`` and system
+``hdiutil``. Native subprocesses receive only the controlled PATH, locale,
+home and developer directory. Supply the launcher-selected
+``ANGELO_KEYCHAIN_SERVICE`` for the eventual credential lookup via
+``/usr/bin/security`` after all local checks. The child rejects other
+launch variables, including R2 credentials and toolchain overrides.
+
+This profile trusts the kernel, root custodian, system services, launcher,
+native executables and helpers, and the isolated publisher identity. The
+request submitter must have no custody authority, root or sudo access,
+volume-management authority, access to the publisher identity, or control
+of its execution environment (including Xcode tool selection). The
+custodian and OS must keep the protected volume and namespace stable for the
+whole attempt. Root can clear ``SF_IMMUTABLE``. ``UF_IMMUTABLE`` can
+also be cleared by the owner and is insufficient for this profile.
+``F_GETPATH`` only reports a pathname and ``/dev/fd`` is scoped to its
+opener. Neither supplies custody to a helper that reopens a path.
+
+Owner, locks and recovery
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The kit owns the attempt from launch through recovery. Under the publication
+and Windows primary locks, it must first durably record a pending attempt
+in its protected state, binding the cut, VERIFIED digest, frozen image
+identity and digest, staging directory, and fresh workspace. If it cannot
+arm this guard, it must refuse launch. A restart must reject a conflicting
+request while the pending attempt exists, even if kernel locks were lost.
+The dedicated clone and mount point are reserved to this transaction. The
+reservation must also bind the three volume pins, mount owner, pinned
+launcher and teardown custodian to the same attempt. For dispatch, supply
+an explicit trusted host reservation that excludes competing changes to
+the attachment through device teardown, or an OS-backed custodian that
+retains exclusive authority over the exact attachment until teardown
+finishes. The integration must validate the reservation or custodian
+against the pending attempt and preserve its authority during recovery.
+It must account for OS disk arbitration, helper failure, parent death and
+device reuse. The kit locks and a fresh ``hdiutil info`` result provide
+coordination and evidence. Device names are reusable and ``hdiutil``
+provides no atomic compare-and-detach operation.
+
+The Studio source has no such integration. The shipped v2 entry refuses
+before manifest intake. If the source qualification gate were opened
+without this integration, the native verifier would durably record
+``dispatch_refused`` before signature checks, inventory or attach
+and report the guarded journal path. Keep the pending attempt in that
+case. Only the reservation's custodian can perform teardown.
+
+Before any native command, the child records ``checking`` with the image
+and underlying mount-directory identities and flushes the workspace and
+log. Before attach it checks ``hdiutil info -plist`` and records
+``attaching``. The attach must report one new whole disk and exactly one
+mounted slice at the owned point. The child checks that the exact image
+path and device/mount map appear in ``hdiutil info -plist``, then records
+``attached`` with the device and map before scanning. It opens the raw slice
+read-only and requires the kernel to report non-writable media. The mounted
+block node and held raw slice must name the same device on the same filesystem.
+It opens the root relative to the held workspace, without following links,
+and compares its device to the slice, the kernel's mount source and path
+to the reported slice and owned mount, and the filesystem to the declared
+HFS volume pin and mount owner. It requires local, read-only, non-browsable,
+nosuid and nodev flags and enforced ownership. Union, exported, root and
+automounted views are refused.
+
+The bound scan enumerates directories through held descriptors, verifies
+each opened entry against its no-follow lookup and the root's mount
+identity, and reads each regular file through its verified descriptor
+through EOF. It refuses lookup, enumeration, read and consistency
+failures, filesystem crossings, repeated directories and special entries.
+Symbolic link targets are outside the walk under the existing rule policy.
+The same builder-path rules and allowlist apply. All scan descriptors,
+including the root and raw slice, close before teardown. The child
+checks inventory again as corroboration, then the reserved custodian owns
+the single non-forced teardown. Completion requires custodian detach
+status zero, a fresh inventory free of the
+subject, its device entries and mount point, and removal of the original
+empty mount directory by identity. The directory removal is synced and
+the child writes and fully flushes ``released``. The log preserves the
+attach/detach status and diagnostic excerpts, scan failure, or the last
+durable state if interrupted. A cleanly detached failed scan can have a
+``released`` record and still fail publication.
+
+The kit may ordinarily retire the native guard only after the child and its
+subject consumers finish and the journal contains the valid durable
+``released`` result for that attempt. The kit checks the attempt identity,
+the complete newline-terminated transition history, and the absence of the
+owned mount directory. It must ensure the journal and directory metadata
+are durably synced before retiring the guard. A failed, timed-out, killed, or
+unknown child with absent, incomplete or ambiguous evidence requires guarded
+recovery, including if it ended before its first record. Keep both locks,
+the frozen inputs, and the workspace until the owner can prove all relevant
+processes have exited, no image/helper still consumes the subject, and the
+owned mount directory has been cleaned up. On restart reacquire the same
+locks before recovery and honor the durable guard throughout. Record the
+recovery proof durably before clearing it. Use the exact image and owned
+device evidence to investigate. A stale device name, a bare exit status or
+mount path alone does not authorize detach. The child neither retries an
+ambiguous detach nor issues a broad or forced detach. Native completion
+only clears native custody and does not certify upload or read-back.
+
+If the authoritative reservation was lost, preserve the journal, workspace
+and frozen inputs and keep the kit guard pending. The host owner first
+establishes whether the exact protected image or any helper is still active.
+The kit records verified teardown and mount cleanup under the original
+attempt, or verified absence of dispatch and consumers when applicable.
+Keep the guard armed if ownership or cleanup remains ambiguous. Resume
+normal release work only after that proof is durable.
+
+Qualification must cover the actual APFS custody and workspace arrangement
+on the target Darwin host, including SDK ABI observations, directory
+``fsync`` and ``F_FULLFSYNC``, the recipient identities, all signature
+checks, non-root access to the read-only raw slice, the HFS+ image's exact
+mount attributes, attach/info/detach results and helper lifetime. Exercise
+interruption, reuse and recovery with the live kit. Apple documents
+a writable containing folder for ``stapler`` and network access for ticket
+validation. If ``validate`` cannot consume this protected arrangement, the
+candidate stays disabled until there is a qualified way to validate the
+same frozen inode. Offline fixtures exercise the source using stand-ins and
+supply no host or kit qualification.
 
 Update feed
 ===========
@@ -2023,6 +2393,23 @@ nothing outside a temporary folder:
   the archive from the current commit with every Git LFS file from the local
   store, the library submodule commits and libraries in the manifest and the
   offer text filled in; ``shasum -c SHA256SUMS`` must pass.
+
+Address identity release check
+==============================
+
+Run this source gate from the release checkout on a CI worker before shipping:
+
+.. code-block:: sh
+
+   python3 tests/python/angelo_agent/run_address_identity_gate.py
+
+The gate checks the whole add-on and its proof ledger. The regular host suite
+runs the planted source fixtures and cache checks. The release command reuses
+rows in the checkout's temporary cache slot when the reader bytes, every input
+file's bytes and role, and the Python version match. Concurrent runs on a POSIX
+worker wait for a cold scan to publish its rows. A missing or damaged entry is
+recomputed. Run ``address_identity_gate_dump.py`` from the same directory as
+the release runner to print the rows, their SHA-256 and scan time.
 
 Before the first public release
 ===============================

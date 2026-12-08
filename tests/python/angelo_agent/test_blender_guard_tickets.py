@@ -70,7 +70,7 @@ def draw(*regions):
     """Register ``regions`` as a surface's draw does, then redraw the window: C counts a region's shield and arm from
     the first frame with it on screen (``note_presented``, wm_draw), and a region registered from a timer with nothing
     to redraw never reaches the screen, so it never arms."""
-    window, (dx, dy) = state['window'].as_pointer(), state['offset']
+    window, (dx, dy) = state['window'], state['offset']
     regions = tuple((x + dx, y + dy, *rest) for x, y, *rest in regions)
     # In the region Blender routes their points to (the review of f6b01a9..da9ba66, SHOULD 1): the layout sits in
     # the window's largest main region (``offset``), so every region shares it.
@@ -78,7 +78,7 @@ def draw(*regions):
               ((REGION[0] + dx, REGION[1] + dy, REGION[2], REGION[3]),)}
     if len(owners) != 1 or None in owners:
         raise RuntimeError('the regions are not all in one Blender region: %r' % (owners,))
-    G.consent_regions(window, 'guard_tickets', regions, owners.pop())
+    G.consent_regions(window.as_pointer(), 'guard_tickets', regions, owners.pop())
     for area in state['window'].screen.areas:
         area.tag_redraw()
     state['drawn'] = time.monotonic()

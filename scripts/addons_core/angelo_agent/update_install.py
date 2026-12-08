@@ -57,6 +57,12 @@ SECRET_PARTS = frozenset({"KEY", "KEYS", "TOKEN", "TOKENS", "SECRET", "SECRETS",
 SECRET_ENDINGS = ("KEY", "TOKEN", "SECRET", "PASSWORD")   # A part ending so (APIKEY), but not KEYCHAIN.
 SECRET_STARTS = ("APIKEY", "PASSW", "TOKEN", "SECRET")    # A part starting so (APIKEY2).
 MAC_TOOL_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+# The Linux helper's PATH: the system's own tool folders only, never a folder in the person's home (Ubuntu's
+# ~/.profile puts ~/.local/bin first), where a script could have planted a program the helper finds by name. The
+# person's PATH rides in ANGELO_UPDATE_PATH for the relaunched app (break-it-linux-launch-path MUST-2 step 3).
+LINUX_TOOL_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# A shell reads these on its own before the script's first line (bash reads BASH_ENV even with --norc).
+SHELL_STARTUP = ("BASH_ENV", "ENV")
 # Windows process flags: a hidden console the script's tools share (no window flashes), its own process group,
 # and out of any job object that would end it together with Angelo.
 CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_BREAKAWAY_FROM_JOB = 0x200, 0x08000000, 0x01000000
@@ -151,7 +157,11 @@ def helper_environment(request, environ):
         base = essential_environment.environment((), environ, "darwin", PATH=MAC_TOOL_PATH)
     else:
         base = {name: value for name, value in environ.items()
-                if not name.startswith("ANGELO_UPDATE_") and not _set_by_angelo(name, value, request.root)}
+                if not name.startswith("ANGELO_UPDATE_") and not _set_by_angelo(name, value, request.root)
+                and name not in SHELL_STARTUP}
+        if request.family == "linux":
+            base["ANGELO_UPDATE_PATH"] = environ.get("PATH", "")
+            base["PATH"] = LINUX_TOOL_PATH
     base.update(inputs(request, environ))
     return base
 

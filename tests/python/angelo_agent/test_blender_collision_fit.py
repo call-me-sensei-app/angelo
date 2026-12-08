@@ -89,6 +89,7 @@ def prism(outline, height):
         extruded = bmesh.ops.extrude_face_region(bm, geom=[face])
         top = [e for e in extruded["geom"] if isinstance(e, bmesh.types.BMVert)]
         bmesh.ops.translate(bm, verts=top, vec=(0, 0, height))
+        bm.normal_update()   # recalc_face_normals reads each face's normal: current for the faces just built.
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return build
 
@@ -108,6 +109,7 @@ def torus_build(big=1.5, small=0.45, u_count=32, v_count=12):
             for v in range(v_count):
                 bm.faces.new((rings[u][v], rings[(u + 1) % u_count][v], rings[(u + 1) % u_count][(v + 1) % v_count],
                               rings[u][(v + 1) % v_count]))
+        bm.normal_update()   # recalc_face_normals reads each face's normal: current for the faces just built.
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return build
 
@@ -134,6 +136,8 @@ def hull_planes(hull):
     bm = bmesh.new()
     bm.from_mesh(hull.data)
     bm.transform(hull.matrix_world)
+    if hull.matrix_world.to_3x3().determinant() < 0:   # Drawn (and exported) by its local winding: a hull under a
+        bmesh.ops.reverse_faces(bm, faces=bm.faces)     # mirrored mesh faces out there, so its world planes turn.
     bm.normal_update()
     planes = [(np.array(f.normal), np.array(f.calc_center_median())) for f in bm.faces]
     volume = abs(bm.calc_volume())
@@ -162,12 +166,29 @@ def fit(obj, **options):
 
 
 def solid_volume(obj):
+    """World volume: the mesh's own volume (current normals) times the matrix's volume scale."""
     bm = bmesh.new()
     bm.from_mesh(obj.data)
-    bm.transform(obj.matrix_world)
-    volume = abs(bm.calc_volume())
+    volume = abs(bm.calc_volume()) * abs(obj.matrix_world.determinant())
     bm.free()
     return volume
+
+
+def cap_rays(name, obj, world):
+    """The production world-space bmesh's BVH, cast along the L's cap axis: through the notch it misses, through an
+    arm it hits (2026-12-02: with object-space normals the turned cap was triangulated over the notch)."""
+    from angelo_agent import collision_fit
+    bm = collision_fit._world_bmesh(obj, obj.matrix_world)
+    tree = BVHTree.FromBMesh(bm)
+    bm.free()
+    axis = (world.to_3x3() @ Vector((0, 0, 1))).normalized()
+    def hit(u, v):
+        return tree.ray_cast(world @ Vector((u, v, 0.4)) + axis * 2, -axis, 4)[0] is not None
+    record = {"notch_hit": hit(1.0, 1.0), "notch_far_hit": hit(1.6, 1.6), "arm_hit": hit(0.3, 1.5),
+              "other_arm_hit": hit(1.5, 0.3)}
+    state["shapes"].setdefault(name, {})["cap_rays"] = record
+    check("%s_cap_rays" % name, not record["notch_hit"] and not record["notch_far_hit"] and record["arm_hit"]
+          and record["other_arm_hit"])
 
 
 def decompose_case(name, obj, empty_points, max_hulls=8, max_hull_vertices=64):
@@ -244,6 +265,16 @@ def main():
             u_shape = solid("UChannel", prism([(0, 0), (3, 0), (3, 2), (2.4, 2), (2.4, 0.6), (0.6, 0.6),
                                                 (0.6, 2), (0, 2)], 1.0), Matrix.Translation((5, 0, 0)))
             decompose_case("u_channel", u_shape, [(6.5, 1.4, 0.5)])     # Between the arms.
+            # Turned or mirrored so the L-shaped caps' stored normals no longer match their faces: a world-space bmesh
+            # tessellated without normal_update filled the notch (2026-12-02), so a hull covered the inner corner.
+            for label, turn, place in (("l_block_flipped", Matrix.Rotation(math.pi, 4, 'Y'), (0, -6, 0)),
+                                       ("l_block_x120", Matrix.Rotation(2 * math.pi / 3, 4, 'X'), (-6, 0, 0)),
+                                       ("l_block_mirrored", Matrix.Diagonal((-1, 1, 1, 1)), (0, 6, 0))):
+                world = Matrix.Translation(place) @ turn
+                turned = solid(label, prism([(0, 0), (2, 0), (2, 0.6), (0.6, 0.6), (0.6, 2), (0, 2)], 0.8), world)
+                # (1, 1) lies in the notch but inside the L's convex hull, so a hull over the notch holds it.
+                decompose_case(label, turned, [tuple(world @ Vector(p)) for p in ((1.4, 1.4, 0.4), (1.0, 1.0, 0.4))])
+                cap_rays(label, turned, world)
 
             box = solid("Box", lambda bm: bmesh.ops.create_cube(bm, size=1.0), Matrix.Rotation(0.7, 4, 'Z'))
             result = fit(box, method='CONVEX', max_hulls=8, max_hull_vertices=64)
@@ -261,7 +292,7 @@ def main():
             hulls_hold_their_points(collision_fit)
             check("unreal_names", [collision_fit.unreal_name("Crate", i) for i in (0, 1, 12)]
                   == ["UCX_Crate_00", "UCX_Crate_01", "UCX_Crate_12"])
-        state["success"] = len(state["checks"]) == 1 + 3 * 3 + 4 and all(state["checks"].values())
+        state["success"] = len(state["checks"]) == 1 + 6 * 3 + 3 + 4 and all(state["checks"].values())
     except Exception:
         state["error"] = traceback.format_exc()
     REPORT.write_text(json.dumps(state, indent=2, default=str))

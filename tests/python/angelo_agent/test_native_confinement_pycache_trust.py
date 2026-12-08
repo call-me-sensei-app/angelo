@@ -57,6 +57,8 @@ class PycacheTrustTests(unittest.TestCase):
         """app_folders on stand-ins of bpy and the ui module, with ``prefix`` as the bytecode cache."""
         paths = {"LOCAL": str(self.installed), "SYSTEM": "", "SCRIPTS": str(self.user)}
         bpy = SimpleNamespace(
+            # The running executable, at the package's top above LOCAL (its folder is write-only for scripts).
+            app=SimpleNamespace(binary_path=str(self.installed.parent / "blender")),
             utils=SimpleNamespace(resource_path=lambda kind: paths.get(kind, ""),
                                   user_resource=lambda kind: paths.get(kind, str(self.work / "config" / kind))),
             context=SimpleNamespace(preferences=SimpleNamespace(filepaths=SimpleNamespace(script_directories=[]))))

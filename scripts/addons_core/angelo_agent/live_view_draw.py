@@ -29,8 +29,9 @@ import time
 import bpy
 
 from . import live_nav, live_windows
+from .rna_fields import property_declarations
 
-_offscreens = {}    # region pointer -> (GPUOffScreen, key of the picture it holds)
+_offscreens = {}    # region session number -> (GPUOffScreen, key of the picture it holds)
 navigation = live_nav.Sessions()   # Each worker session's own view, and the drag in progress.
 shown = None        # The session the 3D view showed at the last ``follow`` (None: the main one).
 inspected = None    # (session, object name, type label, region x, region y) of the last click on a live view.
@@ -207,7 +208,7 @@ def _draw():
         view, projection = matrices(session_id, space, region)
         key = (session_id, region.width, region.height, tuple(map(tuple, view)), tuple(map(tuple, projection)),
                _solid_key(space), live_view.revision(session_id))
-        pointer = region.as_pointer()
+        pointer = region.session_uid
         kept = _offscreens.get(pointer)
         if kept is None or kept[1] != key:
             offscreen = kept[0] if kept is not None and (kept[0].width, kept[0].height) == (
@@ -278,22 +279,27 @@ def _draw_chip(area, region, session_id):
     """The live view's own label at the top, below any header drawn over the view: whose part this is and that it is
     read-only; the inspected object."""
     import gpu
-    from . import card_kit as kit, chat_view, ui_tokens as tk
+    from . import canvas_rtl, card_kit as kit, chat_view, ui_tokens as tk
     from .ui_text import iface_
     scale = chat_view.ui_scale()
     size = tk.TYPE_SMALL * scale
     line, (x, y, width, height) = _chip(area, region, session_id)
     gpu.state.blend_set('ALPHA')
-    chat_view.shape(x, y, width, height, tk.TIP_FILL, height / 2)
-    chat_view.shape(x + 12 * scale, y + height / 2 - 3 * scale, 6 * scale, 6 * scale, kit.TEAL, 3 * scale)
-    chat_view.text(line, x + 22 * scale, y + 8 * scale, size, tk.TIP_TEXT)
-    if inspected is not None and inspected[0] == session_id:
-        _session, label, kind, px, py = inspected
-        text = iface_("{name} · {kind}", name=label, kind=kind) if kind else label
-        w = chat_view.measure(text, size, scale=1.0) + 20 * scale
-        chat_view.shape(px + 12 * scale, py - 30 * scale, w, 24 * scale, tk.TIP_FILL, 8 * scale)
-        chat_view.text(text, px + 22 * scale, py - 23 * scale, size, tk.TIP_TEXT)
-    gpu.state.blend_set('NONE')
+    canvas_rtl.begin(region.width)   # The chips read from the right in a right-to-left language; the picture never.
+    try:
+        chat_view.shape(x, y, width, height, tk.TIP_FILL, height / 2)
+        chat_view.shape(x + 12 * scale, y + height / 2 - 3 * scale, 6 * scale, 6 * scale, kit.TEAL, 3 * scale)
+        chat_view.text(line, x + 22 * scale, y + 8 * scale, size, tk.TIP_TEXT)
+        if inspected is not None and inspected[0] == session_id:
+            _session, label, kind, px, py = inspected
+            px = canvas_rtl.layout_x(px, canvas_rtl.axis())   # The pointer's spot, as the mirrored layout sees it.
+            text = iface_("{name} · {kind}", name=label, kind=kind) if kind else label
+            w = chat_view.measure(text, size, scale=1.0) + 20 * scale
+            chat_view.shape(px + 12 * scale, py - 30 * scale, w, 24 * scale, tk.TIP_FILL, 8 * scale)
+            chat_view.text(text, px + 22 * scale, py - 23 * scale, size, tk.TIP_TEXT)
+    finally:
+        canvas_rtl.end()
+        gpu.state.blend_set('NONE')
 
 
 def inspect(session_id, area, region, x, y):
@@ -315,7 +321,7 @@ def inspect(session_id, area, region, x, y):
 def _type_name(value):
     """An object type's name as Blender's interface shows it (translated), from its enum value."""
     from .ui_text import iface_
-    for item in bpy.types.Object.bl_rna.properties["type"].enum_items:
+    for item in property_declarations(bpy.types.Object.bl_rna)["type"].enum_items:
         if item.value == value:
             return iface_(item.name)
     return ""
@@ -328,14 +334,15 @@ def held(area):
     area.tag_redraw()
     if _notice_timer:
         return   # Its redraw is already set; the notice just lasts longer.
-    pointer = area.as_pointer()   # Never the area itself: it may be gone when the timer runs.
+    pointer = area.session_uid   # Never the area itself: it may be gone when the timer runs.
 
     def redraw():
-        if time.monotonic() < notice_until:
-            return notice_until - time.monotonic() + 0.05
+        now = time.monotonic()   # One reading: a second one could pass notice_until and return a negative delay.
+        if now < notice_until:
+            return notice_until - now + 0.05
         _notice_timer.clear()
         for _window, item in live_windows.window_areas(bpy.context.window_manager):
-            if item.as_pointer() == pointer:
+            if item.session_uid == pointer:
                 item.tag_redraw()
         return None
     _notice_timer.append(pointer)

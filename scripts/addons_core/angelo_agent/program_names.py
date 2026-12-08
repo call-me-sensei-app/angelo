@@ -70,13 +70,32 @@ NAMED = "named_memberships"
 MASTER_COLLECTION = "Scene Collection"
 PLACEHOLDER = "__angelo_name_"
 TEMPORARY = "__angelo_rename_"
-PRIVATE_PREFIXES = ("__angelo_copy_", PLACEHOLDER, TEMPORARY)  # Staged copies, claims, commit's temporary names.
+USED = "__angelo_used_"  # An object this program made and used up, off the stage until it ends (program_temporaries).
+PRIVATE_PREFIXES = ("__angelo_copy_", PLACEHOLDER, TEMPORARY, USED)  # Staged copies, claims, commit's temporary names.
 _NUMBERED = re.compile(r"\.\d+$")  # The numeric suffix Blender splits off (BLI_string_split_name_number).
 
 
 def private_name(name):
     """Whether ``name`` is one of the private names staging and commit use, never an artist's object."""
     return isinstance(name, str) and name.startswith(PRIVATE_PREFIXES)
+
+
+def park_temporary_names(objects, planned=None, extras=None):
+    """Give bulk-created copies unique private temporary names before assigning any planned names.
+
+    Bulk copy allocation lets Blender auto-assign ``.NNN`` suffixes up front (e.g. ``Post.001``,
+    ``Post.002``), which can collide with the planned names of earlier copies when the name planner
+    skips a reserved ``.001`` name. When ``planned`` is supplied and program order is not reordered,
+    a copy that already holds its own distinct planned name cannot occupy any sibling's planned name
+    and needs no temporary rename; every other copy is parked under ``TEMPORARY`` first.
+    """
+    prefix = "%s%s_" % (TEMPORARY, uuid.uuid4().hex[:8])
+    park_all = (planned is None or len(planned) != len(objects)
+                or (extras is not None and _reordered(extras))
+                or len(set(planned)) != len(planned))
+    for index, obj in enumerate(objects):
+        if park_all or obj.name != planned[index]:
+            obj.name = "%s%d" % (prefix, index)
 
 
 def _removed(extras):
@@ -289,7 +308,8 @@ def record_kept_elsewhere(extras, originals, deleted, bound):
         extras[KEPT_ELSEWHERE] = kept
 
 
-_NAMED_CREATIONS = frozenset({"create_primitive", "create_object", "camera_create", "light_create", "armature_create"})
+_NAMED_CREATIONS = frozenset({"create_primitive", "create_object", "camera_create", "light_create",
+                              "armature_create", "create_lathe", "create_sweep", "anime_character_base"})
 
 
 def _request(operation):
@@ -299,6 +319,9 @@ def _request(operation):
     reference = ("$" + alias.lstrip("$")) if alias else None
     if kind == "object_rename":
         return operation["target"], params["name"]
+    if kind == "scene_studio_setup" and params.get("camera_name"):
+        cam_alias = params.get("camera_alias")
+        return (("$" + cam_alias.lstrip("$")) if cam_alias else None), params["camera_name"]
     if (kind in _NAMED_CREATIONS or kind in {"object_duplicate", "object_convert"}) and params.get("name"):
         return reference, params["name"]
     return None

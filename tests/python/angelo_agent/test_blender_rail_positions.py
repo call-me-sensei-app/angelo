@@ -129,7 +129,7 @@ def find_circle(window):
     for frame, (ox, oy) in (('window', (region.x, region.y)), ('region', (0, 0))):
         points = [(x, y) for x in range(max(0, int(left)), min(region.width, int(right) + 1))
                   for y in range(max(0, int(bottom)), min(region.height, int(top) + 1))
-                  if rail_minimized.hit(window.as_pointer(), ox + x, oy + y)]
+                  if rail_minimized.hit(window.session_uid, ox + x, oy + y)]
         if not points:
             continue
         x0, x1 = min(p[0] for p in points) - coarse, max(p[0] for p in points) + coarse
@@ -137,7 +137,7 @@ def find_circle(window):
         # Reconstruct the whole disc, including any part under a native region: the geometry oracle must see it.
         fine = [(x, y) for x in range(max(0, x0), min(region.width, x1 + 1))
                 for y in range(max(0, y0), min(region.height, y1 + 1))
-                if rail_minimized.hit(window.as_pointer(), ox + x, oy + y)]
+                if rail_minimized.hit(window.session_uid, ox + x, oy + y)]
         return geometry.circle_from_hits(fine), frame
     return None, None
 
@@ -158,7 +158,7 @@ def cramped(tag):
     area, region = fx.window_region(S.window)
     native = geometry.view_obstacles(area.regions, region)
     box = geometry.clear_box(native, (region.width, region.height))
-    pointer = S.window.as_pointer()
+    pointer = S.window.session_uid
     if integer_disc_room(box):
         yield from stages.cramped(tag)
         placed = rail_minimized._places.get(pointer)
@@ -185,13 +185,13 @@ def cramped(tag):
 def pixel_recovery(tag, point=None):
     """Real integer input, viewport expansion and guaranteed restoration, including failed probes."""
     from angelo_agent import rail_minimized, parallel_sessions
-    pointer = S.window.as_pointer()
+    pointer = S.window.session_uid
     active = parallel_sessions._active()
     if S.window.screen.show_fullscreen:
         raise RuntimeError('pixel probe requires a normal screen, not Focus Mode or a maximized area')
     original_screen = S.window.screen.as_pointer()
     def layout():
-        return tuple((a.as_pointer(), a.type, a.x, a.y, a.width, a.height) for a in S.window.screen.areas)
+        return tuple((a.session_uid, a.type, a.x, a.y, a.width, a.height) for a in S.window.screen.areas)
     original_layout, press_sent = layout(), False
     try:
         if point is not None:

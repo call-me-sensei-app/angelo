@@ -49,6 +49,10 @@ const char *move_tree_refusal(const TreeVerdict verdict)
       return "An agent script can't move this folder: a folder inside it can't be read to check it for links.";
     case TreeVerdict::Network:
       return "An agent script can't move this folder: its path leads to the network.";
+    case TreeVerdict::Protected:
+      return "An agent script can't move a folder that holds a folder Angelo protects (its private state, a startup "
+             "folder or files its tools saved): moved, it would no longer be protected where Angelo writes. Move the "
+             "other files inside it instead.";
   }
   return "An agent script can't move this folder.";
 }
@@ -86,13 +90,30 @@ bool name_surrogate(const DWORD attributes, const DWORD tag)
   if (!(attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
     return false;
   }
-  return IsReparseTagNameSurrogate(tag) ||
+  return links::reparse_is_link(attributes, true, tag) ||
          ((attributes & FILE_ATTRIBUTE_DIRECTORY) && !links::reparse_tag_keeps_data(uint32_t(tag)));
+}
+
+/** A name as UTF-8 (`ProtectedFolder` reads it); empty when it can't be converted (then no name matches it). */
+std::string utf8_of(const wchar_t *name)
+{
+  const int needed = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name, -1, nullptr, 0, nullptr, nullptr);
+  if (needed <= 1) {
+    return {};
+  }
+  std::string out(size_t(needed), '\0');
+  WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name, -1, out.data(), needed, nullptr, nullptr);
+  out.resize(size_t(needed - 1));
+  return out;
 }
 
 }  // namespace
 
-TreeVerdict move_tree_verdict(const std::string &path, const int dir_fd, const size_t limit, size_t *entries)
+TreeVerdict move_tree_verdict(const std::string &path,
+                              const int dir_fd,
+                              const size_t limit,
+                              size_t *entries,
+                              const ProtectedFolder *protected_folder)
 {
   (void)dir_fd;
   size_t walked = 0;
@@ -102,7 +123,7 @@ TreeVerdict move_tree_verdict(const std::string &path, const int dir_fd, const s
   if (path.empty()) {
     return TreeVerdict::Plain;
   }
-  if (network_lookup(path, -1, false) != Refusal::None) {
+  if (network_lookup(move_lookup_spelling(path, -1), -1, false) != Refusal::None) {
     return TreeVerdict::Network; /* Nothing looked up through a link to a share on the way. */
   }
   std::wstring decoded;
@@ -131,9 +152,12 @@ TreeVerdict move_tree_verdict(const std::string &path, const int dir_fd, const s
     }
   }
   std::vector<std::wstring> folders{root};
+  std::vector<std::string> relatives{std::string()}; /* Each folder's path below the moved one, as UTF-8. */
   while (!folders.empty()) {
     const std::wstring folder = std::move(folders.back());
     folders.pop_back();
+    const std::string relative = std::move(relatives.back());
+    relatives.pop_back();
     HANDLE list = FindFirstFileExW((folder + L"\\*").c_str(),
                                    FindExInfoBasic,
                                    &found,
@@ -161,7 +185,25 @@ TreeVerdict move_tree_verdict(const std::string &path, const int dir_fd, const s
         break;
       }
       if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-        folders.push_back(folder + L"\\" + name);
+        const std::wstring child = folder + L"\\" + name;
+        const std::string child_name = utf8_of(name);
+        const std::string child_relative = relative.empty() ? child_name : relative + "\\" + child_name;
+        if (protected_folder) {
+          /* Its identity from its own handle: a protected folder is matched by it wherever it is, so one that can't
+           * be read can't be told apart, and the move is refused. */
+          const std::optional<std::pair<uint64_t, uint64_t>> identity = folder_identity(utf8_of(child.c_str()));
+          if (!identity) {
+            verdict = TreeVerdict::Unreadable;
+            break;
+          }
+          const WalkFolder seen{child_relative, child_name, identity};
+          if ((*protected_folder)(seen)) {
+            verdict = TreeVerdict::Protected;
+            break;
+          }
+        }
+        folders.push_back(child);
+        relatives.push_back(child_relative);
       }
     } while (FindNextFileW(list, &found));
     const DWORD error = verdict == TreeVerdict::Plain ? GetLastError() : ERROR_NO_MORE_FILES;
@@ -237,7 +279,11 @@ std::vector<std::string> names_of(const std::string &path, const int dir_fd)
 #  endif
 }  // namespace
 
-TreeVerdict move_tree_verdict(const std::string &path, const int dir_fd, const size_t limit, size_t *entries)
+TreeVerdict move_tree_verdict(const std::string &path,
+                              const int dir_fd,
+                              const size_t limit,
+                              size_t *entries,
+                              const ProtectedFolder *protected_folder)
 {
   size_t walked = 0;
   if (entries) {
@@ -246,7 +292,7 @@ TreeVerdict move_tree_verdict(const std::string &path, const int dir_fd, const s
   if (path.empty()) {
     return TreeVerdict::Plain;
   }
-  if (network_lookup(path, dir_fd, false) != Refusal::None) {
+  if (network_lookup(move_lookup_spelling(path, dir_fd), dir_fd, false) != Refusal::None) {
     return TreeVerdict::Network; /* Nothing looked up through the automounter or a link to it on the way. */
   }
 #  ifdef __APPLE__
@@ -280,6 +326,7 @@ TreeVerdict move_tree_verdict(const std::string &path, const int dir_fd, const s
   /* Depth first; each open folder holds a descriptor, so the depth is capped too (a deeper tree: refused). */
   constexpr size_t depth_limit = 128;
   std::vector<DIR *> open;
+  std::vector<std::string> relatives{std::string()}; /* Each open folder's path below the moved one. */
   TreeVerdict verdict = TreeVerdict::Plain;
   DIR *first = fdopendir(root);
   if (first == nullptr) {
@@ -297,6 +344,7 @@ TreeVerdict move_tree_verdict(const std::string &path, const int dir_fd, const s
       }
       closedir(folder);
       open.pop_back();
+      relatives.pop_back();
       continue;
     }
     const char *name = entry->d_name;
@@ -324,6 +372,15 @@ TreeVerdict move_tree_verdict(const std::string &path, const int dir_fd, const s
     if (type != DT_DIR) {
       continue;
     }
+    const std::string own_name(name);
+    const std::string relative = relatives.back().empty() ? own_name : relatives.back() + "/" + own_name;
+    if (protected_folder) {
+      const WalkFolder seen{relative, own_name, std::pair<uint64_t, uint64_t>(before.st_dev, before.st_ino)};
+      if ((*protected_folder)(seen)) {
+        verdict = TreeVerdict::Protected;
+        break;
+      }
+    }
     if (before.st_dev != self.st_dev) {
       verdict = TreeVerdict::Link; /* Another file system, or an automount trigger: never opened. */
       break;
@@ -350,6 +407,7 @@ TreeVerdict move_tree_verdict(const std::string &path, const int dir_fd, const s
       break;
     }
     open.push_back(next);
+    relatives.push_back(relative);
   }
   for (DIR *folder : open) {
     closedir(folder);

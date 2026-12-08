@@ -789,6 +789,18 @@ struct ViewLink;
 struct Block {
   Block *next = nullptr, *prev = nullptr;
 
+  /** Angelo (`UI_angelo_dialog_disclosure`): a dialog whose confirm runs only once painted. */
+  bool angelo_guarded = false;
+  /** Angelo: this build shows a dialog's every sentence (its size is the dialog's measurement). */
+  bool angelo_disclosing = false;
+  /** Angelo: its measurement still differed from the one its draw read after the popup's retry:
+   * its confirm stays withheld until a later build settles it. */
+  bool angelo_unsettled = false;
+  /** Angelo: the measurement its draw read (width, height, margin x, margin y). */
+  float angelo_measure_seen[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  /** Angelo: drawn at least once (`UI_angelo_dialog_confirm_armed`). */
+  bool angelo_painted = false;
+
   Vector<std::unique_ptr<Button>> buttons_ptrs;
   Vector<std::shared_ptr<TextWrapCache>> text_wrap_cache;
   Vector<std::shared_ptr<MarkdownLayoutCache>> markdown_layout_cache;
@@ -1140,6 +1152,11 @@ struct PopupBlockCreate {
 /** Angelo: whether an agent script runs on this thread now (grant_operators.rst): a popup opened
  * then is the script's, so its buttons mint no grant ticket, whatever operator opened it. */
 bool ui_popup_opened_by_agent();
+/** Angelo: block-ownership lookup behind #UI_angelo_dialog_disclosure, split out for unit tests. */
+void ui_angelo_dialog_disclosure_for(PopupBlockHandle *building,
+                                     Block *block,
+                                     bool disclosing,
+                                     float r_measure[4]);
 
 struct PopupBlockHandle {
   /* internal */
@@ -1147,6 +1164,20 @@ struct PopupBlockHandle {
   /** Angelo: opened while an agent script ran (`ui_popup_opened_by_agent`): its buttons, and
    * every block it rebuilds, mint no grant ticket for the person's press. */
   bool angelo_from_agent = ui_popup_opened_by_agent();
+  /** Angelo: button teardown after a pointer exit retires the stock tip and keeps a pending canvas handoff. */
+  bool tooltip_hover_exit = false;
+  /** An edited popup clears the handoff on acceptance, including edits the opener applies later. */
+  bool tooltip_had_value_update = false;
+  /** Angelo: the last disclosing build's laid-out size and the window's popup margins
+   * (`UI_angelo_dialog_disclosure`); zeros before one. */
+  float angelo_disclosure[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  /** Angelo: the popup is being built again on its measurement (`popup_block_refresh`), and whether
+   * the build it replaces was a refresh (it positions as that build would have). */
+  bool angelo_retrying = false;
+  bool angelo_retry_refresh = false;
+  /** Angelo: what the popup covered before the build its retry replaces (the trial build publishes
+   * no cover of its own). */
+  rcti angelo_cover_before = {0, 0, 0, 0};
 
   /** Use only for #BLOCK_MOVEMOUSE_QUIT popups. */
   float towards_xy[2];

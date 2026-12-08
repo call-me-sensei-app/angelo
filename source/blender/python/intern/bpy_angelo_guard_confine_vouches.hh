@@ -22,7 +22,7 @@ enum class Scope { Session, Call, Pick, Typed, Root, Run };
 struct Facts {
   bool exists = false;
   bool directory = false;
-  bool link = false; /* A symbolic link, or on Windows any reparse point (a junction included). */
+  bool link = false; /* A symbolic link, or on Windows a name-surrogate reparse point (or unreadable reparse tag). */
   uint64_t links = 0;
   uint64_t device = 0;
   uint64_t number[2] = {0, 0};
@@ -32,14 +32,35 @@ struct Facts {
 };
 
 Facts facts_of(const std::string &path);
-/** Record `key` (a resolved key, writable.cc's `key_of`); `facts`: the file's now, its identity kept. */
-bool add(const std::string &key, const Facts &facts, bool folder, bool recursive, Scope scope, const std::string &tag);
+/** Record `key` (a resolved key from writable_paths.cc) with the file's current identity. */
+bool add(const std::string &key,
+         const Facts &facts,
+         bool folder,
+         bool recursive,
+         Scope scope,
+         const std::string &tag,
+         const std::string &setting = {},
+         const std::string &document = {},
+         bool changed = false,
+         const std::string &previous_key = {},
+         const std::string &previous_setting = {},
+         const std::string &previous_document = {});
 /** Whether an entry covers `key`: that file by its name, or one inside a folder named for it. Never a TYPED entry:
  * those count only for the writer that reads their property (`matches_typed`). A PICK entry only with `picks`
- * (an unconfined caller: writable.cc). */
+ * (an unconfined caller: writable_access.cc). */
 bool matches(const std::string &key, const Facts &now, bool picks = true);
 /** Whether the person typed `key` (that file, or its folder) into the property `tag` names. */
 bool matches_typed(const std::string &key, const std::string &tag);
+/** Whether any typed confirmation exists (lock-free O(1), no filesystem work). */
+bool has_any_typed();
+/** Whether recording this setting would cover the file or its immediate folder. */
+bool typed_path_covers(const std::string &key, const std::string &setting, bool folder);
+/** Exact setting and path context, for writers that supply their own derivation. */
+bool matches_typed_value(const std::string &key,
+                         const std::string &tag,
+                         const std::string &setting,
+                         const std::string &document,
+                         bool require_change = false);
 /** Whether a file named for the session lies directly in `folder` (a resolved key), or anywhere below it. */
 bool file_named_in(const std::string &folder, bool at_any_depth);
 /** Whether `now` is the very file (by identity) a file entry named. */
@@ -54,7 +75,8 @@ bool program_named(const std::string &key, const Facts &now);
 bool add_program(const std::string &key, const Facts &facts, bool keep_captured);
 /** Whether a program recorded at `key` (Scope::Run) is no longer the file it captured: what its refusal says. */
 bool program_changed(const std::string &key, const Facts &now);
-/** Forget a named path (narrowing): never a program's record (Scope::Run), which only a new process starts afresh. */
+/** Forget a named path (narrowing): never a program's record (Scope::Run) or a fixed folder (Scope::Root), which only
+ * a new process starts afresh. Neither is trimmed either. */
 void forget(const std::string &key, bool folder, bool calls_only);
 void forget_scope(Scope scope);
 void forget_tag(const std::string &tag);

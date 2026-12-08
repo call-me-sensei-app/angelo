@@ -1042,6 +1042,13 @@ GHOST_TSuccess GHOST_WindowX11::setOrder(GHOST_TWindowOrder order)
     XWindowAttributes attr;
     Atom atom;
 
+    /* Request ICCCM deiconification alongside XRaiseWindow and _NET_ACTIVE_WINDOW when the
+     * window is iconified so both ICCCM and EWMH window managers restore and activate it
+     * without requiring a prior setState(Normal) call to succeed. */
+    if (icccmGetState() == IconicState) {
+      XMapWindow(display_, window_);
+    }
+
     /* We use both #XRaiseWindow and #_NET_ACTIVE_WINDOW, since some
      * window managers ignore the former (e.g. KWIN from KDE) and others
      * don't implement the latter (e.g. FLUXBOX before 0.9.9). */

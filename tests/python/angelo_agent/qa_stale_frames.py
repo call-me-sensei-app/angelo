@@ -118,7 +118,7 @@ def _drawn():
         return
     now = time.monotonic()
     _state["draws"] += 1
-    key = region.as_pointer()
+    key = region.session_uid
     width, height = region.width, region.height
     try:
         read = gpu.state.active_framebuffer_get().read_color(0, 0, width, height, 4, 0, 'UBYTE')
@@ -161,7 +161,7 @@ def _tick():
                 if not _in_scope(area):
                     continue
                 for region in area.regions:
-                    key = region.as_pointer()
+                    key = region.session_uid
                     live.add(key)
                     entry = _regions.get(key)
                     if entry is None or entry["asked"]:

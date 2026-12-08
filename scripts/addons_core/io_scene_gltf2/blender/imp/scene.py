@@ -88,7 +88,8 @@ class BlenderScene():
                 anim_name = gltf.data.animations[0].track_name
                 BlenderAnimation.restore_animation(gltf, anim_name)
 
-                if hasattr(bpy.data.scenes[0], "gltf2_animation_applied"):
+                if (not gltf.import_settings.get('angelo_one_file')
+                        and hasattr(bpy.data.scenes[0], "gltf2_animation_applied")):
                     bpy.data.scenes[0].gltf2_animation_applied = bpy.data.scenes[0].gltf2_animation_tracks.find(
                         gltf.data.animations[0].track_name)
 

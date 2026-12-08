@@ -128,7 +128,8 @@ class AssetMarkHelper {
   struct Stats {
     int tot_created = 0;
     int tot_already_asset = 0;
-    ID *last_id = nullptr;
+    /* Angelo: its name, copied: the ID may be freed by a later turn's preview request. */
+    std::string last_id_name;
   };
 
   Stats stats;
@@ -136,22 +137,20 @@ class AssetMarkHelper {
 
 void AssetMarkHelper::operator()(const bContext &C, const Span<PointerRNA> ids)
 {
-  for (const PointerRNA &ptr : ids) {
-    BLI_assert(RNA_struct_is_ID(ptr.type));
-
-    ID *id = static_cast<ID *>(ptr.data);
-    if (id->asset_data) {
+  /* Angelo: each ID found again before its turn: a preview request runs handlers and drivers that
+   * can free any of them (#ED_ids_found_again_foreach). */
+  ED_ids_found_again_foreach(&C, ids, [&](ID &id) {
+    if (id.asset_data) {
       stats.tot_already_asset++;
-      continue;
+      return true;
     }
-
-    if (mark_id(id)) {
-      generate_preview(&C, id);
-
-      stats.last_id = id;
+    if (mark_id(&id)) {
+      stats.last_id_name = id.name + 2;
       stats.tot_created++;
+      generate_preview(&C, &id);
     }
-  }
+    return true;
+  });
 }
 
 bool AssetMarkHelper::wasSuccessful() const
@@ -177,7 +176,7 @@ void AssetMarkHelper::reportResults(ReportList &reports) const
   /* User feedback on success. */
   else if (stats.tot_created == 1) {
     /* If only one data-block: Give more useful message by printing asset name. */
-    BKE_reportf(&reports, RPT_INFO, "Data-block '%s' is now an asset", stats.last_id->name + 2);
+    BKE_reportf(&reports, RPT_INFO, "Data-block '%s' is now an asset", stats.last_id_name.c_str());
   }
   else {
     BKE_reportf(&reports, RPT_INFO, "%i data-blocks are now assets", stats.tot_created);

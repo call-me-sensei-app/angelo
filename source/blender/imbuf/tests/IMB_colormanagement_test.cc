@@ -2,6 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <chrono>
+#include <cstdio>
 #include <sstream>
 
 #include "testing/testing.h"
@@ -479,6 +481,175 @@ TEST_F(ColorManagementProjectConfigTest, reload_only_when_config_changes)
   ASSERT_TRUE(switch_to_project_config("ocio://default"));
   EXPECT_FALSE(colormanage_config_reload(bmain_));
   EXPECT_FALSE(switch_to_project_config("ocio://default"));
+}
+
+TEST_F(ColorManagementConfigSwitchTest, icc_profile_cache_parity_and_reload)
+{
+  const ColorSpace *p3 = IMB_colormanagement_space_get_named("Display P3");
+  ASSERT_NE(p3, nullptr);
+  const ColorSpace *rec2020 = IMB_colormanagement_space_get_named("Rec.2020");
+  ASSERT_NE(rec2020, nullptr);
+
+  const Vector<char> p3_first = IMB_colormanagement_space_to_icc_profile(p3);
+  ASSERT_FALSE(p3_first.is_empty());
+  const Vector<char> rec2020_first = IMB_colormanagement_space_to_icc_profile(rec2020);
+  ASSERT_FALSE(rec2020_first.is_empty());
+
+  constexpr int kIters = 1000;
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < kIters; i++) {
+    const Vector<char> prof = IMB_colormanagement_space_to_icc_profile((i & 1) ? p3 : rec2020);
+    ASSERT_EQ(prof, (i & 1) ? p3_first : rec2020_first);
+  }
+  const auto t1 = std::chrono::steady_clock::now();
+  const double elapsed_ms =
+      std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count() / 1000.0;
+  printf("[ICC PROFILE] %dx lookups=%.2fms (%.4fms/lookup)\n",
+         kIters,
+         elapsed_ms,
+         elapsed_ms / kIters);
+  fflush(stdout);
+
+  /* Reloading OCIO config must invalidate cache and return identical profile cleanly. */
+  ASSERT_TRUE(IMB_colormanagement_switch_config(blender_config_path().c_str()));
+  const ColorSpace *p3_after = IMB_colormanagement_space_get_named("Display P3");
+  ASSERT_NE(p3_after, nullptr);
+  EXPECT_EQ(IMB_colormanagement_space_to_icc_profile(p3_after), p3_first);
+}
+
+TEST_F(ColorManagementConfigSwitchTest, icc_profile_cache_distinct_config_and_file_updates)
+{
+  /* Write a modified copy of Blender's OCIO config where Display P3 uses Rec.2020's interop_id,
+   * so switching configs retains the SAME `const ColorSpace *` pointer while changing its ICC
+   * profile bytes. */
+  const std::string base_config_path = blender_config_path();
+  const ColorSpace *p3 = IMB_colormanagement_space_get_named("Display P3");
+  const ColorSpace *rec2020 = IMB_colormanagement_space_get_named("Rec.2020");
+  ASSERT_NE(p3, nullptr);
+  ASSERT_NE(rec2020, nullptr);
+
+  const Vector<char> p3_bytes = IMB_colormanagement_space_to_icc_profile(p3);
+  const Vector<char> rec2020_bytes = IMB_colormanagement_space_to_icc_profile(rec2020);
+  ASSERT_FALSE(p3_bytes.is_empty());
+  ASSERT_FALSE(rec2020_bytes.is_empty());
+  ASSERT_NE(p3_bytes, rec2020_bytes);
+
+  const std::string p3_interop = p3->interop_id();
+  const std::string rec2020_interop = rec2020->interop_id();
+  ASSERT_FALSE(p3_interop.empty());
+  ASSERT_FALSE(rec2020_interop.empty());
+  ASSERT_NE(p3_interop, rec2020_interop);
+
+  fstream base_stream(base_config_path, std::ios::in);
+  ASSERT_TRUE(base_stream.is_open());
+  std::stringstream ss;
+  ss << base_stream.rdbuf();
+  std::string mod_text = ss.str();
+
+  /* Keep search_path pointing to the release colormanagement directories so OCIO resolves ICC
+   * and LUT files from the temporary config location. */
+  char cm_dir[FILE_MAX];
+  BLI_path_join(cm_dir,
+                sizeof(cm_dir),
+                blender::tests::flags_test_release_dir().c_str(),
+                "datafiles",
+                "colormanagement");
+  const std::string sp_old = "search_path: \"icc:luts:filmic\"";
+  const size_t sp_pos = mod_text.find(sp_old);
+  ASSERT_NE(sp_pos, std::string::npos);
+  const std::string sp_new = std::string("search_path: \"") + cm_dir + "/icc:" + cm_dir +
+                             "/luts:" + cm_dir + "/filmic\"";
+  mod_text.replace(sp_pos, sp_old.size(), sp_new);
+
+  const std::string target_line = "interop_id: " + p3_interop;
+  const size_t pos = mod_text.find(target_line);
+  ASSERT_NE(pos, std::string::npos);
+  mod_text.replace(pos, target_line.size(), "interop_id: " + rec2020_interop);
+
+  const std::string icc_line = "icc_profile_name: srgb_p3d65_display.icc";
+  const size_t icc_pos = mod_text.find(icc_line);
+  ASSERT_NE(icc_pos, std::string::npos);
+  mod_text.replace(icc_pos, icc_line.size(), "icc_profile_name: g24_rec2020_display.icc");
+
+  char mod_config_path[FILE_MAX];
+  BLI_path_join(
+      mod_config_path, sizeof(mod_config_path), BKE_tempdir_session(), "distinct_icc_config.ocio");
+  {
+    fstream out(mod_config_path, std::ios::out | std::ios::trunc);
+    ASSERT_TRUE(out.is_open());
+    out << mod_text;
+  }
+
+  ASSERT_TRUE(IMB_colormanagement_switch_config(mod_config_path));
+  const ColorSpace *p3_switched = IMB_colormanagement_space_get_named("Display P3");
+  /* Pointer stability across config switch: same pointer MUST now yield Rec.2020 ICC bytes. */
+  EXPECT_EQ(p3_switched, p3);
+  EXPECT_EQ(IMB_colormanagement_space_to_icc_profile(p3_switched), rec2020_bytes);
+
+  /* Switch back and confirm original Display P3 ICC bytes are restored. */
+  ASSERT_TRUE(IMB_colormanagement_switch_config(base_config_path.c_str()));
+  EXPECT_EQ(IMB_colormanagement_space_to_icc_profile(p3), p3_bytes);
+  BLI_delete(mod_config_path, false, false);
+}
+
+TEST_F(ColorManagementProjectConfigTest, icc_profile_cache_reloads_replaced_and_restored_file)
+{
+  /* Point BLENDER_SYSTEM_DATAFILES to a writable temp colormanagement tree so we can test
+   * missing -> restored (negative lookup not cached) and in-place file replacement (mtime/size
+   * identity invalidation). */
+  char temp_datafiles[FILE_MAX];
+  char temp_cm_dir[FILE_MAX];
+  char temp_icc_dir[FILE_MAX];
+  BLI_path_join(temp_datafiles, sizeof(temp_datafiles), BKE_tempdir_session(), "cm_icc_test_df");
+  BLI_path_join(temp_cm_dir, sizeof(temp_cm_dir), temp_datafiles, "colormanagement");
+  BLI_path_join(temp_icc_dir, sizeof(temp_icc_dir), temp_cm_dir, "icc");
+  ASSERT_TRUE(BLI_dir_create_recursive(temp_icc_dir));
+
+  char temp_cfg[FILE_MAX];
+  BLI_path_join(temp_cfg, sizeof(temp_cfg), temp_cm_dir, BCM_CONFIG_FILE);
+  ASSERT_EQ(BLI_copy(blender_config_path().c_str(), temp_cfg), 0);
+
+  const ColorSpace *p3_orig = IMB_colormanagement_space_get_named("Display P3");
+  ASSERT_NE(p3_orig, nullptr);
+  const std::string p3_interop = p3_orig->interop_id();
+  ASSERT_FALSE(p3_interop.empty());
+
+  char icc_file[FILE_MAX];
+  BLI_path_join(icc_file, sizeof(icc_file), temp_icc_dir, (p3_interop + ".icc").c_str());
+
+  const char *prev_df = BLI_getenv("BLENDER_SYSTEM_DATAFILES");
+  std::string saved_df = prev_df ? prev_df : "";
+  BLI_setenv("BLENDER_SYSTEM_DATAFILES", temp_datafiles);
+
+  ASSERT_TRUE(IMB_colormanagement_switch_config(temp_cfg));
+  const ColorSpace *p3 = IMB_colormanagement_space_get_named("Display P3");
+  ASSERT_NE(p3, nullptr);
+
+  /* File absent -> returns empty, and MUST NOT permanently cache empty result. */
+  EXPECT_TRUE(IMB_colormanagement_space_to_icc_profile(p3).is_empty());
+
+  /* Create ICC file -> next lookup loads bytes immediately. */
+  const std::string payload_v1 = "FAKE_ICC_PROFILE_V1_PAYLOAD";
+  {
+    fstream f(icc_file, std::ios::out | std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(f.is_open());
+    f.write(payload_v1.data(), std::streamsize(payload_v1.size()));
+  }
+  const Vector<char> got_v1 = IMB_colormanagement_space_to_icc_profile(p3);
+  ASSERT_EQ(std::string(got_v1.data(), got_v1.size()), payload_v1);
+
+  /* Overwrite ICC file with different size/contents -> identity check invalidates and reloads. */
+  const std::string payload_v2 = "FAKE_ICC_PROFILE_V2_REPLACED_LONGER_PAYLOAD";
+  {
+    fstream f(icc_file, std::ios::out | std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(f.is_open());
+    f.write(payload_v2.data(), std::streamsize(payload_v2.size()));
+  }
+  const Vector<char> got_v2 = IMB_colormanagement_space_to_icc_profile(p3);
+  ASSERT_EQ(std::string(got_v2.data(), got_v2.size()), payload_v2);
+
+  /* Restore environment before TearDown. */
+  BLI_setenv("BLENDER_SYSTEM_DATAFILES", saved_df.empty() ? nullptr : saved_df.c_str());
 }
 
 }  // namespace blender::imbuf::tests

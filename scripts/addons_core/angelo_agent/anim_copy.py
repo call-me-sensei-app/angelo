@@ -17,10 +17,12 @@ the same object (a duplicate in time): the source keys are read first.
 
 import numpy as np
 
-from .anim_channels import (AnimationError, MAX_KEYS, FRAME_EPSILON, channelbag, guard, select_curves)
+from .anim_channels import (AnimationError, MAX_KEYS, FRAME_EPSILON, channelbag, guard, require_editable_source,
+                            select_curves)
 from .anim_keys import KeyTable, key_rows, moved_merge
 from .action_context import _readback
 from .program_names import name_new_slot
+from .rna_fields import property_declarations
 
 
 def _target_action(context, obj, target):
@@ -36,6 +38,7 @@ def _target_action(context, obj, target):
         animation.action = action
         return action
     guard(context, target, "object")
+    require_editable_source(context, obj, context.extras.get("live_names", {}).get(target, obj.name))
     return context.require_private(animation.action)
 
 
@@ -46,7 +49,7 @@ def _animatable(obj, path, index):
         if name.startswith('["'):  # A custom property: numeric, and present on the target.
             value = holder[name[2:-2]]
             return isinstance(value, (int, float)) and not isinstance(value, bool) and index == 0
-        prop = holder.bl_rna.properties[name]
+        prop = property_declarations(holder.bl_rna)[name]
     except (ValueError, KeyError, AttributeError, TypeError):
         return False
     length = int(getattr(prop, "array_length", 0) or 0)

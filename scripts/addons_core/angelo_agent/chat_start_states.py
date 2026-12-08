@@ -49,6 +49,15 @@ def needs_model(model, explicit_model, team_named):
     return not (model or explicit_model or team_named)
 
 
+def route_error(controller, loading=()):
+    """The chat's own model-list error: its current route's last attempt's, so none while another connection is
+    chosen for its next request (r10) or while its own list loads again (Retry, Refresh models: the new attempt
+    decides, r12). ``loading``: the catalogue's loading connections."""
+    if getattr(controller, "_next_binding", None) or own_models_loading(controller, loading):
+        return ""
+    return controller.models_error
+
+
 def model_problem(own, choices, loading, error, own_loading=False):
     """Which state an unchosen model is in, or None when nothing needs the person. ``own`` are the models of the
     chat's connection: with them and no explicit choice, that connection's default runs (the model list's checked
@@ -97,6 +106,10 @@ def model_card(problem, error="", expanded=False):
     if problem in _ACTIONS:
         action, label = _ACTIONS[problem]
         actions = ((action, None, iface_(label), "primary"),)
+    from .gemini_subscription import own_refusal
+    own = own_refusal(str(error).strip()) if problem == FAILED and error else None
+    if own:   # Angelo's own sentence (a Gemini refusal the person must read whole): the body, translated.
+        body, error = own, ""
     details = str(error).strip() if problem == FAILED and error else None   # The provider's text, never translated.
     return dict(kind=kind, title=iface_(title), body=iface_(body), actions=actions, details=details,
                 expanded=bool(details and expanded), details_action=DETAILS if details else None)
@@ -126,17 +139,31 @@ def blocked_shown(blocked, now):
     return tools if 0 <= now - at <= BLOCKED_SECONDS else None
 
 
-def draw_blocked(view, state, width, bottom):
-    """The notice for a click another tool held (``blocked_card``), resting on ``bottom`` (``view``: chat_view)."""
+def blocked_layout(view, state, width, bottom):
+    """``(card, rect)`` of the notice for a click another tool held (``blocked_card``) resting on ``bottom``, or None
+    when none shows; its rectangle is a cover over the transcript known before the transcript draws (``chat_covers``)."""
     import time
+    tools = blocked_shown(state.get("blocked"), time.monotonic())
+    if not tools:
+        return None
     import bpy
     from . import ui_kit_status
-    tools = blocked_shown(state.get("blocked"), time.monotonic())
-    state["drawn_blocked"] = tools  # For window fixtures.
-    if not tools:
-        return
     names = [bpy.app.translations.pgettext_iface(tool, "Operator") for tool in tools]  # Blender's own names.
     card = blocked_card(names)
     inner = max(120, width - 32)
     height, _ = ui_kit_status.notice(view, 16, 0, inner, 1.0, None, False, **card)
-    ui_kit_status.notice(view, 16, bottom + height, inner, 1.0, None, True, **card)
+    return card, (16, bottom, inner, height)
+
+
+def draw_blocked(view, state, width, bottom):
+    """The notice for a click another tool held (``blocked_card``), resting on ``bottom`` (``view``: chat_view)."""
+    import time
+    from . import ui_kit_status
+    state["drawn_blocked"] = blocked_shown(state.get("blocked"), time.monotonic())  # For window fixtures.
+    layout = blocked_layout(view, state, width, bottom)
+    if layout is None:
+        return
+    card, (x, y, inner, height) = layout
+    ui_kit_status.notice(view, x, y + height, inner, 1.0, None, True, **card)
+    from .chat_covers import cover   # Over the pills: a press on it lands on it (even the one that ends the tool, which
+    cover(state, (x, y, inner, height))   # reads this frame's hits), never on a pill or a C region beneath.

@@ -213,7 +213,10 @@ const char *operationCodeAsString(OperationCode opcode)
   return "UNKNOWN";
 }
 
-OperationNode::OperationNode() : name_tag(-1), flag(0) {}
+OperationNode::OperationNode()
+    : num_links_pending(0), scheduled(false), in_dirty_ops(false), name_tag(-1), flag(0)
+{
+}
 
 std::string OperationNode::identifier() const
 {
@@ -231,13 +234,6 @@ std::string OperationNode::full_identifier() const
 
 void OperationNode::tag_update(Depsgraph *graph, eUpdateSource source)
 {
-  /* Ensure that there is an entry tag for this update.
-   *
-   * Note that the node might already be tagged for an update due invisible state of the node
-   * during previous dependency evaluation. Here the node gets re-tagged, so we need to give
-   * the evaluated clues that evaluation needs to happen again. */
-  graph->add_entry_tag(this);
-
   /* Enforce dynamic visibility code-path update.
    * This ensures visibility flags are consistently propagated throughout the dependency graph when
    * there is no animated visibility in the graph.
@@ -261,6 +257,15 @@ void OperationNode::tag_update(Depsgraph *graph, eUpdateSource source)
       flag |= DEPSOP_FLAG_USER_MODIFIED;
       break;
   }
+  /* Publish dirty tracking and entry tag AFTER flag writes so off-main-thread callers establish
+   * release-acquire ordering with flush/eval consumers. */
+  graph->mark_operation_dirty(this);
+  /* Ensure that there is an entry tag for this update.
+   *
+   * Note that the node might already be tagged for an update due invisible state of the node
+   * during previous dependency evaluation. Here the node gets re-tagged, so we need to give
+   * the evaluated clues that evaluation needs to happen again. */
+  graph->add_entry_tag(this);
 }
 
 void OperationNode::set_as_entry()

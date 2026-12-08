@@ -82,26 +82,38 @@ Gate gates[] = {
     G("OpenImageIO.OpenImageIO", "ImageBuf", "init_spec", M, R(0, "filename"), NONE, NONE, OiioSharedName),
     G("OpenImageIO.OpenImageIO", "ImageBuf", "write", M, W(0, "filename"), NONE, NONE, None),
     G("OpenImageIO.OpenImageIO", "ImageBufAlgo", "make_texture", S, R(1, "filename"), W(2, "outputfilename"), NONE,
-      OiioSharedName),
+      OiioMakeTexture),
     G("OpenImageIO.OpenImageIO", "ImageBufAlgo", "render_text", S, R(5, "fontname"), NONE, NONE, None),
     G("OpenImageIO.OpenImageIO", "ImageBufAlgo", "text_size", S, R(2, "fontname"), NONE, NONE, None),
-    G("OpenImageIO.OpenImageIO", "ImageBufAlgo", "ociofiletransform", S, R(2, "name"), NONE, NONE, OiioLut),
-    G("OpenImageIO.OpenImageIO", "ImageBufAlgo", "colorconvert", S, NONE, NONE, NONE, OiioColorConfig),
-    G("OpenImageIO.OpenImageIO", "ImageBufAlgo", "ociodisplay", S, NONE, NONE, NONE, OiioColorConfig),
-    G("OpenImageIO.OpenImageIO", "ImageBufAlgo", "ociolook", S, NONE, NONE, NONE, OiioColorConfig),
-    G("OpenImageIO.OpenImageIO", "ImageBufAlgo", "ocionamedtransform", S, NONE, NONE, NONE, OiioColorConfig),
-    G("OpenImageIO.OpenImageIO", "ColorConfig", "__init__", I, R(0, "filename"), NONE, NONE, OiioColorConfig),
-    G("OpenImageIO.OpenImageIO", "ColorConfig", "default_colorconfig", S, NONE, NONE, NONE, OiioColorConfig),
+    /* Color operations: the names after the ImageBufs (`dst, src` or `src`) resolve in the default configuration;
+     * every overload's later text argument is a context or a configuration (O(names): how many names come first). */
+    G("OpenImageIO.OpenImageIO", "ImageBufAlgo", "ociofiletransform", S, O(1, "name"), NONE, NONE, OiioLut),
+    G("OpenImageIO.OpenImageIO", "ImageBufAlgo", "colorconvert", S, O(2, nullptr), NONE, NONE, OiioColorOp),
+    G("OpenImageIO.OpenImageIO", "ImageBufAlgo", "ociodisplay", S, O(4, nullptr), NONE, NONE, OiioColorOp),
+    G("OpenImageIO.OpenImageIO", "ImageBufAlgo", "ociolook", S, O(3, nullptr), NONE, NONE, OiioColorOp),
+    G("OpenImageIO.OpenImageIO", "ImageBufAlgo", "ocionamedtransform", S, O(1, nullptr), NONE, NONE, OiioColorOp),
+    G("OpenImageIO.OpenImageIO", "ColorConfig", "__init__", I, NONE, NONE, NONE, OiioColorConfig),
+    /* OpenImageIO's own default configuration, made natively: held to the regions' environment as the rest. */
+    G("OpenImageIO.OpenImageIO", nullptr, "equivalent_colorspace", F, NONE, NONE, NONE, OiioDefaultConfig),
+    G("OpenImageIO.OpenImageIO", nullptr, "set_colorspace", F, NONE, NONE, NONE, OiioDefaultConfig),
+    G("OpenImageIO.OpenImageIO", "ImageSpec", "set_colorspace", M, NONE, NONE, NONE, OiioDefaultConfig),
+    G("OpenImageIO.OpenImageIO", nullptr, "set_colorspace_rec709_gamma", F, NONE, NONE, NONE, OiioDefaultConfig),
+    G("OpenImageIO.OpenImageIO", "ColorConfig", "default_colorconfig", S, NONE, NONE, NONE, OiioDefaultConfig),
     G("OpenImageIO.OpenImageIO", "ImageCache", "attribute", M, NONE, NONE, NONE, OiioCacheAttribute),
+    /* Reading some attributes back crashes the bundled binding (`substitute_image`, a ustring it can't return). */
+    G("OpenImageIO.OpenImageIO", "ImageCache", "getattribute", M, NONE, NONE, NONE, OiioCrashAttribute),
     G("OpenImageIO.OpenImageIO", "ImageCache", "get_imagespec", M, R(0, "filename"), NONE, NONE, OiioCacheName),
     G("OpenImageIO.OpenImageIO", "ImageCache", "get_pixels", M, R(0, "filename"), NONE, NONE, OiioCacheName),
     G("OpenImageIO.OpenImageIO", "ImageCache", "get_cache_dimensions", M, R(0, "filename"), NONE, NONE,
       OiioCacheName),
     G("OpenImageIO.OpenImageIO", "TextureSystem", "attribute", M, NONE, NONE, NONE, OiioCacheAttribute),
+    G("OpenImageIO.OpenImageIO", "TextureSystem", "getattribute", M, NONE, NONE, NONE, OiioCrashAttribute),
     G("OpenImageIO.OpenImageIO", "TextureSystem", "texture", M, R(0, "filename"), NONE, NONE, OiioCacheName),
     G("OpenImageIO.OpenImageIO", "TextureSystem", "texture3d", M, R(0, "filename"), NONE, NONE, OiioCacheName),
     G("OpenImageIO.OpenImageIO", "TextureSystem", "environment", M, R(0, "filename"), NONE, NONE, OiioCacheName),
-    G("OpenImageIO.OpenImageIO", "TextureSystem", "imagespec", M, R(0, "filename"), NONE, NONE, OiioCacheName),
+    /* Crashes OpenImageIO 3.1 (the bundled 3.1.16) for any file that exists, with no Angelo code loaded
+     * (TextureSystem(True or False).imagespec(name), every subimage; reported upstream): refused while confined. */
+    G("OpenImageIO.OpenImageIO", "TextureSystem", "imagespec", M, NONE, NONE, NONE, RefuseCrash),
     G("OpenImageIO.OpenImageIO", "TextureSystem", "inventory_udim", M, R(0, "filename"), NONE, NONE, OiioCacheName),
 
     /* OpenVDB. */
@@ -113,21 +125,24 @@ Gate gates[] = {
     G("openvdb", nullptr, "write", F, W(0, "filename"), NONE, NONE, None),
 
     /* MaterialX: readers judge their file against the search path, and their XIncludes. */
-    G("MaterialX.PyMaterialXFormat", nullptr, "readFromXmlFileBase", F, R(1, "filename"), O(2, "searchPath"),
+    G("MaterialX.PyMaterialXFormat", nullptr, "readFromXmlFileBase", F, R(1, "filename"), D(2, "searchPath"),
       O(3, "readOptions"), MxRead),
-    G("MaterialX.PyMaterialXFormat", nullptr, "readFromXmlString", F, NONE, O(2, "searchPath"), O(3, "readOptions"),
+    G("MaterialX.PyMaterialXFormat", nullptr, "readFromXmlString", F, NONE, D(2, "searchPath"), O(3, "readOptions"),
       MxXInclude),
-    G("MaterialX.PyMaterialXFormat", nullptr, "loadLibrary", F, R(0, "file"), O(2, "searchPath"),
+    G("MaterialX.PyMaterialXFormat", nullptr, "loadLibrary", F, R(0, "file"), D(2, "searchPath"),
       O(3, "readOptions"), MxRead),
-    G("MaterialX.PyMaterialXFormat", nullptr, "loadLibraries", F, D(0, "libraryFolders"), O(1, "searchPath"),
+    G("MaterialX.PyMaterialXFormat", nullptr, "loadLibraries", F, D(0, "libraryFolders"), D(1, "searchPath"),
       O(4, "readOptions"), MxRead),
-    G("MaterialX.PyMaterialXFormat", nullptr, "loadDocuments", F, R(0, "rootPath"), O(1, "searchPath"),
+    G("MaterialX.PyMaterialXFormat", nullptr, "loadDocuments", F, R(0, "rootPath"), D(1, "searchPath"),
       O(6, "readOptions"), MxRead),
     G("MaterialX.PyMaterialXFormat", nullptr, "writeToXmlFile", F, W(1, "filename"), NONE, NONE, None),
     G("MaterialX.PyMaterialXFormat", nullptr, "readFile", F, R(0, nullptr), NONE, NONE, None),
     G("MaterialX.PyMaterialXFormat", "FilePath", "createDirectory", M, W(-1, nullptr), NONE, NONE, MxSelf),
     G("MaterialX.PyMaterialXFormat", "FilePath", "getFilesInDirectory", M, R(-1, nullptr), NONE, NONE, MxSelf),
     G("MaterialX.PyMaterialXFormat", "FilePath", "getSubDirectories", M, R(-1, nullptr), NONE, NONE, MxSelf),
+    /* Whether a path is there, or a folder: what they answer is a fact about a file (review-ocio-judge-r4, SHOULD-5). */
+    G("MaterialX.PyMaterialXFormat", "FilePath", "exists", M, R(-1, nullptr), NONE, NONE, MxSelf),
+    G("MaterialX.PyMaterialXFormat", "FilePath", "isDirectory", M, R(-1, nullptr), NONE, NONE, MxSelf),
     G("MaterialX.PyMaterialXRender", "*", "acquireImage", M, R(0, "filePath"), NONE, NONE, None),
     G("MaterialX.PyMaterialXRender", "*", "loadImage", M, R(0, nullptr), NONE, NONE, None),
     G("MaterialX.PyMaterialXRender", "*", "saveImage", M, W(0, nullptr), NONE, NONE, None),
@@ -138,15 +153,22 @@ Gate gates[] = {
       None),
 
     /* OpenColorIO. */
-    G("PyOpenColorIO.PyOpenColorIO", "Config", "CreateFromFile", S, R(0, "fileName"), NONE, NONE, None),
+    G("PyOpenColorIO.PyOpenColorIO", "Config", "CreateFromFile", S, O(0, "fileName"), NONE, NONE, OcioFile),
     G("PyOpenColorIO.PyOpenColorIO", "Config", "CreateFromEnv", S, NONE, NONE, NONE, OcioEnv),
     G("PyOpenColorIO.PyOpenColorIO", nullptr, "GetCurrentConfig", F, NONE, NONE, NONE, OcioEnv),
-    G("PyOpenColorIO.PyOpenColorIO", nullptr, "SetCurrentConfig", F, NONE, NONE, NONE, OcioSetCurrent),
+    /* The process's current configuration outlives the script (every later reader's): refused while confined. */
+    G("PyOpenColorIO.PyOpenColorIO", nullptr, "SetCurrentConfig", F, NONE, NONE, NONE, RefuseProcess),
     G("PyOpenColorIO.PyOpenColorIO", "ConfigMerger", "CreateFromFile", S, R(0, "filepath"), NONE, NONE, None),
     G("PyOpenColorIO.PyOpenColorIO", "CDLTransform", "CreateFromFile", S, R(0, "src"), NONE, NONE, None),
     G("PyOpenColorIO.PyOpenColorIO", "CDLTransform", "CreateGroupFromFile", S, R(0, "src"), NONE, NONE, None),
     G("PyOpenColorIO.PyOpenColorIO", "Config", "serialize", M, W(0, "fileName"), NONE, NONE, None),
-    G("PyOpenColorIO.PyOpenColorIO", "Config", "archive", M, W(0, nullptr), NONE, NONE, None),
+    /* An archive packs every LUT of the configuration's search folders; a merge reads configurations by name from
+     * its search path and working folder: what they read is found by the library, never named by the call. */
+    G("PyOpenColorIO.PyOpenColorIO", "Config", "archive", M, NONE, NONE, NONE, RefuseColor),
+    G("PyOpenColorIO.PyOpenColorIO", "ConfigMerger", "mergeConfigs", M, NONE, NONE, NONE, RefuseColor),
+    G("PyOpenColorIO.PyOpenColorIO", nullptr, "ConfigMergingHelpers.MergeConfigs", F, NONE, NONE, NONE, RefuseColor),
+    G("PyOpenColorIO.PyOpenColorIO", nullptr, "ConfigMergingHelpers.MergeColorSpace", F, NONE, NONE, NONE,
+      RefuseColor),
     G("PyOpenColorIO.PyOpenColorIO", "Config", "instantiateDisplayFromICCProfile", M,
       R(0, "ICCProfileFilepath"), NONE, NONE, None),
     G("PyOpenColorIO.PyOpenColorIO", nullptr, "ExtractOCIOZArchive", F, R(0, nullptr), W(1, nullptr), NONE, None),
@@ -160,7 +182,35 @@ Gate gates[] = {
     G("PyOpenColorIO.PyOpenColorIO", "Baker", "bake", M, W(0, "fileName"), NONE, NONE, OcioProcessor),
     G("PyOpenColorIO.PyOpenColorIO", "GroupTransform", "write", M, W(1, "fileName"), NONE, NONE, OcioProcessor),
     G("PyOpenColorIO.PyOpenColorIO", "LegacyViewingPipeline", "getProcessor", M, NONE, NONE, NONE, OcioProcessor),
-    G("PyOpenColorIO.PyOpenColorIO", "DisplayViewHelpers", "GetProcessor", S, NONE, NONE, NONE, OcioProcessor),
+    /* The helpers are submodules (pybind11's def_submodule): their functions are gated by `Submodule.function`. */
+    G("PyOpenColorIO.PyOpenColorIO", nullptr, "DisplayViewHelpers.GetProcessor", F, NONE, NONE, NONE, OcioProcessor),
+    G("PyOpenColorIO.PyOpenColorIO", nullptr, "DisplayViewHelpers.GetIdentityProcessor", F, NONE, NONE, NONE,
+      OcioProcessor),
+    G("PyOpenColorIO.PyOpenColorIO", nullptr, "DisplayViewHelpers.AddDisplayView", F, NONE, NONE, NONE,
+      RefuseUnchecked),
+    G("PyOpenColorIO.PyOpenColorIO", nullptr, "ColorSpaceHelpers.AddColorSpace", F, NONE, NONE, NONE, RefuseUnchecked),
+    /* What changes the process for every later reader: OpenColorIO's own environment and hooks. */
+    G("PyOpenColorIO.PyOpenColorIO", nullptr, "SetEnvVariable", F, NONE, NONE, NONE, RefuseProcess),
+    G("PyOpenColorIO.PyOpenColorIO", nullptr, "UnsetEnvVariable", F, NONE, NONE, NONE, RefuseProcess),
+    G("PyOpenColorIO.PyOpenColorIO", nullptr, "SetComputeHashFunction", F, NONE, NONE, NONE, RefuseProcess),
+    G("PyOpenColorIO.PyOpenColorIO", nullptr, "ResetComputeHashFunction", F, NONE, NONE, NONE, RefuseProcess),
+    G("PyOpenColorIO.PyOpenColorIO", nullptr, "SetLoggingFunction", F, NONE, NONE, NONE, RefuseProcess),
+    G("PyOpenColorIO.PyOpenColorIO", nullptr, "ResetToDefaultLoggingFunction", F, NONE, NONE, NONE, RefuseProcess),
+    G("PyOpenColorIO.PyOpenColorIO", nullptr, "SetLoggingLevel", F, NONE, NONE, NONE, RefuseProcess),
+    /* A configuration a holder keeps and makes processors from later: given the judged copy. */
+    G("PyOpenColorIO.PyOpenColorIO", "MixingColorSpaceManager", "refresh", M, NONE, NONE, NONE, OcioProcessor),
+    G("PyOpenColorIO.PyOpenColorIO", "ColorSpaceMenuParameters", "__init__", I, NONE, NONE, NONE, OcioProcessor),
+    G("PyOpenColorIO.PyOpenColorIO", "ColorSpaceMenuParameters", "setConfig", M, NONE, NONE, NONE, OcioProcessor),
+    /* A script's own IO proxy reads whatever it chooses, natively too: never a confined configuration's. */
+    G("PyOpenColorIO.PyOpenColorIO", "Config", "CreateFromConfigIOProxy", S, NONE, NONE, NONE, RefuseUnchecked),
+    G("PyOpenColorIO.PyOpenColorIO", "Config", "setConfigIOProxy", M, NONE, NONE, NONE, RefuseUnchecked),
+    /* A search in a script's context's folders: whether a private file exists (an existence oracle). */
+    G("PyOpenColorIO.PyOpenColorIO", "Context", "resolveFileLocation", M, NONE, NONE, NONE, RefuseUnchecked),
+    /* These make processors of a configuration's own transforms too. */
+    G("PyOpenColorIO.PyOpenColorIO", "Config", "isColorSpaceLinear", M, NONE, NONE, NONE, OcioProcessor),
+    G("PyOpenColorIO.PyOpenColorIO", "Config", "getCacheID", M, NONE, NONE, NONE, OcioProcessor),
+    G("PyOpenColorIO.PyOpenColorIO", "Config", "IdentifyBuiltinColorSpace", S, NONE, NONE, NONE, OcioProcessor),
+    G("PyOpenColorIO.PyOpenColorIO", "Config", "IdentifyInterchangeSpace", S, NONE, NONE, NONE, OcioProcessor),
 
     /* OpenEXR. */
     G("OpenEXR", "File", "__init__", I, R(0, "filename"), NONE, NONE, None),

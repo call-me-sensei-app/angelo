@@ -961,6 +961,11 @@ static wmOperatorStatus wm_usd_import_exec(bContext *C, wmOperator *op)
   params.import_points = RNA_boolean_get(op->ptr, "import_points");
   params.import_subdivision = RNA_boolean_get(op->ptr, "import_subdivision");
   params.import_volumes = RNA_boolean_get(op->ptr, "import_volumes");
+  params.angelo_static_layer = RNA_boolean_get(op->ptr, "angelo_static_layer");
+  if (params.angelo_static_layer) {
+    params.import_volumes = false;
+    params.create_world_material = false;
+  }
 
   params.create_collection = RNA_boolean_get(op->ptr, "create_collection");
   params.support_scene_instancing = RNA_boolean_get(op->ptr, "support_scene_instancing");
@@ -1164,6 +1169,12 @@ void WM_OT_usd_import(wmOperatorType *ot)
   RNA_def_boolean(ot->srna, "import_materials", true, "Materials", "");
   RNA_def_boolean(ot->srna, "import_meshes", true, "Meshes", "");
   RNA_def_boolean(ot->srna, "import_volumes", true, "Volumes", "");
+  prop = RNA_def_boolean(ot->srna,
+                         "angelo_static_layer",
+                         false,
+                         "Checked Static Layer",
+                         "Skip file-backed materials, volumes, world maps, and USD import hooks");
+  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
   RNA_def_boolean(ot->srna, "import_shapes", true, "USD Shapes", "");
   RNA_def_boolean(ot->srna, "import_skeletons", true, "Armatures", "");
   RNA_def_boolean(ot->srna, "import_blendshapes", true, "Shape Keys", "");

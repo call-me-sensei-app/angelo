@@ -192,7 +192,7 @@ def top_bar():
     from angelo_agent import director_select_through
     with bpy.context.temp_override(window=window()):
         bpy.ops.wm.redraw_timer(type='DRAW_WIN', iterations=1)
-    return director_select_through.drawn.get(window().as_pointer())
+    return director_select_through.drawn.get(window().session_uid)
 
 
 def snapshot():

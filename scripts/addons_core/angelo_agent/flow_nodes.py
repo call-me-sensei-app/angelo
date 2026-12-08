@@ -23,6 +23,7 @@ from . import flow_text_field
 from .flow_node_state import _PerUseState
 from .flow_setup import FAILED_TEXT, SETUP_LABELS, SETUP_TEXT, STOPPED_TEXT, setup_need, step_label, waiting_text
 from .ui_text import iface_, n_
+from .rna_fields import property_declarations
 
 TREE = "ANGELO_GenerationFlowTree"
 SOCKET_IDS = {"IMAGE": "ANGELO_FlowSocketImage", "TEXT": "ANGELO_FlowSocketText", "MODEL": "ANGELO_FlowSocketModel",
@@ -66,7 +67,9 @@ def _socket_class(kind, color):
 
         def draw(self, context, layout, node, text):
             # The name (English, saved in the file) in Angelo's meaning: Blender would give "Prompt" its own.
-            layout.label(text=iface_(self.name) if self.name else text, translate=False)
+            name = self.name   # Read once per draw (an RNA string read).
+            label = (iface_(name, "Angelo") if name == SOCKET_LABELS["prompt"] else iface_(name)) if name else text
+            layout.label(text=label, translate=False)
 
         @classmethod
         def draw_color_simple(cls):
@@ -356,7 +359,7 @@ class ANGELO_FlowSceneCaptureNode(_SourceNode, Node):
         layout.prop(self, "framing", text="")
 
         def shown(prop):   # The chosen item's name as Blender draws it in this language.
-            rna = self.bl_rna.properties[prop]
+            rna = property_declarations(self.bl_rna)[prop]
             name = next(i.name for i in rna.enum_items if i.identifier == getattr(self, prop))
             return bpy.app.translations.pgettext_iface(name, rna.translation_context)
         row = flow_text_field.row(layout, self, [shown("shading"), shown("subject")], extra=20)   # 20: the arrow.

@@ -20,7 +20,8 @@ Angelo's one-colour cover, never the stock Layout's editors (``own_frame``, pixe
 Phases (``first_launch_frames_phases``):
 
 1. ``warm``: a first launch. The first frame is the splash's art; the setup card follows, drawn over the showcase
-   with the showcase's input handler above the card's, and takes its clicks; the Look control in dark and light,
+   with the showcase's input handler above the card's, and takes its clicks, its caption never partly beneath the
+   card; the Look control in dark and light,
    in English and Arabic (captured, with its rectangle in the receipt); Continue saves and the welcome follows.
 2. ``second``: the same profile again. The add-on owns the splash menus before the splash opens, the start panel
    follows; Help > Splash Screen gives the start panel again; Preferences > Themes names "Angelo Dark" and
@@ -42,6 +43,9 @@ Phases (``first_launch_frames_phases``):
    elsewhere is not a blind check.
 9. ``failed-start``: enabling the add-on raises (the fixture's one expected error, the only one the log may hold):
    the splash keeps its art alone after the start failed.
+10. ``narrow``: a first launch in a narrow window (1100 x 760), in English, German and Arabic (captured): the
+   showcase's caption is fully clear of the setup card and inside its picture, or not drawn (``warm`` checks the
+   same at the default size, in English and Arabic).
 
 Receipts: ``first-launch-frames.json`` (phases, checks and milestone timings in seconds after the host started each
 process) and ``<phase>.json`` with the kept frames and captures beside them.
@@ -50,6 +54,7 @@ process) and ``<phase>.json`` with the kept frames and captures beside them.
 import os, sys  # noqa: E401  The suite's own folder, for its first import:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
+import cli_stubs  # noqa: E402
 
 import argparse
 import json
@@ -60,7 +65,8 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PHASES = ("warm", "second", "cold", "finder", "finder-late", "cli", "opted-out", "pixel-control", "failed-start")
+PHASES = ("warm", "second", "cold", "finder", "finder-late", "cli", "opted-out", "pixel-control", "failed-start",
+          "narrow")
 EXPECTED_FAILURE = "first-launch fixture: Angelo's add-on failed to start"
 
 
@@ -82,7 +88,9 @@ def environment(box, extra=None):
                ANGELO_DISABLE_KEYCHAIN="1", ANGELO_AGENT_RUNTIME="off", ANGELO_STATE_DIR=str(box / "state"),
                ANGELO_CONNECTIONS_DIR=str(box / "accounts"), ANGELO_LIBRARY_DIR=str(box / "library"))
     if os.name == "posix":
-        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"   # No provider CLI: the chat stays unconnected.
+        # No provider CLI: the chat stays unconnected. Every registered CLI is ABSENT first (cli_stubs), so the
+        # fixed folders (/usr/local/bin, a Homebrew prefix) never answer with the machine's install.
+        env["PATH"] = os.pathsep.join((str(cli_stubs.child_folder(box)), "/usr/bin:/bin:/usr/sbin:/sbin"))
     if os.environ.get("PYTHONPYCACHEPREFIX"):
         # The runner's shared bytecode folder (run_native_suites.PYCACHE_FOLDER): compiled once, as for a returning
         # person; the ``cold`` phase sets an empty one of its own.
@@ -123,12 +131,12 @@ def run_host():
     report = {"success": False, "binary": str(binary), "phases": [], "timings": {}}
 
     def phase(name, box, extra_env=None, before=(), python=(), expected_failure=None, factory_startup=False,
-              empty_before=None):
+              empty_before=None, size=("1440", "900")):
         env = environment(out / box, extra_env)
         # A cold launch's premise, checked directly: its bytecode folder is empty or missing before it starts.
         cold = None if empty_before is None else not (empty_before.exists() and any(empty_before.iterdir()))
         command = [str(binary), "--disable-autoexec", *gui_launch.window_flags(), "--window-geometry", "60", "60",
-                   "1440", "900", "--offline-mode", *(("--factory-startup",) if factory_startup else ()), *python,
+                   *size, "--offline-mode", *(("--factory-startup",) if factory_startup else ()), *python,
                    *before, "--python",
                    str(Path(__file__).resolve()), "--", "--native-phase", name, "--fixture-root", str(out),
                    "--blend", str(scene), "--launched-at", repr(time.time()),
@@ -166,6 +174,7 @@ def run_host():
         "opted-out": dict(box="opted-out", extra_env={"ANGELO_DISABLE_DEFAULT_CHAT": "1"}, factory_startup=True),
         "pixel-control": dict(box="pixel-control", extra_env={"ANGELO_DISABLE_DEFAULT_CHAT": "1"}),
         "failed-start": dict(box="failed-start", expected_failure=EXPECTED_FAILURE),
+        "narrow": dict(box="narrow", size=("1100", "760")),   # A first launch in a narrow window.
     }
     try:
         for name in PHASES:

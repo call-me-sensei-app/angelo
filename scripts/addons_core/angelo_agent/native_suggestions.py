@@ -29,6 +29,7 @@ SUGGESTIONS = {
     "claude_subscription": {"title": "Found your Claude Code sign-in", "provider": "ANTHROPIC",
                             "method": "SUBSCRIPTION"},
 }
+DISMISSIBLE = frozenset(SUGGESTIONS) | {"gemini_subscription"}
 SUGGESTION_NOTE = "Reuses the sign-in already on this computer. Nothing is added until you confirm."
 # An unbound chat may still run on a key typed into the legacy per-mode API-key
 # operator: an explicit action, not a detected sign-in.
@@ -106,7 +107,12 @@ def adoptable_connection(store, mode):
     """The store's active connection when it matches an unbound chat's mode.
 
     The only connection an unbound (legacy) chat may adopt when it sends. A
-    detected sign-in without a connection never qualifies.
+    detected sign-in without a connection never qualifies, and nor does any
+    while the managed policy refuses personal connections now (the one rule,
+    ``connection_access.personal_allowed``; 2.2.0 final audit: under
+    RequireTeamSignIn, offline with a permissive kept policy, a legacy chat
+    adopted it and moved its session before the launch could refuse).
     """
+    from .connection_access import personal_allowed
     record = store.records.get(store.active)
-    return record if record and record["mode"] == mode else None
+    return record if record and record["mode"] == mode and personal_allowed() else None

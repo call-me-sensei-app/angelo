@@ -5,8 +5,19 @@
 
 def protected_snapshot_refs(controllers):
     from .checkpoint_policy import checkpoint_ref
-    return sorted({checkpoint_ref(controller.state['id'], controller.request_checkpoint)
-                   for controller in controllers if controller.request_checkpoint})
+    from .one_file_checkpoint import terminal_checkpoint
+    protected = set()
+    for controller in controllers:
+        if controller.request_checkpoint:
+            protected.add(checkpoint_ref(controller.state['id'], controller.request_checkpoint))
+        for call in tuple(getattr(controller, "pending", {}).values()):
+            target = getattr(call, "attachment_target", None)
+            if bound := getattr(target, "checkpoint", None):
+                protected.add(checkpoint_ref(*bound))
+    binding = terminal_checkpoint()
+    if binding and binding[1]:
+        protected.add(checkpoint_ref(*binding[:2]))
+    return sorted(protected)
 
 
 def workspace_operators(review_line_type):
@@ -81,7 +92,7 @@ def workspace_operators(review_line_type):
                 self._store.save({'version': POLICY_VERSION, 'capture_mode': self.capture_mode, 'max_count': self.max_count,
                     'max_bytes': min(2**63 - 1, round(self.max_storage_gib * self._GIB)), 'max_age_days': self.max_age_days},
                     user_confirmed=True)
-            except (OSError, ValueError, TypeError) as error:
+            except (OSError, RuntimeError, ValueError, TypeError) as error:
                 self.report({'ERROR'}, str(error))
                 return {'CANCELLED'}
             from . import snapshot_service
@@ -123,7 +134,7 @@ def workspace_operators(review_line_type):
                 if not self._plan['budget_met']:
                     values += [iface_('The requested budget cannot currently be met; protected recovery history and audit metadata remain.')]
                 lines(self, values)
-            except (OSError, ValueError, TypeError) as error:
+            except (OSError, RuntimeError, ValueError, TypeError) as error:
                 self.report({'ERROR'}, str(error))
                 return {'CANCELLED'}
             return context.window_manager.invoke_props_dialog(self, width=700, confirm_text=iface_('Remove Listed Snapshots'))

@@ -282,6 +282,9 @@ class WindowGoneBeforeTheFirstStepTests(unittest.TestCase):
 
         def as_pointer(self):
             return self._address
+        @property
+        def session_uid(self):   # A session number, as Blender's own.
+            return self._address
 
     class Workspaces(dict):
         def __iter__(self):
@@ -292,10 +295,12 @@ class WindowGoneBeforeTheFirstStepTests(unittest.TestCase):
         self.workspaces = self.Workspaces({name: self.Workspace(name, 10 + i)
                                            for i, name in enumerate(("Layout", "Media Studio"))})
         self.windows = []
+        window_numbers = iter(range(0x7000, 0x8000))
 
         def window(address):
             made = Window()
             made.as_pointer = lambda: address
+            made.session_uid = next(window_numbers)   # A new window's own number, even at a closed one's address.
             made.workspace = self.workspaces["Layout"]
             made.screen = SimpleNamespace(as_pointer=lambda: address + 1, name="Layout")
             self.windows.append(made)

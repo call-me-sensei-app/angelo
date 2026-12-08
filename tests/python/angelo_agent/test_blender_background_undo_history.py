@@ -33,6 +33,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import bpy
 
@@ -42,7 +43,7 @@ sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 OUT = Path(os.environ.get("ANGELO_QA_DIR") or Path(tempfile.gettempdir(), "angelo-background-undo-history-qa"))
 OUT.mkdir(parents=True, exist_ok=True)
 
-from angelo_agent import headless_main  # noqa: E402
+from angelo_agent import headless_main, program_undo  # noqa: E402
 
 checks = {}
 
@@ -97,6 +98,7 @@ def history_is_this_file(label, expected):
     """Unmodified, nothing to undo before the loaded state, and one edit undoes to exactly ``expected``."""
     check(label + ": the loaded file reads as unmodified", not bpy.data.is_dirty)
     check(label + ": the load started its history", has_history())
+    check(label + ": the original step admits native commits", program_undo.undo_disabled(program_undo.native_bridge(), None) is None)
     check(label + ": nothing to undo before the loaded state", not can_undo())
     edit_once("Edit")
     check(label + ": an edit has its Undo step", can_undo())
@@ -113,13 +115,47 @@ def main():
     check("before the start-up, background Blender keeps no history after a load", not has_history())
 
     edit = bpy.context.preferences.edit
-    edit.undo_steps = 0   # The person's preferences may say so; a native commit refuses with 0.
+    check("factory Undo settings", edit.use_global_undo and edit.undo_steps == 32)
+    before = window().scene.render.resolution_percentage
+    settings = SimpleNamespace(program={"operations": [{"kind": "property_set", "target": "scene",
+        "parameters": {"values": {"render.resolution_percentage": 76}}}]})
+    host = SimpleNamespace(native_jobs={"settings": settings}, finish_tool=lambda *_args: None)
+    bridge = program_undo.native_bridge()
+    for reason, enabled, steps in (("no_undo_history", True, 32), ("global_undo_off", False, 32),
+                                   ("zero_undo_steps", True, 0)):
+        edit.use_global_undo, edit.undo_steps = enabled, steps
+        with bpy.context.temp_override(window=window()):
+            result = program_undo.commit(host, SimpleNamespace(id="settings"), object(), "background document",
+                                         "OBJECT", bridge)
+        check(reason + ": refused before applying changes",
+              result.get("refusal_details", {}).get("reason") == reason
+              and result.get("scene_changed") is False and result.get("partial_changes_possible") is False
+              and window().scene.render.resolution_percentage == before)
     headless_main._prepare_preferences(bpy)
     check("the start-up turns Global Undo on with a bounded step count",
           edit.use_global_undo and edit.undo_steps == headless_main.UNDO_STEPS > 0, edit.undo_steps)
 
     load(first)
     history_is_this_file("first file", {"OnlyInFirst"})
+    from angelo_agent import native_programs, scene_settings
+    from program_qa_helpers import checked_settings_commit
+    context = window()
+    observed = scene_settings.execute(context, {})
+    handle, revision = observed["handle"], observed["revision"]
+    job = native_programs.begin(context, "angelo_scene_program", {"mode": "APPLY",
+        "write_set": [{"handle": handle, "revision": revision}], "operations": [{"kind": "property_set",
+            "target": handle, "parameters": {"values": {"render.resolution_percentage": 76}}}]})
+    for _ in range(200):
+        intent = job.poll()
+        if intent.get("ready_to_commit") or intent.get("final"):
+            break
+    check("kept background document stages settings", intent.get("ready_to_commit"), intent)
+    if intent.get("ready_to_commit"):
+        result = checked_settings_commit(job)
+        check("kept background document can commit settings", result.get("success") and result.get("undo_published")
+              and window().scene.render.resolution_percentage == 76, result)
+        check("kept background settings commit has ordinary Undo", "FINISHED" in undo()
+              and window().scene.render.resolution_percentage == before)
     load(second)
     history_is_this_file("another file", {"OnlyInSecond"})
     load(first)

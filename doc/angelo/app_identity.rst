@@ -162,7 +162,7 @@ Blender's folders:
   Angelo's saved preferences. A person who wants their Blender settings chooses
   to copy them ("Bringing Blender settings over" below).
 * **Agent state is moved once, on request.** Chats, snapshots and their file
-  journals, attachments, task memory, telemetry and the default workspace live
+  journals, attachments, task memory, telemetry and each chat's working folder live
   in ``<Blender folder>/5.2/config/angelo-agent``. Run, with Angelo closed,
   ``scripts/angelo/migrate_user_folder.py`` with Angelo's bundled Python
   (a dry run prints the plan; ``--apply`` performs it). It touches exactly that
@@ -253,9 +253,19 @@ install, and carries the person's state over on its own:
   behind (outside the state folder, as a state folder linked as ``../angelo-data``, or in a retained sign-in profile)
   is first given the absolute target naming the same place; one whose target lands elsewhere (an entry kept aside in
   ``kept-from-<version>``) is left as it is, a known limit. Without the privilege to make links (Windows), a folder
-  target gets a junction and any other link stays as it is. A relink a crash stopped is finished by the next launch
-  first; a twin beside something else at its link's name is kept (it may be the only way to the state), the move
-  stops naming both, and that session works on the state through the twin. A junction moves across volumes as a
+  target gets a junction and any other link stays as it is. A relink a crash stopped is finished by the next fresh
+  discovery or chat return that finds no other Angelo running (``version_carry_over._relinked``; a recorded chat
+  return waits while one runs): discovery only looks through a lone twin, never renames it, since an Angelo still
+  running may reach the state through it, and a launch that defers works on the state through it (the folder
+  itself, resolved: snapshot storage refuses a link for its root); a recorded move already under way finishes its
+  renames, the relink's included, while another Angelo runs, as before. A twin beside something else at its link's
+  name is kept (it may be the only way to the state): found by discovery, the carry-over fails naming both and
+  installs no redirect; met by a recorded move other than a chat return, the move stops naming both, and that
+  session works on the state through the twin (a chat return's session stays on this version's
+  state). Known limits: a note the earlier version's retry writes (``leave_pending``) can make the folder
+  at the link's name before a lone twin is relinked, which is then that collision; and a session redirected to a
+  linked state folder's target looks for an earlier carry-over's receipt beside the target, not beside the link. A
+  junction moves across volumes as a
   junction naming the same folder, verified before it takes the name, and so does one inside a folder copied
   across volumes (never copied as its folder's content); one whose folder is on a disk not attached is compared by
   its target's text. A disk mounted at a folder cannot be recreated on another volume: the copy refuses it before
@@ -276,7 +286,23 @@ install, and carries the person's state over on its own:
   person's own setup: nothing moves.
 * **Run once per process.** A preference read re-registers the add-on with the state open, so the carry-over runs only
   at the first registration. A launch that failed before moving anything works on the earlier folder, as a deferred
-  one does.
+  one does. Known limit: host tests verify Windows NTFS open-lease rename rejection with an in-process rename
+  simulator (``gc.disable()``) and an in-process registration re-enable fixture; live NTFS + Blender add-on
+  disable/re-enable verification remains a Windows release-gate check. Host tests also leave a lone twin on the
+  ``DONE`` chat-return path unexercised, and the real-junction case runs on Windows only. Known limit: two launches
+  run the pre-rename lease sweep (``session_lease.release_for_migration``) with no rename after it. A whole-folder
+  rename that finished before ``DONE`` was written leaves a ``MOVING`` record with neither the source nor a twin; the
+  next launch sweeps before it finds that only the records remain. Where both version paths reach the same folder, a
+  leftover relink twin is removed after the sweep, and the one-folder check then moves nothing (a harmless sweep).
+  Known limit: the early relink (``_relinked``: a stopped relink's twin given its link's name again, or a leftover
+  one removed) changes a link entry outside ``session_lease.moving``. Fresh discovery and the ``DONE`` chat return
+  first check that no other Angelo runs, and registration reaches it once, before any chat opens; only a
+  same-process caller that forces a carry-over with a chat's store already open can reach it with a lease open in
+  the target folder. The state move after it still runs inside ``moving`` on the resolved folders.
+  Known limit: each sweep is one full garbage collection, so it costs in proportion to the process's heap: at a
+  version upgrade's startup that is what registration has made so far, but an add-on re-enable that migrates late in a
+  long session pays a collection over everything the session holds. Host tests run each migration test against its
+  own objects only (``tests/python/angelo_agent/startup_heap.py``).
 
 An explicit ``ANGELO_STATE_DIR``, ``BLENDER_USER_CONFIG`` or ``BLENDER_USER_RESOURCES`` has no per-version folders, so
 nothing is carried.
@@ -1123,8 +1149,15 @@ since; only once HEAD and the index are the sent commit, since a stale HEAD or
 index would make newly sent files untracked too), and proves the tree is the
 commit by ``release_checks.py source-clean``'s rule, submodules aside, with two
 checks git status cannot make: every tracked path has the commit's exact
-spelling on disk, and no large file the build needs (``angelo-lfs-real.txt``, in
-every send) is a Git LFS pointer, which the LFS clean filter passes unchanged.
+spelling on disk, and every Git LFS file of the commit (read from the commit's own
+pointer blobs, cross-checked with the index; ``angelo-lfs-real.txt`` in every send
+only adds to it) is a regular file and not a Git LFS pointer, which the LFS clean
+filter passes unchanged: the build installs some, and the native suites read others
+(Blender's ``tests/files``; 2.3.0 R3 sent ``tests/files/animation`` as pointers).
+Known limits: the inventory trusts git's own answers once their headers, sizes and
+index agree (a git that returns another body of the same length is not detected),
+and a pointer is recognised by the current Git LFS header (also with CRLF line
+ends), not the legacy ``hawser`` spelling.
 Every send refuses a pointer in the launcher's checkout first. After each stage
 the machine names any untracked file the stage wrote into the tree (it would make
 the next send all of ``HEAD``); it removes none. The tools let git open the tree
@@ -1160,12 +1193,13 @@ refused with nothing naming it. A send that read ``HEAD`` at each step once
 named one commit and packed a newer one made during it.
 
 Nothing is pushed anywhere: the source travels as an archive of ``HEAD`` plus
-the ~40 MB of Git LFS files the build installs (``assets``, ``release/datafiles``,
-``release/windows``, ``release/branding`` and every one under ``scripts``: the
-application templates and the agent add-on's images) through a private bucket
-that only the machine's service account can read. The launcher refuses to send
-while any of them is a large-file pointer in the checkout, and the release
-build refuses to install one. The machine sits in its
+every Git LFS file of the commit, real (~870 MB uncompressed at 2.3.0, most of it
+Blender's ``tests/files`` that native suites read; the build itself installs ~40 MB of
+them) through a private bucket that only the machine's service account can read.
+The launcher refuses to send while any Git LFS file is a pointer in the checkout
+(reading the files' bytes, and printing the count, which must be 0); a release
+sender checkout is filled from the local Git LFS cache once (``git lfs checkout``),
+and the release build refuses to install a pointer. The machine sits in its
 own network whose only inbound rule is IAP's RDP range, so nothing is reachable
 from the internet. The Windows libraries come from Blender's own server at the
 commit the checkout pins. A startup script installs the GPU driver, the build
@@ -1257,8 +1291,8 @@ lists those a release must still confirm. The Blender
 entries (Blender Manual, Python API, license, credits, website, extensions,
 and developer links) document or credit Blender itself.
 
-**Feedback.** "Report a Bug" and "Request a Feature" (Help, and the chat bar's
-+ menu under Feedback: ``feedback_ui.py``) open the website's feedback form,
+**Feedback.** "Report a Bug" and "Request a Feature" in Help, and chat bar :menuselection:`+ --> Report a bug…` and
+:menuselection:`+ --> Request a feature…` (the menu's footer; ``feedback_ui.py``), open the website's feedback form,
 ``urls.feedback``, through ``angelo_identity.feedback_url(kind, **details)``.
 ``url_prefill_runtime.feedback_details`` fills in only ``version`` (Angelo and
 its Blender base), ``build`` (commit date and short hash, never the branch),

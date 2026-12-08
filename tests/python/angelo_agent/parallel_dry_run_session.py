@@ -33,7 +33,11 @@ import bpy
 assert "--factory-startup" in sys.argv and not bpy.app.background, "Use the dry-run launcher's disposable GUI process"
 assert os.environ.get("ANGELO_PARALLEL_DRY_RUN") == "1", "Started only by parallel_dry_run.py"
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parents[2] / "scripts/addons_core"), str(HERE)]
+sys.path.insert(0, str(HERE))
+import eval_addon_source as addon_source  # noqa: E402  Which add-on this process imports (the checkout's or the app's).
+sys.path.remove(str(HERE))
+sys.path[:0] = addon_source.session_paths(HERE, os.environ.get(addon_source.ENV, addon_source.CHECKOUT))
+addon_source.install()
 
 import parallel_kits as chess  # noqa: E402
 
@@ -256,6 +260,7 @@ def profile_main_thread(slow=0.015, late=0.033):
 
 
 from angelo_agent import controller as controller_module, ui  # noqa: E402
+addon_source.verify()   # The add-on just imported is the one the launcher named.
 
 profile_main_thread()
 controller_module.CodexProvider = controller_module.ClaudeProvider = ScriptedRuntime

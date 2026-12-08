@@ -60,7 +60,7 @@ def main():
 
 
 def target(window=None):
-    return next(a for a in (window or main()).screen.areas if a.as_pointer() == area_pointer)
+    return next(a for a in (window or main()).screen.areas if a.session_uid == area_pointer)
 
 
 def select(identity):
@@ -97,7 +97,7 @@ def tick():
         phase = state["phase"]
         if phase == "boot":
             # Keep the actual scene viewport available to the dock/executor.
-            area_pointer = next(a for a in window.screen.areas if a.type == "PROPERTIES").as_pointer()
+            area_pointer = next(a for a in window.screen.areas if a.type == "PROPERTIES").session_uid
             state["checks"]["host_not_pre_enabled"] = "angelo_agent" not in bpy.context.preferences.addons
             select("CONSOLE")
             state["phase"] = "python"
@@ -116,7 +116,7 @@ def tick():
             state["checks"]["native_picker_without_header_monkeypatches"] = editor_types.native_picker() and not editor_types._headers
             state["checks"]["native_preferences_without_navigation_proxy"] = preferences_ui._native and not hasattr(bpy.types.WindowManager, "angelo_preferences_section")
             state["checks"]["python_draft_not_promoted_to_chat"] = target().spaces.active.history[-1].body != "print('saved native Python draft')"
-            state["checks"]["native_selection_starts_input_handler"] = window.as_pointer() in chat_view._modals
+            state["checks"]["native_selection_starts_input_handler"] = window.session_uid in chat_view._modals
             target().spaces.active.history[-1].body = "Unsent native chat draft — never Python"
             capture("native-coding-agent.png")
             header = next(r for r in target().regions if r.type == "HEADER")
@@ -189,9 +189,9 @@ def tick():
         elif phase == "dock":
             if not qa_boot.started():
                 return .1
-            assert ui._dock_area_pointer is not None, ui.get_controller().state["messages"]
-            area_pointer = next(a.as_pointer() for a in window.screen.areas if console.is_chat(a))
-            state["checks"]["native_chat_docks_without_replacing_viewport"] = any(a.type == "VIEW_3D" for a in window.screen.areas) and target().ui_type == "CODING_AGENT" and ui._dock_area_pointer == area_pointer
+            assert ui._dock_area_uid is not None, ui.get_controller().state["messages"]
+            area_pointer = next(a.session_uid for a in window.screen.areas if console.is_chat(a))
+            state["checks"]["native_chat_docks_without_replacing_viewport"] = any(a.type == "VIEW_3D" for a in window.screen.areas) and target().ui_type == "CODING_AGENT" and ui._dock_area_uid == area_pointer
             state["checks"]["native_docking_restores_properties_editor"] = any(a.type == "PROPERTIES" for a in window.screen.areas)
             region = next(r for r in target().regions if r.type == "WINDOW")
             with bpy.context.temp_override(window=window, area=target(), region=region):
@@ -203,11 +203,11 @@ def tick():
             popped = next(w for w in bpy.context.window_manager.windows if w.as_pointer() != main_pointer)
             popped_area = next(a for a in popped.screen.areas if console.is_chat(a))
             state["checks"]["native_popout_keeps_chat_and_draft"] = popped_area.ui_type == "CODING_AGENT" and popped_area.spaces.active.history[-1].body == "Unsent native chat draft — never Python"
-            state["checks"]["new_window_has_native_chat_input"] = popped.as_pointer() in chat_view._modals
+            state["checks"]["new_window_has_native_chat_input"] = popped.session_uid in chat_view._modals
             capture("native-popout.png", popped)
             region = next(r for r in popped_area.regions if r.type == "WINDOW")
-            state["return_dock_context"] = {"main": main_pointer, "host_main": ui._main_window_pointer, "dock_area": ui._dock_area_pointer,
-                                           "popped": popped.as_pointer(), "main_areas": [(a.as_pointer(), a.ui_type) for a in window.screen.areas]}
+            state["return_dock_context"] = {"main": main_pointer, "host_main": ui._main_window_uid, "dock_area": ui._dock_area_uid,
+                                           "popped": popped.as_pointer(), "main_areas": [(a.session_uid, a.ui_type) for a in window.screen.areas]}
             with bpy.context.temp_override(window=popped, area=popped_area, region=region):
                 receipt = bpy.ops.angelo.return_dock()
             state["return_dock_receipt"] = sorted(receipt)
@@ -217,8 +217,8 @@ def tick():
             if not qa_boot.started():
                 return .1
             chats = [a for a in window.screen.areas if console.is_chat(a)]
-            assert chats, {"return": state.get("return_dock_context"), "areas": [(a.as_pointer(), a.ui_type, getattr(a.spaces.active, "language", "")) for a in window.screen.areas]}
-            area_pointer = chats[0].as_pointer()
+            assert chats, {"return": state.get("return_dock_context"), "areas": [(a.session_uid, a.ui_type, getattr(a.spaces.active, "language", "")) for a in window.screen.areas]}
+            area_pointer = chats[0].session_uid
             if state["manual_popout"]:
                 state["checks"]["native_selected_area_popout_returns_to_original_slot"] = len(bpy.context.window_manager.windows) == 1 and target().spaces.active.history[-1].body == "Unsent native chat draft — never Python"
                 with bpy.context.temp_override(window=window, area=target()):

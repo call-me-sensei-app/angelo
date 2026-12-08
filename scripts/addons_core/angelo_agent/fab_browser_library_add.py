@@ -32,8 +32,9 @@ def add_to_library(connection, identity, stop=None, seconds=20):
     with connection._lock:
         if connection._browser is None:
             raise BrowserUnavailable('CLOSED')
-        reply = connection._browser.call('Page.navigate', {'url': ORIGIN + '/listings/' + identity},
-                                   session=connection._session, stop=connection._combined_stop(stop))
+        from .fab_browser_navigation import navigate
+        reply = navigate(connection._browser, ORIGIN + '/listings/' + identity, session=connection._session,
+                         stop=connection._combined_stop(stop))
     if reply.get('errorText'):
         return False
     script = _ADD_SCRIPT.replace('EXPECTED_PATH', json.dumps('/listings/' + identity))

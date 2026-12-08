@@ -25,6 +25,7 @@ set(SRC
   angelo_commit_rights.hh
   angelo_recovery_observation.hh
   angelo_asset_noundo_delta.hh
+  angelo_undo_memfile_compare.hh
   undo_intern.hh
 )
 
@@ -54,14 +55,19 @@ add_dependencies(bf_editor_undo bf_rna)
 if(WITH_GTESTS)
   set(TEST_SRC
     angelo_checkpoint_undo_test.cc
+    angelo_image_undo_liveness_test.cc
     angelo_recovery_observation_test.cc
+    angelo_undo_capture_window_test.cc
     memfile_undo_depsgraphs_test.cc
   )
-  set_source_files_properties(angelo_checkpoint_undo_test.cc PROPERTIES COMPILE_DEFINITIONS WITH_GTESTS)
+  set_source_files_properties(angelo_checkpoint_undo_test.cc angelo_undo_capture_window_test.cc
+    PROPERTIES COMPILE_DEFINITIONS WITH_GTESTS)
   set(TEST_LIB
     ${LIB}
     PRIVATE bf::depsgraph
+    bf_editor_space_image
     bf_rna  # RNA_prototypes.hh
+    bf_blenloader_test_util  # BlendfileLoadingBaseTest (angelo_undo_capture_window_test.cc)
   )
   blender_add_test_suite_lib(editor_undo "${TEST_SRC}" "${INC}" "${INC_SYS}" "${TEST_LIB}")
 endif()

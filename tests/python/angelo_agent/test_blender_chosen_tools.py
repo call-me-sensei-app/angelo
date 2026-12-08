@@ -79,7 +79,7 @@ def check(name, condition):
 
 def capture_drawn_popup():
     request = capture_request
-    if request is None or bpy.context.area.as_pointer() != request["area"]:
+    if request is None or bpy.context.area.session_uid != request["area"]:
         return
     source = chat_view._views.get(request["area"], {})
     rect = source.get("popup_rect")
@@ -100,7 +100,7 @@ def area_region():
 
 def view():
     area, _ = area_region()
-    return chat_view._views.setdefault(area.as_pointer(), {})
+    return chat_view._views.setdefault(area.session_uid, {})
 
 
 def redraw():
@@ -115,7 +115,7 @@ def capture(name):
     """The menu exactly as the chat drew it (its own framebuffer pixels)."""
     global capture_request
     area, _ = area_region()
-    capture_request = {"area": area.as_pointer()}
+    capture_request = {"area": area.session_uid}
     redraw()
     request, capture_request = capture_request, None
     assert "pixels" in request, "The menu's draw callback did not capture this frame"
@@ -202,7 +202,9 @@ def tick():
             if not qa_boot.started():   # Never dock or switch while Angelo's start-up still moves the layout.
                 return .1
             window = bpy.context.window_manager.windows[0]
-            check("checkout_modules_loaded", str(ROOT) in host.__file__)
+            from eval_addon_source import verified_module_origin
+            check("checkout_modules_loaded",
+                  bool(verified_module_origin(host, require_checkout_match=True)))
             bpy.ops.angelo.open_chat(side="RIGHT")
             state["phase"] = "layout"
             return 0.6
@@ -218,8 +220,8 @@ def tick():
             with bpy.context.temp_override(window=window, area=area, region=region):
                 console.render(bpy.context, force=True)
             area.spaces.active.history[-1].body = "Sculpt this character's head from the pictures"
-            handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window.as_pointer(),
-                                           focused_area=area.as_pointer(), session=controller.state["id"],
+            handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window.session_uid,
+                                           focused_area=area.session_uid, session=controller.state["id"],
                                            selected_all=False, anchor=None, dragging=False, pending_click=None)
             click("attach", popup=False)
             popup = view().get("popover") or {}

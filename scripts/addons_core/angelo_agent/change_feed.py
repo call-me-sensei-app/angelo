@@ -323,6 +323,8 @@ def record_depsgraph(scene, depsgraph, epoch):
 
 def document_reset(reason):
     """Load/Undo/Redo replaced IDs: every feed reports the epoch change once."""
+    from . import turn_context_delta
+    turn_context_delta.clear()
     for feed in _feeds.values():
         feed.mark_epoch_change(reason)
 
@@ -366,3 +368,5 @@ def acknowledge(chat_id, through, current):
 
 def clear():
     _feeds.clear()
+    from . import turn_context_delta
+    turn_context_delta.clear()

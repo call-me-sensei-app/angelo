@@ -21,6 +21,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+import itertools  # noqa: E402
+_WINDOW_UIDS = itertools.count(1)   # Window stand-ins' session numbers (input_policy keys by them).
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -40,6 +42,8 @@ NOTICE_VARIABLES = ("ANGELO_DISABLE_INTRO", "ANGELO_DISABLE_DEFAULT_CHAT", "ANGE
 
 
 class Policy:
+    """The update keys of ``managed_policy.Policy``, and ``team_only`` that ``managed_policy.current`` reads."""
+    team_only = False
     disable_update_check = False
     update_feed_url = ""
     disable_crash_reporting = False
@@ -337,6 +341,14 @@ class RestartCase(ReadyCase):
         self.addCleanup(others.stop)
         self.bpy = self.n.bpy
         self.n.card_host._queue.clear()
+        if hasattr(self.restart, "phases"):   # The restart module is fresh per test; its phase owner is shared.
+            self.addCleanup(self.restart.phases.end_live)
+        save_watch = getattr(self.restart, "save_watch", None)
+        if hasattr(save_watch, "same_file"):   # Stand-in paths are not on disk: compared by spelling here (the
+            same = mock.patch.object(save_watch, "same_file",   # real check: test_native_update_restart_phases).
+                                     lambda a, b: bool(a) and os.path.normpath(a) == os.path.normpath(b))
+            same.start()
+            self.addCleanup(same.stop)
 
     def press(self):
         self.restart.begin(self.offer_, self.prepared, self.host)
@@ -552,6 +564,7 @@ class RestartTests(RestartCase):
     def image(self, name, dirty=True):
         image = SimpleNamespace(name=name, is_dirty=dirty)
         image.as_pointer = lambda: id(image)
+        image.session_uid = id(image) + 1   # A session number, never the address.
         return image
 
     def save_images_and_file(self, order):
@@ -621,27 +634,28 @@ class RestartTests(RestartCase):
                 self.assertEqual(self.started, [])
                 self.assertIn("Angelo did not restart", [c.title for c in self.queued("notice")])
 
-    def test_an_untitled_file_is_saved_through_the_file_browser_or_not_at_all(self):
+    def test_an_untitled_file_is_saved_through_its_own_file_browser_or_not_at_all(self):
         self.bpy.data.is_dirty = True
         self.press()
         self.shown("update_save").act("save", None, self.host)
-        self.assertEqual([op[0] for op in self.n.record.operators][-1], "wm.save_as_mainfile")
+        name, _args, kwargs = self.n.record.operators[-1]
+        self.assertEqual(name, "angelo.restart_save_as")   # The restart's own Save As (its token), never Blender's.
         self.assertEqual(self.started, [])
         browser = self.n.bpy.context.window_manager.windows[0].screen.areas
-        browser.append(SimpleNamespace(type='FILE_BROWSER'))
-        self.run_timers()
-        self.assertEqual(self.started, [], "waits while the browser is open")
-        self.bpy.data.filepath = "/work/new.blend"
+        operator = SimpleNamespace(bl_idname="ANGELO_OT_restart_save_as",
+                                   properties=SimpleNamespace(token=kwargs["token"]))
+        browser.append(SimpleNamespace(type='FILE_BROWSER', ui_type='FILES', as_pointer=lambda: 904, session_uid=904,
+                                       spaces=SimpleNamespace(active=SimpleNamespace(active_operator=operator))))
+        with mock.patch.object(self.restart.time, "monotonic", return_value=time.monotonic() + 5):
+            self.run_timers()
+        self.assertEqual(self.started, [], "waits while its File Browser is open")
         saves = []
         self.bpy.ops.wm.save_mainfile = lambda *a, **k: saves.append(1) or {'FINISHED'}
-        for handler in list(self.bpy.app.handlers.save_post):
-            handler("/work/new.blend", None)   # Blender passes the saved file's path.
-        self.bpy.data.is_dirty = False   # The save's notifier, handled before the next timer.
+        self.assertEqual(self.restart._saved_as(kwargs["token"], "/work/new.blend"), {'FINISHED'})   # Its Save.
         self.run_timers()
         self.settle()   # The saved document read the same across passes: the hand-over starts.
         self.assertEqual(self.started[0].open_file, "/work/new.blend")
-        self.assertEqual(saves, [], "saved once, by the File Browser")
-        self.assertEqual(self.bpy.app.handlers.save_post, [])
+        self.assertEqual(saves, [], "saved once, by its own File Browser")
 
     def test_closing_the_file_browser_without_saving_keeps_angelo_open(self):
         self.bpy.data.is_dirty = True
@@ -787,7 +801,7 @@ class WorkGuardTests(unittest.TestCase):
             self.assertEqual(work_guard.reasons(rendering), ["render"])
 
             def window(*names):
-                return SimpleNamespace(modal_operators=[SimpleNamespace(bl_idname=n, idname=n) for n in names],
+                return SimpleNamespace(session_uid=next(_WINDOW_UIDS), modal_operators=[SimpleNamespace(bl_idname=n, idname=n) for n in names],
                                        screen=SimpleNamespace(areas=[], is_temporary=False))
             for names, expected in ((("angelo.card_host",), []), (("angelo.card_host", "TRANSFORM_OT_translate"),
                                                                       ["interaction"])):

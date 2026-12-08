@@ -103,6 +103,8 @@ void ED_area_data_copy(ScrArea *area_dst, ScrArea *area_src, bool do_free);
 void ED_area_data_swap(ScrArea *area_dst, ScrArea *area_src);
 /* for quick toggle, can skip fades */
 void region_toggle_hidden(bContext *C, ARegion *region, bool do_fade);
+/* Angelo: test hook for evaluated region visibility (`area.cc`: `ED_region_is_visible`). */
+void area_region_evaluate_visibility_for_test(ARegion *region);
 
 /* `screen_draw.cc` */
 

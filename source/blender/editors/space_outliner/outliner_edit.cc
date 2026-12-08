@@ -801,6 +801,8 @@ static wmOperatorStatus outliner_id_remap_exec(bContext *C, wmOperator *op)
                 old_id->name);
   }
 
+  /* Angelo: what this remap removes to break a dependency cycle reaches `op->reports` through the
+   * scope operator dispatch installs (#CollectionInstancingRepairReports). */
   BKE_libblock_remap(
       bmain, old_id, new_id, ID_REMAP_SKIP_INDIRECT_USAGE | ID_REMAP_SKIP_NEVER_NULL_USAGE);
 
@@ -923,73 +925,64 @@ void id_remap_fn(bContext *C, TreeStoreElem *tselem)
 /** \name ID Copy Operator
  * \{ */
 
-/** Add an ID and all of its dependencies to the copy buffer, returns true on success. */
-static bool outliner_id_copy_tag_id(ID *id,
-                                    bke::blendfile::PartialWriteContext &copybuffer,
-                                    ReportList *reports)
+static bool outliner_id_copy_supported(const ID &id, ReportList *reports)
 {
-  using namespace blender::bke::blendfile;
-
-  if (ID_IS_LINKED(id)) {
+  if (ID_IS_LINKED(&id)) {
     /* Direct link/append of linked IDs is not supported currently, so neither is their
      * copy/pasting. */
-    BKE_reportf(reports,
-                RPT_INFO,
-                "Cannot copy the linked data-block '%s' to the internal clipboard",
-                id->name);
+    if (reports) {
+      BKE_reportf(reports,
+                  RPT_INFO,
+                  "Cannot copy the linked data-block '%s' to the internal clipboard",
+                  id.name);
+    }
     return false;
   }
-  if (ID_IS_PACKED(id)) {
+  if (ID_IS_PACKED(&id)) {
     /* Direct link/append of packed IDs is not supported currently, so neither is their
      * copy/pasting. */
     /* NOTE: In practice, should always be shadowed by the more general text on linked data
      * above currently. */
-    BKE_reportf(reports,
-                RPT_INFO,
-                "Cannot copy the linked packed data-block '%s' to the internal clipboard",
-                id->name);
+    if (reports) {
+      BKE_reportf(reports,
+                  RPT_INFO,
+                  "Cannot copy the linked packed data-block '%s' to the internal clipboard",
+                  id.name);
+    }
     return false;
   }
-  const IDTypeInfo *id_type = BKE_idtype_get_info_from_id(id);
+  const IDTypeInfo *id_type = BKE_idtype_get_info_from_id(&id);
   if (id_type->flags & (IDTYPE_FLAGS_NO_COPY | IDTYPE_FLAGS_NO_LIBLINKING)) {
-    BKE_reportf(reports,
-                RPT_INFO,
-                "Copying ID '%s' is not possible, '%s' type of data-blocks is not supported",
-                id->name,
-                id_type->name);
+    if (reports) {
+      BKE_reportf(reports,
+                  RPT_INFO,
+                  "Copying ID '%s' is not possible, '%s' type of data-blocks is not supported",
+                  id.name,
+                  id_type->name);
+    }
     return false;
   }
-  return copybuffer.id_add(id,
-                           PartialWriteContext::IDAddOptions{
-                               (PartialWriteContext::IDAddOperations::SET_FAKE_USER |
-                                PartialWriteContext::IDAddOperations::SET_CLIPBOARD_MARK |
-                                PartialWriteContext::IDAddOperations::ADD_DEPENDENCIES)},
-                           nullptr) != nullptr;
+  return true;
 }
 
-static int outliner_id_copy_tag(SpaceOutliner *space_outliner,
-                                ListBaseT<TreeElement> *tree,
-                                bke::blendfile::PartialWriteContext &copybuffer,
-                                ReportList *reports)
+static bool outliner_foreach_selected_copy_id(ListBaseT<TreeElement> &tree,
+                                              FunctionRef<bool(const ID &)> visit)
 {
-  int num_ids = 0;
-
-  for (TreeElement &te : *tree) {
+  for (TreeElement &te : tree) {
     TreeStoreElem *tselem = TREESTORE(&te);
 
-    /* Add selected item and all of its dependencies to the copy buffer. Sub-trees are visited
-     * even if the item itself can't be copied, e.g. local children of a linked object. */
-    if (tselem->flag & TSE_SELECTED && ELEM(tselem->type, TSE_SOME_ID, TSE_LAYER_COLLECTION)) {
-      if (outliner_id_copy_tag_id(tselem->id, copybuffer, reports)) {
-        num_ids++;
-      }
+    if ((tselem->flag & TSE_SELECTED) && ELEM(tselem->type, TSE_SOME_ID, TSE_LAYER_COLLECTION) &&
+        !visit(*tselem->id))
+    {
+      return false;
     }
 
-    /* go over sub-tree */
-    num_ids += outliner_id_copy_tag(space_outliner, &te.subtree, copybuffer, reports);
+    /* A selected item that can't be copied can still have local children that can. */
+    if (!outliner_foreach_selected_copy_id(te.subtree, visit)) {
+      return false;
+    }
   }
-
-  return num_ids;
+  return true;
 }
 
 static wmOperatorStatus outliner_id_copy_exec(bContext *C, wmOperator *op)
@@ -998,10 +991,42 @@ static wmOperatorStatus outliner_id_copy_exec(bContext *C, wmOperator *op)
 
   Main *bmain = CTX_data_main(C);
   SpaceOutliner *space_outliner = CTX_wm_space_outliner(C);
+  if (!bke::id::bake_before_copy(
+          [&](bke::id::BakeCopyIDVisitor visit) {
+            outliner_foreach_selected_copy_id(space_outliner->runtime->tree, [&](const ID &id) {
+              if (outliner_id_copy_supported(id, nullptr)) {
+                visit(id);
+              }
+              return true;
+            });
+          },
+          op->reports))
+  {
+    return OPERATOR_CANCELLED;
+  }
+
   PartialWriteContext copybuffer{*bmain};
 
-  const int num_ids = outliner_id_copy_tag(
-      space_outliner, &space_outliner->runtime->tree, copybuffer, op->reports);
+  int num_ids = 0;
+  const bool copied = outliner_foreach_selected_copy_id(
+      space_outliner->runtime->tree, [&](const ID &id) {
+        if (!outliner_id_copy_supported(id, op->reports)) {
+          return true;
+        }
+        if (!copybuffer.id_add(&id,
+                               {(PartialWriteContext::SET_FAKE_USER |
+                                 PartialWriteContext::SET_CLIPBOARD_MARK |
+                                 PartialWriteContext::ADD_DEPENDENCIES)}))
+        {
+          return false;
+        }
+        num_ids++;
+        return true;
+      });
+  if (!copied) {
+    BKE_report(op->reports, RPT_ERROR, "Unable to write to copy buffer on disk.");
+    return OPERATOR_CANCELLED;
+  }
   if (num_ids == 0) {
     BKE_report(op->reports, RPT_INFO, "No valid selected data-blocks to copy");
     return OPERATOR_CANCELLED;
@@ -1009,7 +1034,9 @@ static wmOperatorStatus outliner_id_copy_exec(bContext *C, wmOperator *op)
 
   char filepath[FILE_MAX];
   outliner_copybuffer_filepath_get(filepath, sizeof(filepath));
-  copybuffer.write_as_copypaste_buffer(filepath, *op->reports);
+  if (!copybuffer.write_as_copypaste_buffer(filepath, *op->reports)) {
+    return OPERATOR_CANCELLED;
+  }
 
   BKE_reportf(op->reports, RPT_INFO, "Copied %d selected data-block(s)", num_ids);
 

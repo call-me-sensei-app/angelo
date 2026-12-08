@@ -182,9 +182,16 @@ ccl_device void light_tree_importance(const float3 N_or_D,
   /* cos(theta - theta_u) */
   const float cos_theta_minus_theta_u = cos_theta * cos_theta_u + sin_theta * sin_theta_u;
 
+  const bool zero_theta_o = (bcone.theta_o == 0.0f);
   float cos_theta_o;
   float sin_theta_o;
-  fast_sincosf(bcone.theta_o, &sin_theta_o, &cos_theta_o);
+  if (zero_theta_o) {
+    cos_theta_o = 1.0f;
+    sin_theta_o = 0.0f;
+  }
+  else {
+    fast_sincosf(bcone.theta_o, &sin_theta_o, &cos_theta_o);
+  }
 
   /* Minimum angle an emitter's axis would form with the direction to the shading point,
    * cos(theta') in the paper. */
@@ -200,9 +207,10 @@ ccl_device void light_tree_importance(const float3 N_or_D,
     /* theta' = theta - theta_o - theta_u < theta_e */
     kernel_assert(
         (fast_acosf(cos_theta) - bcone.theta_o - fast_acosf(cos_theta_u) - bcone.theta_e) < 5e-4f);
-    const float sin_theta_minus_theta_u = sin_from_cos(cos_theta_minus_theta_u);
-    cos_min_outgoing_angle = cos_theta_minus_theta_u * cos_theta_o +
-                             sin_theta_minus_theta_u * sin_theta_o;
+    cos_min_outgoing_angle = zero_theta_o ?
+                                 cos_theta_minus_theta_u :
+                                 cos_theta_minus_theta_u * cos_theta_o +
+                                     sin_from_cos(cos_theta_minus_theta_u) * sin_theta_o;
   }
   else {
     /* Cluster is invisible. */
@@ -216,7 +224,7 @@ ccl_device void light_tree_importance(const float3 N_or_D,
                          (in_volume_segment ? theta_d / min_distance : 1.0f / sqr(min_distance)));
 
   /* TODO: compute proper min importance for volume. */
-  if (in_volume_segment) {
+  if (in_volume_segment || cos_max_incidence_angle == 0.0f) {
     min_importance = 0.0f;
     return;
   }
@@ -230,9 +238,10 @@ ccl_device void light_tree_importance(const float3 N_or_D,
     min_importance = 0.0f;
   }
   else {
-    const float sin_theta_plus_theta_u = sin_from_cos(cos_theta_plus_theta_u);
-    cos_max_outgoing_angle = cos_theta_plus_theta_u * cos_theta_o -
-                             sin_theta_plus_theta_u * sin_theta_o;
+    cos_max_outgoing_angle = zero_theta_o ?
+                                 cos_theta_plus_theta_u :
+                                 cos_theta_plus_theta_u * cos_theta_o -
+                                     sin_from_cos(cos_theta_plus_theta_u) * sin_theta_o;
     min_importance = fabsf(f_a * cos_max_incidence_angle * energy * cos_max_outgoing_angle /
                            sqr(max_distance));
   }
@@ -357,12 +366,15 @@ ccl_device void light_tree_node_importance(const float3 P,
       /* Vector that forms a minimal angle with the emitter centroid. */
       point_to_centroid = -compute_v(centroid, P, D, bcone.axis, t);
       cos_theta_u = light_tree_cos_bound_subtended_angle(bbox, centroid, closest_point);
+      /* Clamp distance to half the radius of the cluster when splitting is disabled. */
+      distance = fmaxf(0.5f * len(centroid - bbox.max), distance);
     }
     else {
       const float3 N = N_or_D;
+      const float3 to_centroid = centroid - P;
       const float3 bbox_extent = bbox.max - centroid;
       const bool bbox_is_visible = has_transmission |
-                                   (dot(N, centroid - P) + dot(fabs(N), fabs(bbox_extent)) > 0);
+                                   (dot(N, to_centroid) + dot(fabs(N), fabs(bbox_extent)) > 0);
 
       /* If the node is guaranteed to be behind the surface we're sampling, and the surface is
        * opaque, then we can give the node an importance of 0 as it contributes nothing to the
@@ -371,12 +383,18 @@ ccl_device void light_tree_node_importance(const float3 P,
         return;
       }
 
-      point_to_centroid = normalize_len(centroid - P, &distance);
-      cos_theta_u = light_tree_cos_bound_subtended_angle(bbox, centroid, P);
+      const float dist_sq = len_squared(to_centroid);
+      const float radius_sq = len_squared(bbox_extent);
+      const float inv_dist = (dist_sq > 0.0f) ? inversesqrtf(dist_sq) : 0.0f;
+      distance = dist_sq * inv_dist;
+      point_to_centroid = to_centroid * inv_dist;
+      cos_theta_u = (dist_sq <= radius_sq) ? -1.0f : safe_sqrtf(1.0f - (radius_sq / dist_sq));
       theta_d = 1.0f;
+      /* Clamp distance to half the radius of the cluster when splitting is disabled. */
+      if (4.0f * dist_sq < radius_sq) {
+        distance = 0.5f * sqrtf(radius_sq);
+      }
     }
-    /* Clamp distance to half the radius of the cluster when splitting is disabled. */
-    distance = fmaxf(0.5f * len(centroid - bbox.max), distance);
   }
   /* TODO: currently max_distance = min_distance, max_importance = min_importance for the
    * nodes. Do we need better weights for complex scenes? */
@@ -469,8 +487,15 @@ ccl_device void light_tree_emitter_importance(KernelGlobals kg,
         bcone.theta_o = 0.0f;
         break;
       case LIGHT_AREA:
-        is_visible = area_light_tree_parameters<in_volume_segment>(
-            klight, centroid, P_c, N_or_D, bcone.axis, cos_theta_u, distance, point_to_centroid);
+        is_visible = area_light_tree_parameters<in_volume_segment>(klight,
+                                                                   centroid,
+                                                                   P_c,
+                                                                   N_or_D,
+                                                                   bcone.axis,
+                                                                   has_transmission,
+                                                                   cos_theta_u,
+                                                                   distance,
+                                                                   point_to_centroid);
         break;
       case LIGHT_BACKGROUND:
         is_visible = background_light_tree_parameters<in_volume_segment>(
@@ -761,12 +786,36 @@ ccl_device bool light_tree_sample(KernelGlobals kg,
   float rand_selection = rand;
 
   float3 local_P = P;
+  bool visited_inner = false;
 
   /* Traverse the light tree until a leaf node is reached. */
   while (true) {
     const ccl_global KernelLightTreeNode *knode = &kernel_data_fetch(light_tree_nodes, node_index);
 
     if (is_leaf(knode)) {
+      if (knode->num_emitters == 1 && visited_inner) {
+        /* When descending from an inner node into a single-emitter leaf, get_left_probability()
+         * already evaluated light_tree_emitter_importance() and verified max_importance > 0;
+         * the leaf selection probability is identically 1.0 and rand_selection is unchanged. */
+        selected_emitter = knode->leaf.first_emitter;
+        const ccl_global KernelLightTreeEmitter *kemitter = &kernel_data_fetch(
+            light_tree_emitters, selected_emitter);
+        if (is_mesh(kemitter)) {
+          light_tree_to_local_space<in_volume_segment>(
+              kg, kemitter->mesh.object_id, local_P, N_or_D, t);
+          node_index = kemitter->mesh.node_id;
+          const ccl_global KernelLightTreeNode *kmesh_node = &kernel_data_fetch(light_tree_nodes,
+                                                                                node_index);
+          if (kmesh_node->type == LIGHT_TREE_INSTANCE) {
+            node_index = kmesh_node->instance.reference;
+          }
+          ls->object = kemitter->mesh.object_id;
+          visited_inner = false;
+          continue;
+        }
+        break;
+      }
+
       /* At a leaf node, we pick an emitter. */
       selected_emitter = light_tree_cluster_select_emitter<in_volume_segment>(
           kg, rand_selection, local_P, N_or_D, t, has_transmission, &node_index, &pdf_selection);
@@ -781,6 +830,7 @@ ccl_device bool light_tree_sample(KernelGlobals kg,
 
       /* Continue with the picked mesh light. */
       ls->object = kernel_data_fetch(light_tree_emitters, selected_emitter).mesh.object_id;
+      visited_inner = false;
       continue;
     }
 
@@ -801,6 +851,7 @@ ccl_device bool light_tree_sample(KernelGlobals kg,
     sample_reservoir(
         right_index, 1.0f - left_prob, node_index, discard, total_prob, rand_selection);
     pdf_leaf *= (node_index == left_index) ? left_prob : (1.0f - left_prob);
+    visited_inner = true;
   }
 
   ls->emitter_id = selected_emitter;
@@ -851,40 +902,50 @@ ccl_device float light_tree_pdf(KernelGlobals kg,
 
   float pdf = 1.0f;
   int node_index = light_tree_root_node_index(kg, object_receiver);
+  bool visited_inner = false;
 
   /* Traverse the light tree until we reach the target leaf node. */
   while (true) {
     const ccl_global KernelLightTreeNode *knode = &kernel_data_fetch(light_tree_nodes, node_index);
 
     if (is_leaf(knode)) {
-      /* Iterate through leaf node to find the probability of sampling the target emitter. */
-      float target_max_importance = 0.0f;
-      float target_min_importance = 0.0f;
-      float total_max_importance = 0.0f;
-      float total_min_importance = 0.0f;
-      int num_has_importance = 0;
-      for (int i = 0; i < knode->num_emitters; i++) {
-        const int emitter = knode->leaf.first_emitter + i;
-        float max_importance;
-        float min_importance;
-        light_tree_emitter_importance<in_volume_segment>(
-            kg, P, N, dt, has_transmission, emitter, max_importance, min_importance);
-        num_has_importance += (max_importance > 0);
-        if (emitter == target_emitter) {
-          target_max_importance = max_importance;
-          target_min_importance = min_importance;
+      if (knode->num_emitters == 1 && visited_inner) {
+        /* When descending from an inner node into a single-emitter leaf with pdf > 0,
+         * get_left_probability() already confirmed max_importance > 0 and leaf factor is 1.0. */
+        if (uint(knode->leaf.first_emitter) != target_emitter) {
+          return 0.0f;
         }
-        total_max_importance += max_importance;
-        total_min_importance += min_importance;
-      }
-
-      if (target_max_importance > 0.0f) {
-        pdf *= 0.5f * (target_max_importance / total_max_importance +
-                       (total_min_importance > 0 ? target_min_importance / total_min_importance :
-                                                   1.0f / num_has_importance));
       }
       else {
-        return 0.0f;
+        /* Iterate through leaf node to find the probability of sampling the target emitter. */
+        float target_max_importance = 0.0f;
+        float target_min_importance = 0.0f;
+        float total_max_importance = 0.0f;
+        float total_min_importance = 0.0f;
+        int num_has_importance = 0;
+        for (int i = 0; i < knode->num_emitters; i++) {
+          const int emitter = knode->leaf.first_emitter + i;
+          float max_importance;
+          float min_importance;
+          light_tree_emitter_importance<in_volume_segment>(
+              kg, P, N, dt, has_transmission, emitter, max_importance, min_importance);
+          num_has_importance += (max_importance > 0);
+          if (emitter == target_emitter) {
+            target_max_importance = max_importance;
+            target_min_importance = min_importance;
+          }
+          total_max_importance += max_importance;
+          total_min_importance += min_importance;
+        }
+
+        if (target_max_importance > 0.0f) {
+          pdf *= 0.5f * (target_max_importance / total_max_importance +
+                         (total_min_importance > 0 ? target_min_importance / total_min_importance :
+                                                     1.0f / num_has_importance));
+        }
+        else {
+          return 0.0f;
+        }
       }
 
       if (subtree_root_index != -1) {
@@ -896,6 +957,7 @@ ccl_device float light_tree_pdf(KernelGlobals kg,
         subtree_root_index = -1;
         target_emitter = index_emitter;
         bit_trail = kemitter->bit_trail;
+        visited_inner = false;
         continue;
       }
       return pdf;
@@ -922,6 +984,7 @@ ccl_device float light_tree_pdf(KernelGlobals kg,
     if (pdf == 0) {
       return 0.0f;
     }
+    visited_inner = true;
   }
 }
 

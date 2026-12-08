@@ -6,7 +6,7 @@ Presentation only: the card's Details still list every exact step and check, and
 the agent or decides what is approved.
 """
 
-from .ui_text import iface_
+from .ui_text import iface_, join
 
 
 def grouped_steps(operations, step_label, target_name):
@@ -27,9 +27,9 @@ def grouped_steps(operations, step_label, target_name):
         if end == start:
             target = targets[0]
         elif len(targets) == len(handles) and len(targets) <= 3:
-            target = ", ".join(targets)
+            target = join(targets, ", ")
         else:  # Distinct objects that share a generic name ("an object") are counted, never merged into one.
-            target = iface_("{names} and {count} more", names=", ".join(targets[:2]),
+            target = iface_("{names} and {count} more", names=join(targets[:2], ", "),
                             count=len(handles) - min(2, len(targets)))
         if end != start:
             lines.append(iface_("{first}–{last}. {step} · {target}", first=start + 1, last=end + 1, step=step,

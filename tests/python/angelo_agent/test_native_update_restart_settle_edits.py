@@ -107,6 +107,7 @@ class EditsWhileSettling(ready.RestartCase):
     def test_an_image_painted_after_dont_save_never_hands_over(self):
         image = SimpleNamespace(name="paint", is_dirty=False)
         image.as_pointer = lambda: 7
+        image.session_uid = 7
         self.bpy.data.images, self.bpy.data.is_dirty = [image], True
         self.press()
         self.shown("update_save").act("dont_save", None, self.host)
@@ -133,6 +134,7 @@ class EditsWhileSettling(ready.RestartCase):
         self.one_pass()   # No settle timeout: the edit stops it.
         self.assertEqual(self.started, [])
         self.assertIn("Angelo did not restart", [c.title for c in self.queued("notice")])
+        self.assertIn("Something changed after the save", self.queued("notice")[-1].body)
         self.assertEqual(self.handlers_left(), 0)
 
     def test_the_saves_own_catalog_write_settles(self):   # Seen in the app: the save advances the generation.
@@ -172,6 +174,48 @@ class EditsWhileSettling(ready.RestartCase):
         self.settle()
         self.assertEqual(self.started, [])
 
+
+    def test_a_file_opened_while_settling_brings_the_update_card_back(self):   # handlers audit r2 SHOULD 1.
+        # Blender drops non-persistent timers and handlers at the load: the settle and its edit listeners outlive it.
+        self.restart.begin(self.offer_, self.prepared, self.host)
+        self.one_pass()
+        notices_fakes.open_file(self.bpy, "/work/other.blend")
+        self.settle()
+        self.assertEqual(self.started, [])
+        self.assertTrue(self.queued("update"), "the opened file is clean: the update card comes back")
+        self.assertEqual(self.handlers_left(), 0)
+
+    def test_a_file_opened_after_the_save_stops_and_says_so(self):
+        self.bpy.data.is_dirty = True
+        self.press()
+        self.shown("update_save").act("save", None, self.host)
+        self.one_pass()
+        notices_fakes.open_file(self.bpy, "/work/other.blend")
+        self.one_pass()
+        self.assertEqual(self.started, [])
+        notice = self.queued("notice")[-1]
+        self.assertEqual(notice.title, "Angelo did not restart")
+        self.assertIn("Something changed after the save", notice.body, "the save succeeded: never says it could not save")
+        self.assertEqual(self.handlers_left(), 0)
+
+    def test_a_file_that_fails_to_open_after_the_save_says_something_changed(self):   # handlers audit r5 SHOULD 2.
+        self.bpy.data.is_dirty = True
+        self.press()
+        self.shown("update_save").act("save", None, self.host)
+        self.one_pass()
+        notices_fakes.open_file(self.bpy, "/work/broken.blend", success=False)   # load_pre alone: nothing replaced.
+        self.one_pass()
+        self.assertEqual(self.started, [])
+        notice = self.queued("notice")[-1]
+        self.assertIn("a file being opened", notice.body, "an attempted open is named; the save is not called failed")
+
+    def test_a_file_that_fails_to_open_while_settling_still_counts(self):
+        self.restart.begin(self.offer_, self.prepared, self.host)
+        self.one_pass()
+        notices_fakes.open_file(self.bpy, "/work/broken.blend", success=False)   # load_pre ran: an edit event.
+        self.settle()
+        self.assertEqual(self.started, [])
+        self.assertTrue(self.queued("update"))
 
 class TheStandInsHandlers(unittest.TestCase):
     """The stand-in bpy carries every handler list Blender's ``bpy.app.handlers`` has, each empty and its own.

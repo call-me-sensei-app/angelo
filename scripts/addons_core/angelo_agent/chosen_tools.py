@@ -105,7 +105,8 @@ def base_mesh_rows(chosen=(), fit_target=""):
     for row in item.options:
         rows.append({"kind": "row", "action": "popup_add_pick", "value": (item.id, row[0]), "label": row[1],
                      "subtitle": option_detail(row), "glyph": item.id, "selected": (item.id, row[0]) in picked,
-                     "translate": False, "thumbnail": row[0]})   # Its own picture (base_mesh_thumbs).
+                     "translate": False, "thumbnail": row[0],   # Its own picture (base_mesh_thumbs).
+                     "opens": "done"})   # A pick: chosen for the next message (chat_destinations.OPENS).
     return rows
 
 

@@ -14,9 +14,10 @@ the objects instancing it), walked level by level only past Blender's limit, and
 than Blender's own limit (``DEPTH``), and an instanced object the evaluation does not hold, are unread: a swap there is
 refused, never passed. ``judge`` compares a copy as built with the same copy swapped: the swap's material exactly
 where the part's was, and nothing else changed (break-it P2: an empty instancing a collection was skipped, so its
-unswapped objects passed). ``ids`` and ``remove_added``: a merge refused after it appended removes every datablock it
-added (appended data, copies, variants, node group copies), so nothing of it stays in the lead's file.
+unswapped objects passed). ``main_ids`` and ``remove_owned`` resolve only the merge allocations passed for cleanup.
 """
+
+from .id_session import original_id, original_uid
 
 DEPTH = 8           # Blender's own instance recursion limit (``MAX_DUPLI_RECUR``); anything deeper is unread.
 UNREAD = "unread"   # An entry's kind when the check could not read it: a swap there is refused, never passed.
@@ -24,17 +25,17 @@ GEOMETRY = frozenset({"MESH", "CURVE", "SURFACE", "FONT", "META", "GREASEPENCIL"
 
 
 def _shown_codes(materials, overrides, indices, names):
-    """Each element's material (as a pointer, 0 for none): Blender's own rule (``BKE_object_material_get_eval``): an
+    """Each element's material (as an original UID, 0 for none): Blender's rule (``BKE_object_material_get_eval``): an
     index past the list is clamped to its last entry, and an object-linked slot with a material wins at its index."""
     import numpy
-    shown = [overrides.get(index) or (material.original if material is not None else None)   # Not its evaluated copy.
-             for index, material in enumerate(materials)]
+    shown = [overrides.get(index) or material for index, material in enumerate(materials)]
+    shown = [original_id(material) if material is not None else None for material in shown]
     for material in shown:
         if material is not None:
-            names.setdefault(material.as_pointer(), material.name)
+            names.setdefault(material.session_uid, material.name)
     if not shown:
         return numpy.zeros(len(indices), dtype=numpy.int64)
-    table = numpy.array([m.as_pointer() if m is not None else 0 for m in shown], dtype=numpy.int64)
+    table = numpy.array([m.session_uid if m is not None else 0 for m in shown], dtype=numpy.int64)
     return table[numpy.clip(indices, 0, len(shown) - 1)]
 
 
@@ -113,7 +114,7 @@ def instanced(obj, collections=True, members=None):
     def listed(collection):
         if members is None:
             return list(collection.all_objects)
-        key = ("members", collection.as_pointer())
+        key = ("members", original_uid(collection))
         if key not in members:
             members[key] = list(collection.all_objects)
         return members[key]
@@ -134,33 +135,27 @@ def instanced(obj, collections=True, members=None):
     return found
 
 
-def _original(obj):
-    return getattr(obj, "original", None) or obj
-
-
 class View:
     """What objects show in one evaluation (``depsgraph``), read when asked and kept: read every object a check needs
-    before the scene changes. ``names``: pointer -> name for messages, filled with each material read. Edges are kept
-    as pointers, a collection's members once per collection, and the objects an object reaches once per object (with
+    before the scene changes. ``names``: session number -> name for messages, filled with each material read. Objects,
+    collections and materials are keyed by session number (an evaluation runs depsgraph handlers, which may free an ID
+    and make another at its address; an evaluated copy is keyed by its original's number). Edges are kept as numbers, a
+    collection's members once per collection, and the objects an object reaches once per object (with
     its longest instance chain); only a chain longer than ``DEPTH`` is walked level by level."""
 
-    def __init__(self, depsgraph, names, known=None):
+    def __init__(self, depsgraph, names):
         self.depsgraph, self.names = depsgraph, names
         self.objects, self.own, self.edges, self.reaches, self.sets = {}, {}, {}, {}, {}
         self.closures, self.members, self.groups = {}, {}, {}   # Groups: per object, the collections it instances.
         self.member_names = {}
-        self.known = {} if known is None else known   # Object -> original pointer: the same in every evaluation.
         self.shown, self.unreadable = {}, {}   # Per object: the materials it shows; per reach set: what is unread.
 
     def pointer(self, obj):
-        """The original's pointer, kept per object (a datablock hashes by its pointer, without reading a property)."""
-        found = self.known.get(obj)
-        if found is None:
-            original = _original(obj)
-            found = self.known[obj] = original.as_pointer()
-            self.objects.setdefault(found, original)
-        elif found not in self.objects:
-            self.objects[found] = _original(obj)
+        """The original's session number (never the address, nor a wrapper, which hashes and compares by address)."""
+        original = original_id(obj)
+        found = int(original.session_uid)
+        if found not in self.objects:
+            self.objects[found] = original
         return found
 
     def read(self, obj):
@@ -194,7 +189,7 @@ class View:
         self.edges[pointer] = [(how, self.pointer(other), levels) for how, other, levels in edges]
 
     def _members(self, collection):
-        key = collection.as_pointer()
+        key = original_uid(collection)
         if key not in self.members:
             self.members[key] = [self.pointer(other) for other in collection.all_objects]
             self.member_names[key] = collection.name   # Read once, for a refusal's path.
@@ -283,7 +278,7 @@ class View:
 
 
 def _swap_key(swap):
-    return tuple(sorted((a.as_pointer(), b.as_pointer()) for a, b in swap.items()))
+    return tuple(sorted((original_uid(a), original_uid(b)) for a, b in swap.items()))
 
 
 def unread(view, obj, start=None):
@@ -372,7 +367,7 @@ def mismatch(before, after, swap, names, prefix=""):
     """Why ``after`` (one result, swapped) is not ``before`` with ``swap`` applied element by element, or None.
     ``prefix``: the path to the instanced object these entries are, for the message."""
     import numpy
-    pointers = {a.as_pointer(): b.as_pointer() for a, b in swap.items()}
+    pointers = {original_uid(a): original_uid(b) for a, b in swap.items()}
     if [label for label, *_ in before] != [label for label, *_ in after]:
         return "its evaluated geometry changed (%s)" % ", ".join(sorted({label for label, *_ in before}
                                                                          ^ {label for label, *_ in after}))
@@ -408,9 +403,18 @@ def where(obj, owned=None):
 
 
 def ids():
-    """Every datablock's pointer now: what a merge refused after appending removes is what is not in this."""
+    """Every datablock's session number in Main."""
+    return {int(item.session_uid) for item in _main_blocks()}
+
+
+def main_ids(owned):
+    """Resolve copied session numbers against current Main membership."""
+    return {uid: item for item in _main_blocks() if (uid := int(item.session_uid)) in owned}
+
+
+def _main_blocks():
     import bpy
-    return {item.as_pointer() for name in added_kinds(bpy) for item in getattr(bpy.data, name)}
+    return (item for name in added_kinds(bpy) for item in getattr(bpy.data, name))
 
 
 def added_kinds(bpy):
@@ -425,10 +429,9 @@ def _kinds(bpy):
                                                                      "workspaces"}]
 
 
-def remove_added(before):
-    """Remove every datablock not in ``before`` (``ids``): a refused merge leaves nothing of itself."""
+def remove_owned(owned):
+    """Remove only surviving IDs explicitly allocated by this merge."""
     import bpy
-    added = [item for name in added_kinds(bpy) for item in getattr(bpy.data, name)
-             if item.as_pointer() not in before]
-    if added:
-        bpy.data.batch_remove(added)
+    found = main_ids(owned) if owned else {}
+    if found:
+        bpy.data.batch_remove(list(found.values()))

@@ -188,27 +188,48 @@ void VKBuffer::async_flush_to_host(VKContext &context)
                                                RenderGraphFlushFlags::RENEW_RENDER_GRAPH);
 }
 
-void VKBuffer::read_async(VKContext &context, void *data)
+bool VKBuffer::read_async(VKContext &context, void *data)
+{
+  return read_async(context, data, size_in_bytes_);
+}
+
+bool VKBuffer::read_async(VKContext &context, void *data, size_t byte_size)
 {
   BLI_assert_msg(is_mapped(), "Cannot read a non-mapped buffer.");
+  BLI_assert(byte_size <= size_in_bytes_);
+  if (byte_size == 0) {
+    async_timeline_ = 0;
+    return true;
+  }
   if (async_timeline_ == 0) {
     async_flush_to_host(context);
   }
   VKDevice &device = VKBackend::get().device;
-  device.wait_for_timeline(async_timeline_);
+  const bool wait_ok = device.wait_for_timeline(async_timeline_);
   async_timeline_ = 0;
-  memcpy(data, mapped_memory_, size_in_bytes_);
+  if (!wait_ok) {
+    return false;
+  }
+  invalidate_mapped_memory();
+  memcpy(data, mapped_memory_, byte_size);
+  return true;
 }
 
 void VKBuffer::read(VKContext &context, void *data) const
 {
-
   BLI_assert_msg(is_mapped(), "Cannot read a non-mapped buffer.");
   BLI_assert(async_timeline_ == 0);
+  if (size_in_bytes_ == 0) {
+    return;
+  }
   context.rendering_end();
-  context.flush_render_graph(RenderGraphFlushFlags::SUBMIT |
-                             RenderGraphFlushFlags::WAIT_FOR_COMPLETION |
-                             RenderGraphFlushFlags::RENEW_RENDER_GRAPH);
+  const TimelineValue timeline = context.flush_render_graph(
+      RenderGraphFlushFlags::SUBMIT | RenderGraphFlushFlags::RENEW_RENDER_GRAPH);
+  VKDevice &device = VKBackend::get().device;
+  if (!device.wait_for_timeline(timeline)) {
+    return;
+  }
+  invalidate_mapped_memory();
   memcpy(data, mapped_memory_, size_in_bytes_);
 }
 
@@ -255,7 +276,7 @@ void VKBuffer::flush_mapped_memory()
   vmaFlushAllocation(allocator, allocation_, 0, size_in_bytes_);
 }
 
-void VKBuffer::invalidate_mapped_memory()
+void VKBuffer::invalidate_mapped_memory() const
 {
   const VKDevice &device = VKBackend::get().device;
   VmaAllocator allocator = device.mem_allocator_get();

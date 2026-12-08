@@ -153,7 +153,7 @@ links::Probe probe_component(const std::wstring &extended)
   if (!(tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
     found.kind = links::Probe::Kind::Plain;
   }
-  else if (!IsReparseTagNameSurrogate(tag.ReparseTag)) {
+  else if (!links::reparse_is_link(tag.FileAttributes, true, tag.ReparseTag)) {
     /* Not a link. A file keeps its data whatever its tag; a folder only with a tag known to (a cloud placeholder,
      * dedup, WOF): DFS's referral or a provider's placeholder leads where the provider decides (re-read SHOULD). */
     if (!found.folder || links::reparse_tag_keeps_data(tag.ReparseTag)) {

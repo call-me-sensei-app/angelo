@@ -188,6 +188,14 @@ class BatchTests(unittest.TestCase):
         self.assertEqual([chat_rows.planned_label(kind, name, count) for _, kind, name, count in rows],
                          ["Lamp Post", "Lamp Head", "Lamp Post ×5", "Batch ×3"])
 
+    def test_a_unit_declared_as_its_reference_counts_the_same(self):
+        """ "$p" declares "p" (declared_aliases), so its batch still folds into its row (break-it 747de59edcd N-3)."""
+        plan = json.loads(json.dumps(BATCHED))
+        for operation in plan["operations"][0]["arguments"]["operations"]:
+            if operation["kind"] == "create_primitive":
+                operation["parameters"]["alias"] = "$" + operation["parameters"]["alias"]
+        self.assertEqual(plan_steps.groups(fed(json.dumps(plan), 5).steps), BATCHED_ROWS)
+
     def test_a_codex_batch_written_as_json_text_counts_the_same(self):
         plan = json.loads(json.dumps(BATCHED))
         for operation in plan["operations"][0]["arguments"]["operations"]:

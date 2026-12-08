@@ -10,6 +10,7 @@
 #pragma once
 
 #include <X11/XKBlib.h> /* Allow detectable auto-repeat. */
+#include <bitset>
 #include <X11/Xlib.h>
 
 #include "../GHOST_Types.hh"
@@ -369,6 +370,16 @@ class GHOST_SystemX11 : public GHOST_System {
 #endif
 
   uint keycode_last_repeat_key_;
+  /** The server honors XkbSetDetectableAutoRepeat: no core KeyRelease/KeyPress repeat pairs. */
+  bool detectable_repeat_ = false;
+  /** Keycodes down when the keyboard last came (#reconcileKeymap): their first press or release
+   * since is inherited. */
+  std::bitset<256> keys_inherited_;
+  /** The next KeymapNotify follows a FocusIn (a keyboard snapshot), not a pointer crossing. */
+  bool keymap_after_focus_in_ = false;
+  /** The keycode of a core repeat pair whose release was dropped: its press is a repeat. */
+  uint keycode_folded_press_ = uint(-1);
+
 
   /**
    * Return the ghost window associated with the
@@ -387,6 +398,9 @@ class GHOST_SystemX11 : public GHOST_System {
   GHOST_WindowX11 *findGhostWindow(Window xwind) const;
 
   void processEvent(XEvent *xe);
+
+  /** Reconcile what Blender saw of each key with a KeymapNotify (#processEvent). */
+  void reconcileKeymap(const XKeymapEvent &keymap);
 
   Time lastEventTime(Time default_time);
 

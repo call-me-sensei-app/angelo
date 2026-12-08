@@ -87,10 +87,11 @@ def _context(chat, allowed, own, mode="claude_api", **fields):
 
 def tail(runtime, allowed):
     """The text after what every chat of ``runtime`` shares (tool_guidance): the blocks naming tools a worker lacks."""
+    from angelo_agent import claude_plan_guidance
     from angelo_agent.claude_text import claude_tail
     from angelo_agent.codex_text import codex_tail
     if runtime.startswith("claude_"):
-        return claude_tail(allowed)
+        return claude_tail(allowed) + (claude_plan_guidance.lean_tail(allowed) if runtime == "claude_plan" else "")
     return codex_tail(allowed, deferred=runtime == "codex_openai", team=allowed is None)
 
 

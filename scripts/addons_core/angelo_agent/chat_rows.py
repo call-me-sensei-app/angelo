@@ -18,14 +18,14 @@ Block tuples are chat_view's: (role, message, rows, height, key, bubble_width). 
 icon and the hero block after the turn's request are the marble wait's (``marble_draw``).
 """
 
-import json
 import math
 import time
 
-from . import activity_text, live_row
+from . import activity_text, chat_rows_details, live_row, step_reports, step_rows
 from .live_row import code_caption, code_height, note_progress as _note  # noqa: F401  (the script well's size and caption, re-exported)
 from . import ui_tokens as tk
 from .legacy_names import current_tool_name
+from .step_details import DELEGATE as _DELEGATE, details as _details, following as _following  # noqa: F401
 from .ui_text import iface_, n_, plural_
 
 ROLES = frozenset({"activity", "thinking", "live", "activity_group", "progress_notice", "marble_hero", "worked"})
@@ -46,9 +46,6 @@ LIVE = 44         # The live row itself.
 INDENT = 18       # Steps inside an open group.
 QUIET = 36        # A quiet notice's one line.
 WORKED = 26       # "Worked for 1m 58s" under a finished turn.
-_DELEGATE = "angelo_delegate"
-_APPROVAL_TOOLS = {"angelo_scene_program", "angelo_apply_recipe", "angelo_expand_recipe", "angelo_accept_preview",
-                   "angelo_discard_preview", "angelo_memory_update"}
 
 
 def _view():
@@ -56,65 +53,33 @@ def _view():
     return chat_view
 
 
-def _details(message, role, following=()):
-    """The exact technical text behind a step (tool, arguments, result): shown only once it is opened.
-
-    A thinking row shows its summary, or what the model's time led to when the runtime sent none
-    (``live_progress.thinking_detail``; ``following`` are the rows after it)."""
-    if role != "activity":
-        from .live_progress import thinking_detail
-        return thinking_detail(message, following)
-    ended = activity_text.call_ended.detail(message)   # Why a step the host ended did not run, before its details.
-    if ended:
-        return ended + "\n\n" + _details(dict(message, ended=None), role)
-    arguments = message.get("arguments", {})
-    tool = current_tool_name(message.get("tool", ""))
-    if tool == _DELEGATE:
-        result = message.get("result", {})
-        detail = iface_("Read-only question") + "\n" + arguments.get("task", "")
-        return detail + "\n\n" + (result.get("reply") or result.get("error") or iface_("Waiting for the collaborator…"))
-    if tool in _APPROVAL_TOOLS:
-        from .agent_workspace_ui import control_lines
-        from .approvals import approval_details
-        detail = approval_details(tool, arguments)
-        if message.get("result"):
-            detail += "\n\n" + iface_("Result read back from Angelo:") + "\n" + "\n".join(control_lines(message["result"]))
-        return detail
-    if tool == "StructuredOutput":  # A plan: its operations, never the reply it carries.
-        planned = arguments.get("operations", {key: value for key, value in arguments.items() if key != "reply"})
-        return iface_("Planned operations:") + "\n" + json.dumps(planned, indent=2, ensure_ascii=False)[:12000]
-    detail = tool + "\n" + (arguments.get("code") or json.dumps(arguments, indent=2, ensure_ascii=False))
-    if message.get("result"):
-        detail += "\n\n" + iface_("Result:") + "\n" + json.dumps(message["result"], indent=2, ensure_ascii=False)[:12000]
-    return detail
+_details = chat_rows_details.details
+clear_cache = chat_rows_details.clear_cache
 
 
-def _following(message, count=4):
+def _following(message, count=4, *, messages=None, row_index=None):
     """The transcript rows after ``message`` in the drawn chat (what a thinking row led to), or none."""
+    if messages is not None and row_index is not None and 0 <= row_index < len(messages) and messages[row_index] is message:
+        return tuple(messages[row_index + 1:row_index + 1 + count])
     from . import ui
     controller = ui._controller
-    messages = controller.state["messages"] if controller is not None else ()
-    index = next((i for i in range(len(messages) - 1, -1, -1) if messages[i] is message), None)
-    return tuple(messages[index + 1:index + 1 + count]) if index is not None else ()
+    rows = controller.state["messages"] if controller is not None else ()
+    index = next((i for i in range(len(rows) - 1, -1, -1) if rows[i] is message), None)
+    return tuple(rows[index + 1:index + 1 + count]) if index is not None else ()
 
 
-def activity_block(message, role, identity, expanded, width, size, line_height, state):
-    from . import chat_cards, learn_rows
-    from .studio_chat import has_preview
+def activity_block(message, role, identity, expanded, width, size, line_height, state, *, messages=None, row_index=None):
+    from . import chat_rows_under
     view = _view()
-    following = _following(message) if role == "thinking" and identity in expanded else ()
+    following = _following(message, messages=messages, row_index=row_index) if role == "thinking" and identity in expanded else ()
     detail = _details(message, role, following) if identity in expanded else ""
     monospace = role == "activity" and current_tool_name(message.get("tool")) != _DELEGATE
     rows = view.wrap(detail, max(40, width - 64 - INDENT), size - 1, view._mono if monospace else view._font) if detail else ()
-    preview_height = 196 if has_preview(message) else 0
-    card_height = chat_cards.attached_height(message, width - 32, view._flow_wrap, line_height, state)
-    if card_height:  # A Generation Flow run or a background job, below its row.
-        message = dict(message, _flow_card=card_height)
-        preview_height += card_height + 12
-    if preview_height:  # A row with its own card or picture is never folded away (group_blocks).
-        message = dict(message, _attached=True)
-    message, preview_height = learn_rows.under(message, role, identity, expanded, width, size, line_height, preview_height)
-    return (role, message, rows, ROW + len(rows) * line_height + (20 if rows else 0) + preview_height, identity, 0)
+    message, preview_height = chat_rows_under.height(message, role, identity, expanded, width, size, line_height, state)
+    if role == "activity":   # A title its room would cut wraps to a second line (step_rows).
+        message = step_rows.lay_out(view, message, width, size, line_height, state)
+    extra = message.get("_title_extra", 0)
+    return (role, message, rows, ROW + extra + len(rows) * line_height + (20 if rows else 0) + preview_height, identity, 0)
 
 
 _KINDS = {"teal": "success", "amber": "warn", "coral": "error", "neutral": "info"}
@@ -146,10 +111,8 @@ def notice_block(message, identity, expanded, width, size, line_height):
         record = jobs.record(message["job"]) if jobs is not None else None
         if record is not None:
             view_text = activity_text.job_view(message, title(record), progress_text(record), record["status"])
-    from .console import display_text
     opened = ("notice", identity) in expanded
-    details = display_text(message)   # Left out where it would only repeat the card's sentence.
-    details = "" if details.strip() == str(view_text.get("body") or "").strip() else details
+    details = activity_text.notice_details(view_text, message)
     payload = dict(view_text, message=message, details=details, opened=opened, scale=size / 14)
     if view_text.get("quiet"):
         view = _view()
@@ -236,8 +199,9 @@ def group_blocks(blocks, expanded, live):
                   "status": activity_text.group_status(messages, running), "opened": opened, "live": running}
         output.append(("activity_group", header, (), ROW + 4, key, 0))
         shown = run if opened else ([steps[-1]] if running else [])
-        output.extend((role, dict(message, _grouped=True), rows, height, identity, bubble)
-                      for role, message, rows, height, identity, bubble in shown)
+        for role, message, rows, height, identity, bubble in shown:   # Its title laid out for the indent (step_rows).
+            message, height = step_rows.grouped(message, height)
+            output.append((role, message, rows, height, identity, bubble))
         index = end
     return worked(output, live)
 
@@ -367,7 +331,8 @@ def chip(right, y, status, scale=1.0):
 
 
 def _title(view, label, x, right, y, size, color):
-    view.text(view.elide(label, max(20, right - x), size), x, y, size, color)
+    """A step's one-line title: a name it quotes ("Brought in “front.png”") keeps both ends in a narrow chat."""
+    view.text(view.elide_name(label, max(20, right - x), size), x, y, size, color)
 
 
 def draw(role, message, rows, block_height, key, top, bottom, width, size, line_height, state):
@@ -413,7 +378,7 @@ def draw(role, message, rows, block_height, key, top, bottom, width, size, line_
         status = activity_text.step_status(message)
         kind_icon(activity_text.step_kind(message), x + 7, centre,
                   tone(activity_text.status_tone(status)) if status in {"failed", "needs_you"} else tk.MUTED)
-        right -= chip(right, centre, status) + 10
+        right = step_reports.link(view, state, message, right - chip(right, centre, status) - 10, centre, size)
         label = activity_text.step_title(message)
         _note(state, key, role, label, status)
     else:  # Thinking: a disclosure, no chip.
@@ -421,9 +386,13 @@ def draw(role, message, rows, block_height, key, top, bottom, width, size, line_
         view.icon("chevron" if opened else "next", x + 7, centre, tk.MUTED)
         label = (iface_("Thinking") if message.get("status") == "running"
                  else iface_("Thought for {seconds}s", seconds=max(1, round(message.get("duration_ms", 0) / 1000))))
-    _title(view, label, x + 24, right, centre - size * 0.36, size, tk.MUTED if role == "thinking" else tk.TEXT)
-    state["hits"].append(((16 + indent, top - ROW, width - 32 - indent, ROW), "expand", key))
-    _draw_attachments(view, message, rows, block_height, top, bottom, width, size, line_height, state, role, indent)
+    extra = message.get("_title_extra", 0)   # A wrapped title's second line (step_rows); thinking rows have none.
+    step_rows.draw_title(view, message, label, x + 24, right, centre - size * 0.36, size,
+                         tk.MUTED if role == "thinking" else tk.TEXT, line_height)
+    state["hits"].append(((16 + indent, top - ROW - extra, width - 32 - indent, ROW + extra), "expand", key))
+    from . import chat_rows_under   # Its line, how-to card, details, picture or card (chat_rows_under).
+    chat_rows_under.draw(view, message, rows, block_height - extra, top - extra, bottom, width, size, line_height, state,
+                         role, indent)
 
 
 def _draw_planned(view, message, top, bottom, width, size, state):
@@ -445,26 +414,6 @@ def _draw_planned(view, message, top, bottom, width, size, state):
         centre = top - header + 4 - PLANNED * len(planned) - PLANNED / 2
         _title(view, plural_(more, "{count} more step", "{count} more steps"), x + 24, right,
                centre - (size - 1) * 0.36, size - 1, tk.MUTED)
-
-
-def _draw_attachments(view, message, rows, block_height, top, bottom, width, size, line_height, state, role, indent):
-    from . import chat_cards, learn_rows
-    from .studio_chat import has_preview, draw_preview
-    preview_height = 196 if has_preview(message) else 0
-    if preview_height:
-        draw_preview(message, (28 + indent, bottom + 12, min(320, width - 56 - indent), 180))
-    if message.get("_flow_card"):  # Below the expandable detail rows, like a Studio preview.
-        chat_cards.draw_attached(message, state, 16, bottom + 12 + message["_flow_card"], width - 32, view._flow_wrap,
-                                 line_height)
-        preview_height += message["_flow_card"] + 12
-    learned = learn_rows.draw_under(view, message, 16 + indent + 8, top - ROW - 2, width, state)   # Its how-to card.
-    if rows:
-        _fill(16 + indent + 8, bottom + 12 + preview_height, width - 40 - indent,
-              block_height - ROW - 8 - preview_height - learned, tk.DETAIL_FILL, 8)
-        y = top - ROW - 18 - learned
-        for value, _ in rows:
-            view.text(value.rstrip(), 36 + indent, y, size - 1, tk.MUTED, view._mono if role == "activity" else view._font)
-            y -= line_height
 
 
 def _draw_notice(view, payload, key, top, bottom, width, size, line_height, state):

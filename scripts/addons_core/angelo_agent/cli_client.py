@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 from . import external_cli_protocol as protocol
-from . import external_build, product_env
+from . import cli_pipe_windows, external_build, product_env
 from .blender_release import RELEASE
 from .state_paths import STATE_FOLDER, state_override
 
@@ -104,6 +104,23 @@ def endpoint_mismatch(state_directory):
         return ""
 
 
+def _open(record):
+    """A connection to the record's address: its Unix socket, or on Windows its pipe, whose serving process must be
+    the record's PID (``cli_pipe_windows.connect``). Raises ``OSError``."""
+    if record.get("pipe") is not None:
+        sock = cli_pipe_windows.connect(record["pipe"], record["pid"], CONNECT_TIMEOUT)
+        sock.settimeout(CONNECT_TIMEOUT)
+        return sock
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(CONNECT_TIMEOUT)
+    try:
+        sock.connect(record["socket"])
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
 def connect(state_directory, label, key=None):
     """Authenticate to the instance named by the endpoint record; returns (socket, None) or (None, envelope).
 
@@ -121,19 +138,23 @@ def connect(state_directory, label, key=None):
     if record["cli_protocol"] != protocol.CLI_PROTOCOL:
         return None, protocol.envelope("incompatible", f"Angelo speaks CLI protocol {record['cli_protocol']}; "
                                        f"this client speaks {protocol.CLI_PROTOCOL}")
-    path = Path(record["socket"])
+    if record.get("pipe") is None:
+        path = Path(record["socket"])
+        try:
+            protocol.check_private_directory(path.parent)
+        except (protocol.UnsafePath, FileNotFoundError) as error:
+            return None, _unavailable(f"Refusing an unsafe or missing socket directory: {error}")
+    elif sys.platform != "win32":
+        return None, _unavailable("The endpoint record names a Windows pipe; run this client on Windows")
     try:
-        protocol.check_private_directory(path.parent)
-    except (protocol.UnsafePath, FileNotFoundError) as error:
-        return None, _unavailable(f"Refusing an unsafe or missing socket directory: {error}")
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.settimeout(CONNECT_TIMEOUT)
+        sock = _open(record)
+    except OSError as error:
+        return None, _unavailable(f"Angelo is not reachable ({error}); is it running with local CLI access on?")
     try:
-        sock.connect(str(path))
         challenge = protocol.recv_frame(sock, 64 * 1024)
         if challenge.get("type") == "error" and isinstance(challenge.get("envelope"), dict):
             sock.close()
-            return None, challenge["envelope"]
+            return None, protocol.unproven_refusal(challenge["envelope"])   # Not yet proven: fixed words only.
         if challenge.get("type") != "challenge" or not protocol.valid_nonce(challenge.get("server_nonce")):
             raise protocol.FrameError("Unexpected handshake")
         token = bytes.fromhex(record["token"])
@@ -147,7 +168,7 @@ def connect(state_directory, label, key=None):
         welcome = protocol.recv_frame(sock, 64 * 1024)
         if welcome.get("type") == "error" and isinstance(welcome.get("envelope"), dict):
             sock.close()
-            return None, welcome["envelope"]
+            return None, protocol.unproven_refusal(welcome["envelope"])   # Not yet proven: fixed words only.
         expected = protocol.server_proof(token, challenge["server_nonce"], nonce)
         if welcome.get("type") != "welcome" or not protocol.proof_matches(expected, welcome.get("server_proof")):
             sock.close()

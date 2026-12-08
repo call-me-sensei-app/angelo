@@ -4,4 +4,6 @@ License: SPDX:MIT
 Copyright: "Copyright (c) 2020 Samuli Raivio"
 Upstream version: v0.20.0 (a63ff0a, 2025-06-16)
 Local modifications:
-* None
+* Angelo: `ufbx_load_opts.keep_written_relative_filenames` (off by default) keeps an empty relative filename empty
+  instead of deriving one from the absolute filename and `DocumentUrl`; set by the importer for Angelo's scoped
+  texture policies (doc/angelo/fbx_io.rst).

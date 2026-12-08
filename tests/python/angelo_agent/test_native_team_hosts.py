@@ -412,15 +412,16 @@ class SavedKeyTests(TeamHostsCase):
         records = {}
         for mode in sorted(HTTP_MODES):
             spec = spec_for(mode)
-            record = ui.store.add(spec["provider"], "API_KEY", spec["name"], group=spec["group"])
+            record = ui.store.add(spec["provider"], spec["method"], spec["name"], group=spec["group"])
             if record["mode"] == mode:
                 records[record["id"]] = record
         managed_policy.reset()   # The machine policy again, as its managed source says.
         self.addCleanup(saved_keys_ui.close)
         backend = FakeBackend()
         profile = profile_id(ui.store.directory)
-        for identity in records:
-            backend.items[account_name(identity, profile)] = KEY
+        for identity, record in records.items():
+            backend.items[account_name(identity, profile)] = saved_keys_ui.stored_value(
+                record, spec_for(record["mode"]).get("key_prefix", "") + KEY)
         return ui, records, backend
 
     def start(self, ui, records, backend):
@@ -450,7 +451,8 @@ class SavedKeyTests(TeamHostsCase):
     def test_the_fence_sees_the_checks_a_permissive_policy_would_send(self):
         ui, records, backend = self.saved_keys()
         managed_policy.reset(replace(managed_policy.current(), allow_personal_connections=True))
-        probes = {r["mode"]: probe_request(r["mode"], KEY) for r in records.values()}
+        probes = {r["mode"]: probe_request(r["mode"], spec_for(r["mode"]).get("key_prefix", "") + KEY)
+                  for r in records.values()}
         expected = {urlsplit(request.full_url).hostname for request in probes.values() if request is not None}
         self.assertTrue(expected)
         self.mark()

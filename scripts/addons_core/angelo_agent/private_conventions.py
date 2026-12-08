@@ -86,7 +86,7 @@ class Convention:
         self.home = key(home)
         self.private = [key(path) for path in private]
         self.exempt = [key(path) for path in exempt]
-        self.profiles = {os.path.normcase(name) for name in storage.NATIVE_PROFILE_FAMILIES}
+        self.profiles = {os.path.normcase(name).casefold() for name in storage.NATIVE_PROFILE_FAMILIES}
 
     def private_path(self, path, below=None):
         """Whether ``path`` (as the system spells it) is application state by convention. ``below``: only its part
@@ -97,15 +97,15 @@ class Convention:
             if not inside(path_key, start):
                 return False
             rest = path_key[len(start.rstrip(os.sep)):].lstrip(os.sep)
-            return any(part in self.profiles for part in rest.split(os.sep) if part)
+            return any(part.casefold() in self.profiles for part in rest.split(os.sep) if part)
         if any(inside(path_key, root) for root in self.exempt):
-            return any(part in self.profiles for part in path_key.split(os.sep) if part)
+            return any(part.casefold() in self.profiles for part in path_key.split(os.sep) if part)
         if any(inside(path_key, root) for root in self.private):
             return True
         if path_key != self.home and inside(path_key, self.home):
             if path_key[len(self.home.rstrip(os.sep)):].lstrip(os.sep).startswith("."):
                 return True
-        return any(part in self.profiles for part in path_key.split(os.sep) if part)
+        return any(part.casefold() in self.profiles for part in path_key.split(os.sep) if part)
 
 
 def _mountinfo(text=None):

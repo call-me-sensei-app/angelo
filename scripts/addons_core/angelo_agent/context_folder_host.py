@@ -23,6 +23,8 @@ import os
 import threading
 import time
 import uuid
+from contextlib import contextmanager
+from weakref import WeakSet
 
 from . import context_folder, owned_paths
 from .ui_text import n_, notice
@@ -40,18 +42,32 @@ REMOVE_ACTION = "notice_context_folder_remove"
 WORKING_ACTION = "notice_context_folder_working"
 MANIFEST_TTL = 30.0
 _grants = {}      # state folder -> context_folder.Grants
+_grant_loads = {}  # One loader per state folder, including its native mirror.
 _manifests = {}   # (chat id, folder id) -> {"folder": str, "value": dict or None, "at": monotonic, "busy": bool}
 # (chat id, folder id) -> this process's token for that folder's current grant (audit 2026-11-14 F2): a job started
 # under one grant delivers nothing once the person removes the folder, which drops the token.
 _generations = {}
-_lock = threading.Lock()
+_lock = threading.RLock()
+_cold_admissions = WeakSet()
+_default_revisions = {}  # Fences implicit requests across changes to the effective default.
 
 
 def grants(directory):
     key = str(directory)
     found = _grants.get(key)
     if found is None:
-        found = _grants[key] = context_folder.Grants(directory)
+        with _grant_loads.setdefault(key, threading.Lock()):
+            found = _grants.get(key)
+            if found is None:
+                found = context_folder.Grants(directory)
+                with _lock:
+                    # Mutations can use the store as soon as it is published.
+                    # First give queued cold admissions its initial selection.
+                    for admission in tuple(_cold_admissions):
+                        if admission.directory == key:
+                            admission.capture_grants(found)
+                            _cold_admissions.discard(admission)
+                    _grants[key] = found
     return found
 
 
@@ -62,20 +78,23 @@ def worker_chat(controller):
             or getattr(controller, "chat_host", None) is not None)
 
 
-def _store(controller):
+def _store(controller, *, load=True):
     store = getattr(controller, "store", None)
     if worker_chat(controller) or store is None:
         return None
-    return grants(store.directory)
+    return grants(store.directory) if load else _grants.get(str(store.directory))
 
 
 def labels(controller):
     """``[{"id", "label", "path", "working"}]`` of the chat's folders, in attach order, without touching the disk."""
-    store = _store(controller)
+    return records_with_labels(_store(controller), controller.state["id"])
+
+
+def records_with_labels(store, chat):
     if store is None:
         return []
     found, seen = [], {}
-    for record in store.records(controller.state["id"]):
+    for record in store.records(chat):
         name = record["path"].name or str(record["path"])
         seen[name] = seen.get(name, 0) + 1
         found.append(dict(record, label=name if seen[name] == 1 else "%s (%d)" % (name, seen[name])))
@@ -97,23 +116,34 @@ def folder_of(controller):
     return None if store is None else store.get(controller.state["id"])
 
 
-def resolve(controller, name):
-    """``(label record, readable path)`` of the folder ``name`` names (None: the working folder, else the only one),
-    or ``(None, error for the model)``."""
-    records, store = labels(controller), _store(controller)
+def default_record(records):
+    """The working folder, else the only one."""
+    return next((record for record in records if record["working"]), records[0] if len(records) == 1 else None)
+
+
+def select(store, chat, name):
+    """Select a held grant without touching the filesystem."""
+    records = records_with_labels(store, chat)
     if not records:
         return None, context_folder.NO_FOLDER
     if name is None:
-        chosen = next((record for record in records if record["working"]), None)
-        if chosen is None and len(records) == 1:
-            chosen = records[0]
+        chosen = default_record(records)
         if chosen is None:
             return None, context_folder.NAME_FOLDER
     else:
         chosen = next((record for record in records if record["label"] == name), None)
         if chosen is None:
             return None, context_folder.UNKNOWN_FOLDER
-    folder = store.readable(controller.state["id"], chosen["id"])
+    return chosen, None
+
+
+def resolve(controller, name):
+    """A held selection and its readable path, or a model-facing refusal."""
+    store, chat = _store(controller), controller.state["id"]
+    chosen, reason = select(store, chat, name)
+    if chosen is None:
+        return None, reason
+    folder = store.readable(chat, chosen["id"])
     if folder is None:
         return None, "The attached folder can't be opened now; the person can attach it again"   # i18n: model-facing
     return chosen, folder
@@ -127,21 +157,35 @@ def _end_reads(controller, folder_id=None):
             job.cancel(context_folder.REMOVED)
 
 
+def _end_stale_implicit_reads(controller):
+    for job in list(getattr(controller, "delegate_jobs", {}).values()):
+        binding = getattr(job, "binding", None) if isinstance(job, context_folder.FolderJob) else None
+        if binding is not None and binding.default_revision is not None and not binding.holds():
+            job.cancel(context_folder.REMOVED)
+
+
 def attach(controller, folder):
     """The person's pick: the folder joins the chat (the working folder when it is the first). Returns its id."""
     chat = controller.state["id"]
-    folder_id = grants(controller.store.directory).attach(chat, folder)
-    with _lock:
+    store = grants(controller.store.directory)
+    with _lock, _track_selections(store, chat):
+        folder_id = store.attach(chat, folder)
         _generations[(chat, folder_id)] = uuid.uuid4().hex
+    _end_stale_implicit_reads(controller)
     return folder_id
 
 
 def make_working(controller, folder_id):
     """The person's click on a reference folder's card (its own C ticket): that folder becomes the working one."""
-    record = next((item for item in labels(controller) if item["id"] == folder_id), None)
+    chat, store = controller.state["id"], _store(controller)
+    record = next((item for item in records_with_labels(store, chat) if item["id"] == folder_id), None)
     if record is None:
         return False
-    grants(controller.store.directory).make_working(controller.state["id"], folder_id)
+    try:
+        with _lock, _track_selections(store, chat):
+            store.make_working(chat, folder_id)
+    finally:
+        _end_stale_implicit_reads(controller)
     controller.emit("message", {"role": "system", "notice": True, **notice(NOW_WORKING, name=record["label"])})
     controller.version += 1
     return True
@@ -151,13 +195,22 @@ def detach(controller, folder_id=None, announce=True):
     """One folder off the chat (None: every folder). Narrowing: anyone may. When the working folder goes and another
     becomes the working one, the chat says so (``NOW_WORKING``; break-it M3)."""
     chat, store = controller.state["id"], grants(controller.store.directory)
-    ids = [folder_id] if folder_id is not None else [record["id"] for record in store.records(chat)]
     with _lock:   # First: nothing of it is delivered from here on.
+        ids = [folder_id] if folder_id is not None else [record["id"] for record in store.records(chat)]
         for item in ids:
-            _generations.pop((chat, item), None)
+            _generations[(chat, item)] = None
             _manifests.pop((chat, item), None)
     _end_reads(controller, folder_id)
-    promoted = store.revoke(chat, folder_id)
+    try:
+        with _lock, _track_selections(store, chat):
+            promoted = store.revoke(chat, folder_id)
+    finally:
+        with _lock:
+            held = {record["id"] for record in store.records(chat)}
+            for item in ids:
+                if item not in held and _generations.get((chat, item)) is None:
+                    _generations.pop((chat, item), None)
+        _end_stale_implicit_reads(controller)
     record = next((item for item in labels(controller) if item["id"] == promoted), None) \
         if isinstance(promoted, str) else None
     if record is not None and announce:
@@ -173,18 +226,44 @@ def announce_working(controller, record):
 def forget_chat(directory, chat_id):
     """A chat deleted (to Recently Deleted): its folder grants end with it, and nothing of a read under way is
     delivered. Restoring the chat asks for the folders again (F-4)."""
+    store = grants(directory)
     with _lock:
-        for key in [key for key in _generations if key[0] == chat_id]:
-            _generations.pop(key, None)
+        for record in store.records(chat_id):
+            _generations[(chat_id, record["id"])] = None
         for key in [key for key in _manifests if key[0] == chat_id]:
             _manifests.pop(key, None)
-    grants(directory).revoke(chat_id)
+    try:
+        with _lock, _track_selections(store, chat_id):
+            store.revoke(chat_id)
+    finally:
+        with _lock:
+            held = {record["id"] for record in store.records(chat_id)}
+            for key in [key for key in _generations if key[0] == chat_id and key[1] not in held]:
+                if _generations[key] is None:
+                    del _generations[key]
+
+
+@contextmanager
+def _track_selections(store, chat):
+    """Record changes to the default under the lock, including when a narrowing save raises."""
+    before = default_record(store.records(chat))
+    try:
+        yield
+    finally:
+        after = default_record(store.records(chat))
+        if (before and before["id"]) != (after and after["id"]):
+            _default_revisions[chat] = _default_revisions.get(chat, 0) + 1
+
+
+def generation(chat, folder_id):
+    """Get the current token while holding the selection lock. A retiring grant stays retired."""
+    return _generations.setdefault((chat, folder_id), uuid.uuid4().hex)
 
 
 def _grant_holds(chat, folder_id, generation):
     def holds():
         with _lock:
-            return _generations.get((chat, folder_id)) == generation
+            return generation is not None and _generations.get((chat, folder_id)) == generation
     return holds
 
 
@@ -193,11 +272,11 @@ def _excluded(controller):
     return (getattr(files, "source", None) or getattr(files, "initial", None) or []) if files is not None else []
 
 
-def _workspace(controller, folder, folder_id):
+def _workspace(controller, folder, folder_id, *, chat=None):
     """The folder's reader, judged at each walk by its read grant in C (``ReadOnlyFolder._granted``)."""
     from .context_folder_grants import key
     return context_folder.ReadOnlyFolder(folder, excluded=_excluded(controller),
-                                         grant=key(controller.state["id"], folder_id))
+                                         grant=key(controller.state["id"] if chat is None else chat, folder_id))
 
 
 def working_workspace(controller, record):
@@ -296,11 +375,11 @@ def start(controller, call):
             "error": "The attached folder can't be opened now; the person can attach it again"}})   # i18n: model-facing
         return None
     chat = controller.state["id"]
-    with _lock:   # A grant from before this process (a saved one) gets its token on first use.
-        generation = _generations.setdefault((chat, record["id"]), uuid.uuid4().hex)
+    with _lock:   # A grant from before this process gets its token on first use.
+        token = generation(chat, record["id"])
     job = context_folder.FolderJob(controller, call, workspace,
                                    lambda data, suffix: stage_image(references, data, suffix),
-                                   granted=_grant_holds(chat, record["id"], generation))
+                                   granted=_grant_holds(chat, record["id"], token))
     job.folder_id = record["id"]
     controller.delegate_jobs[call.id] = job
     job.start()

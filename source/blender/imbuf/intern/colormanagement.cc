@@ -11,8 +11,12 @@
 #include "IMB_colormanagement_intern.hh"
 
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <limits>
+#include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 
 #include "DNA_ID.h"
@@ -35,6 +39,7 @@
 #include "BLI_colorspace.hh"
 #include "BLI_fileops.hh"
 #include "BLI_listbase.hh"
+#include "BLI_map.hh"
 #include "BLI_math_color.hh"
 #include "BLI_math_color_c.hh"
 #include "BLI_math_matrix.hh"
@@ -262,10 +267,58 @@ static void colormanage_update_matrices(const ocio::Config &config)
       colorspace::scene_linear_to_rec709, float3x3::identity(), 0.0001f);
 }
 
+constexpr size_t kICCProfileCacheMaxBytes = 16 * 1024 * 1024;
+
+struct ICCFileIdentity {
+  int64_t size = -1;
+  int64_t mtime_sec = 0;
+  int64_t mtime_nsec = 0;
+  uint64_t dev = 0;
+  uint64_t ino = 0;
+
+  bool operator==(const ICCFileIdentity &other) const = default;
+};
+
+struct ICCProfileCacheEntry {
+  std::string resolved_path;
+  int resolved_candidate_index = 0;
+  ICCFileIdentity file_id;
+  Vector<char> bytes;
+  uint64_t last_used = 0;
+};
+
+struct ICCProfileCache {
+  /* Serializes in-place ColorSpace replacement during OCIO config switch against concurrent
+   * `IMB_colormanagement_space_to_icc_profile()` snapshot reads. */
+  std::shared_mutex config_mutex;
+  std::mutex map_mutex;
+  Map<const ColorSpace *, ICCProfileCacheEntry> profiles;
+  size_t total_bytes = 0;
+  uint64_t clock = 0;
+  uint64_t generation = 0;
+};
+
+static ICCProfileCache &g_icc_profile_cache()
+{
+  static ICCProfileCache cache;
+  return cache;
+}
+
+static void colormanage_clear_icc_profile_cache()
+{
+  ICCProfileCache &cache = g_icc_profile_cache();
+  std::lock_guard<std::mutex> lock(cache.map_mutex);
+  cache.profiles = {};
+  cache.total_bytes = 0;
+  cache.clock = 0;
+  cache.generation++;
+}
+
 static void colormanage_clear_config()
 {
   global_color_picking_state = GlobalColorPickingState();
   g_all_view_names().clear();
+  colormanage_clear_icc_profile_cache();
 }
 
 /**
@@ -367,6 +420,7 @@ static bool colormanage_load_config(const ocio::Config &config, const bool valid
 
 static void colormanage_free_config()
 {
+  std::unique_lock<std::shared_mutex> config_lock(g_icc_profile_cache().config_mutex);
   colormanage_clear_config();
   g_config() = nullptr;
   g_config_active() = {};
@@ -505,12 +559,18 @@ static void colormanage_config_load_candidates(const Span<ColorManagedConfigPath
     };
 
     bool loaded = false;
-    if (config && g_config()) {
-      loaded = g_config()->switch_to(*config, validate);
-    }
-    else if (config && validate(*config)) {
-      g_config() = std::move(config);
-      loaded = true;
+    {
+      std::unique_lock<std::shared_mutex> config_lock(g_icc_profile_cache().config_mutex);
+      if (config && g_config()) {
+        loaded = g_config()->switch_to(*config, validate);
+      }
+      else if (config && validate(*config)) {
+        g_config() = std::move(config);
+        loaded = true;
+      }
+      if (loaded) {
+        colormanage_clear_icc_profile_cache();
+      }
     }
 
     if (loaded) {
@@ -614,11 +674,16 @@ bool IMB_colormanagement_switch_config(const char *filepath)
     return colormanage_load_config(config, true);
   };
 
-  /* Switch in place. */
-  if (!g_config()->switch_to_from_environment(validate)) {
-    CLOG_ERROR(&LOG, "Failed to load OpenColorIO config from '%s'", filepath);
-    colormanage_restore_ocio_env(old_ocio_env);
-    return false;
+  /* Switch in place under the config/ICC lock so concurrent readers never observe a moved-over
+   * ColorSpace or stale cached bytes. */
+  {
+    std::unique_lock<std::shared_mutex> config_lock(g_icc_profile_cache().config_mutex);
+    if (!g_config()->switch_to_from_environment(validate)) {
+      CLOG_ERROR(&LOG, "Failed to load OpenColorIO config from '%s'", filepath);
+      colormanage_restore_ocio_env(old_ocio_env);
+      return false;
+    }
+    colormanage_clear_icc_profile_cache();
   }
 
   /* Load roles, matrices and view names from the new configuration. */
@@ -1399,41 +1464,164 @@ static Vector<char> imb_icc_profile_from_filepath(StringRef filepath)
   return icc_profile;
 }
 
+static bool imb_icc_stat_identity(const std::string &filepath, ICCFileIdentity &r_id)
+{
+  if (filepath.empty()) {
+    return false;
+  }
+  BLI_stat_t st = {};
+  if (BLI_stat(filepath.c_str(), &st) != 0) {
+    return false;
+  }
+  r_id.size = int64_t(st.st_size);
+  r_id.mtime_sec = int64_t(st.st_mtime);
+#if defined(__APPLE__)
+  r_id.mtime_nsec = int64_t(st.st_mtimespec.tv_nsec);
+#elif defined(_WIN32)
+  r_id.mtime_nsec = 0;
+#else
+  r_id.mtime_nsec = int64_t(st.st_mtim.tv_nsec);
+#endif
+  r_id.dev = uint64_t(st.st_dev);
+  r_id.ino = uint64_t(st.st_ino);
+  return true;
+}
+
 Vector<char> IMB_colormanagement_space_to_icc_profile(const ColorSpace *colorspace)
 {
-  /* First try icc_profile attribute from the config. */
-  Vector<char> icc_profile = imb_icc_profile_from_filepath(colorspace->icc_profile_path());
-  if (!icc_profile.is_empty()) {
-    return icc_profile;
-  }
-
-  /* Try ICC profiles shipped with Blender based on interop ID. */
-  const StringRefNull interop_id = colorspace->interop_id();
-  if (interop_id.is_empty()) {
+  if (colorspace == nullptr) {
     return {};
   }
 
-  const std::optional<std::string> dir = BKE_appdir_folder_id(BLENDER_DATAFILES,
-                                                              "colormanagement");
-  if (!dir.has_value()) {
-    return {};
+  ICCProfileCache &cache = g_icc_profile_cache();
+
+  /* Snapshot owned profile inputs and any cached entry under shared config lock so an OCIO
+   * config switch cannot move-assign `colorspace` while we read its fields. */
+  std::string config_icc_path;
+  std::string interop_id;
+  uint64_t generation = 0;
+  std::optional<ICCProfileCacheEntry> cached_entry;
+  {
+    std::shared_lock<std::shared_mutex> config_lock(cache.config_mutex);
+    config_icc_path = colorspace->icc_profile_path();
+    interop_id = colorspace->interop_id();
+    std::lock_guard<std::mutex> map_lock(cache.map_mutex);
+    generation = cache.generation;
+    if (ICCProfileCacheEntry *entry = cache.profiles.lookup_ptr(colorspace)) {
+      entry->last_used = ++cache.clock;
+      cached_entry = *entry;
+    }
   }
 
-  char icc_filename[FILE_MAX];
-  STRNCPY(icc_filename, (ocio::interop_id_drop_namespace(interop_id) + ".icc").c_str());
-  BLI_path_make_safe_filename(icc_filename);
+  /* Build priority-ordered candidate filepaths outside any lock. */
+  Vector<std::string, 3> candidates;
+  if (!config_icc_path.empty()) {
+    candidates.append(config_icc_path);
+  }
+  if (!interop_id.empty()) {
+    const std::optional<std::string> dir = BKE_appdir_folder_id(BLENDER_DATAFILES,
+                                                                "colormanagement");
+    if (dir.has_value()) {
+      char icc_filename[FILE_MAX];
+      STRNCPY(icc_filename, (ocio::interop_id_drop_namespace(interop_id) + ".icc").c_str());
+      BLI_path_make_safe_filename(icc_filename);
 
-  char icc_filepath[FILE_MAX];
-  BLI_path_join(icc_filepath, sizeof(icc_filepath), dir->c_str(), "icc", icc_filename);
+      char icc_filepath[FILE_MAX];
+      BLI_path_join(icc_filepath, sizeof(icc_filepath), dir->c_str(), "icc", icc_filename);
+      candidates.append(icc_filepath);
 
-  icc_profile = imb_icc_profile_from_filepath(icc_filepath);
-  if (icc_profile.is_empty()) {
-    /* If we can't find a scene referred filename, try display referred. */
-    const StringRef icc_filepath_ref = icc_filepath;
-    if (icc_filepath_ref.endswith("_scene.icc")) {
-      const std::string icc_filepath_display = icc_filepath_ref.drop_suffix(strlen("_scene.icc")) +
-                                               "_display.icc";
-      icc_profile = imb_icc_profile_from_filepath(icc_filepath_display.c_str());
+      const StringRef icc_filepath_ref = icc_filepath;
+      if (icc_filepath_ref.endswith("_scene.icc")) {
+        const std::string icc_filepath_display =
+            icc_filepath_ref.drop_suffix(strlen("_scene.icc")) + "_display.icc";
+        candidates.append(icc_filepath_display);
+      }
+    }
+  }
+
+  /* Validate cached entry against current on-disk file identity and higher-priority candidates. */
+  if (cached_entry.has_value() && cached_entry->resolved_candidate_index >= 0 &&
+      cached_entry->resolved_candidate_index < candidates.size() &&
+      candidates[cached_entry->resolved_candidate_index] == cached_entry->resolved_path)
+  {
+    bool higher_priority_appeared = false;
+    for (int i = 0; i < cached_entry->resolved_candidate_index; ++i) {
+      ICCFileIdentity probe_id;
+      if (imb_icc_stat_identity(candidates[i], probe_id) && probe_id.size > 0) {
+        higher_priority_appeared = true;
+        break;
+      }
+    }
+    if (!higher_priority_appeared) {
+      ICCFileIdentity cur_id;
+      if (imb_icc_stat_identity(cached_entry->resolved_path, cur_id) &&
+          cur_id == cached_entry->file_id)
+      {
+        return cached_entry->bytes;
+      }
+    }
+  }
+
+  /* Load from disk in priority order; never cache empty/failed lookups. */
+  Vector<char> icc_profile;
+  std::string resolved_path;
+  int resolved_idx = -1;
+  ICCFileIdentity resolved_id;
+  for (int i = 0; i < candidates.size(); ++i) {
+    ICCFileIdentity stat_before;
+    if (!imb_icc_stat_identity(candidates[i], stat_before) || stat_before.size <= 0) {
+      continue;
+    }
+    Vector<char> bytes = imb_icc_profile_from_filepath(candidates[i]);
+    if (!bytes.is_empty()) {
+      ICCFileIdentity stat_after;
+      if (imb_icc_stat_identity(candidates[i], stat_after) && stat_after == stat_before) {
+        resolved_id = stat_after;
+      }
+      else {
+        resolved_id = stat_before;
+      }
+      resolved_path = candidates[i];
+      resolved_idx = i;
+      icc_profile = std::move(bytes);
+      break;
+    }
+  }
+
+  {
+    std::lock_guard<std::mutex> map_lock(cache.map_mutex);
+    if (cache.generation == generation) {
+      if (const ICCProfileCacheEntry *old = cache.profiles.lookup_ptr(colorspace)) {
+        cache.total_bytes -= size_t(old->bytes.size());
+        cache.profiles.remove_contained(colorspace);
+      }
+      if (!icc_profile.is_empty() && size_t(icc_profile.size()) <= kICCProfileCacheMaxBytes) {
+        while (!cache.profiles.is_empty() &&
+               cache.total_bytes + size_t(icc_profile.size()) > kICCProfileCacheMaxBytes)
+        {
+          const ColorSpace *victim_key = nullptr;
+          uint64_t oldest_tick = std::numeric_limits<uint64_t>::max();
+          for (const auto &item : cache.profiles.items()) {
+            if (item.value.last_used < oldest_tick) {
+              oldest_tick = item.value.last_used;
+              victim_key = item.key;
+            }
+          }
+          if (victim_key == nullptr) {
+            break;
+          }
+          cache.total_bytes -= size_t(cache.profiles.lookup(victim_key).bytes.size());
+          cache.profiles.remove_contained(victim_key);
+        }
+        ICCProfileCacheEntry new_entry;
+        new_entry.resolved_path = std::move(resolved_path);
+        new_entry.resolved_candidate_index = resolved_idx;
+        new_entry.file_id = resolved_id;
+        new_entry.bytes = icc_profile;
+        new_entry.last_used = ++cache.clock;
+        cache.total_bytes += size_t(new_entry.bytes.size());
+        cache.profiles.add_new(colorspace, std::move(new_entry));
+      }
     }
   }
 

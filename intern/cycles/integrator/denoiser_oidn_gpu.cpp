@@ -198,11 +198,13 @@ bool OIDNDenoiserGPU::denoise_create_if_needed(DenoiseContext &context)
 {
   const bool use_pass_albedo = (context.denoise_params.passes & DENOISER_PASS_ALBEDO) != 0;
   const bool use_pass_normal = (context.denoise_params.passes & DENOISER_PASS_NORMAL) != 0;
+  const bool prefilter_guides = (params_.prefilter == DENOISER_PREFILTER_ACCURATE);
 
   const bool recreate_denoiser = (base_.oidn_device_ == nullptr) ||
                                  (base_.oidn_filter_ == nullptr) ||
                                  (base_.use_pass_albedo_ != use_pass_albedo) ||
                                  (base_.use_pass_normal_ != use_pass_normal) ||
+                                 (base_.use_prefilter_guides_ != prefilter_guides) ||
                                  (base_.quality_ != params_.quality);
   if (!recreate_denoiser) {
     return true;
@@ -211,6 +213,7 @@ bool OIDNDenoiserGPU::denoise_create_if_needed(DenoiseContext &context)
   /* Destroy existing handles before creating new ones. */
   base_.release_all_resources();
 
+  bool queue_initialized = false;
   switch (denoiser_device_->info.type) {
 #  if defined(OIDN_DEVICE_SYCL) && defined(WITH_ONEAPI)
     case DEVICE_ONEAPI:
@@ -222,6 +225,7 @@ bool OIDNDenoiserGPU::denoise_create_if_needed(DenoiseContext &context)
 #  if defined(OIDN_DEVICE_METAL) && defined(WITH_METAL)
     case DEVICE_METAL: {
       denoiser_queue_->init_execution();
+      queue_initialized = true;
       const MTLCommandQueue_id queue = (const MTLCommandQueue_id)denoiser_queue_->native_queue();
       base_.oidn_device_ = oidnNewMetalDevice(&queue, 1);
     } break;
@@ -251,13 +255,14 @@ bool OIDNDenoiserGPU::denoise_create_if_needed(DenoiseContext &context)
     return false;
   }
 
-  if (denoiser_queue_) {
+  if (denoiser_queue_ && !queue_initialized) {
     denoiser_queue_->init_execution();
   }
 
   oidnCommitDevice(base_.oidn_device_);
   base_.load_custom_weights();
-  return base_.create_filters(params_.quality, use_pass_albedo, use_pass_normal);
+  return base_.create_filters(
+      params_.quality, use_pass_albedo, use_pass_normal, prefilter_guides);
 }
 
 bool OIDNDenoiserGPU::denoise_configure_if_needed(DenoiseContext &context)

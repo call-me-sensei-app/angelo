@@ -8,6 +8,7 @@ is tried once more with those handlers suspended, and the notice names their add
 
 import sys
 from pathlib import Path
+from types import FunctionType, MethodType
 
 from . import handler_owner
 
@@ -23,17 +24,36 @@ def suspend(ui):
     for name in ('load_pre', 'load_post'):
         callbacks = getattr(ui.bpy.app.handlers, name)
         removed = [callback for callback in list(callbacks) if not bundled(ui, callback)]
-        for callback in removed:
-            callbacks.remove(callback)
+        for callback in removed:   # By index: ``list.remove`` would run another add-on's ``__eq__``.
+            del callbacks[next(i for i, entry in enumerate(callbacks) if entry is callback)]
         saved.append((callbacks, removed))
     return saved
+
+
+def kept_by_a_load(callback):
+    """Blender's rule for a handler a file load keeps (``BPY_app_handlers_reset``): a Python function (its exact type),
+    or a bound method's function, whose own attributes carry ``_bpy_persistent``; a callable object carrying it, or one
+    that only exposes a ``__func__``, is dropped. A confined agent script's handler is held as its trampoline, whose
+    persistence is its function's: the native guard reads it through, calling nothing."""
+    try:
+        from _bpy import _angelo_guard
+        return bool(_angelo_guard.handler_persistent(callback))
+    except (ImportError, AttributeError):   # Host tests and the Python stand-in: no native guard. The same rule:
+        # exact types, the dictionary's own storage read, keys compared as strings (no override runs).
+        function = callback.__func__ if type(callback) is MethodType else callback
+        if type(function) is not FunctionType:
+            return False
+        names = object.__getattribute__(function, '__dict__')
+        return any(issubclass(type(key), str) and str.__eq__(key, '_bpy_persistent') is True
+                   for key in dict.__iter__(names))
 
 
 def resume(saved):
     """Put suspended persistent handlers back, as a file load keeps persistent ones."""
     for callbacks, removed in saved:
         for callback in removed:
-            if hasattr(callback, '_bpy_persistent') and callback not in callbacks:
+            # By identity: ``in`` would run a callback's own ``__eq__``, which kept_by_a_load never calls.
+            if kept_by_a_load(callback) and not any(entry is callback for entry in callbacks):
                 callbacks.append(callback)
 
 

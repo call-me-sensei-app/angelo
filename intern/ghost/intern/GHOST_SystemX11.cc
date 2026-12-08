@@ -63,10 +63,18 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <dlfcn.h> /* Angelo: libX11-xcb, by name (#ghost_x11_server_gone). */
+#include <thread>
+
 #include <cstdio>  /* for fprintf only */
 #include <cstdlib> /* for exit */
 #include <iostream>
 #include <vector>
+
+/** Angelo: the thread that made the system, Blender's main thread
+ * (#GHOST_X11_ApplicationIOErrorHandler keeps the session only on it). */
+static std::thread::id ghost_x11_main_thread;
 
 /* For debugging, so we can break-point X11 errors. */
 // #define USE_X11_ERROR_HANDLERS
@@ -121,8 +129,13 @@ GHOST_SystemX11::GHOST_SystemX11()
 
 #ifdef USE_X11_ERROR_HANDLERS
   (void)XSetErrorHandler(GHOST_X11_ApplicationErrorHandler);
-  (void)XSetIOErrorHandler(GHOST_X11_ApplicationIOErrorHandler);
 #endif
+  /* Angelo: for the whole session, not only around the calls that override it: Xlib's own handler
+   * ends the process with `exit()` when the connection to the X server is lost, and its
+   * destructors then talk to the lost connection (#GHOST_X11_ApplicationIOErrorHandler keeps the
+   * session first). */
+  ghost_x11_main_thread = std::this_thread::get_id();
+  (void)XSetIOErrorHandler(GHOST_X11_ApplicationIOErrorHandler);
 
 #if defined(WITH_X11_XINPUT) && defined(X_HAVE_UTF8_STRING)
   /* NOTE: Don't open connection to XIM server here, because the locale has to be
@@ -183,7 +196,11 @@ GHOST_SystemX11::GHOST_SystemX11()
   use_xkb = XkbQueryExtension(
       display_, &xkb_opcode, &xkb_event, &xkb_error, &xkb_major, &xkb_minor);
   if (use_xkb) {
-    XkbSetDetectableAutoRepeat(display_, true, nullptr);
+    /* Its result says whether the server honors it: where not, every auto-repeat arrives as a core
+     * KeyRelease/KeyPress pair, normalized where events are read (#detectable_repeat_). */
+    Bool detectable = False;
+    const Bool set = XkbSetDetectableAutoRepeat(display_, true, &detectable);
+    detectable_repeat_ = (set == True && detectable == True);
 
     xkb_descr_ = XkbGetMap(display_, 0, XkbUseCoreKbd);
     if (xkb_descr_) {
@@ -625,6 +642,25 @@ bool GHOST_SystemX11::processEvents(bool waitForEvent)
       XEvent xevent;
       XNextEvent(display_, &xevent);
 
+      /* Core auto-repeat (no detectable auto-repeat): the server sends every repeat as a KeyRelease
+       * and a KeyPress of the same key at the same time. The release is the transport's, never the
+       * key's: dropped before the input method sees it, and the press that follows is a repeat of a
+       * gesture still held (#keycode_folded_press_), so no key-up ends it before the physical one (a
+       * control armed by the press acts on its key-up). Known limit: a pair whose press is not yet
+       * read when its release is (split across reads) is not folded. */
+      if (!detectable_repeat_ && xevent.type == KeyRelease &&
+          XEventsQueued(display_, QueuedAfterReading) > 0)
+      {
+        XEvent xev_next;
+        XPeekEvent(display_, &xev_next);
+        if (xev_next.type == KeyPress && xev_next.xkey.window == xevent.xkey.window &&
+            xev_next.xkey.keycode == xevent.xkey.keycode && xev_next.xkey.time == xevent.xkey.time)
+        {
+          keycode_folded_press_ = xevent.xkey.keycode;
+          continue;
+        }
+      }
+
 #if defined(WITH_X11_XINPUT) && defined(X_HAVE_UTF8_STRING)
       /* open connection to XIM server and create input context (XIC)
        * when receiving the first FocusIn or KeyPress event after startup,
@@ -657,7 +693,21 @@ bool GHOST_SystemX11::processEvents(bool waitForEvent)
 
       /* dispatch event to XIM server */
       if (XFilterEvent(&xevent, (Window) nullptr) == True) {
-        /* do nothing now, the event is consumed by XIM. */
+        /* do nothing now, the event is consumed by XIM. A folded repeat's press it took leaves no
+         * marker for a later press (#keycode_folded_press_). */
+        if (ELEM(xevent.type, KeyPress, KeyRelease)) {
+          keycode_folded_press_ = uint(-1);
+          if (xevent.type == KeyRelease) {
+            /* Up, though the input method took it: no longer a key down at the boundary, nor the key
+             * whose next press would be a repeat. */
+            if (xevent.xkey.keycode < 256) {
+              keys_inherited_.reset(xevent.xkey.keycode);
+            }
+            if (keycode_last_repeat_key_ == xevent.xkey.keycode) {
+              keycode_last_repeat_key_ = uint(-1);
+            }
+          }
+        }
         continue;
       }
 #endif
@@ -689,10 +739,14 @@ bool GHOST_SystemX11::processEvents(bool waitForEvent)
         /* use previous event's window, because KeymapNotify event
          * has no window information. */
         GHOST_WindowX11 *window = findGhostWindow(xevent.xany.window);
-        if (window && XPending(display_) >= 2) {
+        XEvent xev_map;
+        if (window && XPending(display_) >= 2 && (XPeekEvent(display_, &xev_map), true) &&
+            xev_map.type == KeymapNotify)
+        {
+          /* Only the KeymapNotify is taken here: any other event stays for the loop. */
           XNextEvent(display_, &xevent);
-
-          if (xevent.type == KeymapNotify) {
+          {
+            reconcileKeymap(xevent.xkeymap); /* Consumed here: processEvent never sees it. */
             XEvent xev_next;
 
             /* check if KeyPress or KeyRelease event was generated
@@ -718,12 +772,14 @@ bool GHOST_SystemX11::processEvents(bool waitForEvent)
               for (int i = 0; i < int(ARRAY_SIZE(modifiers)); i++) {
                 KeyCode kc = XKeysymToKeycode(display_, modifiers[i]);
                 if (kc != 0 && ((xevent.xkeymap.key_vector[kc >> 3] >> (kc & 7)) & 1) != 0) {
-                  pushEvent(std::make_unique<GHOST_EventKey>(event_ms,
-                                                             GHOST_kEventKeyDown,
-                                                             window,
-                                                             ghost_key_from_keysym(modifiers[i]),
-                                                             false,
-                                                             nullptr));
+                  auto repair = std::make_unique<GHOST_EventKey>(event_ms,
+                                                                 GHOST_kEventKeyDown,
+                                                                 window,
+                                                                 ghost_key_from_keysym(modifiers[i]),
+                                                                 false,
+                                                                 nullptr);
+                  repair->setStateRepair(); /* Held when the window got focus: no key moved. */
+                  pushEvent(std::move(repair));
                 }
               }
             }
@@ -792,6 +848,34 @@ static bool checkTabletProximity(Display *display, XDevice *device)
 }
 #endif /* WITH_X11_XINPUT */
 
+void GHOST_SystemX11::reconcileKeymap(const XKeymapEvent &keymap)
+{
+  /* The server sends KeymapNotify right after every EnterNotify and FocusIn, in event order: the
+   * keys down at that boundary, before any key event queued behind it. Never a round trip
+   * (XQueryKeymap). A key up there is forgotten (released while the keyboard was elsewhere: a
+   * fresh press of it is no repeat). After a FocusIn (from another client or another of Blender's
+   * windows: a gesture never spans a keyboard focus change), a key down there is inherited: its own
+   * press went elsewhere or came before the boundary, and the key may have gone up and down since (a
+   * down bit cannot tell), so its first event is inherited (#GHOST_TEventKeyData::is_inherited): a
+   * press starts a new held gesture, a release has no serial. A pointer crossing alone moves no
+   * keyboard: held keys stay as they were. */
+  const bool focus_in = keymap_after_focus_in_;
+  keymap_after_focus_in_ = false;
+  for (uint code = 0; code < 256; code++) {
+    if (keymap.key_vector[code >> 3] & (1 << (code & 7))) {
+      if (focus_in) {
+        keys_inherited_.set(code);
+      }
+    }
+    else {
+      keys_inherited_.reset(code);
+      if (keycode_last_repeat_key_ == code) {
+        keycode_last_repeat_key_ = uint(-1);
+      }
+    }
+  }
+}
+
 void GHOST_SystemX11::processEvent(XEvent *xe)
 {
   GHOST_WindowX11 *window = findGhostWindow(xe->xany.window);
@@ -799,6 +883,7 @@ void GHOST_SystemX11::processEvent(XEvent *xe)
 
   /* Detect auto-repeat. */
   bool is_repeat = false;
+  bool is_inherited = false;
   if (ELEM(xe->type, KeyPress, KeyRelease)) {
     XKeyEvent *xke = &(xe->xkey);
 
@@ -849,10 +934,35 @@ void GHOST_SystemX11::processEvent(XEvent *xe)
         }
       }
     }
+
+    /* The press-serial classification (#reconcileKeymap): a key down when the keyboard came. */
+    const uint code = xke->keycode;
+    if (code != 0 && code < 256) {
+      if (xe->type == KeyPress) {
+        if (keys_inherited_.test(code)) {
+          keys_inherited_.reset(code);
+          is_inherited = true;
+          is_repeat = true;
+        }
+        if (keycode_folded_press_ == code) {
+          is_repeat = true; /* The press of a folded core repeat pair. */
+        }
+      }
+      else if (keys_inherited_.test(code)) {
+        keys_inherited_.reset(code);
+        is_inherited = true; /* Released before any press since the boundary. */
+      }
+    }
+    keycode_folded_press_ = uint(-1);
+  }
+  else if (xe->type == KeymapNotify) {
+    reconcileKeymap(xe->xkeymap);
+  }
+  else if (xe->type == FocusIn) {
+    keymap_after_focus_in_ = true; /* The KeymapNotify that follows is the keyboard's snapshot. */
   }
   else if (xe->type == EnterNotify) {
-    /* We can't tell how the key state changed, clear it to avoid stuck keys. */
-    keycode_last_repeat_key_ = uint(-1);
+    keymap_after_focus_in_ = false; /* Its KeymapNotify follows a pointer crossing. */
   }
 
 #ifdef USE_XINPUT_HOTPLUG
@@ -1226,8 +1336,17 @@ void GHOST_SystemX11::processEvent(XEvent *xe)
         }
       }
 
-      g_event = std::make_unique<GHOST_EventKey>(
-          event_ms, type, window, gkey, is_repeat, utf8_buf);
+      {
+        auto key_event = std::make_unique<GHOST_EventKey>(
+            event_ms, type, window, gkey, is_repeat, utf8_buf);
+        if (is_inherited) {
+          key_event->setInherited();
+        }
+        if (xke->keycode != 0) { /* Zero: an input method's own event, no physical key. */
+          key_event->setPhysicalKey(xke->keycode);
+        }
+        g_event = std::move(key_event);
+      }
 
 #if defined(WITH_X11_XINPUT) && defined(X_HAVE_UTF8_STRING)
       /* When using IM for some languages such as Japanese,
@@ -1252,8 +1371,13 @@ void GHOST_SystemX11::processEvent(XEvent *xe)
           /* Enqueue previous character. */
           pushEvent(std::move(g_event));
 
-          g_event = std::make_unique<GHOST_EventKey>(
+          auto packet = std::make_unique<GHOST_EventKey>(
               event_ms, type, window, gkey, is_repeat, &utf8_buf[i]);
+          packet->setContinuation(); /* The same press: one physical gesture, many characters. */
+          if (xke->keycode != 0) {
+            packet->setPhysicalKey(xke->keycode);
+          }
+          g_event = std::move(packet);
         }
       }
 
@@ -2509,6 +2633,12 @@ GHOST_TSuccess GHOST_SystemX11::showMessageBox(const char *title,
                                                const char *link,
                                                GHOST_DialogOptions /*dialog_options*/) const
 {
+  /* Angelo: the box waits for a click, and on a display nobody watches (Xvfb, a remote session
+   * not connected) that is a process that never ends with nothing said; its text goes to the
+   * terminal too (2.2.0 lane D: "Unsupported hardware" under Xvfb). */
+  fprintf(stderr, "%s: %s%s%s\n", title, message, (link && link[0]) ? "\n" : "", link ? link : "");
+  fflush(stderr);
+
   char **text_splitted = nullptr;
   int textLines = 0;
   split(message, "\n", &text_splitted, &textLines);
@@ -2671,17 +2801,77 @@ int GHOST_X11_ApplicationErrorHandler(Display *display, XErrorEvent *event)
   return 0;
 }
 
-int GHOST_X11_ApplicationIOErrorHandler(Display * /*display*/)
+/**
+ * Angelo: whether the X server ended the connection (its socket closed or was reset), rather than
+ * this process: libxcb also closes a connection itself on a request for an extension the server
+ * lacks, a request too long or a reply it can't parse (`xcb_connection_has_error` other than
+ * `XCB_CONN_ERROR`), which says something in this process failed. libX11-xcb is loaded by name
+ * because Blender doesn't link it; libxcb is libX11's own dependency. Unknown is "gone", as
+ * before.
+ */
+static bool ghost_x11_server_gone(Display *display)
 {
-  GHOST_ISystem *system = GHOST_ISystem::getSystem();
-  if (!system->isDebugEnabled()) {
-    return 0;
+  using GetConnectionFn = void *(*)(Display *);
+  using HasErrorFn = int (*)(void *);
+  void *x11_xcb = dlopen("libX11-xcb.so.1", RTLD_NOW | RTLD_LOCAL);
+  const GetConnectionFn get_connection = x11_xcb ?
+                                             GetConnectionFn(dlsym(x11_xcb, "XGetXCBConnection")) :
+                                             nullptr;
+  const HasErrorFn has_error = HasErrorFn(dlsym(RTLD_DEFAULT, "xcb_connection_has_error"));
+  void *connection = (get_connection && display) ? get_connection(display) : nullptr;
+  if (connection == nullptr || has_error == nullptr) {
+    return true;
   }
+  return has_error(connection) == 1 /* `XCB_CONN_ERROR`: the socket failed. */;
+}
 
-  fprintf(stderr, "Ignoring Xlib error: error IO\n");
+/** Angelo: idle, then the main thread keeping the session, then done
+ * (#GHOST_X11_ApplicationIOErrorHandler). */
+enum { GHOST_X11_LOST_IDLE, GHOST_X11_LOST_KEEPING, GHOST_X11_LOST_DONE };
+static std::atomic<int> ghost_x11_lost{GHOST_X11_LOST_IDLE};
 
-  /* No exit! - but keep lint happy */
-  return 0;
+int GHOST_X11_ApplicationIOErrorHandler(Display *display)
+{
+  /* Angelo: Xlib calls this when the connection to the X server is lost for good and ends the
+   * process with `exit()` once it returns, whose destructors and `atexit` handlers then talk to
+   * the lost connection and its GPU contexts. Keep the session first
+   * (#GHOST_ISystem::getDisplayLostFn) and end without them, as for a lost Wayland connection.
+   * Upstream's `exit(-1)` status (255) becomes 1.
+   *
+   * Xlib calls this on whichever thread's call failed, and once the server is gone the GPU threads
+   * fail with the main thread. Only the main thread keeps the session (it reads what the main
+   * thread edits); another thread waits for it to begin, a bounded 5 s since the main thread may
+   * be waiting on that thread, then for it to finish (up to 2 min, a large session's write), and
+   * only then ends the process, so no thread ends it mid-write. A main thread busy for longer
+   * than 5 s outside Xlib (a long script or modal operation) when another thread fails first
+   * loses this session (autosave remains). Keeping the session must call nothing in X: a
+   * main-thread call that failed in it would come back here, fail the exchange and end the
+   * process at once, as a second Wayland error does. */
+  static std::atomic<bool> said{false};
+  if (!said.exchange(true)) {
+    fprintf(stderr, "The connection to the X server was lost\n");
+  }
+  if (std::this_thread::get_id() == ghost_x11_main_thread) {
+    int idle = GHOST_X11_LOST_IDLE;
+    if (ghost_x11_lost.compare_exchange_strong(idle, GHOST_X11_LOST_KEEPING)) {
+      if (const GHOST_TDisplayLostFn display_lost_fn = GHOST_ISystem::getDisplayLostFn()) {
+        display_lost_fn(ghost_x11_server_gone(display));
+      }
+      ghost_x11_lost.store(GHOST_X11_LOST_DONE);
+    }
+  }
+  else {
+    for (int ms = 0; ms < 5000 && ghost_x11_lost.load() == GHOST_X11_LOST_IDLE; ms += 10) {
+      usleep(10000);
+    }
+    for (int ms = 0; ms < 120000 && ghost_x11_lost.load() == GHOST_X11_LOST_KEEPING; ms += 10) {
+      usleep(10000);
+    }
+  }
+  fflush(stdout);
+  fflush(stderr);
+  _exit(1);
+  return 0; /* Not reached. */
 }
 
 #ifdef WITH_X11_XINPUT

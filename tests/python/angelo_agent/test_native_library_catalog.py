@@ -160,7 +160,7 @@ class SourceNameTests(unittest.TestCase):
         self.assertEqual(catalog.source_name(""), "")
 
     def test_the_browser_shows_the_name_not_the_catalogs_id(self):
-        source = (Path(catalog.__file__).parent / "library_overlay_draw.py").read_text(encoding="utf-8")
+        source = (Path(catalog.__file__).parent / "library_overlay_footer.py").read_text(encoding="utf-8")
         self.assertIn('source_name(item["source"])', source)
         self.assertNotIn('(item["source"], item["license"]', source)
 

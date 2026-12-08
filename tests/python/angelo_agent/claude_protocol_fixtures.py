@@ -139,7 +139,8 @@ class NativeInitializeFixture:
 def host():
     context = SimpleNamespace(cancelled=False, turn_options=clean_options({}),
         turn_attachments=[], state={"provider": "claude_subscription", "options": {}, "native_id": None},
-        workspace=Path("/fixture/workspace"), instructions="", allowed_tools=None,
+        workspace=Path("/fixture/workspace"), runtime_folder=Path("/fixture/workspace"), instructions="",
+        allowed_tools=None,
         native_tools=("WebSearch", "WebFetch"), _epoch=7, _request_generation=11,
         references=SimpleNamespace(claude_inputs=Mock(return_value=[]), tool_images=Mock(return_value=[])),
         record_provider_turn=Mock(), record_model_round=Mock(), record_runtime_start=Mock(),

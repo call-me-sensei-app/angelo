@@ -31,6 +31,7 @@ file, no data-block, Undo step or viewport change is made, and the GPU depth
 state is put back as it was.
 """
 
+from .id_session import original_uid
 from .refusal_codes import coded
 
 MAX_TRIANGLES = 6_000_000
@@ -106,15 +107,31 @@ def _particle_hair(obj, budget):
     return found, used, cut
 
 
+class _DrawItems(list):
+    """One geometry snapshot with its own GPU batch cache, reused across cameras."""
+
+    def __init__(self, iterable=()):
+        super().__init__(iterable)
+        self._batches = {}
+
+
+def _evaluated_arrays(data, obj, memo, extract):
+    """Copy each evaluated data block once per traversal and give its arrays a batch key."""
+    # Blender supplies these data blocks independently of the temporary instance object.
+    # Keep them as memo keys only during the synchronous depsgraph traversal.
+    if data not in memo:
+        source_uid = original_uid(data) or obj.original.session_uid  # Generated data can have no UID of its own.
+        # Modifiers and instances can produce several evaluated shapes from one source.
+        memo[data] = ((source_uid, len(memo)), extract(data))
+    return memo[data]
+
+
 def _mesh_item(obj, matrix, meshes, counted):
-    """One mesh-like instance's triangles at ``matrix``; ``counted(n)`` raises past the triangle bound first."""
+    """One mesh-like instance's local triangles and world matrix; ``counted(n)`` raises past the triangle bound first."""
     if obj.type == "MESH":
         mesh = obj.data
         counted(len(mesh.loop_triangles))
-        key = mesh.as_pointer()
-        if key not in meshes:
-            meshes[key] = _mesh_arrays(mesh)
-        local, indices = meshes[key]
+        key, (local, indices) = _evaluated_arrays(mesh, obj, meshes, _mesh_arrays)
     else:
         mesh = obj.to_mesh()
         try:
@@ -124,28 +141,33 @@ def _mesh_item(obj, matrix, meshes, counted):
             local, indices = _mesh_arrays(mesh)
         finally:
             obj.to_mesh_clear()
-    return ("TRIS", _world(local, matrix), indices, 0.0) if len(indices) else None
+        # The item itself holds this array for the life of its batch cache.
+        key = ("LOCAL", id(local))
+    return ("TRIS", local, indices, 0.0, matrix.copy(), key) if len(indices) else None
 
 
 def geometry(window, objects):
     """Everything the depsgraph draws for the targets, and what was left out: ``(items, facts)``.
 
-    ``items`` are ``(kind, world positions, indices, radius)``; refuses at once past a bound, before copying.
+    ``items`` are ``(kind, local positions, indices, radius, model_matrix, batch_key)`` in a
+    ``_DrawItems`` list whose GPU batches are built once per unique mesh/curve and reused across
+    instances and cameras; refuses at once past a bound, before copying.
     """
     depsgraph = window.view_layer.depsgraph
     wanted = {obj.session_uid for obj in objects}
-    items, totals, drawn, meshes, cut = [], {"triangles": 0, "segments": 0, "hair_points": 0}, set(), {}, False
+    items = _DrawItems()
+    totals, drawn, meshes, curves_cache, cut = {"triangles": 0, "segments": 0, "hair_points": 0}, set(), {}, {}, False
 
     def counted(triangles):
         totals["triangles"] += triangles
         if totals["triangles"] > MAX_TRIANGLES:
             raise coded(RuntimeError("the targets draw more than %d triangles" % MAX_TRIANGLES), "LIMIT_EXCEEDED")
 
-    def lines(positions, pairs, radius, owner):
+    def lines(positions, pairs, radius, owner, matrix=None, batch_key=None):
         totals["segments"] += len(pairs)
         if totals["segments"] > MAX_SEGMENTS:
             raise coded(RuntimeError("the targets draw more than %d curve segments" % MAX_SEGMENTS), "LIMIT_EXCEEDED")
-        items.append(("LINES", positions, pairs, radius))
+        items.append(("LINES", positions, pairs, radius, matrix, batch_key))
         drawn.add(owner)
 
     for instance in depsgraph.object_instances:
@@ -160,15 +182,16 @@ def geometry(window, objects):
                 items.append(item)
                 drawn.add(owner)
         elif own and obj.type == "CURVES":
-            found = _curves_arrays(obj.data)
+            c_key, found = _evaluated_arrays(obj.data, obj, curves_cache, _curves_arrays)
             if found is not None:
-                lines(_world(found[0], instance.matrix_world), found[1], found[2], owner)
+                lines(found[0], found[1], found[2], owner, instance.matrix_world.copy(), c_key)
         if not instance.is_instance and instance.show_particles and len(getattr(obj, "particle_systems", ())):
             systems, used, short = _particle_hair(obj, MAX_HAIR_POINTS - totals["hair_points"])
             totals["hair_points"] += used
             cut = cut or short
             for positions, pairs, radius in systems:
-                lines(positions, pairs, radius, owner)
+                # The item keeps positions alive alongside its batch key.
+                lines(positions, pairs, radius, owner, None, ("HAIR", id(positions)))
     facts = {"triangles": totals["triangles"], "curve_segments": totals["segments"], "not_drawn": len(wanted - drawn)}
     if cut:
         facts["particle_hair_cut_at_points"] = MAX_HAIR_POINTS
@@ -187,11 +210,12 @@ def _pixel_world(camera, width, height):
     return None
 
 
-def draw(items, camera, width, height):
-    """``(mask rows top first, depth rows top first, facts)`` of the items drawn at one camera.
+def draw(items, camera, width, height, *, need_mask=True, offscreens=None):
+    """``(mask rows top first or None, depth rows top first, facts)`` of the items drawn at one camera.
 
     ``depth`` is the nearest drawn surface's window depth (0 near to 1 far; 1 where nothing is drawn), so a
-    silhouette pixel gives back the 3D point it shows (``view_outline.unproject``).
+    silhouette pixel gives back the 3D point it shows (``view_outline.unproject``), and ``depth < 1.0`` gives
+    the silhouette mask directly without a separate supersampled RGBA8 color readback.
     """
     import gpu
     import numpy
@@ -201,7 +225,16 @@ def draw(items, camera, width, height):
     flat = gpu.shader.from_builtin("UNIFORM_COLOR")
     line = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
     wide, high = width * SUPERSAMPLE, height * SUPERSAMPLE
-    offscreen = gpu.types.GPUOffScreen(wide, high)
+    owned_offscreen = offscreens is None
+    if owned_offscreen:
+        offscreen = gpu.types.GPUOffScreen(wide, high)
+    else:
+        offscreen = offscreens.get((wide, high))
+        if offscreen is None:
+            offscreen = offscreens[(wide, high)] = gpu.types.GPUOffScreen(wide, high)
+    batches = getattr(items, "_batches", None)
+    if batches is None:
+        batches = {}
     strands = False
     try:
         with offscreen.bind():
@@ -214,28 +247,54 @@ def draw(items, camera, width, height):
                 with gpu.matrix.push_pop(), gpu.matrix.push_pop_projection():
                     gpu.matrix.load_matrix(Matrix(camera["view_matrix"]))
                     gpu.matrix.load_projection_matrix(Matrix(camera["projection_matrix"]))
-                    for kind, positions, indices, radius in items:
+                    bound_shader = None
+                    for item in items:
+                        if len(item) == 6:
+                            kind, positions, indices, radius, model_matrix, batch_key = item
+                        else:
+                            kind, positions, indices, radius = item
+                            model_matrix, batch_key = None, None
                         shader = flat if kind == "TRIS" else line
-                        shader.bind()
-                        shader.uniform_float("color", (1.0, 1.0, 1.0, 1.0))
+                        if shader is not bound_shader:
+                            shader.bind()
+                            shader.uniform_float("color", (1.0, 1.0, 1.0, 1.0))
+                            if kind == "LINES":
+                                shader.uniform_float("viewportSize", (wide, high))
+                            bound_shader = shader
                         if kind == "LINES":
-                            shader.uniform_float("viewportSize", (wide, high))
                             strand = 2.0 * radius * SUPERSAMPLE / pixel if pixel else 0.0
                             shader.uniform_float("lineWidth", max(1.0, strand))
                             strands = True
-                        batch_for_shader(shader, kind, {"pos": positions}, indices=indices).draw(shader)
+                        if batch_key is not None:
+                            cache_key = (kind, batch_key)
+                            batch = batches.get(cache_key)
+                            if batch is None:
+                                batch = batches[cache_key] = batch_for_shader(
+                                    shader, kind, {"pos": positions}, indices=indices)
+                        else:
+                            batch = batch_for_shader(shader, kind, {"pos": positions}, indices=indices)
+                        if model_matrix is not None:
+                            with gpu.matrix.push_pop():
+                                gpu.matrix.multiply_matrix(model_matrix)
+                                batch.draw(shader)
+                        else:
+                            batch.draw(shader)
             finally:
                 gpu.state.depth_test_set(test)
                 gpu.state.depth_mask_set(write)
             depth = numpy.array(numpy.asarray(framebuffer.read_depth(0, 0, wide, high)), dtype=numpy.float32)[::-1]
-        buffer = offscreen.texture_color.read()
-        buffer.dimensions = wide * high * 4
-        covered = numpy.frombuffer(bytes(buffer), dtype=numpy.uint8).reshape(high, wide, 4)[::-1, :, 3] > 127
+        covered = None
+        if need_mask:
+            buffer = offscreen.texture_color.read()
+            buffer.dimensions = wide * high * 4
+            covered = numpy.frombuffer(memoryview(buffer).cast("B"), dtype=numpy.uint8).reshape(high, wide, 4)[::-1, :, 3] > 127
     finally:
-        offscreen.free()
+        if owned_offscreen:
+            offscreen.free()
     blocks = (height, SUPERSAMPLE, width, SUPERSAMPLE)
+    min_depth = numpy.ascontiguousarray(depth.reshape(blocks).min(axis=(1, 3)))
+    mask = covered.reshape(blocks).any(axis=(1, 3)) if need_mask else None
     facts = {"pixel_world": float("%.4g" % pixel)} if pixel else {}
     if strands:
         facts["strands"] = True
-    return (covered.reshape(blocks).any(axis=(1, 3)), numpy.ascontiguousarray(depth.reshape(blocks).min(axis=(1, 3))),
-            facts)
+    return mask, min_depth, facts

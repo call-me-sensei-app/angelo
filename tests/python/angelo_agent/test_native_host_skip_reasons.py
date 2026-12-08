@@ -96,6 +96,24 @@ def unmarked_skips(sources):
     return [("%s:%d" % (name, line), reason) for name, line, reason in sorted(found)]
 
 
+def misused_markers(sources):
+    """``(where, call)`` of every ``environment_skip``/``required_skip`` call that can't classify a skip: anything but
+    exactly one positional argument (both return their one reason; ``required_skip(self, "jsonschema")`` raised
+    TypeError on a host without jsonschema instead of skipping, test_native_detail_pieces/_ops before F5), or a call
+    whose result is thrown away (a bare statement skips nothing). Its result may go into a skip call, a decorator, or
+    a name, item or return value that a skip reads later; ``unmarked_skips`` checks the reasons those skips use."""
+    found = []
+    for name, text in sorted(sources.items()):
+        tree = ast.parse(text)
+        discarded = {id(statement.value) for statement in ast.walk(tree) if isinstance(statement, ast.Expr)}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _name(node.func) in MARKERS:
+                one_reason = len(node.args) == 1 and not node.keywords and not isinstance(node.args[0], ast.Starred)
+                if not one_reason or id(node) in discarded:
+                    found.append(("%s:%d" % (name, node.lineno), ast.unparse(node)))
+    return found
+
+
 def host_suite_sources():
     """The files the host runner loads (its ``test_native_*.py`` files and the helpers beside them) that can skip;
     parsing the rest of over a thousand files would only slow the suite."""
@@ -109,11 +127,73 @@ def host_suite_sources():
     return sources
 
 
+def marker_sources(directory=HERE):
+    """Every file in ``directory`` that names a skip marker, whatever its prefix (a ``test_blender_*`` suite calls
+    them too), for ``misused_markers``; ``unmarked_skips`` keeps the host runner's own files."""
+    sources = {}
+    for path in sorted(Path(directory).glob("*.py")):
+        if path.name not in POLICY_FILES:
+            text = path.read_text(encoding="utf-8")
+            if any(marker in text for marker in MARKERS):
+                sources[path.name] = text
+    return sources
+
+
 class SkipReasonTests(unittest.TestCase):
     def test_every_skip_in_the_host_suite_is_marked(self):
         self.assertEqual(unmarked_skips(host_suite_sources()), [],
                          "mark each reason host_test_policy.environment_skip(...) (the host can't provide it) or "
                          "required_skip(...) (CI must never take it); a platform skip is always environmental")
+
+    def test_every_marker_call_carries_one_reason_into_a_skip(self):
+        self.assertEqual(misused_markers(marker_sources()), [],
+                         "call environment_skip(reason) / required_skip(reason) with the reason alone and pass the "
+                         "result to self.skipTest, unittest.SkipTest or a skip decorator")
+
+    def test_marker_misuse_is_found(self):
+        source = '''
+import unittest
+from host_test_policy import environment_skip, required_skip
+class A(unittest.TestCase):
+    def test_a(self):
+        required_skip(self, "jsonschema")
+    def test_b(self):
+        required_skip("jsonschema")
+    def test_c(self):
+        self.skipTest(environment_skip(reason="POSIX"))
+    def test_d(self):
+        self.skipTest(required_skip())
+    def test_e(self):
+        self.skipTest(environment_skip(*("a", "b")))
+'''
+        self.assertEqual([where for where, _ in misused_markers({"f.py": source})],
+                         ["f.py:%d" % line for line in (6, 8, 10, 12, 14)])
+
+    def test_marker_misuse_is_found_in_any_suite_file(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "test_blender_any.py").write_text(
+                'from host_test_policy import required_skip\nrequired_skip(None, "jsonschema")\n', encoding="utf-8")
+            (Path(folder) / "test_native_clean.py").write_text("import unittest\n", encoding="utf-8")
+            self.assertEqual([where for where, _ in misused_markers(marker_sources(folder))], ["test_blender_any.py:2"])
+
+    def test_marker_uses_that_reach_a_skip_pass(self):
+        source = '''
+import sys, unittest
+from host_test_policy import environment_skip, required_skip
+POSIX = environment_skip("POSIX files")
+skips = {}
+skips["mount"] = environment_skip("mounts need Linux")
+def why():
+    return required_skip("NumPy is installed in CI")
+@unittest.skipIf(sys.platform == "win32", environment_skip("no flock on Windows"))
+class A(unittest.TestCase):
+    def test_a(self):
+        self.skipTest(required_skip("jsonschema"))
+    def test_b(self):
+        raise unittest.SkipTest(environment_skip("openssl is not installed"))
+'''
+        self.assertEqual(misused_markers({"f.py": source}), [])
 
     def test_each_way_to_skip_is_read(self):
         source = '''

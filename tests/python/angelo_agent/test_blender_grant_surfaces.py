@@ -150,7 +150,7 @@ def chat_parts():
 
 def chat_view():
     from angelo_agent import chat_view as canvas
-    return canvas._views.get(chat_parts()[1].as_pointer(), {})
+    return canvas._views.get(chat_parts()[1].session_uid, {})
 
 
 def chat_press(action, value=None, popup=False):
@@ -184,12 +184,17 @@ def prefs_parts():
 def page_row(action, value, label):
     """The AI Providers page's hits once control ``(action, value)`` is wholly in view (scrolling toward it), else
     None; ``label`` names the wait."""
-    from angelo_agent import providers_page_host as page
+    from angelo_agent import providers_page_host as page, providers_page_layout
     window, area, region = prefs_parts()
     plan = page.plan_for(region) if region else None
     rect = next((r for r, a, v in (plan.hits if plan else ()) if a == action and v == value), None)
     if rect is not None and 24 <= rect[1] and rect[1] + rect[3] <= region.height - 24:
-        return plan.hits
+        ui_state = page._ui.get(region.session_uid)
+        if ui_state is None or providers_page_layout.press_lands(
+                ui_state, rect[0] + rect[2] / 2, rect[1] + rect[3] / 2, (action, value)):
+            return plan.hits
+        until(lambda: False, label, 40)
+        return None
     if until(lambda: False, label, 40) is None and rect is not None:   # The wait's bound, then a scroll step toward it.
         scroll = bpy.ops.view2d.scroll_down if rect[1] < 24 else bpy.ops.view2d.scroll_up
         with bpy.context.temp_override(window=window, area=area, region=region):

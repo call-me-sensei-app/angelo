@@ -23,6 +23,26 @@ def _native(name):
     return getattr(getattr(_bpy, "_angelo_checkpoint", None), name, None)
 
 
+def replacement_refusal():
+    """Why the open document cannot be replaced now (BKE_angelo_document_replacement.hh), or None: Restore asks before
+    it prepares or quiesces any job, and the native restore asks again before it replaces. The binding is in bpy.cc
+    (a host test pins its name); host tests without Blender's module have none."""
+    try:
+        import _bpy
+    except ImportError:
+        return None
+    gate = getattr(_bpy, "_angelo_document_replacement_refusal", None)
+    return gate() if callable(gate) else None
+
+
+def refused_now(operator, rpt_):
+    """True, with the gate's reason reported (translated by ``rpt_``), while the document cannot be replaced."""
+    reason = replacement_refusal()
+    if reason:
+        operator.report({'ERROR'}, rpt_(reason))
+    return bool(reason)
+
+
 def set_state_root(root):
     """Where Restore's working copies live (``<root>/checkpoints``): only a file there is ever treated as one."""
     native = _native("set_state_root")

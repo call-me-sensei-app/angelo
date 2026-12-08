@@ -49,7 +49,7 @@ from angelo_agent import native_programs as native, scene_queries as queries, rn
 from angelo_agent import game_physics, web_export  # noqa: E402
 from angelo_agent.tool_specs import validate_call  # noqa: E402
 from io_scene_gltf2.angelo_physics import props  # noqa: E402
-from program_qa_helpers import no_stages, commit_operator  # noqa: E402
+from program_qa_helpers import no_stages, commit_operator, commit_qa_job  # noqa: E402
 from python_property_audit import python_callbacks  # noqa: E402
 
 report = {"checks": {}, "paid_requests": 0, "binary_path": bpy.app.binary_path, "version": bpy.app.version_string}
@@ -170,7 +170,7 @@ def agent_property_set():
     job = native.begin(window, "angelo_scene_program", arguments)
     staged = settle(job)
     check("agent_stages_without_a_live_edit", staged.get("ready_to_commit") and not props.marked(crate))
-    result = bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+    result = commit_qa_job(job)
     crate = window.scene.objects["AgentCrate"]
     settings = crate.angelo_physics
     check("agent_commits_physics", "FINISHED" in result and job.result.get("status") == "committed"

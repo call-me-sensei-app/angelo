@@ -76,7 +76,7 @@ def window():
 
 
 def editor():
-    return next(a for a in window().screen.areas if a.as_pointer() == ctx["area"])
+    return next(a for a in window().screen.areas if a.session_uid == ctx["area"])
 
 
 def main_region(area):
@@ -93,7 +93,7 @@ def capture(name, target=None):
 
 def _grab_studio():
     """After the Studio canvas draws, keep its pixels when asked (a window screenshot can show an older frame)."""
-    if ctx.get("grab") is not None and bpy.context.area and bpy.context.area.as_pointer() == ctx.get("area"):
+    if ctx.get("grab") is not None and bpy.context.area and bpy.context.area.session_uid == ctx.get("area"):
         width, height = bpy.context.region.width, bpy.context.region.height
         pixels = gpu.state.active_framebuffer_get().read_color(0, 0, width, height, 4, 0, 'UBYTE')
         pixels.dimensions = width * height * 4
@@ -196,7 +196,7 @@ def tick():
         checks, seen, phase = state["checks"], state["observed"], state["phase"]
         if phase == "boot":  # Flows first: the Studio's refusal must not be what the status bar still shows.
             area = next(a for a in window().screen.areas if a.type == 'VIEW_3D')
-            ctx["area"] = area.as_pointer()
+            ctx["area"] = area.session_uid
             area.type = 'NODE_EDITOR'
             area.spaces.active.tree_type = flow_nodes.TREE
             build("Turnaround", nodes=[

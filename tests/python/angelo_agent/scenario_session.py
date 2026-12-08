@@ -46,7 +46,7 @@ SCENARIO_APPROVABLE = live.HARNESS_APPROVABLE | {"angelo_execute_python"}
 
 
 def grading_route(task, scenario_active):
-    """How the trial driver grades a task: ``read_only``, ``firsthour``, ``scenario``, ``checks`` or ``ungraded``.
+    """How the trial driver grades a task: ``read_only``, ``firsthour``, ``attachment``, ``scenario``, ``checks`` or ``ungraded``.
 
     A scenario turn keeps its checks in ``scenario_checks`` and has an empty
     ``checks`` list, like a survey request no closed check can grade; only a
@@ -58,6 +58,16 @@ def grading_route(task, scenario_active):
         return "read_only"
     if task["kind"] == "firsthour":   # The case's own closed checks (eval_firsthour_tasks.grade).
         return "firsthour"
+    if task["kind"] == "light_sky":   # The case's own closed checks (eval_light_sky_tasks.grade).
+        return "light_sky"
+    if task["kind"] == "bake":   # The jobs the turn started (eval_bake_tasks.grade).
+        return "bake"
+    if task["kind"] == "plan":   # Whether the planning turn ended with its card (eval_planning_tasks.grade).
+        return "plan"
+    if task["kind"] == "attachment":   # The case's own closed checks (eval_attachment_tasks.grade).
+        return "attachment"
+    if task["kind"] == "discovery":   # Whether the turn found and ran the feature (eval_discovery_tasks.grade).
+        return "discovery"
     if scenario_active:
         return "scenario"
     return "checks" if task["checks"] else "ungraded"

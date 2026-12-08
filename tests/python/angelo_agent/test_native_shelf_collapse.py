@@ -81,6 +81,86 @@ class StateTests(unittest.TestCase):
             media_shelf.remember("sideways")
             self.assertEqual(media_shelf.remembered(), "collapsed", "Only the three states are kept")
 
+    def test_requested_state_ignores_too_small_overflow_and_preserves_saved_preference(self):
+        """E11 Option (a) MUST 2: media_shelf.state() and _sample() derive saved preference strictly from
+        requested show/collapse state (show_region_asset_shelf + angelo_collapsed), never evaluated visibility."""
+        import angelo_agent
+        from angelo_agent import studio_state   # Import outside sys.modules patch so module state is never parted.
+        self.assertIsNotNone(studio_state)
+        folder = Path(tempfile.mkdtemp())
+        clock = [100.0]
+        space = SimpleNamespace(show_region_asset_shelf=True,
+                                is_property_readonly=lambda name: False)
+        shelf = SimpleNamespace(bl_idname=media_shelf.ANGELO_AST_object_assets.__name__,
+                                angelo_collapsed=False, active_catalog_path="")
+        win_region = SimpleNamespace(type='WINDOW', width=600, height=200, x=0, y=0, angelo_is_visible=True)
+        rows_region = SimpleNamespace(type='ASSET_SHELF', width=600, height=80, x=0, y=0, angelo_is_visible=True)
+        header_region = SimpleNamespace(type='ASSET_SHELF_HEADER', width=600, height=26, x=0, y=80,
+                                        angelo_is_visible=True)
+        view = SimpleNamespace(type='VIEW_3D', as_pointer=lambda: 77, session_uid=77,
+                               spaces=SimpleNamespace(active=space),
+                               regions=[win_region, rows_region, header_region], tag_redraw=lambda: None)
+        win = SimpleNamespace(as_pointer=lambda: 1, session_uid=1, screen=SimpleNamespace(areas=[view]))
+        ctx = SimpleNamespace(window=win, area=view, region=win_region, mode='OBJECT',
+                              window_manager=SimpleNamespace(windows=[win]))
+        director = SimpleNamespace(is_director=lambda _w: False)
+        for table in (media_shelf._seen, media_shelf._applied, media_shelf._settling, media_shelf._offering,
+                      media_shelf._tabs):
+            table.clear()
+            self.addCleanup(table.clear)
+        self.addCleanup(lambda: setattr(media_shelf, "_pending", None))
+        with mock.patch.object(media_shelf, "_path", lambda: folder / media_shelf.FILE), \
+                mock.patch.object(media_shelf.bpy, "context", ctx, create=True), \
+                mock.patch.object(media_shelf, "_shelf", lambda _w, _a: shelf), \
+                mock.patch.object(media_shelf, "_defer", lambda fn: fn()), \
+                mock.patch.object(media_shelf, "_offer", lambda _p: None), \
+                mock.patch.object(media_shelf, "_redraw_later", lambda _p: None), \
+                mock.patch("time.monotonic", lambda: clock[0]), \
+                mock.patch.dict(sys.modules, {"angelo_agent.director_layout": director}), \
+                mock.patch.object(angelo_agent, "director_layout", director, create=True):
+            # Initial settled expanded draw (with no saved preference yet).
+            media_shelf._sample()
+            clock[0] += media_shelf.SETTLE + 0.1
+            media_shelf._sample()
+            self.assertEqual(media_shelf.state(view, win), "expanded")
+            self.assertIsNone(media_shelf.remembered())
+
+            # Short-split overflow (RGN_FLAG_TOO_SMALL): evaluated visibility drops to False and dims to 1x1,
+            # while requested show_region_asset_shelf stays True -> state stays "expanded", asset-shelf.json untouched.
+            rows_region.angelo_is_visible = False
+            header_region.angelo_is_visible = False
+            rows_region.width = rows_region.height = 1
+            header_region.width = header_region.height = 1
+            self.assertEqual(media_shelf.state(view, win), "expanded")
+            self.assertEqual(media_shelf.state(view), "expanded", "window-less call resolves window via context")
+            media_shelf._sample()
+            self.assertIsNone(media_shelf.remembered(), "overflow must never write hidden or collapsed")
+
+            # Explicit collapse persists "collapsed", and overflowing while collapsed STILL keeps "collapsed".
+            space.show_region_asset_shelf = False
+            shelf.angelo_collapsed = True
+            self.assertEqual(media_shelf.state(view, win), "collapsed")
+            media_shelf._sample()
+            self.assertEqual(media_shelf.remembered(), "collapsed")
+            rows_region.angelo_is_visible = header_region.angelo_is_visible = False
+            media_shelf._sample()
+            self.assertEqual(media_shelf.remembered(), "collapsed", "collapsed overflow must never write hidden")
+
+            # Explicit hide persists "hidden"; explicit re-expand persists "expanded".
+            shelf.angelo_collapsed = False
+            self.assertEqual(media_shelf.state(view, win), "hidden")
+            media_shelf._sample()
+            self.assertEqual(media_shelf.remembered(), "hidden")
+
+            space.show_region_asset_shelf = True
+            self.assertEqual(media_shelf.state(view, win), "expanded")
+            media_shelf._sample()
+            self.assertEqual(media_shelf.remembered(), "expanded")
+
+            # Poll-failed space (readonly show_region_asset_shelf) reports "hidden".
+            space.is_property_readonly = lambda name: name == "show_region_asset_shelf"
+            self.assertEqual(media_shelf.state(view, win), "hidden")
+
 
 class OptionsTests(unittest.TestCase):
     def options_with(self, items):
@@ -172,9 +252,11 @@ class NativeTests(unittest.TestCase):
         area_cc = self.read("editors/screen/area.cc")
         hidden = area_cc.split("static bool region_is_hidden(", 1)[1].split("\n}\n", 1)[0]
         self.assertIn("!(region->prev->flag & RGN_FLAG_COLLAPSED)", hidden)
+        eval_hidden = area_cc.split("static bool region_is_evaluated_hidden(", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("RGN_FLAG_COLLAPSED", eval_hidden)
+        self.assertIn("RGN_FLAG_TOO_SMALL", eval_hidden, "A shelf too small for its area still hides its strip")
         visibility = area_cc.split("static void region_evaluate_visibility(", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn("RGN_FLAG_COLLAPSED", visibility)
-        self.assertIn("RGN_FLAG_TOO_SMALL", visibility, "A shelf too small for its area still hides its strip")
+        self.assertIn("region_is_evaluated_hidden(region)", visibility)
 
     def test_no_unhide_tab_and_shown_in_full_once_shown(self):
         area_cc = self.read("editors/screen/area.cc")

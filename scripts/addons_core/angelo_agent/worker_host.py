@@ -443,8 +443,9 @@ def offscreen_draw_usable(bpy, run=None):
     with this worker's own environment; only when that child drew it does the worker draw. ``run`` stands in for
     ``child_process.run`` in tests."""
     from pathlib import Path
-    command = [bpy.app.binary_path, "--background", "--factory-startup", "--disable-autoexec", "--offline-mode",
-               "--python-exit-code", "1", "--python-expr", PROBE, "--", str(Path(__file__).resolve().parents[1])]
+    command = [bpy.app.binary_path, "--background", "--factory-startup", "--disable-autoexec",
+               "--offline-mode", "--python-exit-code", "1", "--python-expr", PROBE, "--",
+               str(Path(__file__).resolve().parents[1])]
     try:
         if run is None and os.name != "nt":
             owned_paths.require_runnable(command[0])
@@ -452,7 +453,7 @@ def offscreen_draw_usable(bpy, run=None):
         else:   # Windows: a Job Object ends the probe's whole tree (child_process).
             from .child_process import run as job_run
             done = (run or job_run)(command, capture_output=True, text=True, timeout=PROBE_SECONDS,
-                                    env=_probe_environment())
+                                    env=_probe_environment(command[0]))
     except Exception as error:  # noqa: BLE001 - the probe's own failure is a reason, never the worker's.
         return False, "the probe did not run: %s" % type(error).__name__
     if done.returncode == 0 and "ANGELO-OFFSCREEN-OK" in (done.stdout or ""):
@@ -460,13 +461,14 @@ def offscreen_draw_usable(bpy, run=None):
     return False, "a test draw ended with exit status %s" % done.returncode
 
 
-def _probe_environment():
+def _probe_environment(binary):
     """The probe child's environment: this worker's, with the QA switches only as the worker started with them
     (qa_environment): a switch a script set in os.environ since (a refused GPU context, a probe crash) never reaches
     the probe, so it cannot decide OFFSCREEN_VERDICTS for the worker (the review of the GPU gate, 7d33e8b7f6a)."""
+    from . import app_launch
     environment = {name: value for name, value in os.environ.items() if not name.startswith("ANGELO_QA_")}
     environment.update((name, value) for name, value in qa_environment.STARTED if name.startswith("ANGELO_QA_"))
-    return environment
+    return app_launch.child_environment(environment, binary)   # Linux: the package's lib and the launcher's preload.
 
 
 def _run_group(command, timeout):
@@ -474,7 +476,7 @@ def _run_group(command, timeout):
     import signal
     import subprocess
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                               text=True, encoding="utf-8", errors="replace", env=_probe_environment(),
+                               text=True, encoding="utf-8", errors="replace", env=_probe_environment(command[0]),
                                start_new_session=True)
     try:
         stdout, _ = process.communicate(timeout=timeout)

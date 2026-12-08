@@ -927,6 +927,12 @@ PyObject *PyC_Err_SetString_Prefix(PyObject *exception_type_prefix, const char *
 
 void PyC_Err_PrintWithFunc(PyObject *py_func)
 {
+  /* A stored callback may be another callable than a function (Angelo holds a confined agent script's callback in a
+   * trampoline, doc/angelo/script_confinement.rst): it has no code to point at, so the error is printed alone. */
+  if (!PyFunction_Check(py_func)) {
+    PyErr_Print();
+    return;
+  }
   /* since we return to C code we can't leave the error */
   PyCodeObject *f_code = reinterpret_cast<PyCodeObject *>(PyFunction_GET_CODE(py_func));
   PyErr_Print();
@@ -1464,8 +1470,16 @@ void PyC_RunQuicky(const char *filepath, int n, ...)
   }
 }
 
+static void *(*rna_as_pointer_resolver)(PyObject *value, const char *type_name) = nullptr;
+
+void PyC_RNA_AsPointer_set_resolver(void *(*resolver)(PyObject *value, const char *type_name))
+{
+  rna_as_pointer_resolver = resolver;
+}
+
 void *PyC_RNA_AsPointer(PyObject *value, const char *type_name)
 {
+  /* Keep Blender's exact Python type-name rule before RNA's subtype-aware check. */
   if (!STREQ(Py_TYPE(value)->tp_name, type_name)) {
     PyErr_Format(PyExc_TypeError,
                  "expected '%.200s' type found '%.200s' instead",
@@ -1473,29 +1487,11 @@ void *PyC_RNA_AsPointer(PyObject *value, const char *type_name)
                  Py_TYPE(value)->tp_name);
     return nullptr;
   }
-
-  PyObject *as_pointer = PyObject_GetAttrString(value, "as_pointer");
-  if ((as_pointer == nullptr) || !PyCallable_Check(as_pointer)) {
-    Py_XDECREF(as_pointer);
+  if (rna_as_pointer_resolver == nullptr) {
     PyErr_Format(PyExc_TypeError, "Invalid %.200s pointer", type_name);
     return nullptr;
   }
-
-  /* Must be a `type_name` object. */
-  PyObject *pointer = PyObject_CallObject(as_pointer, nullptr);
-  Py_DECREF(as_pointer);
-
-  if (pointer == nullptr) {
-    PyErr_SetString(PyExc_SystemError, "value.as_pointer() failed");
-    return nullptr;
-  }
-  void *result = PyLong_AsVoidPtr(pointer);
-  Py_DECREF(pointer);
-  if (!result) {
-    PyErr_SetString(PyExc_SystemError, "value.as_pointer() failed");
-  }
-
-  return result;
+  return rna_as_pointer_resolver(value, type_name);
 }
 
 /** \} */

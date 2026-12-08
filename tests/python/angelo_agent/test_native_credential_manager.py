@@ -17,6 +17,7 @@ import suite_isolation  # noqa: F401  First: this test never sees a real provide
 import ctypes
 import sys
 import unittest
+import unittest.mock
 import uuid
 from pathlib import Path
 
@@ -25,7 +26,7 @@ sys.path[:0] = [str(HERE.parents[2] / "scripts/addons_core"), str(HERE)]
 from angelo_agent.credential_manager_windows import (_FUNCTIONS, CRED_MAX_CREDENTIAL_BLOB_SIZE,
                                                      CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW,
                                                      LPBYTE, CredentialApi, CredentialManagerStore)
-from angelo_agent.key_store import COMMENT, SERVICE, KeyStoreError
+from angelo_agent.key_store import COMMENT, MUTATION_CONFIRMED, MUTATION_MAYBE, MUTATION_NONE, SERVICE, KeyStoreError
 from angelo_agent.saved_keys import SavedKeys, account_name
 from fake_c_libraries import CAbiLibrary, CFunction, address, store, struct
 from host_test_policy import environment_skip
@@ -228,6 +229,21 @@ class CredentialManagerTests(unittest.TestCase):
     def test_missing_library_fails_at_construction(self):
         with self.assertRaises((AttributeError, OSError)):
             CredentialApi()
+
+    def test_mutation_certainty_distinguishes_refusal_readback_error_and_mismatch(self):
+        self.advapi.error = 5
+        with self.assertRaises(KeyStoreError) as caught:
+            self.store.write(ACCOUNT, KEY, LABEL)
+        self.assertEqual(caught.exception.mutated, MUTATION_NONE)
+        self.advapi.error = 0
+        with unittest.mock.patch.object(self.store, "read", side_effect=KeyStoreError("denied", "denied")):
+            with self.assertRaises(KeyStoreError) as caught:
+                self.store.write(ACCOUNT, KEY, LABEL)
+            self.assertEqual(caught.exception.mutated, MUTATION_CONFIRMED)
+        with unittest.mock.patch.object(self.store, "read", return_value="different"):
+            with self.assertRaises(KeyStoreError) as caught:
+                self.store.write(ACCOUNT, KEY, LABEL)
+            self.assertEqual(caught.exception.mutated, MUTATION_MAYBE)
 
 
 class CredentialManagerCAbiTests(CredentialManagerTests):

@@ -387,7 +387,7 @@ class DirectRequest:
         fix = None if decided(run.results[-1] if run.results else None) else correction(
             ran, run, unchanged, self.failures, self.scripts)
         if fix is None:
-            row = ended_row(ran, run, run.failure[0])
+            row = ended_row(ran, run, run.failure[0], getattr(self.provider, "controller", None))
             if row:
                 self._emit("message", row)
             result = run.results[-1] if run.results and isinstance(run.results[-1], dict) else {}

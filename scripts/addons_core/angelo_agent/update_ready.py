@@ -52,12 +52,11 @@ def directory():
     """``<cache>/updates``, or None when Blender reports no absolute cache or temporary folder (no updates then)."""
     for folder in (getattr(bpy.app, "cachedir", ""), bpy.app.tempdir):
         if folder and os.path.isabs(folder):
-            from . import owned_paths
             # Normal once, here: cleanup compares recorded paths as strings (update_flow._clean), so an XDG cache
             # path with a ``..`` part would otherwise never match and leak every update's previous app.
             updates = Path(os.path.normpath(os.path.join(folder, "updates")))
-            owned_paths.register_writable(updates)   # Blender's own: at startup, before any region.
-            return updates
+            from . import fixed_folders   # Blender's own: a fixed folder, registered at startup (once per path).
+            return fixed_folders.register(updates)
     return None
 
 
@@ -408,3 +407,6 @@ def unregister():
         job, _job = _job, None
     if job is not None:
         job["cancel"].set()   # The partial download stays and resumes at the next launch.
+    restart = sys.modules.get(__package__ + ".update_restart")   # Loaded only once an update was offered.
+    if restart is not None:
+        restart.unregister()   # A Save As watch or settle in progress ends with every handler and timer it added.

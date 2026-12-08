@@ -19,12 +19,17 @@ LANDS = {("flow_host.py", "pump"): (("flow_runner.py", "advance"), ("studio_gene
 
 # Persistent timers that land nothing, and why.
 LANDS_NONE = {
+    # Persistent (a file load drops other timers before load_post): settles the Sky card's preview after an Undo, a
+    # Redo, a load or an append, and gives cameras back a clip end no sky needs. No job result lands.
+    ("sky_preview.py", "edit_tool_hold.guarded(_settle)"): "settles the Sky card's preview; no job result",
     ("app_notices.py", "tick"): "shows app notices", ("chat_toggle.py", "_watch"): "redraws bars, moves the corner",
     ("chat_view.py", "animate_popovers"): "animation", ("engine_link_ui.py", "_start_remembered"): "starts a link",
     ("engine_suggest_ui.py", "tick"): "scans for engines to suggest", ("font_watch.py", "check"): "reloads fonts",
     ("job_render_video.py", "reap"): "an encoder's end; its job ends in JobManager._end",
     ("job_ui.py", "_startup"): "restores job tags at startup, before any dialog",
     ("job_ui.py", "_keep_pending"): "publishes a stopped render's frames as files",
+    ("detail_frame_life.py", "_retry_pending"): "keeps a held object's panels frame once the person's operation ends",
+    ("detail_frame_life.py", "_sweep_once"): "checks every panels holder and record once after enable or a load",
     ("media_shelf_cover.py", "_tick"): "shelf cover drawing",
     ("parallel_sessions.py", "_tick"): "worker chats' progress; their edits land through the merge tool",
     ("pycache_retention.py", "start"): "a cleanup thread", ("refused_saves.py", "_tell"): "shows a card",
@@ -34,10 +39,19 @@ LANDS_NONE = {
     ("update_ui.py", "tick"): "update checks", ("addon_compat_live.py", "_poll"): "redraws the update card while add-on listings answer",
     ("update_ui.py", "_ready_tick"): "update card pace",
     ("web_preview.py", "_tick"): "exports the scene for the preview (reads)",
+    ("face_rig_live.py", "_apply"): "a phone's face values on the faces chosen at Go Live: the stream the person "
+    "opened and watches (key values, board properties; nothing added or removed). Its recording keys through Stop "
+    "and Key, the person's own press",
     ("web_readback.py", "_tick"): "delivers a web export's read-back to its chat (no scene change)",
     ("worker_pool.py", "_timer"): "worker processes ahead of need",
     ("worker_pool.py", "worker_sessions._tick"): "binds workers; their edits land through the merge tool",
-    ("worker_queue.py", "worker_sessions._tick"): "binds workers; their edits land through the merge tool"}
+    ("worker_queue.py", "worker_sessions._tick"): "binds workers; their edits land through the merge tool",
+    # A texture-set bake's two cleanups (bake_maps_lifecycle), both persistent and neither a job result:
+    ("bake_maps_lifecycle.py", "callback"): "waits until the bake's worker has stopped, then puts back the scene's "
+    "settings, images and scratch data the bake held (defer_restore)",
+    ("bake_maps_lifecycle.py", "edit_tool_hold.guarded(cleanup)"): "on the next tick after a save or copy put the "
+    "visible state back (restore_before_copy): removes the scratch IDs and targets the bake made, or keeps them as "
+    "recovery evidence; it can run before JobManager._end"}
 
 # Timers that are not persistent, by why they land nothing.
 TIMERS_NONE = {
@@ -45,13 +59,21 @@ TIMERS_NONE = {
         ('markup_overlay.py', '_load'), ('markup_send.py', 'deliver'), ('markup_edit_host.py', 'follow'),
         ('markup_edit_host.py', 'finish')},
     "a hidden-window session's life (its saves, its end, its window brought up for the person)": {
-        ('headless_window_app.py', 'tick'), ('headless_window_app.py', 'lambda: _bring_up(show, tries - 1) and N')},
-    'AI Providers redraw': {('providers_page_endpoints.py', '_follow')},
-    'AI Providers sheet and animation': {('providers_page_host.py', '_animate'), ('providers_page_host.py', '_watch_sheet'), ('providers_page_host.py', 'live_windows.deferred(lambda: bpy.contex'), ('providers_page_host.py', 'run')},
+        ('headless_window_app.py', 'tick'), ('headless_window_reveal.py', 'timer_once.once(bring_up, session, show,'),
+        ('headless_window_reveal.py', 'check'),
+        ('headless_window_busy.py', '_show'), ('headless_window_busy.py', '_follow'),
+        ('headless_window_busy.py', '_await_reveal')},
+    'AI Providers redraw': {('providers_page_personal.py', '_follow')},
+    'AI Providers scrolled to a section (a View2D pan of the Preferences region)': {('providers_page_jump.py', 'pan')},
+    'AI Providers sheet and animation': {('providers_page_host.py', '_animate'), ('providers_page_host.py', '_watch_sheet'), ('providers_page_host.py', 'live_windows.deferred(lambda: bpy.contex'), ('providers_page_host.py', 'lambda: function() if _sheet is card els')},
     'Preferences redraw': {('external_ui.py', '_redraw')},
     "shows a refused Strict script protection change in the status bar": {
         ('strict_protection.py', "lambda: studio_library_ops.report('WARNI")},
     "a bake's next step (its end lands in JobManager._end)": {('job_bake_maps.py', 'self.chain')},
+    "a motion job's time slices, guarded (motion_steps.Slices; its new action lands in JobManager._end)": {
+        ('motion_steps.py', 'self.guarded_tick')},
+    "removes motion work scenes and objects no running job owns, after an undo, redo or load (guarded)": {
+        ('motion_workspace.py', '_sweep_timer')},
     "removes a stopped bake check's own scene once its render job ended (its facts land in JobManager._end)": {
         ('bake_check_host.py', 'self._close_timer')},
     "a control's repeat while held": {('canvas_controls.py', 'fire')},
@@ -59,27 +81,46 @@ TIMERS_NONE = {
     'asks to free space': {('studio_assets_host.py', 'studio_library_ops.ask_free')},
     'builds Studio tabs': {('studio_tab_build.py', 'step')},
     'builds Studio workspaces': {('studio_workspaces.py', '_first_check'), ('studio_workspaces.py', 'live_windows.deferred(lambda: bpy.contex'), ('studio_workspaces.py', 'step')},
+    "the Quick Helpers wheel's fade-in and owning-region watch": {('helper_wheel.py', 'session.timer')},
+    "reports Save Version's already-published outcome to the status bar after the person's save confirmation": {
+        ('helpers_save_continue.py', '_report_timer')},
     'cards: animation and wake-up': {('card_host.py', '_animate'), ('card_host.py', '_end_nudge'), ('card_host.py', 'run')},
+    'cards: a shown card moved to a roomier area (card_host_area.recheck)': {
+        ('card_host_area.py', 'live_windows.deferred(lambda: bpy.contex')},
+    "cards: a closed card's cover cleared once no agent script runs": {('card_host_cover.py', 'clear_cover')},
     'chat docking and placement': {('chat_toggle.py', '_dock_when_drawn'), ('chat_toggle.py', 'chat_launcher.update')},
     'crash notices and owed crash state': {('crash_ui.py', '_settle'), ('crash_ui.py', 'check')},
     'frames the view after a merge': {('merge_framing.py', 'attempt'), ('merge_framing.py', 'lambda: _settled(lead_id, held())')},
     'frees data no one uses': {('studio_assets_landing.py', '_free_unused')},
-    'hides editor chrome': {('chrome_guard.py', 'lambda: _hide_space(space_pointer) and N'), ('chrome_guard.py', 'lambda: guard_all() and None'), ('chrome_guard.py', 'settle')},
+    'hides editor chrome': {('chrome_guard.py', 'timer_once.once(_hide_space, space_key)'), ('chrome_guard.py', 'timer_once.once(guard_all)'), ('chrome_guard.py', 'settle')},
     'hint expiry': {('grant_hints.py', '_expire')},
     'live view redraw': {('live_view_draw.py', 'redraw')},
-    'overlay redraw': {('library_actions.py', 'tick')},
+    "decals: re-fits the decals the person moves, or whose host they edit, as they do it (their own edit)": {
+        ('decal_props.py', '_run')},
+    "decals: the bake the person started on the card, one Cycles bake per tick (their own act)": {
+        ('decal_ui.py', 'tick')},
+    "decals: starts the hand tool the person chose on the card (their own click)": {
+        ('decal_ui.py', 'live_windows.deferred(lambda: bpy.contex')},
+    "scatter: starts the hand paint brush the person chose on the card (their own click)": {
+        ('scatter_paint_ui.py', 'live_windows.deferred(lambda: bpy.contex')},
+    "decals: opens the file browser, then the card again on Your Pictures, the person asked for (their own clicks)": {
+        ('decal_picture_ops.py', 'live_windows.deferred(lambda: bpy.contex')},
+    'overlay redraw': {('library_actions.py', 'tick'),
+                       ('library_overlay_ghost.py', 'edit_tool_hold.guarded(lambda: library_o')},
+    'redraws the chat when a timed cover lapses': {('chat_covers.py', 'timer')},
     'popover redraw': {('conversations_popover.py', '_tick')},
+    "the preview note's redraw": {('preview_preparing.py', '_redraw_due')},
     'quits a crashed copy': {('crash_gpu.py', 'quit_this_one')},
     'records binding digests': {('export_baked.py', '_record')},
     "runs held work after the person's tool": {('edit_tool_hold.py', 'function')},
-    "runs the person's Learn step": {('learn_ui.py', 'lambda: getattr(getattr(bpy.ops, group),')},
+    "runs the person's Learn step": {('learn_ui.py', 'step')},
     'scrollbar fade': {('chat_scrollbar.py', '_fade')},
     'shelf catalogue and redraw': {('media_shelf.py', 'choose'), ('media_shelf.py', 'run')},
     'shows a card': {('about_card.py', '_show_whats_new')},
     'shows a suggestion card': {('engine_suggest_ui.py', '_pump')},
     "shows a waiting request's card": {('engine_link_ui.py', '_pump')},
     "shows an AI render's result card": {('ai_render_card.py', '_watch_run')},
-    'shows the region render card': {('render_region.py', 'lambda: _draw_when_shown(name)'), ('render_region.py', 'show')},
+    'shows the region render card': {('render_region.py', 'lambda: _draw_when_shown(held)'), ('render_region.py', 'show')},
     "the Director bar's clock": {('director.py', '_timer')},
     "the chat's layout": {('chat_paint.py', 'ui._layout_timer')},
     "the chat's layout and closing": {('ui.py', '_layout_timer'), ('ui.py', 'closing')},
@@ -89,10 +130,16 @@ TIMERS_NONE = {
     "the installer's poll": {('update_restart_handoff.py', 'restart._poll_installer')},
     "the launcher's blink and placement": {('chat_launcher.py', '_idle'), ('chat_launcher.py', 'live_windows.deferred(lambda: bpy.contex')},
     "the marble's animation": {('marble_host.py', '_tick')},
+    "deferred add-on startup registration (registers menus/cards; touches no user scene)": {
+        ('__init__.py', '_step_deferred')},
+    "drains and restores a cancelled UV Layout modal run (the person's own run)": {
+        ('uv_layout_ui.py', 'self.timer')},
     "the person's card action after their tool": {('render_region_card.py', 'edit_tool_hold.guarded(lambda: _run(acti')},
     "the person's drop steps": {('photo_drop.py', 'step')},
+    "the Edit Bevels card's mesh put back after a mode change, after their tool": {
+        ('bevel_edit_watch.py', '_timer')},
     "the person's library action after their tool": {('library_ui.py', 'edit_tool_hold.guarded(later, waiting=Tr')},
-    "the person's settings import and its cards": {('settings_import_ui.py', '_ask_import'), ('settings_import_ui.py', '_ask_undo'), ('settings_import_ui.py', 'lambda: _show_queued() and None'), ('settings_import_ui.py', 'lambda: after_setup(source, keymap_choic'), ('settings_import_ui.py', 'lambda: function() and None')},
+    "the person's settings import and its cards": {('settings_import_ui.py', '_ask_import'), ('settings_import_ui.py', '_ask_undo'), ('settings_import_ui.py', 'timer_once.once(_show_queued)'), ('settings_import_ui.py', 'timer_once.once(after_setup, source, key'), ('settings_import_ui.py', 'timer_once.once(function)')},
     "the rail's pictures": {('rail_pictures.py', '_tick')},
     "the rail's redraw": {('rail_redraw.py', '_recheck')},
     'the region pills (window UI)': {('render_region_pills.py', 'edit_tool_hold.guarded(run, waiting=True'), ('render_region_pills.py', 'live_windows.deferred(lambda: bpy.contex')},
@@ -100,10 +147,12 @@ TIMERS_NONE = {
     'the welcome slideshow': {('intro.py', '_tick'), ('intro.py', 'open_when_ready')},
     'tile previews': {('studio_tile_previews.py', '_tick')},
     'top bar redraw': {('top_bar_anchor.py', 'redraw')},
-    "waits for the document to settle before the hand-over": {('update_restart_handoff.py', 'settled')},
+    "the restart phase's one timer (update_restart_phase): the Save As watch (_watch_save) or the wait for the "
+    "document to settle before the hand-over (settled)": {('update_restart_phase.py', 'function')},
+    "closes a restart Save As File Browser the add-on's unregister left without its operator (window UI)": {
+        ('update_restart_save.py', 'close_left')},
     'warms view shaders': {('view_warm.py', 'run'), ('view_warm.py', 'spread')},
-    "watches the person's Save As": {('update_restart.py', '_watch_save')},
-    'window UI, deferred': {('asset_browser_entry.py', 'live_windows.deferred(lambda: bpy.contex'), ('asset_shelf_add.py', 'live_windows.deferred(lambda: bpy.contex'), ('chat_drop.py', 'live_windows.deferred(lambda: bpy.contex'), ('chat_hint.py', 'live_windows.deferred(lambda: bpy.contex'), ('flow_open.py', 'live_windows.deferred(lambda: bpy.contex'), ('flow_window.py', 'live_windows.deferred(lambda: bpy.contex'), ('layout_after.py', 'live_windows.deferred(lambda: bpy.contex'), ('library_overlay.py', 'live_windows.deferred(lambda: bpy.contex'), ('splash_setup.py', 'live_windows.deferred(lambda: bpy.contex'), ('studio.py', 'live_windows.deferred(lambda: bpy.contex'), ('studio_toggle.py', 'live_windows.deferred(lambda: bpy.contex')},
+    'window UI, deferred': {('anim_layers_ui.py', 'live_windows.deferred(lambda: bpy.contex'), ('asset_browser_entry.py', 'live_windows.deferred(lambda: bpy.contex'), ('asset_shelf_add.py', 'live_windows.deferred(lambda: bpy.contex'), ('chat_drop.py', 'live_windows.deferred(lambda: bpy.contex'), ('chat_hint.py', 'live_windows.deferred(lambda: bpy.contex'), ('flow_open.py', 'live_windows.deferred(lambda: bpy.contex'), ('flow_window.py', 'live_windows.deferred(lambda: bpy.contex'), ('layout_after.py', 'live_windows.deferred(lambda: bpy.contex'), ('library_overlay.py', 'live_windows.deferred(lambda: bpy.contex'), ('splash_setup.py', 'live_windows.deferred(lambda: bpy.contex'), ('studio.py', 'live_windows.deferred(lambda: bpy.contex'), ('studio_toggle.py', 'live_windows.deferred(lambda: bpy.contex'), ('uv_inspect.py', 'live_windows.deferred(lambda: bpy.contex')},
 }
 
 # Main-thread drains of worker queues (file, function) -> the apply-sites that note them, or why they land none.
@@ -113,12 +162,19 @@ DRAINS_LAND = {("library_host.py", "pump"): (("library_host.py", "pump"),),
                ("controller.py", "_pump_tools"): (("blender_tools.py", "execute"),),
                ("studio_agent.py", "execute"): (("blender_tools.py", "execute"),)}
 DRAINS_NONE = {
+    ("guard_work.py", "_close"): "a pool's shutdown takes back its own queued jobs, only to cancel their futures; "
+                                 "nothing it takes runs or lands anything",
+    ("motion_engine.py", "poll"): "the motion worker's progress and answer for one request, kept on the request: the "
+                                  "motion lands on the rig through the job's guarded slices and JobManager._end",
     ("external_requests.py", "take"): "status, session new and an app's messages to Angelo's agent: its turns land "
                                       "through the chat's own tool pump (controller._pump_tools), never here",
     ("headless_window_app.py", "step"): "the hidden session's launcher messages (close, show, a decline) and signals",
     ("api_connections.py", "pump"): "a connection's check result (Preferences)",
     ("authentication.py", "pump"): "a sign-in's result", ("catalogs.py", "pump"): "model catalogues",
     ("controller_recovery.py", "rebind_after_restore"): "drops stale tool results after a restore",
+    ("deferred_stage_cleanup.py", "_flush_close_activities"): "stores queued chat activity rows before journal "
+                                                              "compaction on close or reset; re-queues other events "
+                                                              "and changes no Blender data",
     ("edit_tool_hold.py", "next_event"): "the person's own held input, replayed",
     ("engine_link_writeback.py", "finished"): "an engine-side save's completion (files in its project)",
     ("guard_work.py", "shutdown"): "drains at shutdown",

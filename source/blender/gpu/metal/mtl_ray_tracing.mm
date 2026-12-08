@@ -8,6 +8,8 @@
 
 #include "mtl_ray_tracing.hh"
 
+#include "BLI_set.hh"
+
 #include "mtl_context.hh"
 #include "mtl_index_buffer.hh"
 #include "mtl_vertex_buffer.hh"
@@ -122,6 +124,7 @@ void MTLBottomLevelAS::build()
                 scratchBufferOffset:0];
 
     scratch->free();
+    this->bump_uid();
   }
 }
 
@@ -132,6 +135,16 @@ void MTLBottomLevelAS::build()
  * \{ */
 
 MTLTopLevelAS::MTLTopLevelAS(const char *name) : TopLevelAS(name) {}
+
+void MTLTopLevelAS::release_resident_blas_handles()
+{
+  for (id<MTLAccelerationStructure> blas : resident_blas_handles_) {
+    if (blas != nil) {
+      [blas release];
+    }
+  }
+  resident_blas_handles_.clear();
+}
 
 MTLTopLevelAS::~MTLTopLevelAS()
 {
@@ -147,6 +160,7 @@ MTLTopLevelAS::~MTLTopLevelAS()
       }
     }
   }
+  release_resident_blas_handles();
   if (acceleration_structure_ != nil) {
     [acceleration_structure_ release];
     acceleration_structure_ = nil;
@@ -215,6 +229,8 @@ void MTLTopLevelAS::build()
     }
 
     const int64_t descs_count = (fallback_blas != nil) ? instance_count : 0;
+    Vector<id<MTLAccelerationStructure>> new_resident_handles;
+    Set<const void *> seen_blas_handles;
     for (int64_t i = 0; i < descs_count; i++) {
       const Instance &inst = instances_[i];
       id<MTLAccelerationStructure> blas = inst.blas->acceleration_structure();
@@ -225,7 +241,11 @@ void MTLTopLevelAS::build()
       descs[i].accelerationStructureIndex = uint32_t(i);
       /* Per-instance custom index; hardcoded 0 to match Vulkan until add_instance exposes it. */
       descs[i].userID = 0;
-      [blas_array addObject:(blas != nil) ? blas : fallback_blas];
+      id<MTLAccelerationStructure> resolved_blas = (blas != nil) ? blas : fallback_blas;
+      [blas_array addObject:resolved_blas];
+      if (blas != nil && seen_blas_handles.add(reinterpret_cast<const void *>(blas))) {
+        new_resident_handles.append([blas retain]);
+      }
     }
     desc.instanceCount = descs_count;
     desc.instanceDescriptorType = MTLAccelerationStructureInstanceDescriptorTypeUserID;
@@ -240,6 +260,7 @@ void MTLTopLevelAS::build()
     id<MTLAccelerationStructureCommandEncoder> enc =
         ctx->main_command_buffer.ensure_begin_acceleration_structure_encoder();
 
+    bool build_ok = true;
     /* Refit in place when only instance data changed since the last build (no new instances). */
     if (acceleration_structure_ != nil && !needs_rebuild_) {
       NSUInteger scratch_size = (sizes.refitScratchBufferSize > 0) ? sizes.refitScratchBufferSize :
@@ -254,28 +275,44 @@ void MTLTopLevelAS::build()
       scratch->free();
     }
     else {
-      if (acceleration_structure_ != nil) {
-        [acceleration_structure_ release];
-      }
-      acceleration_structure_ = [device
+      id<MTLAccelerationStructure> new_as = [device
           newAccelerationStructureWithSize:sizes.accelerationStructureSize];
+      if (new_as == nil) {
+        build_ok = false;
+      }
+      else {
+        if (acceleration_structure_ != nil) {
+          [acceleration_structure_ release];
+        }
+        acceleration_structure_ = new_as;
 
-      NSUInteger scratch_size = (sizes.buildScratchBufferSize > 0) ? sizes.buildScratchBufferSize :
-                                                                     256;
-      gpu::MTLBuffer *scratch = MTLContext::get_global_memory_manager()->allocate(scratch_size,
-                                                                                  false);
-      [enc buildAccelerationStructure:acceleration_structure_
-                           descriptor:desc
-                        scratchBuffer:scratch->get_metal_buffer()
-                  scratchBufferOffset:0];
-      scratch->free();
+        NSUInteger scratch_size = (sizes.buildScratchBufferSize > 0) ?
+                                      sizes.buildScratchBufferSize :
+                                      256;
+        gpu::MTLBuffer *scratch = MTLContext::get_global_memory_manager()->allocate(scratch_size,
+                                                                                    false);
+        [enc buildAccelerationStructure:acceleration_structure_
+                             descriptor:desc
+                          scratchBuffer:scratch->get_metal_buffer()
+                    scratchBufferOffset:0];
+        scratch->free();
+      }
     }
 
     instance_buffer->free();
-  }
 
-  needs_rebuild_ = false;
-  is_dirty_ = false;
+    if (build_ok) {
+      release_resident_blas_handles();
+      resident_blas_handles_ = std::move(new_resident_handles);
+      needs_rebuild_ = false;
+      is_dirty_ = false;
+    }
+    else {
+      for (id<MTLAccelerationStructure> blas : new_resident_handles) {
+        [blas release];
+      }
+    }
+  }
 }
 
 void MTLTopLevelAS::bind(int slot)

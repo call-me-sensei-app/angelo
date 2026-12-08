@@ -42,6 +42,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 os.environ.update(ANGELO_DISABLE_DEFAULT_CHAT="1", ANGELO_CONNECTIONS_DIR=str(OUT / "accounts"),
                   ANGELO_STATE_DIR=str(OUT / "state"))
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
+from program_qa_helpers import commit_fixture_job  # noqa: E402
 from angelo_agent import context_ledger, native_programs as native, scene_queries as queries  # noqa: E402
 from angelo_agent import revision_budget, scene_settings, turn_context  # noqa: E402
 from angelo_agent.blender_tools import BlenderExecutor  # noqa: E402
@@ -68,7 +69,7 @@ def run(arguments):
     result = job.poll()
     while not (result.get("final") or result.get("ready_to_commit")):
         result = job.poll()
-    return job.commit() if result.get("ready_to_commit") else result
+    return commit_fixture_job(job) if result.get("ready_to_commit") else result
 
 
 def grid(name, vertices, size=10.0, location=(0, 0, 0)):

@@ -347,7 +347,9 @@ class StateTests(unittest.TestCase):
                 with self.subTest(kind=kind):
                     self.assertEqual(budget.assert_evaluation_budget(context, SimpleNamespace(type=kind, modifiers=[])), 0)
                     with self.assertRaisesRegex(ValueError, "Grease Pencil or hair-curve modifiers"):
-                        budget.assert_evaluation_budget(context, SimpleNamespace(type=kind, modifiers=["Array"]))
+                        # A modifier as Blender gives it (Wave 4 reads each one's type: Line Art alone is bounded).
+                        budget.assert_evaluation_budget(context, SimpleNamespace(type=kind, modifiers=[
+                            SimpleNamespace(type="ARRAY", name="Array")]))
 
     def test_stage_scene_pins_auto_keying_off(self):
         source = (ADDON / "program_objects.py").read_text()

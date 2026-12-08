@@ -254,7 +254,7 @@ class WorkerChatHost:
 
     def _open(self, session, request):
         if session in self.chats:   # Open already (an answer the lead never got): its frames carry the new id.
-            events.OPENS[session] = events.open_id(request) or events.OPENS.get(session)
+            events.OPENS[session] = self.chats[session]._open_id = events.open_id(request) or events.OPENS.get(session)
             self.resend_cards(self.chats[session])
             return {"ok": True, "opened": False, "open_id": events.OPENS.get(session)}
         settings = request.get("settings") or {}
@@ -279,7 +279,7 @@ class WorkerChatHost:
                 raise _refused("This chat's file has another writer (%s)" % error) from None
             if self.usage_required and not worker_usage.covered(chat):
                 raise _refused("This chat's usage could not be forwarded to Angelo, so it is not hosted here")
-            chat.chat_host, chat.runtime_transport = self, transport
+            chat.chat_host, chat.runtime_transport, chat.session_kind = self, transport, "subagent"
             from .worker_refusals import seal
             seal(chat)   # Its file tools refused, as a lane chat's (its executor: ``worker_chat_executor``).
             chat.set_document(self.ui.document_key())
@@ -288,20 +288,20 @@ class WorkerChatHost:
             chat.checkpoint_factory = lambda target=chat: self._checkpoint(target)
             models = request.get("models")
             chat.models = [model for model in models if isinstance(model, dict)] if isinstance(models, list) else []
-            options = request.get("options")
-            if isinstance(options, dict) and options:
-                grant_authority.automatic(chat.set_options, **{str(key): value for key, value in options.items()})
+            if (opts := worker_chat_part.open_options(chat, request)):
+                grant_authority.automatic(chat.set_options, **opts)
             consent = request.get("consent")
             if isinstance(consent, dict):   # The open's answer is the lease's acknowledgement (worker_consent_lead).
                 applied = self.consent.apply_consent(chat, consent.get("epoch"), consent.get("grants"))
                 if applied.get("error_code"):
                     raise _refused(str(applied.get("error")), code=applied["error_code"])
         except BaseException:
+            events.clear_open(session, opened)
             if chat is not None:
                 worker_journal_owner.end_hosting(chat)
             self.ownership.release(session, str(path))
             raise
-        self.chats[session], self.paths[session] = chat, str(path)
+        chat._open_id, self.chats[session], self.paths[session] = opened, chat, str(path)
         self.ui._controllers[session] = chat   # The approve and commit operators find their chat here.
         if not chat.models:   # Its catalog through Angelo (relay, probes), forwarded as ``models`` to the mirror.
             chat.refresh_models()
@@ -443,11 +443,10 @@ class WorkerChatHost:
             end_hosting(chat)   # Compacts the file (its last write, the C7 seal), then releases it.
             return was_busy
         finally:
-            self.chats.pop(session, None)
+            for store in (self.chats, self._versions, self._signs, self._running, self._facts):
+                store.pop(session, None)
             self.resend_cards(chat)   # Its record goes, under its lock (``observe`` records only while it is hosted).
-            self._versions.pop(session, None)
-            self._signs.pop(session, None)
-            self._facts.pop(session, None)
+            events.clear_open(session, getattr(chat, "_open_id", None))
             if self.ui._controllers.get(session) is chat:
                 del self.ui._controllers[session]
             self.ownership.release(session, self.paths.pop(session, ""))

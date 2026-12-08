@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Cached hidden approval labels and their display-only launcher route; no approvals or provider work."""
 _items = ()  # (session id, call id, label), refreshed by the existing launcher watch.
-_rects = {}  # Window pointer -> the last drawn pill in window pixels.
+_rects = {}  # Window session number -> the last drawn pill in window pixels.
 _size = None
 
 
@@ -60,13 +60,13 @@ def select(session_id=None):
         ui.show_session(identity)
     except (RuntimeError, ValueError):
         return False  # A conversation removed since the drawn notification has no authority.
-    approval_wait.request_reveal(identity, waiting, shield=True, controller=controller)
+    approval_wait.request_reveal(identity, waiting, shield=True, controller=controller, start=True)
     return True
 
 
 def hit(window, x, y):
     """Whether a real cached wait's last drawn pill owns this window-pixel point."""
-    rect = _rects.get(window.as_pointer()) if _items else None
+    rect = _rects.get(window.session_uid) if _items else None
     return bool(rect and rect[0] <= x <= rect[0] + rect[2] and rect[1] <= y <= rect[1] + rect[3])
 
 
@@ -74,7 +74,7 @@ def draw(window, region, cx, cy, radius, scale):
     """Beside the raven toward the view centre; width is measured only when its label/scale changes."""
     global _size
     found = first()
-    pointer = window.as_pointer()
+    pointer = window.session_uid
     _rects.pop(pointer, None)
     if found is None:
         return

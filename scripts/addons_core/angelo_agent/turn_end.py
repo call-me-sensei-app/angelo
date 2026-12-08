@@ -16,7 +16,7 @@ nobody is waiting on, so an approval click after the end can never start work wh
 No ``bpy``: host-testable.
 """
 
-from . import share_refusal_notice, ui_text
+from . import plan_notice, share_refusal_notice, tool_text_notice, ui_text
 from .ui_text import n_
 
 ENDED = "The agent turn has ended"   # i18n: the cancelled calls' own error (plan_recovery reads it), never shown
@@ -50,23 +50,46 @@ def stopped(host):
     return bool(getattr(host, "cancelled", False)) or (callable(arrived) and bool(arrived()))
 
 
-def end_turn_calls(host):
+def ending(context):
+    """The ``finished`` event's mark of a typed plan that ended with nothing to say (``codex_plan.finish`` sets
+    ``context.blank_ending``), read once: the turn's end then decides its one closing row (``end_turn_calls``)."""
+    return {"blank_ending": True} if vars(context).pop("blank_ending", False) else {}
+
+
+def closed(host):
+    """Record that the request now in ``host`` has its closing row; True when it already had one, so a second ender
+    (the person's Stop after a tool step's error row or the turn's end, a replayed ``finished``) adds none (#101)."""
+    key = (getattr(host, "_epoch", None), getattr(host, "_request_generation", None))
+    had, vars(host)["closed_request"] = vars(host).get("closed_request") == key, key
+    return had
+
+
+def end_turn_calls(host, finished=None):
     """Cancel the ended turn's calls (``cancel_tools``); when one that never started was among them, or this request's
     end revoked one (``tool_deadlines.revoke_turn_calls``), add the host's account under the turn's last words.
 
     Called before the turn's outcome is recorded, so the account is part of the turn: a worker's report to its lead
     carries it (``session_rail.turn_end``), and it stays unsynced, so the chat's own model reads it with its next
     request (its ``model_text``). The end's record is popped whole: a request whose ``finished`` was dropped (a
-    restore, a reconnect) never lends its record to a later turn. True when the account was added.
+    restore, a reconnect) never lends its record to a later turn. True when the account was added. Otherwise a typed
+    plan that ended with nothing to say (``finished``'s ``blank_ending``, ``ending``) gets one neutral row: never
+    silence, and never beside the account, whichever way a waiting step's card was answered meanwhile (#101).
     """
     share_refusal_notice.note(host)   # A share the turn's scripts were refused, named to the person (not the model).
+    if not stopped(host):   # A reply that is only a tool call written as text, named to the person (not the model).
+        tool_text_notice.note(host)
     waiting = [call.id for call in list(host.pending.values()) if never_started(host, call)]
     host.cancel_tools(ENDED)
     with host.lock:
         record = host.__dict__.pop("unrun_by_fence", {})
         revoked = record.get((getattr(host, "_epoch", None), getattr(host, "_request_generation", None)))
         if stopped(host) or not (revoked or any(call_id not in host.pending for call_id in waiting)):
+            # Never in a hosted worker chat (``chat_host``): it ends as on R3, its lead's Stop the only row (#101 scope).
+            if (finished or {}).get("blank_ending") and not stopped(host) and getattr(host, "chat_host", None) is None \
+                    and not closed(host):
+                host.state["messages"].append({"role": "system", **ui_text.notice(plan_notice.FINISHED)})
             return False
+        closed(host)
         index = len(host.state["messages"])
         host.state["messages"].append({"role": "system", "turn_end": True, **ui_text.model_notice(MODEL_ACCOUNT, NOT_RUN)})
         unsynced = getattr(host, "_native_unsynced_from", None)

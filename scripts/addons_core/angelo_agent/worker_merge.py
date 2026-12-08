@@ -32,8 +32,9 @@ import os
 from contextlib import suppress
 from math import isfinite
 
-from . import change_clock, parallel_sessions, worker_chat_lifecycle, worker_ending, worker_material_check
+from . import change_clock, parallel_sessions, worker_chat_lifecycle, worker_ending
 from . import worker_materials, worker_merge_privacy, worker_placement as placement_check
+from .worker_merge_allocations import MergeAllocations
 
 MAX_PLACEMENTS = 64
 MAX_OBJECTS = 4000          # Objects one merge may add, copies included.
@@ -289,19 +290,19 @@ def _tree(objects, collections, layout):
     return ([c for c in collections.values() if c not in children], [o for o in objects.values() if o not in held])
 
 
-def _mirror(collection, instance, made):
+def _mirror(collection, instance, made, own):
     """``collection`` again for one copy of the part: its own visibility, its children, and the copy's objects."""
     if collection in made:
         return made[collection]
     import bpy
-    copy = made[collection] = bpy.data.collections.new(collection.name)
+    copy = made[collection] = own(bpy.data.collections.new(collection.name))
     for flag in ("hide_viewport", "hide_render", "hide_select"):
         setattr(copy, flag, getattr(collection, flag))
     for obj in collection.objects:
         if obj in instance:
             copy.objects.link(instance[obj])
     for child in collection.children:
-        copy.children.link(_mirror(child, instance, made))
+        copy.children.link(_mirror(child, instance, made, own))
     return copy
 
 
@@ -335,28 +336,28 @@ def _hide(view_layer, hidden):
                     setattr(item, field, True)
 
 
-def _append(part, path, scene, collection_name, layout, private):
+def _append(part, path, scene, collection_name, layout, private, allocations):
     """A part appended into a new collection and linked as built once per placement (every further one a copy of
     the part whose objects share its data). Nothing is placed yet: the first evaluation is the oracle."""
     import bpy
-    before = worker_material_check.ids()   # Right after the append, its scrub takes the worker's own out (F-L-2).
-    with bpy.data.libraries.load(str(path), link=False) as (source, target):
+    with allocations.importing() as introduced, bpy.data.libraries.load(str(path), link=False) as (source, target):
         object_names, material_names = list(source.objects), list(source.materials)
         collection_names = list(source.collections)
         target.objects, target.materials = list(source.objects), list(source.materials)
         target.collections = list(source.collections)
-    brought = worker_merge_privacy.scrub(scene, before, target.objects + target.materials + target.collections, private)
+    brought = worker_merge_privacy.scrub(scene, introduced, target.objects + target.materials + target.collections,
+                                        private, allocations)
     by_name = {name: obj for name, obj in zip(object_names, target.objects) if obj is not None}
     groups = {name: c for name, c in zip(collection_names, target.collections) if c is not None}
     objects = list(by_name.values())
     tops, loose = _tree(by_name, groups, layout)
-    collection = bpy.data.collections.new(collection_name)
+    collection = allocations.own(bpy.data.collections.new(collection_name))
     scene.collection.children.link(collection)
     inside = set(objects)
     free = [obj for obj in objects if obj.parent not in inside]   # Each placed as a root, unless carried (``merge``).
     instances = [{obj: obj for obj in objects}]
     for _placement in part["placements"][1:]:   # Every copy from the part as built, before any swap or move.
-        instance = {obj: obj.copy() for obj in objects}   # Shares each object's data: a linked duplicate.
+        instance = {obj: allocations.own(obj.copy()) for obj in objects}   # Shares each object's data.
         for original, copy in instance.items():
             if original.parent in instance:
                 copy.parent = instance[original.parent]   # Setting a parent resets its inverse: keep the built one.
@@ -368,7 +369,7 @@ def _append(part, path, scene, collection_name, layout, private):
     for index, instance in enumerate(instances):
         mirrors = {c: c for c in groups.values()} if index == 0 else {}
         for top in tops:
-            collection.children.link(_mirror(top, instance, mirrors) if index else top)
+            collection.children.link(_mirror(top, instance, mirrors, allocations.own) if index else top)
         for obj in loose:
             collection.objects.link(instance[obj])
         every_mirror.append(mirrors)
@@ -385,18 +386,16 @@ def _append(part, path, scene, collection_name, layout, private):
 def merge(lead, window, arguments, parts, name_of, layouts=None):
     """Append and place each part in ``lead``'s own scene, which ``window`` shows (``refuse_away``); the result's
     ``changes`` lists what was added. Every part is checked before any is appended, so a refusal changes nothing;
-    whatever fails after the first append (a refused material swap, the privacy check of every part at once, any
-    fault) removes every datablock the merge added and puts the scene's record back, so a merge is whole or not at all
-    (E2E-20 R5-L-1). ``layouts``: {number: the worker's newest layout, with its ``view``}, where known. Where each copy
-    landed is checked without evaluating what the check does not read (``worker_placement``): the scene is evaluated
-    only when a part holds an object whose world only evaluation gives, then twice whatever the number of parts."""
+    after append, a refusal removes the merge's surviving allocations. Record the merged parts after all checks.
+    ``layouts`` carries the workers' newest view state. Evaluation runs only when placement or material checks
+    need it, twice regardless of the number of parts."""
     import time
     import bpy
     from .refusal_codes import RefusalError
     started = time.perf_counter()
     arguments = validate(arguments)
     refuse_away(lead, window)
-    scene, total = window.scene, 0
+    allocations, total = MergeAllocations(window), 0
     for part in arguments["parts"]:
         with bpy.data.libraries.load(str(parts[part["worker"]][1]), link=False) as (source, _target):
             names, count = set(source.materials), len(source.objects)   # Names only: nothing is loaded.
@@ -408,26 +407,24 @@ def merge(lead, window, arguments, parts, name_of, layouts=None):
     if total > MAX_OBJECTS:
         raise RefusalError("One merge adds at most %d objects (this one %d); nothing was merged" % (MAX_OBJECTS, total),
                            code="LIMIT_EXCEEDED")
-    before, unrecord = worker_material_check.ids(), None   # What a failure after the first append leaves.
-    private = worker_merge_privacy.paths.PrivateFolders([parts[part["worker"]][1] for part in arguments["parts"]])
+    scene = allocations.window().scene
+    private = worker_merge_privacy.paths.PrivateFolders.of(lead, [parts[part["worker"]] for part in arguments["parts"]])
     try:
         appended = [_append(part, parts[part["worker"]][1], scene, name_of(part["worker"]),
-                            (layouts or {}).get(part["worker"]), private) for part in arguments["parts"]]
-        worker_merge_privacy.verify([item["brought"] for item in appended], before)   # Once, all read as saved.
-        unrecord = parallel_sessions.parts_merged([parts[part["worker"]][1] for part in arguments["parts"]], scene)
-        result = _place(window, arguments, appended, before, unrecord)
+                            (layouts or {}).get(part["worker"]), private, allocations) for part in arguments["parts"]]
+        worker_merge_privacy.verify([item["brought"] for item in appended], allocations.uids)
+        result = _place(allocations.window().view_layer, arguments, appended, allocations)
+        parallel_sessions.parts_merged([parts[part["worker"]][1] for part in arguments["parts"]], allocations.window().scene)
     except BaseException as error:
-        worker_material_check.remove_added(before)
-        if unrecord is not None:
-            unrecord()
+        rolled_back = allocations.rollback()
         with suppress(AttributeError):
-            error.partial_changes_possible = False   # Nothing of the merge stays.
+            error.partial_changes_possible = not rolled_back or getattr(error, "code", None) == "CLEANUP_FAILED"
         raise
     result["merge_ms"] = round((time.perf_counter() - started) * 1000, 3)
     return result
 
 
-def _place(window, arguments, appended, before, unrecord):
+def _place(view_layer, arguments, appended, allocations):
     """``merge``'s placing, swaps and checks of the appended parts, and its answer."""
     swapping = any(placement["materials"] for part in arguments["parts"] for placement in part["placements"])
     added, merged = [], []
@@ -438,11 +435,10 @@ def _place(window, arguments, appended, before, unrecord):
             mirrors = item["mirrors"][index]
             hidden.append((item["view"], {name: mirrors[c] for name, c in item["groups"].items() if c in mirrors},
                            {name: instance[obj] for name, obj in item["by_name"].items()}))
-    _hide(window.view_layer, hidden)
-    # A refused swap removes what the merge added and puts the scene's record back (``merge`` does too, again).
-    swaps = worker_materials.Swaps(appended, window.view_layer, before, unrecord) if swapping else None
+    _hide(view_layer, hidden)
+    swaps = worker_materials.Swaps(appended, view_layer, allocations=allocations) if swapping else None
     slow = [placement_check.needs_evaluation(item["objects"]) for item in appended]
-    depsgraph = placement_check.evaluated(window.view_layer) if any(slow) else None   # As built: the oracle.
+    depsgraph = allocations.evaluate(view_layer) if swapping or any(slow) else None
     if swaps is not None:
         swaps.as_built(depsgraph)   # What each copy a swap concerns shows as built, before any is swapped.
     built = [placement_check.built(item["objects"], needs, depsgraph) for item, needs in zip(appended, slow)]
@@ -472,7 +468,7 @@ def _place(window, arguments, appended, before, unrecord):
     if swaps is not None:   # Once every copy is placed: what an unswapped copy shows is read placed first.
         swaps.apply_all()
     entries = {id(objects): entry for (objects, *_rest), entry in zip(checks, merged)}
-    placed_now = placement_check.evaluated(window.view_layer) if depsgraph is not None else None   # Placed.
+    placed_now = allocations.evaluate(view_layer) if depsgraph is not None else None
     if swaps is not None:
         swaps.check(placed_now)   # Evaluated: each swap where the part's material was, else refused and removed.
     for number, (item, entry) in enumerate(zip(appended, merged)):

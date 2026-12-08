@@ -8,18 +8,21 @@ ring or spinner looks the same as on every other Angelo card.
 """
 
 import math
-from contextlib import ExitStack
 
 import gpu
 
-from . import card_draw, card_kit as kit, ui_kit, ui_tokens as tk
-from .providers_page_layout import tones
+from . import card_draw, card_kit as kit, scissor_rect, ui_kit, ui_tokens as tk
+from .app_marks import APP_STROKES
+from .providers_page_layout import GLYPH_TONES, tones
 
 
 
 def draw(view, plan, region_w, region_h, now=0.0):
     gpu.state.blend_set('ALPHA')
-    with ExitStack() as box:
+    clips = []   # card_draw's open clips, innermost last (its ``_op`` cuts each to the one it is in).
+    hits = tuple(rect for rect, _action, _value in plan.hits)   # card_draw keeps a box with a hit mirrored.
+    clip_host = scissor_rect.host().begin()   # Blender's scissor as found, put back in ``finally`` (card_draw.draw).
+    try:
         for index, op in enumerate(plan.ops):
             kind = op[0]
             if kind != "text":
@@ -43,8 +46,11 @@ def draw(view, plan, region_w, region_h, now=0.0):
             elif kind == "paint":   # The raven banner (welcome_screen's art), drawn like the About card's.
                 _banner(op[2])
             else:
-                card_draw._op(view, plan.ops, index, op, box)
-    gpu.state.scissor_test_set(False)
+                card_draw._op(view, plan.ops, index, op, clips, hits)
+    finally:   # Closed on the way out too, if a draw fails; no rectangle of this draw outlives it.
+        while clips:
+            clips.pop()[1].close()
+        clip_host.end()
 
 
 def _button(view, rect, label, style, state, size, icon):
@@ -95,8 +101,9 @@ def _chip(view, rect, label, tone, size, spinner, now):
     if spinner:
         card_draw._spinner(view, tx + 4 * s, y + h / 2, 4.5 * s, now)
         tx += 14 * s
-    elif tone == "teal":
-        glyph(view, "check", (tx, y + (h - 9 * s) / 2, 9 * s, 9 * s), color)
+    elif tone in GLYPH_TONES:
+        side = (11 if GLYPH_TONES[tone] == "lock" else 9) * s   # The lock has more parts than the check: drawn larger.
+        glyph(view, GLYPH_TONES[tone], (tx, y + (h - side) / 2, side, side), color)
         tx += 14 * s
     view.text(label, tx, y + (h - size * 0.72) / 2, size, kit.MUTED if tone == "muted" else color)
 
@@ -176,10 +183,11 @@ def glyph(view, name, rect, color):
     elif name == "more":
         for dx in (-4, 0, 4):
             view.shape(cx + dx * s - 1.3 * s, cy - 1.3 * s, 2.6 * s, 2.6 * s, color, 1.3 * s)
-    elif name == "lock":
-        view.shape(x + 2 * s, y + 1 * s, 8 * s, 6 * s, color, 1.5 * s)
-        _arc(view, cx, y + 7 * s, 2.6 * s, 0, 180, color, t)
-        line(cx - 2.6 * s, y + 7 * s, cx - 2.6 * s, y + 6.5 * s, color, t)
+    elif name == "lock":   # A body and a closed shackle (both legs) that still reads as a lock at chip size.
+        view.shape(x + 2.5 * s, y + 0.5 * s, 7 * s, 6 * s, color, 1.2 * s)
+        for side in (-2.3, 2.3):
+            line(cx + side * s, y + 6 * s, cx + side * s, y + 8.5 * s, color, t)
+        _arc(view, cx, y + 8.5 * s, 2.3 * s, 0, 180, color, t)
     elif name == "check":
         line(x + 1 * s, cy, x + 4.5 * s, y + 2.5 * s, color, t * 1.2)
         line(x + 4.5 * s, y + 2.5 * s, x + 11 * s, y + 9.5 * s, color, t * 1.2)
@@ -231,6 +239,13 @@ def glyph(view, name, rect, color):
         line(x, cy, x + w, cy, color, t)
         line(x + 2.5 * s, y + 2.5 * s, x + 9.5 * s, y + 9.5 * s, color, t * 0.8)
         line(x + 2.5 * s, y + 9.5 * s, x + 9.5 * s, y + 2.5 * s, color, t * 0.8)
+    elif name in APP_STROKES:   # The External AI apps' own marks (drawn, never vendor logos): one shape per kind.
+        for points in APP_STROKES[name]:
+            for (x1, y1), (x2, y2) in zip(points, points[1:]):
+                line(x + x1 * s, y + y1 * s, x + x2 * s, y + y2 * s, color, t)
+        if name == "app_chat":
+            for dx in (4, 6, 8):
+                view.shape(x + dx * s - 0.7 * s, y + 7.2 * s - 0.7 * s, 1.4 * s, 1.4 * s, color, 0.7 * s)
     elif name == "server":   # An organization's model server: two stacked units, each with its light.
         for bottom in (1 * s, 6.5 * s):
             for x1, y1, x2, y2 in ((1, 0, 11, 0), (1, 4.5, 11, 4.5), (1, 0, 1, 4.5), (11, 0, 11, 4.5)):

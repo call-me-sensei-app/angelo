@@ -13,6 +13,7 @@ crash endpoint, and the app's own parser refuses every tampered, re-keyed, trunc
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+from host_test_policy import environment_skip  # noqa: E402
 
 import base64
 import hashlib
@@ -22,6 +23,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -29,6 +31,7 @@ from contextlib import redirect_stderr
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
@@ -207,6 +210,49 @@ class SignTests(ToolCase):
         self.assertIn("PERMISSION_DENIED", str(caught.exception))
         with self.assertRaises(tool.FeedToolError):
             tool.public_from_pem("-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n" % base64.b64encode(b"y" * 44).decode())
+
+    @unittest.skipUnless(os.name == "posix", environment_skip("the Mac/Linux publication guard uses inherited file descriptors"))
+    def test_kms_command_retains_both_publication_lock_descriptors(self):
+        with (self.folder / "publication-lock").open("w") as publication, (self.folder / "attempt-lock").open("w") as attempt:
+            fds = (publication.fileno(), attempt.fileno())
+            for fd in fds:
+                os.set_inheritable(fd, True)
+
+            def gcloud(argv, **options):
+                self.assertEqual(argv, ["gcloud", "kms", "asymmetric-sign"])
+                self.assertEqual(options.get("pass_fds"), fds)
+                code = "import os, sys; [os.fstat(int(fd)) for fd in sys.argv[1:]]"
+                return subprocess.run([sys.executable, "-I", "-c", code, *map(str, fds)], **options)
+
+            with patch.dict(os.environ, {"ANGELO_FEED_PUBLICATION_LOCK_FDS": ",".join(map(str, fds))}):
+                tool.KmsSigner(KMS, run=gcloud)._gcloud(["asymmetric-sign"])
+
+    def test_kms_guard_refuses_missing_or_duplicate_descriptors(self):
+        with (self.folder / "publication-lock").open("w") as publication:
+            fd = publication.fileno()
+            for value in ("", f"{fd},{fd}", "0,1"):
+                with self.subTest(value=value), patch.dict(os.environ, {"ANGELO_FEED_PUBLICATION_LOCK_FDS": value}):
+                    with self.assertRaisesRegex(tool.FeedToolError, "lock descriptors were not inherited"):
+                        tool.KmsSigner(KMS)
+
+
+    @unittest.skipUnless(os.name == "posix", environment_skip("the Mac/Linux publication guard uses inherited file descriptors"))
+    def test_kms_guard_refuses_a_closed_or_nonregular_inheritable_descriptor(self):
+        with (self.folder / "publication-lock").open("w") as publication:
+            first = publication.fileno()
+            os.set_inheritable(first, True)
+            read_end, write_end = os.pipe()
+            try:
+                os.set_inheritable(read_end, True)
+                with patch.dict(os.environ, {"ANGELO_FEED_PUBLICATION_LOCK_FDS": f"{first},{read_end}"}):
+                    with self.assertRaisesRegex(tool.FeedToolError, "lock descriptors were not inherited"):
+                        tool.KmsSigner(KMS)
+            finally:
+                os.close(read_end)
+                os.close(write_end)
+            with patch.dict(os.environ, {"ANGELO_FEED_PUBLICATION_LOCK_FDS": f"{first},{read_end}"}):
+                with self.assertRaisesRegex(tool.FeedToolError, "lock descriptors were not inherited"):
+                    tool.KmsSigner(KMS)
 
 
 class CommandTests(ToolCase):

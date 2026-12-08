@@ -65,7 +65,7 @@ class SceneFreshnessTests(unittest.TestCase):
         regressions = {"LIMIT_LOCATION": ("use_min_x", "use_min_y", "use_min_z", "use_max_x", "use_max_y", "use_max_z"),
                        "LIMIT_SCALE": ("use_min_x", "use_min_y", "use_min_z", "use_max_x", "use_max_y", "use_max_z"),
                        "COPY_SCALE": ("power", "use_add"), "CHILD_OF": ("set_inverse_pending",),
-                       "LIMIT_ROTATION": ("use_legacy_behavior",)}
+                       "LIMIT_ROTATION": ("use_legacy_behavior", "use_swing_twist_y", "is_twist_posing_limit")}
         self.assertEqual(KNOWN_CONSTRAINTS, frozenset(CONSTRAINT_TYPE_FIELDS))
         for kind, fields in regressions.items():
             for field in fields:

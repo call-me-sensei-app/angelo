@@ -153,8 +153,8 @@ class ObservedShapeTests(TurnContextFixture):
         entries = self.prepare().observation["objects"]
         first, selected, plain = entries[0], entries[1], entries[9]
         self.assertEqual((first["dimensions"], first["scale"], first["rotation"]),
-                         ([2.0, 1.0, 0.5], [2.0, 1.0, 0.5], [0.0, 0.0, 1.570796]))
-        self.assertEqual(selected["dimensions"], [2.0, 1.0, 0.5])
+                         ([2, 1, 0.5], [2, 1, 0.5], [0, 0, 1.570796]))
+        self.assertEqual(selected["dimensions"], [2, 1, 0.5])
         self.assertNotIn("scale", selected, "Identity scale is not listed")
         self.assertNotIn("rotation", selected)
         self.assertNotIn("dimensions", plain, "Only entries that get a revision")

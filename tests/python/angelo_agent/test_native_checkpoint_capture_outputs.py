@@ -462,6 +462,38 @@ class CaptureOutputTests(unittest.TestCase):
         with _transaction(self.root):
             self.assertFalse(capture_is_active(self.root, *seen[0]))
 
+    def test_native_output_declares_before_create_and_survives_record_failure(self):
+        import errno
+        owner = self.reserve()
+        folder = self.store.folder(owner.capture_id)
+        owner._native_begin()
+        orig_write = capture._write_json
+        calls = []
+
+        def fail_record_write(target, name, value):
+            calls.append((name, (folder / "scene.blend@").exists(),
+                          value.get("capture_outputs", {}).get("roles", {}).get("BASE", {}).get("created")))
+            if len(calls) == 2:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return orig_write(target, name, value)
+
+        with patch.object(capture, "_write_json", fail_record_write), self.assertRaises(OSError):
+            owner._native_output("BASE")
+        self.assertEqual(calls[0], ("checkpoint.json", False, None))
+        self.assertTrue(calls[1][1])
+        self.assertIsNotNone(calls[1][2])
+        self.assertTrue((folder / "scene.blend@").exists())
+        observed = owner.observe_outputs()
+        self.assertTrue(observed["failed"])
+        self.assertFalse(observed["ledger_changed"])
+        self.assertFalse(observed["outputs"]["BASE"]["creation_observed"])
+        self.assertFalse(observed["outputs"]["BASE"]["writer_acknowledged"])
+        self.assertTrue(observed["outputs"]["BASE"]["names"]["scene.blend@"]["present"])
+        owner._native_end()
+        owner.abandon()
+        self.assertEqual(self.store.inspect()["issues"], [])
+        self.assertFalse(self.store.prune_plan({"max_bytes": 1})["blocked"])
+
 
 @unittest.skipIf(os.name == "nt", environment_skip(
     "the Windows API stand-in for POSIX hosts; native Windows runs the base tests on the real API"))

@@ -64,6 +64,36 @@ static const EnumPropertyItem fbx_vertex_colors_mode[] = {
      "Vertex colors in the file are in linear color space"},
     {0, nullptr, 0, nullptr, nullptr}};
 
+static const EnumPropertyItem fbx_bone_orientation_items[] = {
+    {int(eFBXBoneOrientation::Children),
+     "CHILDREN",
+     0,
+     "Point at Children",
+     "Turn each bone to point at its children (FBX joints from Maya, 3ds Max, MotionBuilder and "
+     "game engines point along X or Z); the pose and animation are unchanged"},
+    {int(eFBXBoneOrientation::Node),
+     "NODE",
+     0,
+     "Joint Y Axis",
+     "Point every bone along its joint's Y axis, as written in the file (right for files from "
+     "Blender's FBX exporter)"},
+    {0, nullptr, 0, nullptr, nullptr}};
+
+static const EnumPropertyItem fbx_texture_access_items[] = {
+    {int(eFBXTextureAccess::All), "ALL", 0, "All", "Use the standard FBX texture search"},
+    {int(eFBXTextureAccess::Folder),
+     "FOLDER",
+     0,
+     "Import Folder",
+     "Read texture files only from the import folder"},
+    {int(eFBXTextureAccess::Embedded), "EMBEDDED", 0, "Embedded", "Use only embedded textures"},
+    {int(eFBXTextureAccess::References),
+     "REFERENCES",
+     0,
+     "References",
+     "Keep embedded textures and record texture file names"},
+    {0, nullptr, 0, nullptr, nullptr}};
+
 static wmOperatorStatus wm_fbx_import_exec(bContext *C, wmOperator *op)
 {
   FBXImportParams params;
@@ -72,6 +102,7 @@ static wmOperatorStatus wm_fbx_import_exec(bContext *C, wmOperator *op)
   params.use_custom_props = RNA_boolean_get(op->ptr, "use_custom_props");
   params.props_enum_as_string = RNA_boolean_get(op->ptr, "use_custom_props_enum_as_string");
   params.ignore_leaf_bones = RNA_boolean_get(op->ptr, "ignore_leaf_bones");
+  params.bone_orientation = eFBXBoneOrientation(RNA_enum_get(op->ptr, "bone_orientation"));
   params.import_subdivision = RNA_boolean_get(op->ptr, "import_subdivision");
   params.validate_meshes = RNA_boolean_get(op->ptr, "validate_meshes");
   params.use_anim = RNA_boolean_get(op->ptr, "use_anim");
@@ -79,6 +110,10 @@ static wmOperatorStatus wm_fbx_import_exec(bContext *C, wmOperator *op)
   params.vertex_colors = eFBXVertexColorMode(RNA_enum_get(op->ptr, "import_colors"));
   params.mtl_name_collision_mode = eFBXMtlNameCollisionMode(
       RNA_enum_get(op->ptr, "mtl_name_collision_mode"));
+  params.texture_access = eFBXTextureAccess(RNA_enum_get(op->ptr, "angelo_texture_access"));
+  params.texture_root = RNA_string_get(op->ptr, "angelo_texture_root");
+  params.texture_base = RNA_string_get(op->ptr, "angelo_texture_base");
+  params.texture_root_identity = RNA_string_get(op->ptr, "angelo_texture_root_identity");
 
   params.reports = op->reports;
 
@@ -88,9 +123,13 @@ static wmOperatorStatus wm_fbx_import_exec(bContext *C, wmOperator *op)
     BKE_report(op->reports, RPT_ERROR, "No filepath given");
     return OPERATOR_CANCELLED;
   }
+  bool imported = false;
   for (const auto &path : paths) {
     STRNCPY(params.filepath, path.c_str());
-    FBX_import(C, params);
+    imported |= FBX_import(C, params);
+  }
+  if (!imported) {
+    return OPERATOR_CANCELLED;
   }
 
   Scene *scene = CTX_data_scene(C);
@@ -148,6 +187,7 @@ static void ui_fbx_import_settings(const bContext *C, ui::Layout &layout, Pointe
   if (ui::Layout *panel = layout.panel(C, "FBX_import_armature", false, IFACE_("Armature"))) {
     ui::Layout &col = panel->column(false);
     col.prop(ptr, "ignore_leaf_bones", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    col.prop(ptr, "bone_orientation", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   }
 }
 
@@ -189,6 +229,34 @@ void WM_OT_fbx_import(wmOperatorType *ot)
       int(eFBXMtlNameCollisionMode::MakeUnique),
       "Material Name Collision",
       "Behavior when the name of an imported material conflicts with an existing material");
+  prop = RNA_def_enum(ot->srna,
+                     "angelo_texture_access",
+                     fbx_texture_access_items,
+                     int(eFBXTextureAccess::All),
+                     "Texture Access",
+                     "");
+  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  prop = RNA_def_string_dir_path(ot->srna,
+                                 "angelo_texture_root",
+                                 nullptr,
+                                 0,
+                                 "Texture Folder",
+                                 "Folder for external textures, or the FBX folder when empty");
+  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  prop = RNA_def_string_dir_path(ot->srna,
+                                 "angelo_texture_base",
+                                 nullptr,
+                                 0,
+                                 "Texture Base",
+                                 "Folder textures are looked up beside, or the FBX folder when empty");
+  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  prop = RNA_def_string(ot->srna,
+                        "angelo_texture_root_identity",
+                        nullptr,
+                        0,
+                        "Texture Folder Identity",
+                        "The texture folder's identity as a check found it; empty: any");
+  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
   RNA_def_enum(ot->srna,
                "import_colors",
                fbx_vertex_colors_mode,
@@ -222,6 +290,12 @@ void WM_OT_fbx_import(wmOperatorType *ot)
                   "Ignore Leaf Bones",
                   "Ignore the last bone at the end of each chain (used to mark the length of the "
                   "previous bone)");
+  RNA_def_enum(ot->srna,
+               "bone_orientation",
+               fbx_bone_orientation_items,
+               int(eFBXBoneOrientation::Children),
+               "Bone Orientation",
+               "Which way imported bones point; skinning, pose and animation are the same either way");
   RNA_def_boolean(
       ot->srna,
       "validate_meshes",

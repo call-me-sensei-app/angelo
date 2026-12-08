@@ -18,6 +18,7 @@ Standard library only; no bpy.
 import json
 from urllib.parse import urlsplit
 
+from . import credential_binding
 from .display_text import Text
 from .ui_text import n_
 
@@ -32,6 +33,12 @@ HEADERS_CHANGED = n_("Your admin changed the routing headers sent with your key 
 
 def route(endpoint):
     """Everything about ``endpoint`` that decides where and how a key travels, as plain JSON values."""
+    return credential_binding.endpoint_route(endpoint)
+
+
+def pre_binding_route(endpoint):
+    """The route a 2.2 build kept with a saved key: the same origin, URLs, auth headers and routing headers, written
+    before ``credential_binding`` normalized them and recorded the credential kind."""
     return {"origin": endpoint.origin,
             "formats": {name: [endpoint.url(name), form.header, form.scheme] for name, form in endpoint.formats},
             "headers": sorted([name, value] for name, value in endpoint.extra_headers)}
@@ -42,6 +49,9 @@ def change(kept, endpoint):
     now = route(endpoint)
     if kept == now:
         return None
+    if (isinstance(kept, dict) and "credential" not in kept and endpoint.credential == "member_key"
+            and kept == pre_binding_route(endpoint)):
+        return None   # A 2.2 record of exactly this route establishes it: used along it, never re-asked.
     kept = kept if isinstance(kept, dict) else {}
     if kept.get("origin") != now["origin"]:
         return Text(MOVED, host=endpoint.host)
@@ -54,25 +64,29 @@ def change(kept, endpoint):
             return Text(AUTH_CHANGED, header=header)
     if set(old) - set(now["formats"]):
         return Text(PATH_CHANGED, path=urlsplit(next(iter(now["formats"].values()))[0]).path or "/")
+    if kept.get("credential") != now["credential"]:
+        header = next(iter(now["formats"].values()))[1] if now["formats"] else "authorization"
+        return Text(AUTH_CHANGED, header=header)
     return Text(HEADERS_CHANGED)
 
 
 def stored(kept, key):
     """The saved value of ``key`` given for route ``kept``."""
-    return json.dumps({"route": kept, "key": key}, sort_keys=True)
+    return credential_binding.pack_stored(kept, key)
 
 
 def read(secret):
     """``(route, key)`` of a saved value, or ``(None, None)``. A value saved before routes were kept (origin only)
     reads as a route of its origin alone, so it is asked for again."""
+    kept, key = credential_binding.unpack_stored(secret)
+    if kept is not None and key is not None:
+        return kept, key
     try:
         value = json.loads(secret)
     except (TypeError, ValueError):
         return None, None
     if not isinstance(value, dict) or not isinstance(value.get("key"), str):
         return None, None
-    if isinstance(value.get("route"), dict):
-        return value["route"], value["key"]
     if isinstance(value.get("origin"), str):
         return {"origin": value["origin"]}, value["key"]
     return None, None

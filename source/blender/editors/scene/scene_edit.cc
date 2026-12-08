@@ -50,7 +50,7 @@ namespace blender {
 /** \name Scene Utilities
  * \{ */
 
-static Scene *scene_add(Main *bmain, Scene *scene_old, eSceneCopyMethod method)
+static Scene *scene_add(Main *bmain, Scene *scene_old, eSceneCopyMethod method, ReportList *reports)
 {
   Scene *scene_new = nullptr;
   if (method == SCE_COPY_NEW) {
@@ -60,6 +60,9 @@ static Scene *scene_add(Main *bmain, Scene *scene_old, eSceneCopyMethod method)
     /* We are going to deep-copy collections, objects and various object data, we need to have
      * up-to-date obdata for that. */
     BLI_assert(scene_old != nullptr);
+    if (!bke::id::bake_before_scene_copy(bmain, *scene_old, method == SCE_COPY_EMPTY, reports)) {
+      return nullptr;
+    }
     if (method == SCE_COPY_FULL) {
       ED_editors_flush_edits(bmain);
     }
@@ -69,6 +72,9 @@ static Scene *scene_add(Main *bmain, Scene *scene_old, eSceneCopyMethod method)
                                     method,
                                     static_cast<eDupli_ID_Flags>(U.dupflag | USER_DUP_OBJECT),
                                     LIB_ID_DUPLICATE_IS_ROOT_ID);
+    if (!scene_new) {
+      BKE_report(reports, RPT_ERROR, "Job recovery is incomplete");
+    }
   }
 
   return scene_new;
@@ -76,22 +82,28 @@ static Scene *scene_add(Main *bmain, Scene *scene_old, eSceneCopyMethod method)
 
 Scene *ED_scene_sequencer_add(Main *bmain, bContext *C, eSceneCopyMethod method)
 {
-  Scene *active_scene = CTX_data_scene(C);
-  Scene *scene_new = scene_add(bmain, active_scene, method);
-
-  return scene_new;
+  return scene_add(bmain, CTX_data_scene(C), method, CTX_wm_reports(C));
 }
 
-Scene *ED_scene_add(Main *bmain, bContext *C, wmWindow *win, eSceneCopyMethod method)
+static Scene *scene_add_to_window(
+    Main *bmain, bContext *C, wmWindow *win, eSceneCopyMethod method, ReportList *reports)
 {
   Scene *scene_old = WM_window_get_active_scene(win);
-  Scene *scene_new = scene_add(bmain, scene_old, method);
+  Scene *scene_new = scene_add(bmain, scene_old, method, reports);
+  if (!scene_new) {
+    return nullptr;
+  }
 
   WM_window_set_active_scene(bmain, C, win, scene_new);
 
   WM_event_add_notifier(C, NC_SCENE | ND_SCENEBROWSE, scene_new);
 
   return scene_new;
+}
+
+Scene *ED_scene_add(Main *bmain, bContext *C, wmWindow *win, eSceneCopyMethod method)
+{
+  return scene_add_to_window(bmain, C, win, method, CTX_wm_reports(C));
 }
 
 bool ED_scene_replace_active_for_deletion(bContext &C, Main &bmain, Scene &scene, Scene *scene_new)
@@ -236,6 +248,7 @@ bool ED_scene_view_layer_delete(Main *bmain, Scene *scene, ViewLayer *layer, Rep
     BKE_report(reports, RPT_ERROR, BKE_undosys_restore_refusal_message());
     return false;
   }
+  wmWindowManager *wm = bmain->wm.first();
   if (view_layer_remove_poll(scene, layer) == false) {
     if (reports) {
       BKE_reportf(reports,
@@ -248,6 +261,7 @@ bool ED_scene_view_layer_delete(Main *bmain, Scene *scene, ViewLayer *layer, Rep
     return false;
   }
 
+  bke::id::bake_before_layer_edit(*layer, bke::id::BakeInputEdit::Remove);
   /* We need to unset node-trees before removing the layer, otherwise its index will be -1. */
   view_layer_remove_unset_nodetrees(bmain, scene, layer);
 
@@ -259,7 +273,6 @@ bool ED_scene_view_layer_delete(Main *bmain, Scene *scene, ViewLayer *layer, Rep
 
   /* Stop animation playback of this layer before removing it, as the ScreenAnimData struct
    * has a pointer to it. */
-  wmWindowManager *wm = bmain->wm.first();
   ED_screen_animation_stop(bmain, wm, is_using_view_layer);
 
   /* Kill the compositor job since it might be referencing the viewer layer to be removed. */
@@ -302,9 +315,9 @@ static wmOperatorStatus scene_new_exec(bContext *C, wmOperator *op)
   wmWindow *win = CTX_wm_window(C);
   int type = RNA_enum_get(op->ptr, "type");
 
-  ED_scene_add(bmain, C, win, eSceneCopyMethod(type));
-
-  return OPERATOR_FINISHED;
+  return scene_add_to_window(bmain, C, win, eSceneCopyMethod(type), op->reports) ?
+             OPERATOR_FINISHED :
+             OPERATOR_CANCELLED;
 }
 
 static EnumPropertyItem scene_new_items[] = {
@@ -362,7 +375,7 @@ static wmOperatorStatus scene_new_sequencer_exec(bContext *C, wmOperator *op)
     return OPERATOR_CANCELLED;
   }
 
-  Scene *scene_new = scene_add(bmain, strip->scene, eSceneCopyMethod(type));
+  Scene *scene_new = scene_add(bmain, strip->scene, eSceneCopyMethod(type), op->reports);
   if (!scene_new) {
     return OPERATOR_CANCELLED;
   }
@@ -458,7 +471,10 @@ static wmOperatorStatus new_sequencer_scene_exec(bContext *C, wmOperator *op)
   if (scene_old == nullptr) {
     type = SCE_COPY_NEW;
   }
-  Scene *new_scene = scene_add(bmain, scene_old, eSceneCopyMethod(type));
+  Scene *new_scene = scene_add(bmain, scene_old, type, op->reports);
+  if (!new_scene) {
+    return OPERATOR_CANCELLED;
+  }
   seq::editing_ensure(new_scene);
 
   /* Unlikely but not impossible as poll doesn't check for this. */

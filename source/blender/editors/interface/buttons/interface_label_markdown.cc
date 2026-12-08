@@ -1410,6 +1410,20 @@ void label_markdown_resolve(ButtonLabel *button)
   markdown_apply_button_height(*button);
 }
 
+void label_markdown_relayout(ButtonLabel &button)
+{
+  if (!button.markdown_cache) {
+    return;
+  }
+  /* A fresh cache: other holders of the old one keep a consistent layout until they drop it. */
+  std::shared_ptr<MarkdownLayoutCache> fresh = std::make_shared<MarkdownLayoutCache>();
+  fresh->key = button.markdown_cache->key;
+  fresh->key.text = fresh->scope.allocator().copy_string(fresh->key.text);
+  MarkdownLayouter layouter(*fresh);
+  layouter.compute_layout();
+  button.markdown_cache = std::move(fresh);
+}
+
 struct MarkdownDrawColors {
   ColorTheme4b link;
   ColorTheme4b quote_dimmed;

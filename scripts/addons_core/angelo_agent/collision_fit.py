@@ -42,8 +42,8 @@ from bpy.props import EnumProperty, IntProperty
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
-from . import convex_hull
-from .ui_text import n_, rpt_
+from . import convex_hull, mesh_transform
+from .ui_text import n_, rpt_, tip_
 
 TAG = "angelo_collision_fit"   # Custom property on the hulls this module made: a rerun replaces exactly those.
 RESOLUTION = 32                # Voxels along the longest side.
@@ -55,11 +55,16 @@ def unreal_name(mesh_name, index):
     return "UCX_%s_%02d" % (mesh_name, index)
 
 
-def _world_bmesh(obj):
+def _world_bmesh(obj, world):
     depsgraph = bpy.context.evaluated_depsgraph_get()
     bm = bmesh.new()
     bm.from_object(obj, depsgraph)
-    bm.transform(obj.matrix_world)
+    bm.transform(world)
+    # bm.transform moves the vertices only. Tessellation (BVHTree.FromBMesh, calc_loop_triangles) projects each ngon
+    # along its stored normal, so a turned or mirrored object's concave ngon can be triangulated across its notch.
+    # Its winding is never read (ray parity and sampled points), so faces are not reversed: that would split a warped
+    # face on the other diagonal and change the decomposition. The hulls written below are wound as drawn.
+    bm.normal_update()
     return bm
 
 
@@ -299,35 +304,61 @@ def _loose_parts(bm):
     return parts
 
 
-def _clear(obj):
-    for child in [c for c in obj.children if c.get(TAG)]:
+def _remove(hulls):
+    for child in hulls:
         mesh = child.data
         bpy.data.objects.remove(child)
         if mesh.users == 0:
             bpy.data.meshes.remove(mesh)
 
 
-def _collider(obj, bm, index):
-    bm.transform(obj.matrix_world.inverted())
-    mesh = bpy.data.meshes.new("%s_Hull_%02d" % (obj.name, index))
-    bm.to_mesh(mesh)
-    child = bpy.data.objects.new(mesh.name, mesh)
-    for collection in obj.users_collection:
-        collection.objects.link(child)
-    child.parent = obj
-    child[TAG] = True
-    child.hide_render = True
-    child.display_type = 'WIRE'
-    physics = child.angelo_physics
-    physics.shape = 'CONVEX'
-    physics.collision_only = True
+def _collider(obj, bm, name, to_object):
+    # The hull is wound outward in world space; the child inherits ``obj``'s matrix, so a mirrored parent needs the
+    # faces reversed here or the collider renders and exports inside out.
+    mesh_transform.bake(bm, to_object)   # mesh_transform.inverse's (finite, non-zero); its sign is the mirror.
+    mesh = bpy.data.meshes.new(name)
+    child = None
+    try:   # A failure part way (a collection that refuses the link) leaves neither the object nor its mesh behind.
+        bm.to_mesh(mesh)
+        child = bpy.data.objects.new(mesh.name, mesh)
+        for collection in obj.users_collection:
+            collection.objects.link(child)
+        child.parent = obj
+        child[TAG] = True
+        child.hide_render = True
+        child.display_type = 'WIRE'
+        physics = child.angelo_physics
+        physics.shape = 'CONVEX'
+        physics.collision_only = True
+    except BaseException:
+        if child is not None:
+            bpy.data.objects.remove(child)
+        bpy.data.meshes.remove(mesh)
+        raise
     return child
 
 
 def fit(obj, method='DECOMPOSE', max_hulls=8, max_hull_vertices=64):
-    """Replace ``obj``'s fitted hulls with new ones; return (hull objects, report)."""
-    _clear(obj)
-    bm = _world_bmesh(obj)
+    """Replace ``obj``'s fitted hulls with new ones; return (hull objects, report). Raises
+    ``mesh_transform.SingularTransform`` before anything changes for an object with a zero or collapsed scale; one
+    that collapses only once its old hulls are removed gets no hulls (the removal is the undoable change)."""
+    bpy.context.evaluated_depsgraph_get()   # Current matrices first, for the checks that can refuse.
+    world = obj.matrix_world.copy()
+    if mesh_transform.collapsed(obj):   # A zero scale on it or a parent: refused before anything changes.
+        raise mesh_transform.SingularTransform("the object has a zero scale")
+    mesh_transform.inverse(world)   # Every check that can refuse runs first, so a refusal removes nothing.
+    # The old hulls go before the mesh and its matrix are read, as on 6434e7ca097: whatever reads them (Geometry
+    # Nodes' Object Info, a driver) has let go of them by then, so it is never fitted into their replacements.
+    _remove([child for child in obj.children if child.get(TAG)])
+    bpy.context.evaluated_depsgraph_get()
+    world = obj.matrix_world.copy()
+    try:   # Collapsed by the removal itself (a driver that read the old hull): no volume, so no hulls; the removal
+        if mesh_transform.collapsed(obj):   # stays one undoable step, as when a mesh is too small for a hull.
+            raise mesh_transform.SingularTransform("the object has a zero scale")
+        to_object = mesh_transform.inverse(world)
+    except mesh_transform.SingularTransform:
+        return [], {"hulls": 0, "closed": False, "method": method}
+    bm = _world_bmesh(obj, world)
     closed = len(bm.faces) > 0 and all(edge.is_manifold for edge in bm.edges)
     try:
         if method == 'CONVEX':
@@ -339,13 +370,17 @@ def fit(obj, method='DECOMPOSE', max_hulls=8, max_hull_vertices=64):
     finally:
         bm.free()
     hulls = []
-    for index, points in enumerate(p for p in point_sets if len(p) >= 4):
-        hull_bm = hull(points, max_hull_vertices)
-        try:
-            if len(hull_bm.faces):
-                hulls.append(_collider(obj, hull_bm, index))
-        finally:
-            hull_bm.free()
+    try:   # A failure part way removes what this run made, never a partial set left behind.
+        for index, points in enumerate(p for p in point_sets if len(p) >= 4):
+            hull_bm = hull(points, max_hull_vertices)
+            try:
+                if len(hull_bm.faces):
+                    hulls.append(_collider(obj, hull_bm, "%s_Hull_%02d" % (obj.name, index), to_object))
+            finally:
+                hull_bm.free()
+    except BaseException:
+        _remove(hulls)
+        raise
     return hulls, {"hulls": len(hulls), "closed": closed, "method": method}
 
 
@@ -365,10 +400,22 @@ class ANGELO_OT_fit_collision(bpy.types.Operator):
     @classmethod
     def poll(cls, context):
         obj = context.active_object
-        return obj is not None and obj.type == 'MESH' and hasattr(obj, "angelo_physics")
+        if obj is None or obj.type != 'MESH' or not hasattr(obj, "angelo_physics"):
+            return False
+        try:   # No volume and no inverse for the hulls below it (``fit`` refuses it): the button says why.
+            if mesh_transform.collapsed(obj):
+                raise mesh_transform.SingularTransform("the object has a zero scale")
+            mesh_transform.inverse(obj.matrix_world)
+        except mesh_transform.SingularTransform:
+            cls.poll_message_set(tip_(SCALED_TO_NOTHING))
+            return False
+        return True
 
     def execute(self, context):
-        hulls, report = fit(context.active_object, self.method, self.max_hulls, self.max_hull_vertices)
+        try:
+            hulls, report = fit(context.active_object, self.method, self.max_hulls, self.max_hull_vertices)
+        except mesh_transform.SingularTransform:   # Collapsed since poll (a driver): nothing changed.
+            return {'CANCELLED'}
         if not report["closed"] and self.method == 'DECOMPOSE':
             self.report({'WARNING'}, rpt_("The mesh is open, so each loose part got one hull ({count} in all)",
                                           count=len(hulls)))
@@ -377,6 +424,7 @@ class ANGELO_OT_fit_collision(bpy.types.Operator):
         return {'FINISHED'}
 
 
+SCALED_TO_NOTHING = n_("This mesh is scaled to nothing along an axis, so it has no volume to fit collision hulls to")
 TITLE = n_("Collision hulls")
 WHY = n_("Convex collision for Unreal, Unity and Godot that keeps hollows open")
 
@@ -385,8 +433,8 @@ def register():
     from . import chat_destinations
     bpy.utils.register_class(ANGELO_OT_fit_collision)
     chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
-        "collision_hulls", TITLE, WHY, order=52, section=n_("Share"),
-        operator=ANGELO_OT_fit_collision.bl_idname, owner="collision_fit"))
+        "collision_hulls", TITLE, WHY, glyph="collision_hulls", order=52, section=n_("Share"),
+        operator=ANGELO_OT_fit_collision.bl_idname, owner="collision_fit", opens="done"))
 
 
 def unregister():

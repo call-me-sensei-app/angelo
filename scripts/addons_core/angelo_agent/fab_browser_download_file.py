@@ -7,11 +7,10 @@ content seal, not a publisher signature, download permission, GLB parser certifi
 """
 import hashlib
 import os
-from pathlib import Path
 import re
 import stat
 
-from . import owned_paths, private_roots
+from . import owned_paths, private_io, private_roots
 from .fab_browser_process import BrowserUnavailable
 from .team_library_files import MAX_BYTES
 from .fab_browser_profile import _read
@@ -26,19 +25,16 @@ class CompletedFile:
    raise BrowserUnavailable('DOWNLOAD_FILE_UNPROVED')
   if type(landing)is not Landing or landing.path is None:raise BrowserUnavailable('DOWNLOAD_FILE_UNPROVED')
   self._landing,self._guid=landing,guid
-  expected_identity,expected_token=landing.identity,landing.token
-  landing=Path(landing.path);before=os.lstat(landing)
-  held=private_roots.hold(landing)
-  if (held!=expected_identity or held!=(before.st_dev,before.st_ino)or not stat.S_ISDIR(before.st_mode)
-      or before.st_uid!=os.getuid()or stat.S_IMODE(before.st_mode)!=0o700
-      or expected_token is None or private_roots.owner_token(held)!=expected_token
-      or _read(landing/private_roots.OWNER,64).decode('ascii')!=expected_token):raise BrowserUnavailable('DOWNLOAD_FILE_UNPROVED')
+  landing.verify()
+  held=landing.identity
   folder=None
   try:
-   folder=os.open(landing,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+   folder=os.open(landing.path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
    opened=os.fstat(folder)
    if (opened.st_dev,opened.st_ino)!=held:raise BrowserUnavailable('DOWNLOAD_FILE_UNPROVED')
-   fd=os.open(guid,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=folder);self._fd=fd
+   try:fd=private_io.open_regular(guid,os.O_RDONLY,dir_fd=folder)   # A FIFO never blocks the worker.
+   except private_io.PrivatePathRefused:raise BrowserUnavailable('DOWNLOAD_FILE_UNPROVED') from None
+   self._fd=fd
    info=os.fstat(fd)
    if (not stat.S_ISREG(info.st_mode)or info.st_uid!=os.getuid()or info.st_nlink!=1
        or info.st_size!=observation.received_bytes):raise BrowserUnavailable('DOWNLOAD_FILE_UNPROVED')
@@ -87,7 +83,7 @@ class CompletedFile:
    raise BrowserUnavailable('DOWNLOAD_FILE_UNCONSUMED')
   self._check();landing=self._landing;folder=None
   try:
-   if private_roots.owner_token(landing.identity)!=landing.token or _read(landing.path/private_roots.OWNER,64).decode('ascii')!=landing.token:raise BrowserUnavailable('DOWNLOAD_LANDING_CHANGED')
+   landing.verify()
    folder=os.open(landing.path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
    info=os.fstat(folder)
    if (info.st_dev,info.st_ino)!=landing.identity:raise BrowserUnavailable('DOWNLOAD_LANDING_CHANGED')
@@ -125,19 +121,25 @@ class Landing:
  def __init__(self):
   self.path=None;self.identity=None;self.token=None
   try:
-   self.path=private_roots.allocate(private_roots.FAB_BROWSER_PREFIX)
-   os.chmod(owned_paths.require_writable(self.path),0o700)
+   self.path=private_roots.allocate(private_roots.FAB_BROWSER_PREFIX,fab=True)
    self.identity=private_roots.hold(self.path);self.token=private_roots.owner_token(self.identity)
-   if self.identity is None or self.token is None:raise BrowserUnavailable('DOWNLOAD_LANDING_UNPROVED')
+   self.verify()
   except BaseException:
    error=BrowserUnavailable('DOWNLOAD_LANDING_UNPROVED');error.owner=self;raise error from None
+ def verify(self):
+  try:
+   if self.path is None or self.identity is None or not self.token:
+    raise ValueError('Missing landing identity')
+   with private_io.fab_directory(self.path,identity=self.identity) as folder:
+    if (private_roots.owner_token(self.identity)!=self.token or
+        _read(private_roots.OWNER,64,dir_fd=folder).decode('ascii')!=self.token):
+     raise ValueError('Landing ownership changed')
+  except (OSError,ValueError,RuntimeError):
+   error=BrowserUnavailable('DOWNLOAD_LANDING_CHANGED');error.owner=self;raise error from None
+
  def remove(self):
   if self.path is None:return
   owned_paths.require_writable(self.path)
   import shutil
-  info=os.lstat(self.path)
-  if (not stat.S_ISDIR(info.st_mode)or (info.st_dev,info.st_ino)!=self.identity
-      or info.st_uid!=os.getuid()or private_roots.owner_token(self.identity)!=self.token
-      or _read(self.path/private_roots.OWNER,64).decode('ascii')!=self.token):
-   error=BrowserUnavailable('DOWNLOAD_LANDING_CHANGED');error.owner=self;raise error
+  self.verify()
   shutil.rmtree(self.path);self.path=None;private_roots.prune()

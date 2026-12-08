@@ -37,8 +37,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import job_render_route
-from . import owned_paths  # noqa: E402  (what Angelo made: its cleanups remove only that)
+from . import app_launch, job_render_route, owned_paths  # owned_paths: what Angelo made (its cleanups remove only that)
 
 CHILD = Path(__file__).with_name("render_child.py")
 MARK = "ANGELO-RENDER "    # The child's own lines: JSON (render_child.MARK).
@@ -103,8 +102,9 @@ class Child:
         self.why = self.used = None   # Why this side ended it ("cancel", "time_budget", "memory"); the memory then.
         self.kill_at, self.killed = None, False
         owned_paths.runnable_argv(arguments)   # Never a program from state (C).
+        environment = app_launch.child_environment(dict(os.environ), arguments[0])
         self.process = (popen or child_process.popen)(arguments, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                                      stdin=subprocess.DEVNULL, text=True, env=dict(os.environ))
+                                                      stdin=subprocess.DEVNULL, text=True, env=environment)
         _running.add(self)
         self.reader = threading.Thread(target=self._read, name="angelo-render-read", daemon=True)
         self.watcher = threading.Thread(target=self._watch, name="angelo-render-watch", daemon=True)

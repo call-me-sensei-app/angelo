@@ -114,6 +114,7 @@ class ShaderCache {
 
   /* AA */
   StaticShader taa_accumulation = {"workbench_taa"};
+  StaticShader taa_converge = {"workbench_taa_converge"};
   StaticShader smaa_edge_detect = {"workbench_smaa_stage_0"};
   StaticShader smaa_aa_weight = {"workbench_smaa_stage_1"};
   StaticShader smaa_resolve = {"workbench_smaa_stage_2"};
@@ -196,6 +197,8 @@ struct SceneState {
   bool render_finished = false;
 
   bool updated = false;
+  bool depsgraph_reset = false;
+  uint64_t prev_depsgraph_update = 0;
 
   /* Used when material_type == eMaterialType::SINGLE */
   Material material_override = Material(float3(1.0f));
@@ -246,11 +249,13 @@ class CavityEffect {
 
   int sample_ = 0;
   int sample_count_ = 0;
+  int ssao_samples_ = 0;
   bool curvature_enabled_ = false;
   bool cavity_enabled_ = false;
 
  public:
   void init(const SceneState &scene_state, SceneResources &resources);
+  bool update_sample(const SceneState &scene_state, SceneResources &resources);
   void setup_resolve_pass(PassSimple &pass, SceneResources &resources);
 
  private:
@@ -269,6 +274,11 @@ struct SceneResources {
   TextureRef color_tx;
   TextureRef depth_tx;
   TextureRef depth_in_front_tx;
+
+  /* Ref-counted parent depth texture + stencil view cache so viewport texture recreation can
+   * never recycle the parent address while a stale stencil view is cached (eliminating ABA). */
+  gpu::Texture *depth_stencil_view_src_ = nullptr;
+  gpu::Texture *depth_stencil_view_ = nullptr;
 
   Framebuffer clear_fb = {"Clear Main"};
   Framebuffer clear_depth_only_fb = {"Clear Depth"};
@@ -297,10 +307,92 @@ struct SceneResources {
     if (missing_texture.gpu.texture) {
       GPU_texture_free(missing_texture.gpu.texture);
     }
+    release_depth_stencil_view();
+  }
+
+  void release_depth_stencil_view()
+  {
+    GPU_TEXTURE_FREE_SAFE(depth_stencil_view_);
+    GPU_TEXTURE_FREE_SAFE(depth_stencil_view_src_);
+  }
+
+  gpu::Texture *depth_stencil_view_get()
+  {
+    gpu::Texture *src = depth_tx.gpu_texture();
+    if (src == nullptr) {
+      release_depth_stencil_view();
+      return nullptr;
+    }
+    if (src != depth_stencil_view_src_ || depth_stencil_view_ == nullptr) {
+      release_depth_stencil_view();
+      GPU_texture_ref(src);
+      depth_stencil_view_src_ = src;
+      depth_stencil_view_ = GPU_texture_create_view(
+          "wb_depth_stencil_view", src, GPU_texture_format(src), 0, 9999, 0, 9999, false, true);
+    }
+    return depth_stencil_view_;
   }
 
   void init(const SceneState &scene_state, const DRWContext *ctx);
+  void update_sample(const SceneState &scene_state);
   void load_jitter_tx(int total_samples);
+};
+
+class JitteredView : public View {
+ private:
+  float4x4 cull_winmat_ = float4x4::identity();
+
+ public:
+  using View::View;
+
+  /* Full view sync using a conservatively expanded projection matrix for frustum culling so
+   * visibility and indirect commands remain valid across all sub-pixel TAA jitter samples.
+   * Returns false (falling back to per-sample visibility) if the worst-case NDC shift exceeds
+   * the safe conservative envelope (e.g. heavily scaled offscreen view matrices). */
+  bool sync_with_culling_pad(const float4x4 &view_mat,
+                             const float4x4 &base_win_mat,
+                             const float4x4 &jittered_win_mat,
+                             float2 max_ndc_shift,
+                             int2 resolution)
+  {
+    if (resolution.x <= 0 || resolution.y <= 0 || !std::isfinite(max_ndc_shift.x) ||
+        !std::isfinite(max_ndc_shift.y) || max_ndc_shift.x < 0.0f || max_ndc_shift.y < 0.0f ||
+        max_ndc_shift.x > 0.25f || max_ndc_shift.y > 0.25f)
+    {
+      cull_winmat_ = jittered_win_mat;
+      View::sync(view_mat, jittered_win_mat);
+      return false;
+    }
+    const float pad_x = max_ndc_shift.x + 2.0f / float(resolution.x);
+    const float pad_y = max_ndc_shift.y + 2.0f / float(resolution.y);
+    const float scale_x = 1.0f / (1.0f + pad_x);
+    const float scale_y = 1.0f / (1.0f + pad_y);
+    float4x4 cull_win = base_win_mat;
+    for (int c = 0; c < 4; c++) {
+      cull_win[c][0] *= scale_x;
+      cull_win[c][1] *= scale_y;
+    }
+    cull_winmat_ = cull_win;
+    View::sync(view_mat, cull_win);
+    data_[0].winmat = jittered_win_mat;
+    data_[0].wininv = math::invert(jittered_win_mat);
+    dirty_ = true;
+    return true;
+  }
+
+  /* Fast per-sample jitter update: updates ONLY winmat/wininv without invalidating visibility
+   * or generated indirect commands. */
+  void update_jitter(const float4x4 &jittered_win_mat)
+  {
+    data_[0].winmat = jittered_win_mat;
+    data_[0].wininv = math::invert(jittered_win_mat);
+    dirty_ = true;
+  }
+
+  const float4x4 &culling_winmat() const
+  {
+    return cull_winmat_;
+  }
 };
 
 class MeshPass : public PassMain {
@@ -331,6 +423,8 @@ class MeshPass : public PassMain {
   bool clip_;
 
   bool is_empty_ = false;
+  bool has_raster_draws_ = false;
+  Vector<gpu::Batch *> tracked_batches_;
 
   PassMain::Sub &get_subpass(eGeometryType geometry_type, eShaderType shader_type);
 
@@ -342,6 +436,8 @@ class MeshPass : public PassMain {
 
   void init_pass(SceneResources &resources, DRWState state, int clip_planes);
   void init_subpasses(ePipelineType pipeline, eLightingType lighting, bool clip);
+  void track_batch(gpu::Batch *batch);
+  void end_sync();
 
   PassMain::Sub &get_subpass(eGeometryType geometry_type,
                              const MaterialTexture *texture = nullptr);
@@ -371,11 +467,16 @@ class OpaquePass {
   Framebuffer clear_fb = {"Opaque.Clear"};
 
   void sync(const SceneState &scene_state, SceneResources &resources);
+  void end_sync();
+  void pre_draw(Manager &manager, View &view);
   void draw(Manager &manager,
             View &view,
+            const SceneState &scene_state,
             SceneResources &resources,
             int2 resolution,
-            class ShadowPass *shadow_pass);
+            class ShadowPass *shadow_pass,
+            bool clear_targets,
+            bool can_reuse_depth_stencil);
   bool is_empty() const;
 };
 
@@ -391,7 +492,15 @@ class TransparentPass {
   Framebuffer resolve_fb = {};
 
   void sync(const SceneState &scene_state, SceneResources &resources);
-  void draw(Manager &manager, View &view, SceneResources &resources, int2 resolution);
+  void end_sync();
+  void pre_draw(Manager &manager, View &view);
+  void draw(Manager &manager,
+            View &view,
+            const SceneState &scene_state,
+            SceneResources &resources,
+            int2 resolution,
+            bool clear_main_targets,
+            bool clear_in_front_depth);
   bool is_empty() const;
 };
 
@@ -405,7 +514,9 @@ class TransparentDepthPass {
   Framebuffer merge_fb = {"TransparentDepth.Merge"};
 
   void sync(const SceneState &scene_state, SceneResources &resources);
-  void draw(Manager &manager, View &view, SceneResources &resources);
+  void end_sync();
+  void pre_draw(Manager &manager, View &view);
+  void draw(Manager &manager, View &view, SceneResources &resources, bool clear_object_id);
   bool is_empty() const;
 };
 
@@ -427,7 +538,16 @@ class ShadowPass {
    public:
     ShadowView() : View("ShadowPass.View") {};
 
-    void setup(View &view, float3 light_direction, bool force_fail_method);
+    void setup(View &view,
+               const float4x4 &cull_winmat,
+               float3 light_direction,
+               bool force_fail_method);
+    void update_jitter(const float4x4 &jittered_win_mat)
+    {
+      data_[0].winmat = jittered_win_mat;
+      data_[0].wininv = math::invert(jittered_win_mat);
+      dirty_ = true;
+    }
     bool debug_object_culling(Object *ob);
     void set_mode(PassType type);
 
@@ -439,9 +559,28 @@ class ShadowPass {
     VisibilityBuf &get_visibility_buffer() override;
   } view_ = {};
 
-  bool enabled_;
-  bool use_raytracing_;
-  bool needs_rt_update_;
+  bool enabled_ = false;
+  bool use_raytracing_ = false;
+  bool render_finished_ = false;
+  bool force_rt_rebuild_ = false;
+  bool raytrace_ps_synced_ = false;
+  bool has_pass_ = false;
+  bool has_fail_ = false;
+  bool has_forced_fail_ = false;
+
+  struct RTInstanceRecord {
+    const gpu::BottomLevelAS *blas = nullptr;
+    uint64_t blas_uid = 0;
+    float4x4 transform = float4x4::identity();
+    gpu::InstanceID id = {-1};
+  };
+  struct RTPendingInstance {
+    const gpu::BottomLevelAS *blas = nullptr;
+    float4x4 transform = float4x4::identity();
+  };
+
+  Vector<RTInstanceRecord> cached_rt_instances_;
+  Vector<RTPendingInstance> pending_rt_instances_;
 
   UniformBuffer<ShadowPassData> pass_data_ = {};
 
@@ -454,7 +593,8 @@ class ShadowPass {
 
   PassSimple raytrace_ps_ = {"Shadow.RayQuery"};
   gpu::TopLevelASPtr shadow_as_;
-  gpu::Texture *gbuffer_normal_ref;
+  const gpu::TopLevelAS *bound_shadow_as_ = nullptr;
+  gpu::Texture *gbuffer_normal_ref = nullptr;
 
   /* [PassType][Is Manifold][Is Cap] */
   PassMain::Sub *passes_[PassType::MAX][2][2] = {{{nullptr}}};
@@ -471,7 +611,12 @@ class ShadowPass {
                    ObjectRef &ob_ref,
                    ResourceHandleRange handle,
                    const bool has_transp_mat);
-  void end_sync();
+  void end_sync(SceneResources &resources);
+  void pre_draw(Manager &manager,
+                View &view,
+                const float4x4 &cull_winmat,
+                bool force_fail_method);
+  void update_jitter(const View &view);
   void draw(Manager &manager,
             View &view,
             SceneResources &resources,
@@ -481,6 +626,10 @@ class ShadowPass {
             /* Needed when there are opaque "In Front" objects in the scene */
             bool force_fail_method);
 
+  bool uses_raytracing() const
+  {
+    return use_raytracing_;
+  }
   bool is_debug();
 };
 
@@ -496,9 +645,11 @@ class VolumePass {
   Texture dummy_coba_tx_ = {"Volume.Dummy Coba Tx"};
 
   gpu::Texture *stencil_tx_ = nullptr;
+  float noise_ofs_ = 0.0f;
 
  public:
   void sync(SceneResources &resources);
+  void update_sample(const SceneState &scene_state);
 
   void object_sync_volume(Manager &manager,
                           SceneResources &resources,
@@ -512,7 +663,12 @@ class VolumePass {
                             ObjectRef &ob_ref,
                             ModifierData *md);
 
+  void pre_draw(Manager &manager, View &view);
   void draw(Manager &manager, View &view, SceneResources &resources);
+  bool is_active() const
+  {
+    return active_;
+  }
 
  private:
   void draw_slice_ps(Manager &manager,
@@ -550,6 +706,7 @@ class DofPass {
   static const int samples_len_ = (kernel_radius_ * 2 + 1) * (kernel_radius_ * 2 + 1);
 
   bool enabled_ = false;
+  bool use_reduced_kernel_ = false;
 
   float offset_ = 0;
 
@@ -582,6 +739,7 @@ class DofPass {
 
  public:
   void init(const SceneState &scene_state, const DRWContext *draw_ctx);
+  void update_sample(const SceneState &scene_state);
   void sync(SceneResources &resources, const DRWContext *draw_ctx);
   void draw(Manager &manager, View &view, SceneResources &resources, int2 resolution);
   bool is_enabled();
@@ -617,8 +775,26 @@ class AntiAliasingPass {
 
   float4 smaa_viewport_metrics_ = float4(0);
   float smaa_mix_factor_ = 0;
+  bool can_reuse_visibility_ = false;
 
+  /* Adaptive TAA convergence state (lazily initialized strictly for eligible image renders).
+   * Padded to 8 uints (32 bytes) to satisfy StorageArrayBuffer 16-byte alignment; indices [0..5]
+   * hold the 6 convergence counters. */
+  StorageArrayBuffer<uint, 8, false> converge_buf_ = {"taa_converge_buf"};
+  bool taa_converge_ready_ = false;
+  float converge_inv_prev_weight_ = 0.0f;
+  float converge_inv_new_weight_ = 0.0f;
+  float converge_err_scale_ = 65536.0f;
+  float converge_outlier_threshold_ = 0.025f;
+  int2 converge_resolution_ = int2(0);
+  int2 converge_probe_offset_ = int2(0);
+  int converge_stride_ = 4;
+  uint converge_expected_wg_cnt_ = 0u;
+  uint converge_expected_pix_cnt_ = 0u;
+
+  PassSimple taa_accumulation_first_ps_ = {"TAA.AccumulationFirst"};
   PassSimple taa_accumulation_ps_ = {"TAA.Accumulation"};
+  PassSimple taa_converge_ps_ = {"TAA.Converge"};
   PassSimple smaa_edge_detect_ps_ = {"SMAA.EdgeDetect"};
   PassSimple smaa_aa_weight_ps_ = {"SMAA.BlendWeights"};
   PassSimple smaa_resolve_ps_ = {"SMAA.Resolve"};
@@ -628,8 +804,9 @@ class AntiAliasingPass {
   AntiAliasingPass();
 
   void init(const SceneState &scene_state);
+  void update_sample(const SceneState &scene_state);
   void sync(const SceneState &scene_state, SceneResources &resources);
-  void setup_view(View &view, const SceneState &scene_state);
+  bool setup_view(JitteredView &view, const SceneState &scene_state, bool reuse_visibility);
   /**
    * \param depth_in_front_tx: Passed directly since we may need to copy back the results
    * from the first sample, and resources.depth_in_front_tx is only valid when mesh passes
@@ -640,7 +817,17 @@ class AntiAliasingPass {
             View &view,
             const SceneState &scene_state,
             SceneResources &resources,
-            gpu::Texture *depth_in_front_tx);
+            gpu::Texture *depth_in_front_tx,
+            bool needs_output_depth = true,
+            bool check_convergence = false);
+  bool is_converged(const SceneState &scene_state);
+  void finalize_early(const DRWContext *draw_ctx,
+                      Manager &manager,
+                      View &view,
+                      const SceneState &scene_state,
+                      SceneResources &resources,
+                      gpu::Texture *depth_in_front_tx,
+                      bool needs_output_depth);
 };
 
 }  // namespace blender::workbench

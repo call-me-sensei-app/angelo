@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "BLI_utility_mixins.hh"
+
 #include "GPU_work_in_flight.hh"
 
 #include "gpu_context_private.hh"
@@ -16,11 +18,9 @@
 
 namespace blender::gpu {
 
-class MTLWorkInFlight : public WorkInFlight {
-  id<MTLSharedEvent> gpu_fence_ = nil;
+class MTLWorkInFlight : public WorkInFlight, NonCopyable, NonMovable {
   size_t work_index_ = 0;
-  Vector<uint64_t> async_timeline_values_;
-  uint64_t current_signal_value_ = 0;
+  Vector<id<MTLCommandBuffer>> in_flight_cmd_bufs_;
 
  public:
   MTLWorkInFlight(unsigned int max_in_flight);

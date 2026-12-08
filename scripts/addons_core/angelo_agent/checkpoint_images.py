@@ -97,8 +97,12 @@ def draw_restore(layout, review):
 
     layout.label(text=review["question"])
     paragraph(iface_(review["note"]))
-    paragraph(iface_(RESTORE_SCOPE))
-    paragraph(iface_(RESTORE_LIMITS))
+    if review.get("one_file_recovery"):
+        from .one_file_checkpoint import SCOPE
+        paragraph(iface_(SCOPE))
+    else:
+        paragraph(iface_(RESTORE_SCOPE))
+        paragraph(iface_(RESTORE_LIMITS))
     paragraph(iface_(SNAPSHOT_RULE))
     if review.get("unsaved_then"):
         paragraph(iface_(NEVER_HELD, images=names(review["unsaved_then"])), 'INFO')

@@ -317,7 +317,7 @@ class ExporterHoldersTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.addCleanup(preview._shutdown)
         from types import SimpleNamespace
-        self.window = SimpleNamespace(as_pointer=lambda: 1)
+        self.window = SimpleNamespace(as_pointer=lambda: 1, session_uid=1)
 
     def test_pages_hold_the_exporter_apart_from_the_persons_preview(self):
         preview = self.preview

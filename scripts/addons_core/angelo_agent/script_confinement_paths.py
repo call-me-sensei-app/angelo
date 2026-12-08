@@ -216,10 +216,10 @@ def make(platform=None):
 
     class Families:
         """Folders named ``<prefix>*`` directly in a parent folder (``private_roots.families``)."""
-        __slots__ = ("pairs",)
+        __slots__ = ("pairs", "ids")
 
         def __init__(self):
-            self.pairs = []
+            self.pairs, self.ids = [], _set()
 
         def add(self, parent, prefix):
             try:
@@ -231,6 +231,15 @@ def make(platform=None):
             pair = (key(resolved).rstrip(sep) or sep, key(prefix))
             if pair not in self.pairs:
                 self.pairs.append(pair)
+            found = identity(resolved)   # A move carries the family wherever it goes.
+            if found is not None:
+                self.ids.add(found)
+
+        def parent_within(self, resolved):
+            """Whether a family's parent folder is ``resolved`` or lies inside it (a move of it carries the family)."""
+            path_key = key(resolved).rstrip(sep) or sep
+            prefix = path_key if path_key.endswith(sep) else path_key + sep
+            return _any(parent == path_key or parent.startswith(prefix) for parent, _prefix in self.pairs)
 
         def holds(self, resolved):
             path_key = key(resolved)
@@ -241,11 +250,11 @@ def make(platform=None):
             return False
 
     return Checks(resolve=resolve, key=key, ancestors=ancestors, roots=Roots, families=Families, sep=sep,
-                  windows=windows)
+                  on_windows=windows)
 
 
 class Checks:
-    __slots__ = ("resolve", "key", "ancestors", "roots", "families", "sep", "windows")
+    __slots__ = ("resolve", "key", "ancestors", "roots", "families", "sep", "on_windows")
 
     def __init__(self, **parts):
         for name, value in parts.items():

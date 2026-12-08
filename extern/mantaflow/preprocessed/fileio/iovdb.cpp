@@ -29,6 +29,7 @@
 
 #if OPENVDB == 1
 #  include "openvdb/openvdb.h"
+#  include "openvdb/io/Archive.h"
 #  include "openvdb/points/PointConversion.h"
 #  include "openvdb/points/PointCount.h"
 #  include "openvdb/tools/Clip.h"
@@ -400,6 +401,16 @@ static void registerCustomCodecs()
                                        openvdb::points::TruncateCodec>::registerType();
 }
 
+class CheckedVDBArchive final : public openvdb::io::Archive {
+ public:
+  void writeSeekable(std::ostream &os,
+                     const openvdb::GridPtrVec &grids,
+                     const openvdb::MetaMap &metadata = openvdb::MetaMap()) const
+  {
+    this->Archive::write(os, grids, true, metadata);
+  }
+};
+
 int writeObjectsVDB(const string &filename,
                     std::vector<PbClass *> *objects,
                     float worldSize,
@@ -411,7 +422,6 @@ int writeObjectsVDB(const string &filename,
                     const bool meta)
 {
   openvdb::initialize();
-  openvdb::io::File file(filename);
   openvdb::GridPtrVec gridsVDB;
 
   // Register custom codecs, this makes sure custom attributes can be read
@@ -557,10 +567,25 @@ int writeObjectsVDB(const string &filename,
         break;
       }
     }
-    file.setCompression(vdb_flags);
-    file.write(gridsVDB);
+    std::ofstream ofs(filename.c_str(),
+                      std::ios_base::binary | std::ios_base::out | std::ios_base::trunc);
+    if (!ofs.good()) {
+      errMsg("writeObjectsVDB: can't open file " << filename);
+      return 0;
+    }
+    CheckedVDBArchive archive;
+    archive.setCompression(static_cast<uint32_t>(vdb_flags));
+    try {
+      archive.writeSeekable(ofs, gridsVDB);
+    }
+    catch (const std::exception &) {
+      ofs.close();
+      throw;
+    }
+    if (!safeOfstreamFinish(ofs)) {
+      return 0;
+    }
   }
-  file.close();
   return 1;
 }
 

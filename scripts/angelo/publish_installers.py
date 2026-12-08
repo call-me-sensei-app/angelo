@@ -54,41 +54,32 @@ here prints, logs or stores a credential, a signature or a provider's error body
 """
 
 import argparse
-import hashlib
 import json
 import os
 import re
-import struct
+import subprocess
 import sys
-import tarfile
 import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import builder_paths  # noqa: E402
-import msi_signing as msi_signing_module  # noqa: E402
+import publisher_inputs  # noqa: E402
 import r2_client  # noqa: E402
 import release_checks  # noqa: E402
 import release_downloads as layout  # noqa: E402
 from published_files import (BucketView, Item, PublishError, check_written, checksum_item,  # noqa: E402
                              public_request, refuse_rejected, status_error, stopped_writing, sums_item,
                              verify_version)
+from publisher_checks import (CFB_END, CFB_FREE, CFB_MAGIC, DELTA_FORMAT, DELTA_NAME,  # noqa: E402,F401
+                              MAX_UPLOAD, MSI_SIGNATURE_STREAM, check_delta, check_disk_image, check_installer,
+                              linux_signature_problem, msi_entries, plan, sha256_of, signature_item)
 
 ENVIRONMENT = ("R2_ACCOUNT_ID", "R2_DOWNLOADS_ACCESS_KEY_ID", "R2_DOWNLOADS_SECRET_ACCESS_KEY")
-DELTA_NAME = re.compile(r"[A-Za-z]+-(%s)-to-(%s)-([a-z0-9-]+)\.delta\.tar\.xz"
-                        % (layout.VERSION_PATTERN, layout.VERSION_PATTERN), re.ASCII)
-DELTA_FORMAT = "angelo-bundle-delta-1"   # update_delta.FORMAT; this tool stays importable without the add-on.
 ACCOUNT_ID = re.compile(r"[0-9a-f]{32}")
-# One PUT carries at most about 5 GiB on R2; the installers are well under a gigabyte.
-MAX_UPLOAD = 5_000_000_000
 CHECK_PREFIX = "_check/"
 # The website's names for the platforms (angelo-website src/data/release.ts, RELEASE.sha256).
 WEBSITE_KEYS = {"macos-arm64": "macos", "windows-x64": "windows", "linux-x64": "linux"}
-# Compound File Binary (MS-CFB), the container of an MSI, and the stream Authenticode adds when it signs one.
-CFB_MAGIC = bytes.fromhex("d0cf11e0a1b11ae1")
-CFB_END, CFB_FREE = 0xFFFFFFFE, 0xFFFFFFFF
-MSI_SIGNATURE_STREAM = "\x05DigitalSignature"
 
 
 class Target:
@@ -101,186 +92,6 @@ class Target:
     @classmethod
     def production(cls, account_id):
         return cls("https://%s.r2.cloudflarestorage.com" % account_id, layout.BASE_URL)
-
-
-# -- local checks ----------------------------------------------------------------------------------------------
-
-def sha256_of(path):
-    digest, size = hashlib.sha256(), 0
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(r2_client.BLOCK), b""):
-            digest.update(block)
-            size += len(block)
-    return digest.hexdigest(), size
-
-
-def msi_entries(path):
-    """The names of every stream and storage in an MSI's directory (MS-CFB section 2.6)."""
-    with open(path, "rb") as handle:
-        header = handle.read(512)
-        if len(header) < 512 or header[:8] != CFB_MAGIC:
-            raise PublishError("%s is not a Windows Installer package (no Compound File header)" % path.name)
-        shift = struct.unpack_from("<H", header, 0x1E)[0]
-        if shift not in (9, 12):
-            raise PublishError("%s has an unknown sector size" % path.name)
-        size = 1 << shift
-        fat_count, first_directory = struct.unpack_from("<II", header, 0x2C)
-        first_difat, difat_count = struct.unpack_from("<II", header, 0x44)
-
-        def sector(number):
-            handle.seek((number + 1) * size)
-            data = handle.read(size)
-            if len(data) != size:
-                raise PublishError("%s is truncated" % path.name)
-            return data
-
-        fat_sectors = [n for n in struct.unpack_from("<109I", header, 0x4C) if n not in (CFB_END, CFB_FREE)]
-        next_difat = first_difat
-        for _ in range(difat_count):
-            entries = struct.unpack("<%dI" % (size // 4), sector(next_difat))
-            fat_sectors += [n for n in entries[:-1] if n not in (CFB_END, CFB_FREE)]
-            next_difat = entries[-1]
-        fat = []
-        for number in fat_sectors[:fat_count]:
-            fat += struct.unpack("<%dI" % (size // 4), sector(number))
-        names, number, seen = [], first_directory, set()
-        while number not in (CFB_END, CFB_FREE):
-            if number in seen or number >= len(fat):
-                raise PublishError("%s has a broken directory chain" % path.name)
-            seen.add(number)
-            data = sector(number)
-            for offset in range(0, size, 128):
-                length, kind = struct.unpack_from("<HB", data, offset + 64)
-                if kind in (1, 2) and 2 <= length <= 64:  # A storage or a stream.
-                    names.append(data[offset:offset + length - 2].decode("utf-16-le", "replace"))
-            number = fat[number]
-        return names
-
-
-def check_disk_image(path, runner, platform):
-    """Refuse a disk image that is not signed, stapled and accepted by Gatekeeper as notarized; macOS only."""
-    if platform != "darwin":
-        raise PublishError("the disk image's signature and stapled ticket can only be checked on macOS")
-    import sign_notarize_macos  # Imported here: it reads the identity and loads macOS-only helpers.
-    runner = runner or sign_notarize_macos.Runner()
-    try:
-        runner(["codesign", "--verify", "--strict", "--verbose=2", str(path)])
-        return sign_notarize_macos.check_notarized_image(path, runner)
-    except sign_notarize_macos.ReleaseError as error:
-        raise PublishError("%s is not a signed, stapled and notarized disk image: %s" % (path.name, error)) from None
-
-
-def check_installer(version, platform, path, runner=None, host_platform=sys.platform, msi_signing=None,
-                    signatures=True):
-    """The checked ``Item`` for one installer, or PublishError naming the first problem. ``signatures`` False
-    (``--verify-only``, which compares published files with local ones) skips the signature checks."""
-    path = Path(path)
-    name = layout.installer_name(version, platform)
-    if path.name != name:
-        raise PublishError("%s must be named %s to be published as %s's %s installer" % (path, name, version,
-                                                                                         platform))
-    if not path.is_file():
-        raise PublishError("%s is not a file" % path)
-    with open(path, "rb") as handle:
-        head = handle.read(1024)
-    if release_checks.is_lfs_pointer(head):
-        raise PublishError("%s is a Git LFS pointer, not the installer" % path)
-    if signatures and platform == "macos-arm64":
-        check_disk_image(path, runner, host_platform)
-        try:
-            report = builder_paths.scan_disk_image(path, runner)
-        except builder_paths.ScanError as error:
-            raise PublishError("%s: %s" % (path.name, error)) from None
-        if report["hits"]:
-            raise PublishError("%s embeds builder paths or credentials:\n%s" % (
-                path.name, "\n".join(builder_paths.summary(report)[1:])))
-    elif signatures and platform == "linux-x64":
-        problem = builder_paths.receipt_problem(path) or linux_signature_problem(version, path)
-        if problem:
-            raise PublishError(problem)
-    elif signatures:
-        signed = MSI_SIGNATURE_STREAM in msi_entries(path)   # first: refuses what is not an MSI at all
-        problem = builder_paths.receipt_problem(path)
-        if problem:
-            raise PublishError(problem)
-        # The release declares what its MSI is (--msi-signing); the build's record and the MSI itself must agree.
-        problem = msi_signing_module.problem(path, msi_signing, signed)
-        if problem:
-            raise PublishError(problem)
-        if msi_signing == "unsigned":
-            print("warning: publishing %s without an Authenticode signature (declared unsigned)" % path.name,
-                  file=sys.stderr)
-    digest, size = sha256_of(path)
-    if not 0 < size <= MAX_UPLOAD:
-        raise PublishError("%s is %d bytes; one upload carries 1 byte to %d" % (path.name, size, MAX_UPLOAD))
-    return Item(version, name, path, size, digest, platform)
-
-
-def linux_signature_problem(version, path):
-    """None when the tarball's ``.minisig`` and the signed manifest inside it verify against the Linux release keys
-    this checkout ships (sign_linux_release.py); otherwise the reason."""
-    import sign_linux_release   # Imported here: it loads the add-on's verifier.
-    try:
-        sign_linux_release.verify_tarball(path, version, sign_linux_release.release_manifest.KEYS_FILE)
-    except (sign_linux_release.ReleaseToolError, sign_linux_release.release_manifest.ManifestError, OSError,
-            tarfile.TarError) as error:
-        return "%s is not a signed Linux release: %s" % (path.name, error)
-    return None
-
-
-def signature_item(version, installer):
-    """The checked ``Item`` for the detached signature published beside ``installer`` (a Linux tarball's .minisig,
-    already verified by ``check_installer``)."""
-    name = layout.signature_name(version, installer.platform)
-    path = Path(installer.path).with_name(name)
-    digest, size = sha256_of(path)
-    item = Item(version, name, path, size, digest, installer.platform)
-    item.signs = installer.name
-    return item
-
-
-def check_delta(version, path, platforms):
-    """The checked ``Item`` for one delta (``make_update_delta.py``): named for this version, for a platform whose
-    installer is in the same run, and a delta whose description goes from its named version to this one."""
-    path = Path(path)
-    match = DELTA_NAME.fullmatch(path.name)
-    if match is None or match.group(2) != version:
-        raise PublishError("%s is not named Angelo-<older version>-to-%s-<platform>.delta.tar.xz" % (path.name, version))
-    source, platform = match.group(1), match.group(3)
-    if path.name != layout.delta_name(source, version, platform):
-        raise PublishError("%s must be named %s" % (path.name, layout.delta_name(source, version, platform)))
-    if platform not in platforms:
-        raise PublishError("%s's installer for %s must be published in the same run" % (path.name, platform))
-    try:
-        with tarfile.open(path, mode="r|xz") as archive:
-            first = archive.next()
-            description = json.loads(archive.extractfile(first).read()) if first and first.name == "delta.json" else {}
-    except (OSError, tarfile.TarError, ValueError, EOFError, AttributeError):
-        description = {}
-    if (description.get("format"), description.get("from"), description.get("to")) != (DELTA_FORMAT, source, version):
-        raise PublishError("%s is not a %s delta from %s to %s" % (path.name, DELTA_FORMAT, source, version))
-    digest, size = sha256_of(path)
-    if not 0 < size <= MAX_UPLOAD:
-        raise PublishError("%s is %d bytes; one upload carries 1 byte to %d" % (path.name, size, MAX_UPLOAD))
-    item = Item(version, path.name, path, size, digest, platform)
-    item.source = source
-    return item
-
-
-def plan(version, dmg=None, msi=None, runner=None, host_platform=sys.platform, msi_signing=None,
-         signatures=True, deltas=(), tarball=None):
-    """The checked installers (with their signatures, then deltas) and ``SHA256SUMS`` (bytes) for a version."""
-    layout.check_version(version)
-    given = [(platform, path) for platform, path in (("macos-arm64", dmg), ("windows-x64", msi),
-                                                      ("linux-x64", tarball)) if path]
-    if not given:
-        raise PublishError("give the disk image (--dmg), the MSI (--msi), the Linux tarball (--tarball) or several")
-    items = [check_installer(version, platform, path, runner, host_platform, msi_signing, signatures)
-             for platform, path in given]
-    items += [signature_item(version, item) for item in list(items) if item.platform in layout.SIGNATURES]
-    items += [check_delta(version, path, {platform for platform, _ in given}) for path in deltas]
-    sums = layout.sums_text({item.name: item.sha256 for item in items}).encode("ascii")
-    return items, sums
 
 
 # -- the bucket --------------------------------------------------------------------------------------------------
@@ -351,8 +162,13 @@ def refuse_existing(bucket, version, items, add):
 def upload(bucket, item, data=None):
     headers = dict(item.headers, **{"If-None-Match": "*"})
     print("uploading %s (%.1f MB)" % (item.key, item.size / 1e6), file=sys.stderr)
-    status = (bucket.put_bytes(item.key, data, headers) if data is not None
-              else bucket.put_file(item.key, item.path, item.size, item.sha256, headers))
+    if data is not None:
+        status = bucket.put_bytes(item.key, data, headers)
+    elif item.input_file is not None:
+        with item.input_file.open() as handle:
+            status = bucket.put_stream(item.key, handle, item.size, item.sha256, headers)
+    else:
+        status = bucket.put_file(item.key, item.path, item.size, item.sha256, headers)
     if status == 412:
         raise PublishError("%s appeared while publishing (HTTP 412): it was not overwritten" % item.key)
     if status != 200:
@@ -368,7 +184,7 @@ def summary(version, items, verified, installers, published):
         "checksum_files": [record["url"] for record in verified if record["url"].endswith(layout.CHECKSUM_SUFFIX)],
         "website_sha256": {WEBSITE_KEYS.get(platform, platform): digest for platform, digest in installers.items()},
         "feed_downloads": ["%s=%s" % (item.platform, item.path) for item in items
-                           if item.source is None and item.signs is None],
+                           if item.source is None and item.signs is None and item.path is not None],
         "feed_deltas": ["%s=%s=%s" % (item.platform, item.source, item.path) for item in items if item.source is not None],
     }
 
@@ -384,8 +200,48 @@ def publish(arguments, target=None, runner=None, environ=os.environ, host_platfo
     items, sums = plan(arguments.version, arguments.dmg, arguments.msi, runner, host_platform,
                        arguments.msi_signing, signatures=not arguments.verify_only,
                        deltas=getattr(arguments, "delta", None) or (), tarball=getattr(arguments, "tarball", None))
-    checksums = checksum_files(arguments.version, items, sums, add)
-    if arguments.dry_run:
+    return publish_checked(arguments.version, items, sums, target, environ, add=add,
+                           dry_run=arguments.dry_run, verify_only=arguments.verify_only)
+
+
+def bound_environ(launch):
+    """Resolve missing credentials only after the bound plan has passed every local check."""
+    from publisher_darwin_launch import SYSTEM_TOOLS
+
+    service = launch.launch_env.get("ANGELO_KEYCHAIN_SERVICE")
+    if not service:
+        raise PublishError("Darwin bound publication requires the launcher-selected Keychain service")
+    values = {}
+    for name in ENVIRONMENT:
+        try:
+            result = subprocess.run(
+                [SYSTEM_TOOLS["security"], "find-generic-password", "-s", service, "-a", name, "-w"],
+                check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                env=launch.environment, cwd=launch.cwd, timeout=30)
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            raise PublishError("could not read the Keychain item for %s" % name) from None
+        values[name] = result.stdout.rstrip("\n")
+    return values
+
+
+def publish_bound(argv, target, runner, host_platform):
+    fd, cut, version, verified, darwin = publisher_inputs.parse_options(argv)
+    with publisher_inputs.capture(fd, cut, version, verified, darwin=darwin) as (files, manifest, custody, launch):
+        items, sums = publisher_inputs.plan(files, cut, version, runner, host_platform, custody, launch)
+        launch.check()
+        custody.check_workspace()
+        for subject in (manifest, *files.values()):
+            custody.check_subject(subject)
+        result = publish_checked(version, items, sums, target, bound_environ(launch))
+        result["bound_inputs"] = {"cut": cut, "verified_sha256": verified,
+                                  "files": {name: {"size": subject.size, "sha256": subject.sha256}
+                                            for name, subject in files.items()}}
+        return result
+
+
+def publish_checked(version, items, sums, target, environ, *, add=False, dry_run=False, verify_only=False):
+    checksums = checksum_files(version, items, sums, add)
+    if dry_run:
         result = {"dry_run": True, "bucket": layout.BUCKET,
                   "objects": [{"key": item.key, "url": item.url, "size": item.size, "sha256": item.sha256,
                                "headers": item.headers} for item in items + [entry for entry, _ in checksums]]}
@@ -397,12 +253,12 @@ def publish(arguments, target=None, runner=None, environ=os.environ, host_platfo
             result["sha256sums"] = sums.decode("ascii")
         return result
     absent = ()
-    if not arguments.verify_only:
+    if not verify_only:
         account, credentials = credentials_from(environ)
         target = target or Target.production(account)
         bucket = r2_client.Bucket(target.endpoint, target.bucket, credentials, context=target.context)
         try:
-            refuse_existing(bucket, arguments.version, items, add)
+            refuse_existing(bucket, version, items, add)
             if add:                      # Each platform's checksum file first: it names what follows.
                 writes = [(entry, data) for entry, data in checksums] + [(item, None) for item in items]
             else:                        # Each <installer>.sha256, then SHA256SUMS last: the version is complete.
@@ -413,15 +269,15 @@ def publish(arguments, target=None, runner=None, environ=os.environ, host_platfo
                     upload(bucket, entry, data)
                     sent.append(entry.key)
             except (PublishError, r2_client.R2Error) as error:   # Name what it left, and what the bucket shows.
-                raise stopped_writing(bucket, arguments.version, error, sent) from None
-            absent = check_written(bucket, arguments.version)
+                raise stopped_writing(bucket, version, error, sent) from None
+            absent = check_written(bucket, version)
         except r2_client.R2Error as error:
             raise PublishError(str(error)) from None
     target = target or Target(None, layout.BASE_URL)
-    print("verifying %s/%s/ from the public address" % (target.public_base, arguments.version), file=sys.stderr)
-    written = [] if arguments.verify_only else [entry for entry, _ in checksums]
-    verified, installers = verify_version(target, arguments.version, items, written, absent)
-    return summary(arguments.version, items, verified, installers, published=not arguments.verify_only)
+    print("verifying %s/%s/ from the public address" % (target.public_base, version), file=sys.stderr)
+    written = [] if verify_only else [entry for entry, _ in checksums]
+    verified, installers = verify_version(target, version, items, written, absent)
+    return summary(version, items, verified, installers, published=not verify_only)
 
 
 def backfill_files(version, sums):
@@ -531,8 +387,10 @@ def check(target=None, environ=os.environ, report=print):
     return passed
 
 
-def main(argv=None, target=None, runner=None, environ=None, host_platform=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+def legacy_cli(argv, target, runner, environ, host_platform):
+    parser = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0],
+        epilog="Tagged kit handoff: --bound-inputs-v1 FD --cut COMMIT --version VERSION --verified-sha256 SHA256")
     parser.add_argument("--version", help="MAJOR.MINOR.PATCH, the version the installers carry")
     parser.add_argument("--dmg", help="the stapled disk image, Angelo-<version>-macos-arm64.dmg")
     parser.add_argument("--msi", help="the signed Windows installer, Angelo-<version>-windows-x64.msi")
@@ -558,31 +416,38 @@ def main(argv=None, target=None, runner=None, environ=None, host_platform=None):
     parser.add_argument("--check", action="store_true",
                         help="setup check: write, read and delete a _check/ probe and fetch it from the custom domain")
     arguments = parser.parse_args(argv)
+    if arguments.check:
+        if (arguments.version or arguments.dmg or arguments.msi or arguments.tarball or arguments.dry_run
+                or arguments.verify_only or arguments.add_to_version or arguments.add_checksum_files):
+            parser.error("--check takes no other option")
+        return 0 if check(target, environ) else 1
+    if not arguments.version:
+        parser.error("--version is required")
+    if arguments.dry_run and arguments.verify_only:
+        parser.error("--dry-run and --verify-only exclude each other")
+    if arguments.add_checksum_files:
+        if (arguments.dmg or arguments.msi or arguments.tarball or arguments.delta or arguments.verify_only
+                or arguments.add_to_version or arguments.msi_signing):
+            parser.error("--add-checksum-files takes only --version and --dry-run")
+        result = add_checksum_files(arguments, target, environ)
+    else:
+        result = publish(arguments, target, runner, environ, host_platform)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def main(argv=None, target=None, runner=None, environ=None, host_platform=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
     environ = os.environ if environ is None else environ
+    host_platform = host_platform or sys.platform
     try:
-        if arguments.check:
-            if (arguments.version or arguments.dmg or arguments.msi or arguments.tarball or arguments.dry_run
-                    or arguments.verify_only
-                    or arguments.add_to_version or arguments.add_checksum_files):
-                parser.error("--check takes no other option")
-            return 0 if check(target, environ) else 1
-        if not arguments.version:
-            parser.error("--version is required")
-        if arguments.dry_run and arguments.verify_only:
-            parser.error("--dry-run and --verify-only exclude each other")
-        if arguments.add_checksum_files:
-            if (arguments.dmg or arguments.msi or arguments.tarball or arguments.delta or arguments.verify_only
-                    or arguments.add_to_version
-                    or arguments.msi_signing):
-                parser.error("--add-checksum-files takes only --version and --dry-run")
-            result = add_checksum_files(arguments, target, environ)
-        else:
-            result = publish(arguments, target, runner, environ, host_platform or sys.platform)
+        if publisher_inputs.requested(argv):
+            print(json.dumps(publish_bound(argv, target, runner, host_platform), indent=2))
+            return 0
+        return legacy_cli(argv, target, runner, environ, host_platform)
     except (PublishError, layout.LayoutError, release_checks.CheckError, OSError) as error:
         print("publish_installers: %s" % error, file=sys.stderr)
         return 1
-    print(json.dumps(result, indent=2))
-    return 0
 
 
 if __name__ == "__main__":

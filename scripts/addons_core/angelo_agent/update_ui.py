@@ -20,8 +20,10 @@ from dataclasses import replace
 import bpy
 from bpy.types import Operator
 
-from . import app_version, card_host, live_windows, product_env, update_card, update_check, update_ready, updates_prefs
+from . import (app_version, card_host, live_windows, menu_sections, product_env, update_card, update_check,
+               update_ready, updates_prefs)
 from .team_errors import UNTRUSTED
+from .update_restart_save_as import ANGELO_OT_restart_save_as
 from .ui_text import iface_, n_
 
 STARTUP_DELAY = 20.0           # Seconds after launch before the first check (keeps startup free).
@@ -342,7 +344,7 @@ def _ready_tick():
     return 1.0 if busy else 5.0
 
 
-CLASSES = (ANGELO_OT_check_for_updates, ANGELO_OT_update_show)
+CLASSES = (ANGELO_OT_check_for_updates, ANGELO_OT_update_show, ANGELO_OT_restart_save_as)
 
 
 def register():
@@ -351,7 +353,8 @@ def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.STATUSBAR_HT_header.append(draw_status)
-    bpy.types.TOPBAR_MT_help.append(draw_help)
+    # After Welcome to Angelo (intro.py, DEFAULT), whichever registers first (app_identity.rst, the Help menu).
+    menu_sections.add("TOPBAR_MT_help", draw_help, menu_sections.DEFAULT + 1)
     bpy.types.ANGELO_MT_workspace_mode.append(draw_help)   # Registered by director.py (ui.register runs first).
     bpy.types.TOPBAR_HT_upper_bar.append(draw_director_bar)
     update_ready.register()
@@ -366,7 +369,7 @@ def unregister():
     update_ready.unregister()
     bpy.types.TOPBAR_HT_upper_bar.remove(draw_director_bar)
     bpy.types.ANGELO_MT_workspace_mode.remove(draw_help)
-    bpy.types.TOPBAR_MT_help.remove(draw_help)
+    menu_sections.remove("TOPBAR_MT_help", draw_help)
     bpy.types.STATUSBAR_HT_header.remove(draw_status)
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

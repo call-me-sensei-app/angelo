@@ -235,6 +235,7 @@ class RayTraceModule {
   RaytraceEEVEE ray_tracing_options_;
   int fast_gi_ray_count_ = 0;
   int fast_gi_step_count_ = 0;
+  int fast_gi_resolution_scale_ = 1;
   bool fast_gi_ao_only_ = false;
 
   bool use_raytracing_ = false;
@@ -265,12 +266,13 @@ class RayTraceModule {
   RayTraceResult render(RayTraceBuffer &rt_buffer,
                         gpu::Texture *screen_radiance_back_tx,
                         eClosureBits active_closures,
+                        int max_closure_count,
                         View &render_view);
 
   /**
    * Only allocate the RayTraceResult results buffers to be used by other passes.
    */
-  RayTraceResult alloc_only(RayTraceBuffer &rt_buffer);
+  RayTraceResult alloc_only(RayTraceBuffer &rt_buffer, int max_closure_count = 3);
 
   /**
    * Only allocate the RayTraceResult results buffers as dummy texture to ensure correct bindings.
@@ -290,6 +292,18 @@ class RayTraceModule {
     return use_raytracing() && ray_tracing_options_.trace_max_roughness < 1.0f;
   }
 
+  int max_resolution_scale_get() const
+  {
+    if (!use_raytracing_) {
+      return 1;
+    }
+    int scale = max_ii(1, power_of_2_max_i(ray_tracing_options_.resolution_scale));
+    if (use_fast_gi()) {
+      scale = max_ii(scale, fast_gi_resolution_scale_);
+    }
+    return scale;
+  }
+
   /**
    * Update screen space thickness parameters.
    * Needs to be called early in the frame to allow ray-cast node usage.
@@ -300,6 +314,7 @@ class RayTraceModule {
  private:
   RayTraceResultTexture trace(int closure_index,
                               bool active_layer,
+                              bool do_trace,
                               RaytraceEEVEE options,
                               RayTraceBuffer &rt_buffer,
                               View &render_view);

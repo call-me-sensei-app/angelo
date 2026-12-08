@@ -41,13 +41,18 @@ static ImBuf *imb_load_dpx_cineon(const uchar *mem,
 
   logImageGetSize(image, &width, &height, &depth);
 
-  ibuf = IMB_allocImBuf(width, height, ImBufFlags::FloatData | flags);
+  const ImBufFlags alloc_flags = flag_is_set(flags, ImBufFlags::Test) ? ImBufFlags::Zero :
+                                                                        (ImBufFlags::FloatData | flags);
+  ibuf = IMB_allocImBuf(width, height, alloc_flags);
   if (ibuf == nullptr) {
     logImageClose(image);
     return nullptr;
   }
 
-  if (!flag_is_set(flags, ImBufFlags::Test)) {
+  if (flag_is_set(flags, ImBufFlags::Test)) {
+    ibuf->flags |= ImBufFlags::FloatData;
+  }
+  else {
     if (logImageGetDataRGBA(image, ibuf->float_data_for_write(), 1) != 0) {
       logImageClose(image);
       IMB_freeImBuf(ibuf);

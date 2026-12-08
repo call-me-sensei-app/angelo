@@ -41,6 +41,7 @@
 
 #include "ANIM_action.hh"
 #include "ANIM_action_iterators.hh"
+#include "ANIM_action_layers.hh"
 #include "ANIM_action_legacy.hh"
 #include "ANIM_animdata.hh"
 #include "ANIM_fcurve.hh"
@@ -49,6 +50,7 @@
 
 #include "action_runtime.hh"
 
+#include <cinttypes>
 #include <cstdio>
 #include <cstring>
 
@@ -254,6 +256,9 @@ Layer &Action::layer_add(const std::optional<StringRefNull> name)
 
   grow_array_and_append<blender::ActionLayer *>(
       &this->layer_array, &this->layer_array_num, &new_layer);
+  /* Angelo: layer names are unique within the Action (DNA_action_types.h), so a name identifies
+   * one layer (ANIM_action_layers.hh). */
+  layer_name_ensure_unique(*this, new_layer);
   this->layer_active_index = this->layer_array_num - 1;
 
   /* If this is the first layer in this Action, it means that it could have been
@@ -279,12 +284,28 @@ bool Action::layer_remove(Layer &layer_to_remove)
   if (layer_index < 0) {
     return false;
   }
+  /* Its strips first, through the path that also frees strip data no other strip uses: the layer's
+   * destructor frees only the strips, which left their data in the action (and in the file). */
+  while (!layer_to_remove.strips().is_empty()) {
+    layer_to_remove.strip_remove(*this, *layer_to_remove.strip(layer_to_remove.strips().size() - 1));
+  }
 
+  /* The active layer stays active when another one goes: the array helper keeps the active
+   * index, which after removing a layer below it would name the next layer up (Animation Layers:
+   * the next key would go there). Decided while the layer still exists. Removing the active layer
+   * itself, or with no active layer, keeps the helper's choice, as upstream. */
+  const int raw_active = this->layer_active_index;
+  const bool had_active = raw_active >= 0 && raw_active < this->layer_array_num;
+  const Layer *keep_active = had_active && raw_active != layer_index ? this->layer(raw_active) :
+                                                                      nullptr;
   dna::array::remove_index(&this->layer_array,
                            &this->layer_array_num,
                            &this->layer_active_index,
                            layer_index,
                            layer_ptr_destructor);
+  if (keep_active != nullptr) {
+    this->layer_active_index = int(this->find_layer_index(*keep_active));
+  }
   return true;
 }
 
@@ -296,7 +317,7 @@ void Action::layer_keystrip_ensure()
     layer = &this->layer_add(DATA_(layer_default_name));
   }
   else {
-    layer = this->layer(0);
+    layer = this->get_layer_for_keyframing();
   }
 
   /* Ensure a keyframe Strip. */
@@ -305,9 +326,67 @@ void Action::layer_keystrip_ensure()
   }
 
   /* Within the limits of Baklava Phase 1, the above code should not have
-   * created more than one layer, or more than one strip on the layer. And if a
-   * layer + strip already existed, that must have been a keyframe strip. */
+   * created more than one strip on the layer. And if a strip already existed,
+   * that must have been a keyframe strip. */
   assert_baklava_phase_1_invariants(*this);
+}
+
+Layer *Action::layer_active()
+{
+  return const_cast<Layer *>(const_cast<const Action *>(this)->layer_active());
+}
+
+const Layer *Action::layer_active() const
+{
+  if (this->layers().is_empty()) {
+    return nullptr;
+  }
+  if (this->layer_active_index < 0 || this->layer_active_index >= this->layer_array_num) {
+    return this->layer(0);
+  }
+  return this->layer(this->layer_active_index);
+}
+
+void Action::layer_active_set(Layer &layer)
+{
+  const int64_t index = this->find_layer_index(layer);
+  BLI_assert_msg(index >= 0, "Layer is not part of this Action");
+  if (index >= 0) {
+    this->layer_active_index = int(index);
+  }
+}
+
+int64_t Action::layer_index(const Layer &layer) const
+{
+  return this->find_layer_index(layer);
+}
+
+bool Action::layer_move(Layer &layer, const int64_t to_index)
+{
+  const int64_t from_index = this->find_layer_index(layer);
+  if (from_index < 0 || to_index < 0 || to_index >= this->layer_array_num) {
+    return false;
+  }
+  if (from_index == to_index) {
+    return true;
+  }
+  const Layer *active = this->layer_active();
+  ActionLayer *moved = this->layer_array[from_index];
+  if (from_index < to_index) {
+    for (int64_t i = from_index; i < to_index; i++) {
+      this->layer_array[i] = this->layer_array[i + 1];
+    }
+  }
+  else {
+    for (int64_t i = from_index; i > to_index; i--) {
+      this->layer_array[i] = this->layer_array[i - 1];
+    }
+  }
+  this->layer_array[to_index] = moved;
+  if (active) {
+    this->layer_active_index = int(this->find_layer_index(*active));
+  }
+  return true;
 }
 
 int64_t Action::find_layer_index(const Layer &layer) const
@@ -617,8 +696,8 @@ bool Action::is_slot_animated(const slot_handle_t slot_handle) const
     return false;
   }
 
-  Span<const FCurve *> fcurves = fcurves_for_action_slot(*this, slot_handle);
-  return !fcurves.is_empty();
+  /* Angelo: any layer's curves animate the slot. */
+  return !fcurves_all_layers(*this, slot_handle).is_empty();
 }
 
 int Action::strip_keyframe_data_append(StripKeyframeData *strip_data)
@@ -629,6 +708,15 @@ int Action::strip_keyframe_data_append(StripKeyframeData *strip_data)
       &this->strip_keyframe_data_array, &this->strip_keyframe_data_array_num, strip_data);
 
   return this->strip_keyframe_data_array_num - 1;
+}
+
+void Action::strip_keyframe_data_remove_unused()
+{
+  /* From last to first: a removal swaps the last item into the freed index, and every item after
+   * the current index has already been judged. */
+  for (int index = this->strip_keyframe_data_array_num - 1; index >= 0; index--) {
+    this->strip_keyframe_data_remove_if_unused(index);
+  }
 }
 
 void Action::strip_keyframe_data_remove_if_unused(const int index)
@@ -690,11 +778,8 @@ Layer *Action::get_layer_for_keyframing()
 {
   assert_baklava_phase_1_invariants(*this);
 
-  if (this->layers().is_empty()) {
-    return nullptr;
-  }
-
-  return this->layer(0);
+  /* nullptr only without layers. */
+  return this->layer_active();
 }
 
 void Action::slot_identifier_ensure_prefix(Slot &slot)
@@ -723,7 +808,7 @@ void Action::slot_setup_for_id(Slot &slot, const ID &animated_id)
 
 bool Action::has_keyframes(const slot_handle_t action_slot_handle) const
 {
-  for (const FCurve *fcu : fcurves_for_action_slot(*this, action_slot_handle)) {
+  for (const FCurve *fcu : fcurves_all_layers(*this, action_slot_handle)) {   /* Any layer's. */
     if (fcu->totvert) {
       return true;
     }
@@ -793,8 +878,8 @@ float2 Action::get_frame_range_of_slot(const slot_handle_t slot_handle) const
     return {this->frame_start, this->frame_end};
   }
 
-  Span<const FCurve *> fcurves_to_consider = fcurves_for_action_slot(*this, slot_handle);
-  return get_frame_range_of_fcurves(fcurves_to_consider, false);
+  /* Angelo: every layer's keys: a strip's duration is the stack's, never the active layer's. */
+  return get_frame_range_of_fcurves(fcurves_all_layers(*this, slot_handle), false);
 }
 
 float2 Action::get_frame_range_of_keys(const bool include_modifiers) const
@@ -1080,22 +1165,62 @@ Vector<ID *> Slot::runtime_users()
   return this->runtime->users;
 }
 
+Vector<ID *> Slot::runtime_owners()
+{
+  BLI_assert_msg(this->runtime, "Slot::runtime should always be allocated");
+  return this->runtime->owners;
+}
+
 void Slot::users_add(ID &animated_id)
 {
   BLI_assert(this->runtime);
-  this->runtime->users.append_non_duplicates(&animated_id);
+  BLI_assert(this->runtime->users.size() == this->runtime->owners.size());
+
+  if (this->runtime->users.contains(&animated_id)) {
+    /* Already tracked, so don't bother adding again. */
+    return;
+  }
+  this->runtime->users.append(&animated_id);
+
+  ID *owner_id = (animated_id.flag & ID_FLAG_EMBEDDED_DATA) ? BKE_id_owner_get(&animated_id) :
+                                                              &animated_id;
+  BLI_assert(owner_id);
+  this->runtime->owners.append(owner_id);
+  BLI_assert(this->runtime->users.size() == this->runtime->owners.size());
 }
 
 void Slot::users_remove(ID &animated_id)
 {
   BLI_assert(this->runtime);
   Vector<ID *> &users = this->runtime->users;
+  Vector<ID *> &owners = this->runtime->owners;
+  BLI_assert(users.size() == owners.size());
 
   /* Even though users_add() ensures that there are no duplicates, there's still things like
    * pointer swapping etc. that can happen via the foreach-id looping code. That means that the
    * entries in the user map are not 100% under control of the user_add() and user_remove()
    * function, and thus we cannot assume that there are no duplicates. */
-  users.remove_if([&](const ID *user) { return user == &animated_id; });
+
+  while (true) {
+    const int index = users.first_index_of_try(&animated_id);
+    if (index < 0) {
+      break;
+    }
+    users.remove_and_reorder(index);
+    owners.remove_and_reorder(index);
+  }
+
+  /* When an owner ID is removed, its embedded IDs should also be removed. */
+  while (true) {
+    const int index = owners.first_index_of_try(&animated_id);
+    if (index < 0) {
+      break;
+    }
+    users.remove_and_reorder(index);
+    owners.remove_and_reorder(index);
+  }
+
+  BLI_assert(users.size() == owners.size());
 }
 
 void Slot::users_invalidate(Main &bmain)
@@ -1832,12 +1957,56 @@ FCurve &Channelbag::fcurve_create(Main *bmain, const FCurveDescriptor &fcurve_de
   return *new_fcurve;
 }
 
+static void channel_group_assign_unique_name(
+    bActionGroup &new_group,
+    const StringRefNull requested_name,
+    const FunctionRef<bool(StringRefNull)> name_is_used)
+{
+  /* Copy into the fixed-size DNA buffer first so uniqueness is checked on the actual stored UTF-8
+   * name and any numeric suffix reserves space before truncation. */
+  STRNCPY_UTF8(new_group.name,
+               requested_name.is_empty() ? DATA_("Group") : requested_name.c_str());
+  BLI_uniquename_cb(name_is_used, DATA_("Group"), '.', new_group.name, sizeof(new_group.name));
+}
+
 Vector<FCurve *> Channelbag::fcurve_create_many(Main *bmain,
                                                 Span<FCurveDescriptor> fcurve_descriptors)
 {
   const int prev_fcurve_num = this->fcurve_array_num;
   const int add_fcurve_num = int(fcurve_descriptors.size());
   const bool make_first_active = prev_fcurve_num == 0;
+
+  /* Validate all existing channel group ranges before mutating or copying any array memory.
+   * Serialized .blend files could carry inconsistent group offsets/lengths that would otherwise
+   * cause out-of-bounds reads or writes in the single-pass grouped layout below. */
+  const int prev_group_num = this->group_array_num;
+  if (prev_fcurve_num < 0 || prev_group_num < 0) {
+    CLOG_ERROR(&LOG,
+               "Channelbag has invalid array counts (fcurve_num=%d, group_num=%d); aborting bulk "
+               "F-Curve creation.",
+               prev_fcurve_num,
+               prev_group_num);
+    return Vector<FCurve *>(add_fcurve_num, nullptr);
+  }
+  int64_t expected_group_start = 0;
+  for (int g = 0; g < prev_group_num; g++) {
+    const bActionGroup *group = this->group_array[g];
+    if (group == nullptr || int64_t(group->fcurve_range_start) != expected_group_start ||
+        group->fcurve_range_length < 0 ||
+        expected_group_start + int64_t(group->fcurve_range_length) > int64_t(prev_fcurve_num))
+    {
+      CLOG_ERROR(&LOG,
+                 "Channelbag has invalid channel group range at index %d (start=%d, length=%d, "
+                 "expected_start=%" PRId64 ", fcurve_num=%d); aborting bulk F-Curve creation.",
+                 g,
+                 group ? group->fcurve_range_start : -1,
+                 group ? group->fcurve_range_length : -1,
+                 expected_group_start,
+                 prev_fcurve_num);
+      return Vector<FCurve *>(add_fcurve_num, nullptr);
+    }
+    expected_group_start += int64_t(group->fcurve_range_length);
+  }
 
   /* Figure out which path+index combinations already exist. */
   struct CurvePathIndex {
@@ -1854,7 +2023,7 @@ Vector<FCurve *> Channelbag::fcurve_create_many(Main *bmain,
     }
   };
   Set<CurvePathIndex> unique_curves;
-  unique_curves.reserve(prev_fcurve_num);
+  unique_curves.reserve(prev_fcurve_num + add_fcurve_num);
   for (FCurve *fcurve : this->fcurves()) {
     CurvePathIndex path_index;
     path_index.rna_path = fcurve->rna_path();
@@ -1862,13 +2031,59 @@ Vector<FCurve *> Channelbag::fcurve_create_many(Main *bmain,
     unique_curves.add(path_index);
   }
 
-  /* Grow curves array with enough space for new curves. */
-  grow_array(&this->fcurve_array, &this->fcurve_array_num, add_fcurve_num);
+  /* Index existing channel groups by name with first-match semantics (Map::add keeps the first
+   * entry) so duplicate group names resolve identically to #channel_group_find. */
+  Map<StringRef, int> group_name_to_index;
+  group_name_to_index.reserve(prev_group_num);
+  for (int g = 0; g < prev_group_num; g++) {
+    group_name_to_index.add(StringRef{this->group_array[g]->name}, g);
+  }
 
-  /* Add the new curves. */
+  Vector<bActionGroup *> added_groups;
+  Vector<int> added_counts_per_group(prev_group_num, 0);
+  int added_ungrouped_count = 0;
+  int created_count = 0;
+
   Vector<FCurve *> new_fcurves;
   new_fcurves.resize(add_fcurve_num);
-  int curve_index = prev_fcurve_num;
+  Vector<int> new_fcurve_groups;
+  new_fcurve_groups.reserve(add_fcurve_num);
+
+  /* Angelo: a requested name longer than the field is stored truncated, so it can't be found by
+   * its stored name (and distinct long names may share that truncation): within this call each
+   * full long name keeps the group it made, so every curve asking for it joins one group, and a
+   * different long name gets its own (uniquely named) group. A name that fits is looked up
+   * byte-exactly by its stored name, as before. */
+  Map<std::string, int> long_name_to_index;
+  auto ensure_group_index = [&](const StringRefNull name) -> int {
+    const bool fits = name.size() < sizeof(bActionGroup::name);
+    if (fits) {
+      if (const int *existing_idx = group_name_to_index.lookup_ptr(name)) {
+        return *existing_idx;
+      }
+    }
+    else if (const int *existing_idx = long_name_to_index.lookup_ptr_as(StringRef{name})) {
+      return *existing_idx;
+    }
+    bActionGroup *new_group = MEM_new<bActionGroup>(__func__);
+    new_group->channelbag = this;
+    new_group->flag = AGRP_SELECTED;
+    channel_group_assign_unique_name(*new_group, name, [&](const StringRefNull candidate) {
+      return group_name_to_index.contains(candidate);
+    });
+
+    const int new_idx = prev_group_num + int(added_groups.size());
+    added_groups.append(new_group);
+    added_counts_per_group.append(0);
+    /* Safe key lifetime: bActionGroup is individually heap-allocated so name address is stable. */
+    group_name_to_index.add(StringRef{new_group->name}, new_idx);
+    if (!fits) {
+      long_name_to_index.add(std::string(name), new_idx);
+    }
+    return new_idx;
+  };
+
+  /* Create all valid unique F-Curves and assign their target group indices in O(N). */
   for (int i = 0; i < add_fcurve_num; i++) {
     const FCurveDescriptor &desc = fcurve_descriptors[i];
 
@@ -1883,32 +2098,99 @@ Vector<FCurve *> Channelbag::fcurve_create_many(Main *bmain,
 
     FCurve *fcurve = create_fcurve_for_channel(desc);
     new_fcurves[i] = fcurve;
+    created_count++;
 
-    this->fcurve_array[curve_index] = fcurve;
     if (desc.channel_group.has_value()) {
-      bActionGroup *group = &this->channel_group_ensure(*desc.channel_group);
-      const int insert_index = group->fcurve_range_start + group->fcurve_range_length;
-      BLI_assert(insert_index <= this->fcurve_array_num);
-      /* Insert curve into proper array place at the end of the group. Note: this can
-       * still lead to quadratic complexity, in practice was not found to be an issue yet. */
-      array_shift_range(
-          this->fcurve_array, this->fcurve_array_num, curve_index, curve_index + 1, insert_index);
-      group->fcurve_range_length++;
-
-      /* Update curve start ranges of the following groups. */
-      int index = this->channel_group_find_index(group);
-      BLI_assert(index >= 0 && index < this->group_array_num);
-      for (index = index + 1; index < this->group_array_num; index++) {
-        this->group_array[index]->fcurve_range_start++;
-      }
+      const int group_idx = ensure_group_index(*desc.channel_group);
+      added_counts_per_group[group_idx]++;
+      new_fcurve_groups.append(group_idx);
     }
-    curve_index++;
+    else {
+      added_ungrouped_count++;
+      new_fcurve_groups.append(-1);
+    }
   }
 
-  if (this->fcurve_array_num != curve_index) {
-    /* Some curves were not created, resize to final amount. */
-    shrink_array(
-        &this->fcurve_array, &this->fcurve_array_num, this->fcurve_array_num - curve_index);
+  /* Append newly created channel groups once. */
+  if (!added_groups.is_empty()) {
+    const int old_num = this->group_array_num;
+    grow_array(&this->group_array, &this->group_array_num, int(added_groups.size()));
+    for (const int k : added_groups.index_range()) {
+      this->group_array[old_num + k] = added_groups[k];
+    }
+  }
+
+  if (created_count > 0) {
+    const int total_groups = this->group_array_num;
+    const int final_fcurve_num = prev_fcurve_num + created_count;
+
+    if (added_ungrouped_count == created_count) {
+      /* Fast path: all created curves are ungrouped and append directly at the end. */
+      grow_array(&this->fcurve_array, &this->fcurve_array_num, created_count);
+      int write_idx = prev_fcurve_num;
+      for (FCurve *fcurve : new_fcurves) {
+        if (fcurve != nullptr) {
+          this->fcurve_array[write_idx++] = fcurve;
+        }
+      }
+    }
+    else {
+      /* Single-pass O(N + G) range layout for grouped and ungrouped curves. */
+      FCurve **new_array = MEM_new_array_uninitialized<FCurve *>(final_fcurve_num, __func__);
+      Array<int> group_write_cursor(total_groups, NoInitialization());
+
+      int old_grouped_end = 0;
+      if (prev_group_num > 0) {
+        const bActionGroup *last_prev = this->group_array[prev_group_num - 1];
+        old_grouped_end = last_prev->fcurve_range_start + last_prev->fcurve_range_length;
+      }
+      BLI_assert(old_grouped_end <= prev_fcurve_num);
+
+      int next_start = 0;
+      for (int g = 0; g < total_groups; g++) {
+        bActionGroup *group = this->group_array[g];
+        const int old_start = (g < prev_group_num) ? group->fcurve_range_start : 0;
+        const int old_len = (g < prev_group_num) ? group->fcurve_range_length : 0;
+        const int add_len = added_counts_per_group[g];
+
+        if (old_len > 0) {
+          memcpy(new_array + next_start,
+                 this->fcurve_array + old_start,
+                 sizeof(FCurve *) * size_t(old_len));
+        }
+        group->fcurve_range_start = next_start;
+        group->fcurve_range_length = old_len + add_len;
+        group_write_cursor[g] = next_start + old_len;
+        next_start += old_len + add_len;
+      }
+
+      const int old_ungrouped_num = prev_fcurve_num - old_grouped_end;
+      if (old_ungrouped_num > 0) {
+        memcpy(new_array + next_start,
+               this->fcurve_array + old_grouped_end,
+               sizeof(FCurve *) * size_t(old_ungrouped_num));
+      }
+      int ungrouped_write_cursor = next_start + old_ungrouped_num;
+
+      int created_iter = 0;
+      for (FCurve *fcurve : new_fcurves) {
+        if (fcurve == nullptr) {
+          continue;
+        }
+        const int group_idx = new_fcurve_groups[created_iter++];
+        if (group_idx >= 0) {
+          new_array[group_write_cursor[group_idx]++] = fcurve;
+        }
+        else {
+          new_array[ungrouped_write_cursor++] = fcurve;
+        }
+      }
+      BLI_assert(ungrouped_write_cursor == final_fcurve_num);
+
+      MEM_SAFE_DELETE(this->fcurve_array);
+      this->fcurve_array = new_array;
+      this->fcurve_array_num = final_fcurve_num;
+    }
   }
 
   if (make_first_active) {
@@ -2111,6 +2393,59 @@ static void cyclic_keying_ensure_cycle_range_exists(FCurve &fcurve, const float2
   fcurve.bezt[1].vec[2][0] += period;
 }
 
+SingleKeyingResult StripKeyframeData::keyframe_insert_fcurve(
+    FCurve &fcurve,
+    const Slot &slot,
+    const FCurveDescriptor &fcurve_descriptor,
+    const float2 time_value,
+    const KeyframeSettings &settings,
+    const eInsertKeyFlags insert_key_flags,
+    const std::optional<float2> cycle_range)
+{
+  if (!BKE_fcurve_is_keyframable(fcurve)) {
+    /* TODO: handle this properly, in a way that can be communicated to the user. */
+    CLOG_WARN(&LOG,
+              "FCurve %s[%d] for slot %s doesn't allow inserting keys.\n",
+              fcurve_descriptor.rna_path.c_str(),
+              fcurve_descriptor.array_index,
+              slot.identifier);
+    return SingleKeyingResult::FCURVE_NOT_KEYFRAMEABLE;
+  }
+
+  if (cycle_range && (*cycle_range)[0] < (*cycle_range)[1]) {
+    /* Cyclic keying consists of three things:
+     * - Ensure there is a Cycle modifier on the F-Curve.
+     * - Ensure the start and end of the cycle have explicit keys, so that the
+     *   cycle modifier knows how to cycle (it doesn't look at the Action, and
+     *   as long as the period is correct, the first/last keys don't have to
+     *   align with the Action start/end).
+     * - Offset the key to insert so that it falls within the cycle range.
+     */
+    cyclic_keying_ensure_modifier(fcurve);
+    cyclic_keying_ensure_cycle_range_exists(fcurve, *cycle_range);
+    /* Offsetting the key doesn't have to happen here, as insert_vert_fcurve()
+     * takes care of that. */
+  }
+
+  const SingleKeyingResult insert_vert_result = insert_vert_fcurve(
+      &fcurve, time_value, settings, insert_key_flags);
+
+  if (insert_vert_result != SingleKeyingResult::SUCCESS) {
+    CLOG_WARN(&LOG,
+              "Could not insert key into FCurve %s[%d] for slot %s.\n",
+              fcurve_descriptor.rna_path.c_str(),
+              fcurve_descriptor.array_index,
+              slot.identifier);
+    return insert_vert_result;
+  }
+
+  if (fcurve_descriptor.prop_type) {
+    update_autoflags_fcurve_direct(&fcurve, *fcurve_descriptor.prop_type);
+  }
+
+  return SingleKeyingResult::SUCCESS;
+}
+
 SingleKeyingResult StripKeyframeData::keyframe_insert(Main *bmain,
                                                       const Slot &slot,
                                                       const FCurveDescriptor &fcurve_descriptor,
@@ -2142,48 +2477,8 @@ SingleKeyingResult StripKeyframeData::keyframe_insert(Main *bmain,
     return SingleKeyingResult::CANNOT_CREATE_FCURVE;
   }
 
-  if (!BKE_fcurve_is_keyframable(*fcurve)) {
-    /* TODO: handle this properly, in a way that can be communicated to the user. */
-    CLOG_WARN(&LOG,
-              "FCurve %s[%d] for slot %s doesn't allow inserting keys.\n",
-              fcurve_descriptor.rna_path.c_str(),
-              fcurve_descriptor.array_index,
-              slot.identifier);
-    return SingleKeyingResult::FCURVE_NOT_KEYFRAMEABLE;
-  }
-
-  if (cycle_range && (*cycle_range)[0] < (*cycle_range)[1]) {
-    /* Cyclic keying consists of three things:
-     * - Ensure there is a Cycle modifier on the F-Curve.
-     * - Ensure the start and end of the cycle have explicit keys, so that the
-     *   cycle modifier knows how to cycle (it doesn't look at the Action, and
-     *   as long as the period is correct, the first/last keys don't have to
-     *   align with the Action start/end).
-     * - Offset the key to insert so that it falls within the cycle range.
-     */
-    cyclic_keying_ensure_modifier(*fcurve);
-    cyclic_keying_ensure_cycle_range_exists(*fcurve, *cycle_range);
-    /* Offsetting the key doesn't have to happen here, as insert_vert_fcurve()
-     * takes care of that. */
-  }
-
-  const SingleKeyingResult insert_vert_result = insert_vert_fcurve(
-      fcurve, time_value, settings, insert_key_flags);
-
-  if (insert_vert_result != SingleKeyingResult::SUCCESS) {
-    CLOG_WARN(&LOG,
-              "Could not insert key into FCurve %s[%d] for slot %s.\n",
-              fcurve_descriptor.rna_path.c_str(),
-              fcurve_descriptor.array_index,
-              slot.identifier);
-    return insert_vert_result;
-  }
-
-  if (fcurve_descriptor.prop_type) {
-    update_autoflags_fcurve_direct(fcurve, *fcurve_descriptor.prop_type);
-  }
-
-  return SingleKeyingResult::SUCCESS;
+  return this->keyframe_insert_fcurve(
+      *fcurve, slot, fcurve_descriptor, time_value, settings, insert_key_flags, cycle_range);
 }
 
 /* ActionChannelbag implementation. */
@@ -2337,19 +2632,14 @@ bActionGroup &Channelbag::channel_group_create(StringRefNull name)
    * groups to have duplicate names. This is stupid, but it's how the legacy
    * system worked, and at the time of writing this code we're just trying to
    * match that system's behavior, even when it's goofy. */
-  std::string unique_name = BLI_uniquename_cb(
-      [&](const StringRef name) {
-        for (const bActionGroup *group : this->channel_groups()) {
-          if (STREQ(group->name, name.data())) {
-            return true;
-          }
-        }
-        return false;
-      },
-      '.',
-      name[0] == '\0' ? DATA_("Group") : name);
-
-  STRNCPY_UTF8(new_group->name, unique_name.c_str());
+  channel_group_assign_unique_name(*new_group, name, [&](const StringRefNull candidate) {
+    for (const bActionGroup *group : this->channel_groups()) {
+      if (STREQ(group->name, candidate.c_str())) {
+        return true;
+      }
+    }
+    return false;
+  });
 
   grow_array_and_append(&this->group_array, &this->group_array_num, new_group);
 
@@ -2486,16 +2776,19 @@ const animrig::Channelbag *channelbag_for_action_slot(const Action &action,
     return nullptr;
   }
 
-  for (const animrig::Layer *layer : action.layers()) {
-    for (const animrig::Strip *strip : layer->strips()) {
-      switch (strip->type()) {
-        case animrig::Strip::Type::Keyframe: {
-          const animrig::StripKeyframeData &strip_data = strip->data<animrig::StripKeyframeData>(
-              action);
-          const animrig::Channelbag *bag = strip_data.channelbag_for_slot(slot_handle);
-          if (bag) {
-            return bag;
-          }
+  /* The active layer's: with several layers, the editors and keying work on the active one. */
+  const animrig::Layer *layer = action.layer_active();
+  if (layer == nullptr) {
+    return nullptr;
+  }
+  for (const animrig::Strip *strip : layer->strips()) {
+    switch (strip->type()) {
+      case animrig::Strip::Type::Keyframe: {
+        const animrig::StripKeyframeData &strip_data = strip->data<animrig::StripKeyframeData>(
+            action);
+        const animrig::Channelbag *bag = strip_data.channelbag_for_slot(slot_handle);
+        if (bag) {
+          return bag;
         }
       }
     }
@@ -2541,6 +2834,24 @@ animrig::Channelbag *channelbag_for_action_slot(Action &action, const slot_handl
   return const_cast<animrig::Channelbag *>(const_bag);
 }
 
+Vector<FCurve *> fcurves_all_layers(Action &action, const slot_handle_t slot_handle)
+{
+  Vector<FCurve *> fcurves;
+  for (Channelbag *bag : channelbags_for_action_slot(action, slot_handle)) {
+    fcurves.extend(bag->fcurves());
+  }
+  return fcurves;
+}
+
+Vector<const FCurve *> fcurves_all_layers(const Action &action, const slot_handle_t slot_handle)
+{
+  Vector<const FCurve *> fcurves;
+  for (FCurve *fcurve : fcurves_all_layers(const_cast<Action &>(action), slot_handle)) {
+    fcurves.append(fcurve);
+  }
+  return fcurves;
+}
+
 Span<FCurve *> fcurves_for_action_slot(Action &action, const slot_handle_t slot_handle)
 {
   assert_baklava_phase_1_invariants(action);
@@ -2569,7 +2880,7 @@ FCurve *fcurve_find_in_action(bAction *act, const FCurveDescriptor &fcurve_descr
 
   Action &action = act->wrap();
   assert_baklava_phase_1_invariants(action);
-  Layer *layer = action.layer(0);
+  Layer *layer = action.layer_active();
   if (!layer) {
     return nullptr;
   }
@@ -2729,7 +3040,8 @@ Channelbag &action_channelbag_ensure(bAction &dna_action, ID &animated_id)
   action.layer_keystrip_ensure();
 
   assert_baklava_phase_1_invariants(action);
-  StripKeyframeData &strip_data = action.layer(0)->strip(0)->data<StripKeyframeData>(action);
+  StripKeyframeData &strip_data =
+      action.get_layer_for_keyframing()->strip(0)->data<StripKeyframeData>(action);
 
   return strip_data.channelbag_for_slot_ensure(*slot);
 }
@@ -2789,7 +3101,8 @@ void action_fcurve_attach(Action &action,
   }
 
   action.layer_keystrip_ensure();
-  StripKeyframeData &strip_data = action.layer(0)->strip(0)->data<StripKeyframeData>(action);
+  StripKeyframeData &strip_data =
+      action.get_layer_for_keyframing()->strip(0)->data<StripKeyframeData>(action);
   Channelbag &cbag = strip_data.channelbag_for_slot_ensure(*slot);
   cbag.fcurve_append(fcurve_to_attach);
 
@@ -2960,12 +3273,10 @@ slot_handle_t first_slot_handle(const blender::bAction &dna_action)
 
 void assert_baklava_phase_1_invariants(const Action &action)
 {
-  if (action.layers().is_empty()) {
-    return;
+  /* Angelo: any number of layers (upstream: at most one). */
+  for (const Layer *layer : action.layers()) {
+    assert_baklava_phase_1_invariants(*layer);
   }
-  BLI_assert(action.layers().size() == 1);
-
-  assert_baklava_phase_1_invariants(*action.layer(0));
 }
 
 void assert_baklava_phase_1_invariants(const Layer &layer)
@@ -3000,6 +3311,24 @@ static void clone_slot(const Slot &from, Slot &to)
   to.handle = handle;
 }
 
+/* Whether keys on `to_layer` play as they did on `from_layer`: the same mix mode, influence, mute
+ * and solo. A bottom layer (index 0) is taken whole, so two bottom layers only need to agree on
+ * whether they play (mute, influence above 0, solo). */
+static bool move_slot_layer_matches(const Layer &from_layer,
+                                    const int64_t from_index,
+                                    const Layer &to_layer,
+                                    const int64_t to_index)
+{
+  if (from_layer.layer_flags != to_layer.layer_flags) {
+    return false;
+  }
+  if (from_index == 0 && to_index == 0) {
+    return (from_layer.influence > 0.0f) == (to_layer.influence > 0.0f);
+  }
+  return from_layer.influence == to_layer.influence &&
+         from_layer.layer_mix_mode == to_layer.layer_mix_mode;
+}
+
 void move_slot(Main &bmain, Slot &source_slot, Action &from_action, Action &to_action)
 {
   BLI_assert(from_action.slots().contains(&source_slot));
@@ -3013,29 +3342,78 @@ void move_slot(Main &bmain, Slot &source_slot, Action &from_action, Action &to_a
   clone_slot(source_slot, target_slot);
   slot_identifier_ensure_unique(to_action, target_slot);
 
-  if (!from_action.layers().is_empty() && !from_action.layer(0)->strips().is_empty()) {
-    StripKeyframeData &from_strip_data = from_action.layer(0)->strip(0)->data<StripKeyframeData>(
+  /* Each layer's channelbag for the slot moves into `to_action` (Angelo: every layer; upstream
+   * moved the single layer's), keeping the source's order and how each layer plays: the layer at
+   * the same index (or the next one above the previous target) when its settings match, else a
+   * new layer on top with the source layer's name, influence, mix mode and flags. Solo stays
+   * Action-wide: a soloed layer silences the other slots' unsoloed layers, as it did in the source
+   * (doc/angelo/animation_layers.rst). */
+  int64_t last_target = -1;
+  for (const int64_t layer_index : from_action.layers().index_range()) {
+    Layer &from_layer = *from_action.layer(layer_index);
+    if (from_layer.strips().is_empty()) {
+      continue;
+    }
+    StripKeyframeData &from_strip_data = from_layer.strip(0)->data<StripKeyframeData>(
         from_action);
     Channelbag *channelbag = from_strip_data.channelbag_for_slot(source_slot.handle);
     /* It's perfectly fine for a slot to not have a channelbag on each keyframe strip. */
-    if (channelbag) {
-      /* Only create the layer & keyframe strip if there is a channelbag to move
-       * into it. Otherwise it's better to keep the Action lean, and defer their
-       * creation when keys are inserted. */
-      to_action.layer_keystrip_ensure();
-      StripKeyframeData &to_strip_data = to_action.layer(0)->strip(0)->data<StripKeyframeData>(
-          to_action);
-      channelbag->slot_handle = target_slot.handle;
-      grow_array_and_append<ActionChannelbag *>(
-          &to_strip_data.channelbag_array, &to_strip_data.channelbag_array_num, channelbag);
-      const int index = from_strip_data.find_channelbag_index(*channelbag);
-      shrink_array_and_remove<ActionChannelbag *>(
-          &from_strip_data.channelbag_array, &from_strip_data.channelbag_array_num, index);
+    if (!channelbag) {
+      continue;
     }
+    /* Only create the layer & keyframe strip if there is a channelbag to move
+     * into it. Otherwise it's better to keep the Action lean, and defer their
+     * creation when keys are inserted. */
+    if (to_action.layers().is_empty()) {
+      /* The destination's bottom layer mirrors the source's, so a bag keeps whether it is played
+       * whole (the bottom) or blended (any layer above it), even when the source bottom has none
+       * for this slot. */
+      const Layer &source_bottom = *from_action.layer(0);
+      Layer &bottom = to_action.layer_add(StringRefNull(source_bottom.name));
+      bottom.influence = source_bottom.influence;
+      bottom.layer_mix_mode = source_bottom.layer_mix_mode;
+      bottom.layer_flags = source_bottom.layer_flags;
+    }
+    const int64_t candidate = std::max(layer_index, last_target + 1);
+    int64_t target_index = candidate;
+    if (candidate >= to_action.layers().size() ||
+        !move_slot_layer_matches(
+            from_layer, layer_index, *to_action.layer(candidate), candidate))
+    {
+      Layer *active_before = to_action.layer_active();
+      Layer &added = to_action.layer_add(StringRefNull(from_layer.name));
+      added.influence = from_layer.influence;
+      added.layer_mix_mode = from_layer.layer_mix_mode;
+      added.layer_flags = from_layer.layer_flags;
+      if (layer_index == 0 && from_layer.influence > 0.0f) {
+        /* The source's bottom layer played whole; above another bottom, Replace at full
+         * influence plays its channels the same. A silent one (influence 0) stays silent. */
+        added.influence = 1.0f;
+        added.layer_mix_mode = int8_t(Layer::MixMode::Replace);
+      }
+      if (active_before) {
+        to_action.layer_active_set(*active_before);
+      }
+      target_index = to_action.layers().size() - 1;
+    }
+    last_target = target_index;
+    Layer &to_layer = *to_action.layer(target_index);
+    if (to_layer.strips().is_empty()) {
+      to_layer.strip_add(to_action, Strip::Type::Keyframe);
+    }
+    StripKeyframeData &to_strip_data = to_layer.strip(0)->data<StripKeyframeData>(to_action);
+    channelbag->slot_handle = target_slot.handle;
+    grow_array_and_append<ActionChannelbag *>(
+        &to_strip_data.channelbag_array, &to_strip_data.channelbag_array_num, channelbag);
+    const int index = from_strip_data.find_channelbag_index(*channelbag);
+    shrink_array_and_remove<ActionChannelbag *>(
+        &from_strip_data.channelbag_array, &from_strip_data.channelbag_array_num, index);
   }
 
-  /* Reassign all users of `source_slot` to the action `to_action` and the slot `target_slot`. */
-  for (ID *user : source_slot.users(bmain)) {
+  /* Reassign all users of `source_slot` to the action `to_action` and the slot `target_slot`.
+   * A copy: reassigning edits the slot's user list. */
+  const Vector<ID *> users(source_slot.users(bmain));
+  for (ID *user : users) {
     const auto assign_other_action = [&](ID & /* animated_id */,
                                          bAction *&action_ptr_ref,
                                          slot_handle_t &slot_handle_ref,

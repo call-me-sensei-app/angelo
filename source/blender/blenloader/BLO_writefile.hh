@@ -20,6 +20,8 @@ struct ID;
 struct Main;
 struct MemFile;
 struct ReportList;
+struct wmWindow;
+struct wmWindowManager;
 
 /* -------------------------------------------------------------------- */
 /** \name BLO Write File API
@@ -168,6 +170,35 @@ bool BLO_write_file_to_descriptor_for_test(Main *mainvar,
                                            ReportList *reports,
                                            const BlendFileDescriptorTestHooks &hooks);
 #endif
+
+/**
+ * Angelo: the window whose scene an Undo memfile records as the scene its step was made in
+ * (#43424: Undo or Redo that finds that scene shown in no window brings it into the current one).
+ * Blender takes the window with the OS focus, which for work done in another window's context
+ * (`temp_override`, an agent's edit applied to the chat's window) is the wrong one: once the focused
+ * window closed, Undo or Redo switched the working window to that window's scene (b6edc4dae33 Mac
+ * rechecks, the attachment suite). While a scope lives, an Undo write records `window` when it is
+ * one of the written window manager's windows; scopes nest, and a null `window` keeps the outer
+ * one. Held for a whole Undo push (`BKE_undosys_step_push_with_type`: its implicit memfile steps
+ * too) and by every Angelo capture.
+ */
+class BLO_UndoWindowScope {
+ public:
+  explicit BLO_UndoWindowScope(const wmWindow *window);
+  ~BLO_UndoWindowScope();
+  BLO_UndoWindowScope(const BLO_UndoWindowScope &) = delete;
+  BLO_UndoWindowScope &operator=(const BLO_UndoWindowScope &) = delete;
+
+ private:
+  const wmWindow *previous_;
+};
+
+/**
+ * The window an Undo write of a Main whose window manager is `wm` records (writefile's
+ * `current_screen_compat`): the innermost #BLO_UndoWindowScope's when it is one of `wm`'s windows,
+ * else the first window with the OS focus, else the first window; null without windows.
+ */
+wmWindow *BLO_undo_write_window(wmWindowManager *wm);
 
 /**
  * \return Success.

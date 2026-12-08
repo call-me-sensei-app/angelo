@@ -127,12 +127,15 @@ class PreviewImageLifecycleTests(unittest.TestCase):
         namespace = {'Path': Mock(return_value=SimpleNamespace(is_file=lambda: True)),
             'blf': SimpleNamespace(load=Mock(side_effect=(5, 6))),
             'wrap': SimpleNamespace(cache_clear=Mock()), '_font': 99, '_mono': 100,
-            'bpy': SimpleNamespace(utils=SimpleNamespace(system_resource=Mock(return_value=''))),
+            'bpy': SimpleNamespace(utils=SimpleNamespace(system_resource=Mock(return_value='')),
+                                   app=SimpleNamespace(background=True)),   # reload_fonts makes no shader in background.
+            'chat_selection': SimpleNamespace(fonts_changed=Mock()),
             'chat_replies': SimpleNamespace(_layout=SimpleNamespace(cache_clear=Mock()))}
         exec(compile(ast.Module(body=[function], type_ignores=[]), str(root / 'chat_view.py'), 'exec'), namespace)
         namespace['reload_fonts']()
         self.assertEqual((namespace['_font'], namespace['_mono']), (5, 6))
         namespace['wrap'].cache_clear.assert_called_once()
+        namespace['chat_selection'].fonts_changed.assert_called_once_with()
         namespace['chat_replies']._layout.cache_clear.assert_called_once()  # Reply layouts hold font ids.
         ui_source = (root / 'ui.py').read_text()
         self.assertIn('bpy.app.handlers.load_post.append(document_load_post)', ui_source)

@@ -91,8 +91,8 @@ def top_bar_point(name):
     """Inside a top-bar button: Chat, Studio and Flows follow Chat's left edge (chat_toggle.anchors), each as wide as
     top_bar_fit recorded it."""
     from angelo_agent import chat_toggle, top_bar_fit
-    left, _, bottom = chat_toggle.anchors[window().as_pointer()]
-    fitted = top_bar_fit.widths[window().as_pointer()]
+    left, _, bottom = chat_toggle.anchors[window().session_uid]
+    fitted = top_bar_fit.widths[window().session_uid]
     x = left
     for each in ("chat", "studio", "flows"):
         _, units, unit = fitted[each]
@@ -238,11 +238,11 @@ def tick():
             if not wait(phase, lambda: tabs.active(window(), "flows")):
                 return .2
             area = window().screen.areas[0]
-            if not wait("flows_rows", lambda: bool((flow_window._bars.get(area.as_pointer(), {}).get("drawn") or {})
+            if not wait("flows_rows", lambda: bool((flow_window._bars.get(area.session_uid, {}).get("drawn") or {})
                                                    .get("start_rows")), limit=6):
                 return .2
             looks = state["flows_tab"] = tab_area_looks(capture("tabs-2-generation-flows-tab.png"))
-            drawn = flow_window._bars[area.as_pointer()]["drawn"]
+            drawn = flow_window._bars[area.session_uid]["drawn"]
             state["flows_drawn"] = drawn
             checks["flows_switches_to_a_full_area_flows_tab_with_its_start_page"] = (
                 looks["areas"] == 1 and not looks["stock_header"] and looks["content"] > 0.015

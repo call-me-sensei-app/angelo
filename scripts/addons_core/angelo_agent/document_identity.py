@@ -167,15 +167,6 @@ def elsewhere(record, identity, path, file):
                 and not same_document(record["id"], record["path"], identity, path, record["file"], file))
 
 
-def _private(ui, path):
-    """A path inside Angelo's own state folder (its checkpoints and Restore copies), never the person's document."""
-    try:
-        root = _canonical(ui.state_directory())
-    except Exception:   # No state folder known (a host without one): nothing is private by this rule.
-        return False
-    return _canonical(path) == root or _canonical(path).startswith(root.rstrip(os.sep) + os.sep)
-
-
 def _text(value, limit):
     """A string a session can store: within ``limit``, no NUL, and valid UTF-8 (any printable or not)."""
     try:
@@ -384,6 +375,8 @@ def after_load(ui, *, failed=False):
     before the load): the open document's identity; each chat that left the outgoing document is rebound when
     this is the same document, else invalidated as before; a restored chat waiting for this file binds to it."""
     global _open, _leaving, _previous
+    from .chat_workspace_retention import reset_document_protection
+    reset_document_protection()
     left, _leaving = _leaving, None
     previous, _previous = _previous or _open[1:], None
     path = ui.bpy.data.filepath or ""
@@ -441,9 +434,10 @@ def after_save(ui):
     save (``save_pre("")``), a Save Copy (written elsewhere) or a save into Angelo's state folder (module docstring)."""
     global _open, _saving
     target, _saving = _saving, None
-    path = ui.bpy.data.filepath or ""
-    if not target or not path or _canonical(target) != _canonical(path) or _private(ui, target):
+    from . import chat_workspace
+    if not chat_workspace.saved_document(ui, target):
         return
+    path = ui.bpy.data.filepath
     # A new file after every save (a temporary one renamed over it): as the save identified the file it wrote.
     file = saved_file_identity(path)
     _open = (ui._document_serial, current(ui), path, file)

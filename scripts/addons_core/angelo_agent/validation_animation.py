@@ -15,17 +15,10 @@ FRAME_EPSILON = .0001
 
 
 def _channelbag(obj):
-    animation = getattr(obj, "animation_data", None)
-    action = getattr(animation, "action", None)
-    slot = getattr(animation, "action_slot", None)
-    if action is None or slot is None:
-        return None
-    for layer in getattr(action, "layers", ()):
-        for strip in layer.strips:
-            bag = strip.channelbag(slot) if hasattr(strip, "channelbag") else None
-            if bag is not None:
-                return bag
-    return None
+    """The channels a keyframes check reads: the active layer's, the ones keys go into (one rule with the kernels:
+    ``anim_channels.channelbag``)."""
+    from .anim_channels import channelbag
+    return channelbag(obj)
 
 
 def _keyframes(reader, obj, check):
@@ -80,9 +73,9 @@ def _shape_key(reader, obj, check):
         return exists == check.get("exists", True), {"exists": exists}
     observed = {"exists": True, "value": float(block.value)}
     if "value" in check:
-        bag = _channelbag(key)
+        from .anim_channels import owner_curves   # Every layer's: a curve below the active layer animates it too.
         path = 'key_blocks["%s"].value' % block.name.replace('"', '\\"')
-        if bag is not None and bag.fcurves.find(path) is not None:
+        if any(curve.data_path == path for curve in owner_curves(key)):
             raise Inconclusive("An animated shape-key value can differ from its stored value")
         tolerance = check.get("tolerance", max(1e-6, 4e-7 * abs(check["value"])))
         return values_near(float(block.value), check["value"], tolerance), observed
@@ -96,6 +89,10 @@ def _nla(reader, obj, check):
     reader.spend(1)
     passed = tracks >= check.get("minimum_tracks", 0) and ("active_action" not in check or action == check["active_action"])
     observed = {"tracks": tracks, "active_action": action}
+    if any(key in check for key in ("layers", "absent_layers", "active_layer")):
+        from .validation_anim_edits import layer_structure
+        structure, details = layer_structure(reader, obj, check)
+        passed, observed = passed and structure, dict(observed, **details)
     if any(key in check for key in ("action", "track_names", "absent_tracks", "absent_strips", "strip")):
         from .validation_anim_edits import nla_structure
         structure, details = nla_structure(reader, obj, check)

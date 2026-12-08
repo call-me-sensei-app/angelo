@@ -6167,6 +6167,37 @@ void UV_OT_select_overlap(wmOperatorType *ot)
                   "Extend selection rather than clearing the existing selection");
 }
 
+void uvedit_select_faces_by_tag_multi(bContext *C,
+                                      const Span<Object *> objects,
+                                      const bool extend,
+                                      const FunctionRef<bool(Object &obedit, BMesh &bm)> tag_faces)
+{
+  Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
+  Scene *scene = CTX_data_scene(C);
+  const ToolSettings *ts = scene->toolsettings;
+
+  if (!extend) {
+    uv_select_all_perform_multi(scene, objects, SEL_DESELECT);
+  }
+  for (Object *obedit : objects) {
+    BMesh *bm = BKE_editmesh_bmesh_get_for_write(obedit);
+    BM_mesh_elem_hflag_disable_all(bm, BM_FACE, BM_ELEM_TAG, false);
+    if (tag_faces(*obedit, *bm)) {
+      uv_select_flush_from_tag_face(scene, obedit, true);
+      if (ts->uv_flag & UV_FLAG_SELECT_SYNC) {
+        ED_uvedit_select_sync_flush(ts, bm, true);
+      }
+      else {
+        ED_uvedit_selectmode_flush(scene, bm);
+      }
+      uv_select_tag_update_for_object(depsgraph, ts, obedit);
+    }
+    else if (!extend) {
+      uv_select_tag_update_for_object(depsgraph, ts, obedit);
+    }
+  }
+}
+
 enum class UVWinding {
   Positive = 0,
   Negative = 1,

@@ -16,9 +16,11 @@
 #include "BLI_fileops.hh"
 #include "BLI_function_ref.hh"
 #include "BLI_listbase.hh"
+#include "BLI_memory_utils.hh"
 #include "BLI_path_utils.hh"
 #include "BLI_string.hh"
 #include "BLI_string_utils.hh"
+#include "BLI_threads.hh"
 
 #include "BKE_context.hh"
 #include "BKE_idprop.hh"
@@ -286,6 +288,19 @@ static void bpy_run_with_context_or_null(bContext *C, FunctionRef<void()> fn)
     BPY_context_update(C_prev);
   }
   bpy_context_clear(C, &gilstate);
+}
+
+void BPY_run_with_temporary_context(bContext *C, FunctionRef<void()> fn)
+{
+  BLI_assert(BLI_thread_is_main());
+  const PyGILState_STATE gilstate = PyGILState_Ensure();
+  bContext *previous = BPY_context_get();
+  BLI_SCOPED_DEFER([&]() {
+    BPY_context_update(previous);
+    PyGILState_Release(gilstate);
+  });
+  BPY_context_update(C);
+  fn();
 }
 
 /**

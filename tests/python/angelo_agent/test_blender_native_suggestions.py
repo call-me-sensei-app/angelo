@@ -172,7 +172,7 @@ def tick():
         if state["phase"] == "chat":
             area = next(a for a in window.screen.areas if console.is_chat(a))
             capture("chat-setup-hint.png", window)
-            view = chat_view._views[area.as_pointer()]
+            view = chat_view._views[area.session_uid]
             # The chat offers each detected sign-in as a Connect button; drawing it creates nothing.
             offered_in_chat = [value for _, action, value in view["hits"] if action == "welcome_connect"]
             checks["chat_offers_detected_sign_ins_as_connect_buttons"] = (

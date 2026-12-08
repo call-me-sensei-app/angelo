@@ -375,6 +375,7 @@ inline TReturnType metalrt_visibility_test_shadow(
 
   if ((kernel_data_fetch(objects, object).visibility & payload.visibility) == 0) {
     result.accept = false;
+    result.continue_search = true;
     return result;
   }
 

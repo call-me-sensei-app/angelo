@@ -11,16 +11,20 @@ side (another Angelo open, two first launches at once), links, retained sign-in 
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
+import contextlib
 import errno
+import gc
 import json
 import ntpath
 import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import uuid
+import weakref
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,16 +33,20 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 sys.path.insert(0, str(HERE))
 from snapshot_fixtures import blend_v1, scene_blocks  # noqa: E402
+import host_waits  # noqa: E402
 import platform_env  # noqa: E402
+from startup_heap import startup_heap  # noqa: E402
 from platform_env import link_text  # noqa: E402
 from host_test_policy import environment_skip  # noqa: E402
 from angelo_agent.checkpoint_filesystem import anchored_files_supported  # noqa: E402
 from angelo_agent import (carry_over_moves, carry_over_processes as processes, carry_over_records,  # noqa: E402
-                          folder_moves, settings_import, state_paths, storage, version_carry_over as carry)
+                          folder_moves, session_group_commit, session_journal, session_lease,
+                          sessions as sessions_module, settings_import, state_paths, storage,
+                          version_carry_over as carry)
 from angelo_agent.checkpoints import CheckpointStore  # noqa: E402
 from angelo_agent.files import FileWorkspace  # noqa: E402
 from angelo_agent.references import ReferenceStore  # noqa: E402
-from angelo_agent.sessions import SessionCollection, SessionStore  # noqa: E402
+from angelo_agent.sessions import SessionCollection, SessionStore, read_transcript  # noqa: E402
 from angelo_agent.snapshot_ingest import ingest_snapshot  # noqa: E402
 from angelo_agent.task_memory import new_memory, scope_token  # noqa: E402
 
@@ -59,9 +67,120 @@ def inventory(folder):
     return found
 
 
+
+# Leases as the operating system holds them ------------------------------------------------------------------------
+# The rename cases below judge a lease by its descriptor and its OS lock, never by ``session_lease._held``: a record
+# dropped while its descriptor stays open would still keep a folder from moving on NTFS.
+
+def lease_files(root):
+    """Every lease file under ``root``."""
+    return sorted(Path(root).rglob("*.lease")) if Path(root).is_dir() else []
+
+
+def lease_locked(lease):
+    """True while some open descriptor holds the OS lock on ``lease`` (``session_lease._lock``'s), asked through a
+    fresh descriptor of this test's own, as another process sees it."""
+    descriptor = os.open(lease, os.O_RDWR | getattr(os, "O_BINARY", 0))
+    try:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(descriptor, session_lease._LOCK_AT, os.SEEK_SET)
+            try:
+                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            except PermissionError:   # The byte is locked through another handle.
+                return True
+            os.lseek(descriptor, session_lease._LOCK_AT, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+            return False
+        import fcntl
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(descriptor)
+
+
+def lease_descriptors(root):
+    """``{lease file: (descriptor, (device, index))}`` for this process's leases under ``root``: where to look only;
+    whether each is still open is the descriptor's own answer (``descriptor_open``)."""
+    with session_lease._guard:
+        held = {identity: lock.descriptor for identity, lock in session_lease._held.items()}
+    found = {}
+    for lease in lease_files(root):
+        status = os.lstat(lease)
+        identity = (status.st_dev, status.st_ino)
+        if identity in held:
+            found[lease] = (held[identity], identity)
+    return found
+
+
+def descriptor_open(descriptor, identity):
+    """True while ``descriptor`` is open on the lease file ``identity`` names (a closed number reused for another
+    file is not)."""
+    try:
+        status = os.fstat(descriptor)
+    except OSError:
+        return False
+    return (status.st_dev, status.st_ino) == identity
+
+
+def ntfs_rename(real, watched):
+    """``folder_moves.move_entry`` as NTFS answers it: a folder with an open handle on a file inside is not renamed
+    (WinError 5, even with FILE_SHARE_DELETE). Open means a lease the OS still holds locked, or one of the
+    ``watched`` descriptors (``lease_descriptors``) still open on a lease inside."""
+    def rename(source, target):
+        plain = Path(str(source).removeprefix("\\\\?\\"))
+        if plain.is_dir() and not plain.is_symlink():
+            inside = lease_files(plain)
+            if any(lease_locked(lease) for lease in inside) or any(
+                    descriptor_open(*watched[lease]) for lease in inside if lease in watched):
+                raise PermissionError(errno.EACCES, "[WinError 5] Access is denied", str(source), None, str(target))
+        return real(source, target)
+    return rename
+
+
+def serve_last(store, state):
+    """``store``'s writer is the last one the journal daemon dispatches: once nothing is queued, one background append
+    of ``store``'s alone, then nothing queued again (an empty dispatch another chat left goes before it). Observed
+    through a test callback on each dispatch, held weakly so the observation keeps no writer (or lease) alive."""
+    def nothing_queued():
+        with session_group_commit._dispatch_lock:
+            return not session_group_commit._ready
+    dispatched, real = [], session_group_commit.GroupCommitWriter._drain_one_batch
+
+    def observed(writer):
+        dispatched.append(weakref.ref(writer))
+        return real(writer)
+
+    host_waits.until(nothing_queued, what="the journal daemon's queue")
+    with patch.object(session_group_commit.GroupCommitWriter, "_drain_one_batch", observed):
+        state["messages"].append({"role": "user", "text": "served last"})
+        with patch.object(sessions_module, "VERIFY_JOURNAL", False):
+            store.save(state, barrier=False)
+        store.flush()
+        host_waits.until(nothing_queued, what="the journal daemon's queue")
+        last = dispatched[-1]() if dispatched else None
+    if last is not store._writer._group_commit:
+        raise AssertionError("the journal daemon's last dispatch was another chat's")
+
+
+def drop_in_cycle(folder):
+    """A chat store of ``folder`` that wrote its chat, then dropped while a reference cycle still holds it: its lease
+    stays open until a garbage collection (none while automatic GC is off) or the pre-rename sweep. First, every
+    share a store dropped by count handed to the lease closer is released, so what stays open is only the cycle's."""
+    host_waits.until(lambda: session_lease._closer_settled(time.monotonic()), what="the lease closer")
+    store = SessionStore(folder, str(uuid.uuid4()))
+    store.save(store.new("claude_subscription"))
+    store.cycle = [store]
+
+
 @unittest.skipUnless(anchored_files_supported(), environment_skip("descriptor-relative storage required"))
 class VersionCarryOverTests(unittest.TestCase):
     def setUp(self):
+        startup_heap(self)   # A rename's lease sweep collects only what this test made (startup_heap).
         self.temp = tempfile.TemporaryDirectory(prefix="angelo-carry-over-")
         self.addCleanup(self.temp.cleanup)
         self.product = Path(self.temp.name).resolve() / "Angelo"
@@ -93,12 +212,18 @@ class VersionCarryOverTests(unittest.TestCase):
         path.write_bytes(data)
         record = store.complete(record["id"])
         ingest_snapshot(store, record["id"])
-        FileWorkspace(workspace).execute("angelo_write_file", {"path": "notes.md", "content": "written by the agent"},
-                                         store, record["id"])
+        # Seed a pre-2.2.0 shared-workspace journal entry directly (2.3.0 journal() rejects legacy <state>/workspace).
+        from test_native_chat_workspace import _seed_legacy_journal
+        _seed_legacy_journal(store, record["id"], workspace, "notes.md")
+        (workspace / "notes.md").write_text("written by the agent")
         source = Path(self.temp.name) / "reference.png"
         source.write_bytes(PNG)
         attached = ReferenceStore(folder, self.session).import_images([source])[0]
         chats = SessionCollection(folder)
+        # Its first-use bootstrap loads and saves a chat through stores it drops, each lease share handed to the
+        # closer: none is left before going on (the closer drops a lease's record and closes its descriptor together).
+        host_waits.until(lambda: not lease_descriptors(folder / session_lease.FOLDER),
+                         what="the index bootstrap's leases closing")
         sessions = SessionStore(folder, self.session)
         state = sessions.new("claude_subscription")
         memory = new_memory(str(folder.resolve()))
@@ -108,6 +233,7 @@ class VersionCarryOverTests(unittest.TestCase):
                      runtime_sessions={"claude_subscription": {"native_id": str(uuid.uuid4()), "synced_length": 1,
                                                                "toolset_version": 40}})
         sessions.save(state)
+        session_lease.release(sessions)   # Closed now, as the earlier version closes it: no share waits for the closer.
         chats.update(state)
         chats.save()
         (folder / "jobs.json").write_text(json.dumps({"version": 1, "jobs": [{"id": "j1", "detail": {
@@ -164,7 +290,7 @@ class VersionCarryOverTests(unittest.TestCase):
 
     def test_a_chat_used_after_the_move_resumes_its_new_native_context(self):
         self.seed()
-        self.carry()
+        self.assertEqual(self.carry().status, "migrated")
         sessions = SessionStore(self.new, self.session)
         state = sessions.load()
         state.update(native_id="started-after-the-move", updated=time.time() + 1)
@@ -257,6 +383,7 @@ class VersionCarryOverTests(unittest.TestCase):
         chats = SessionCollection(self.new)
         chats.update(newer_state)
         chats.save()
+        del newer   # The next launch: this one's stores are gone (a live one's lease refuses the move).
         listed = set(SessionCollection(self.old).records)
         result = self.carry()
         self.assertEqual(result.status, "migrated", result.message)
@@ -318,6 +445,47 @@ class VersionCarryOverTests(unittest.TestCase):
                 self.assertFalse(carry._others_running())
         self.assertTrue(any(pid == os.getpid() for pid, _parent, _name in processes.process_table()),
                         "this platform's list includes this process")
+
+    def test_two_questions_two_lists_folder_safety_and_the_desktop(self):
+        """Break-it SHOULD-3 and delta2 S3/S4: the same user's Angelo in another Windows session keeps the folder from
+        moving but never denies the desktop's hidden start; another account's never counts; a list that can't be read
+        is said as such."""
+        from angelo_agent import headless_window
+        rows = [(4, 0, "System"), (10, 4, "Angelo.exe"), (12, 4, "Angelo.exe"), (13, 4, "Angelo.exe")]
+        # 10: this user, another session (an SSH worker); 12: another account; 13: unreadable owner.
+        owners = {10: True, 12: False, 13: None}
+        with patch.object(processes, "angelo_image", return_value=True), \
+                patch.object(processes, "same_user", side_effect=owners.get):
+            self.assertTrue(processes.others_of(rows[:2], "C:\\A\\Angelo.exe", 99, processes.users_angelo),
+                            "folder safety: this user in any session")
+            self.assertFalse(processes.others_of(rows[:1] + rows[2:3], "C:\\A\\Angelo.exe", 99, processes.users_angelo),
+                             "another account's Angelo never holds this account's folder")
+            self.assertTrue(processes.others_of(rows[:1] + rows[3:], "C:\\A\\Angelo.exe", 99, processes.users_angelo),
+                            "an owner that can't be read fails closed")
+        with patch.object(processes, "windows_table", return_value=rows), \
+                patch.object(processes, "this_session_pids", return_value={4}), \
+                patch.object(processes, "angelo_image", return_value=True):
+            self.assertEqual(processes.process_table("win32"), rows, "every process, for folder safety")
+            self.assertFalse(headless_window._others_running("C:\\A\\Angelo.exe", "win32"),
+                             "the desktop: only this session's")
+        with patch.object(processes, "windows_table", return_value=rows), \
+                patch.object(processes, "this_session_pids", side_effect=OSError(5, "denied")):
+            with self.assertRaises(headless_window.HeadlessUnavailable) as caught:
+                headless_window._others_running("C:\\A\\Angelo.exe", "win32")
+            self.assertEqual(caught.exception.code, "process_list_unreadable", "never an Angelo that isn't there")
+        install = Path(tempfile.mkdtemp(prefix="angelo-install-"))
+        self.addCleanup(shutil.rmtree, install, True)
+        (install / "5.3" / "scripts" / "modules").mkdir(parents=True)
+        (install / "5.3" / "scripts" / "modules" / "angelo_identity.json").write_text("{}")
+        other = Path(tempfile.mkdtemp(prefix="other-tool-"))
+        self.addCleanup(shutil.rmtree, other, True)
+        from angelo_agent import process_identity
+        for image, expected in ((str(install / "Angelo.exe"), True), (str(other / "Angelo.exe"), False), ("", True)):
+            with self.subTest(image=image), patch.object(process_identity, "_windows_executable", return_value=image):
+                self.assertEqual(processes.angelo_image(1234), expected, "unreadable counts: it fails closed")
+        if os.name == "nt":   # The live lists: this process is in its own session's, and is its own user's.
+            self.assertIn(os.getpid(), processes.this_session_pids())
+            self.assertIs(processes.same_user(os.getpid()), True)
 
     def test_a_move_already_under_way_finishes_with_renames_only_while_another_angelo_runs(self):
         self.seed()
@@ -393,16 +561,20 @@ class VersionCarryOverTests(unittest.TestCase):
         legacy = self.old_config / state_paths.LEGACY_STATE_FOLDER / "codex-profile/codex_api"
         legacy.mkdir(parents=True)
         self.seed()
-        self.carry()
+        self.assertEqual(self.carry().status, "migrated")
         self.assertEqual(storage.native_profile_directory(self.new, "codex-profile", "codex_api"), legacy)
 
     def test_a_brief_from_any_other_profile_is_still_dropped(self):
         self.seed()
-        sessions = SessionStore(self.old, self.session)
-        state = sessions.load()
+        # On disk as another profile left it (a save here would already clean it: sessions._cleaned_memory).
+        path = SessionStore(self.old, self.session).path
+        state = read_transcript(path)
         state["task_memory"]["scope"]["profile"] = scope_token("/some/other/profile")
-        sessions.save(state)
-        self.carry()
+        path.write_text(json.dumps(state))
+        self.assertEqual(read_transcript(path)["task_memory"]["brief"]["objective"], "Keep the earlier version's brief")
+        result = self.carry()
+        self.assertEqual(result.status, "migrated", result.message)
+        self.assertTrue((self.new / "sessions" / (self.session + ".json")).is_file(), "the chat did not come over")
         self.assertEqual(SessionStore(self.new, self.session).load()["task_memory"]["brief"]["objective"], "")
 
     def test_windows_paths_use_the_extended_length_form(self):
@@ -434,6 +606,7 @@ class VersionCarryOverTests(unittest.TestCase):
             spelled, prefix = carry_over_moves.long_path, "\\\\?\\"
         else:
             spelled, prefix = (lambda path: "//" + os.path.abspath(str(path)).lstrip("/")), "//"
+        session_lease.release_for_migration()   # Direct Mover test (bypasses carry_over()); release seed's leases first.
         mover, top = carry_over_moves.Mover(self.new / "kept-from-5.2"), sorted(os.listdir(self.old))
         with patch.object(carry_over_moves, "long_path", spelled), patch.multiple(
                 os, **{name: spy(name) for name in names}):
@@ -496,6 +669,7 @@ class VersionCarryOverTests(unittest.TestCase):
         state["messages"].append({"role": "user", "text": "Later, in Angelo 1.0"})
         state["updated"] = time.time()
         sessions.save(state)
+        del sessions   # The next launch: this one's stores are gone (a live one's lease refuses the move).
         self.assertEqual(self.carry().status, "migrated")
         texts = [m.get("text") for m in SessionStore(self.new, self.session).load()["messages"]]
         self.assertIn("Later, in Angelo 1.0", texts)
@@ -563,7 +737,10 @@ class VersionCarryOverTests(unittest.TestCase):
         state = here.new("claude_subscription")
         state.update(native_id="started-here", updated=time.time() - 30)
         here.save(state)
-        self.carry()
+        del here   # The next launch: this one's stores are gone (a live one's lease refuses the move).
+        result = self.carry()
+        self.assertEqual(result.status, "migrated", result.message)
+        self.assertTrue((self.new / "sessions" / (self.session + ".json")).is_file(), "the chat did not come over")
         self.assertEqual(SessionStore(self.new, state["id"]).load()["native_id"], "started-here")
         self.assertIsNone(SessionStore(self.new, self.session).load()["native_id"])
 
@@ -623,9 +800,304 @@ class VersionCarryOverTests(unittest.TestCase):
         (self.old / "codex-profile/x").mkdir(parents=True)
         (self.old / "pointers.json").write_text(json.dumps({"profile": str(self.old / "codex-profile/x"),
                                                             "work": str(self.old / "workspace")}))
-        self.carry()
+        result = self.carry()
+        self.assertEqual(result.status, "migrated", result.message)
         moved = json.loads((self.new / "pointers.json").read_text())
         self.assertEqual(moved, {"profile": str(self.old / "codex-profile/x"), "work": str(self.new / "workspace")})
+
+    def gc_disabled(self):
+        """Automatic cyclic GC off for this test: a dropped store in a cycle keeps its lease until a collection."""
+        was_enabled = gc.isenabled()
+        gc.collect()
+        gc.disable()
+        self.addCleanup(lambda: gc.enable() if was_enabled else None)
+
+    def fixture_home(self):
+        """A home of this fixture's own, every per-user folder variable inside it: registration's real migrations
+        (``data_migration``) look nowhere else."""
+        home = Path(self.temp.name) / "home"
+        home.mkdir(exist_ok=True)
+        return {"HOME": str(home), "USERPROFILE": str(home), "APPDATA": str(home / "AppData/Roaming"),
+                "LOCALAPPDATA": str(home / "AppData/Local"), "XDG_STATE_HOME": str(home / ".local/state"),
+                "XDG_DATA_HOME": str(home / ".local/share"), "XDG_CONFIG_HOME": str(home / ".config")}
+
+    @contextlib.contextmanager
+    def addon_with_real_migrations(self, calls):
+        """``angelo_agent`` as Blender registers it, every module stubbed but the three startup migrations, under a
+        fixture-local home, with this launch's carry-over not run yet and no other Angelo open."""
+        from types import SimpleNamespace
+        import angelo_agent
+        from angelo_agent import data_migration, state_migration
+        from test_native_own_addon_register import OwnAddonTests, Recorder
+
+        fake_bpy = SimpleNamespace(
+            app=SimpleNamespace(background=True, handlers=SimpleNamespace(load_post=[], persistent=lambda fn: fn)),
+            utils=SimpleNamespace(user_resource=lambda kind: str(self.config)),
+        )
+        real = {"data_migration", "version_carry_over", "state_migration"}
+        stubs = {name: Recorder(calls, name) for name in OwnAddonTests.MODULES if name not in real}
+        stubs["product_env"].deprecated_in_use = lambda: []
+        modules = {"bpy": fake_bpy, "_console_angelo": None, "_console_angelo_genai": None,
+                   "angelo_agent.update_restart": Recorder(calls, "update_restart"),
+                   **{"angelo_agent." + name: stub for name, stub in stubs.items()}}
+        missing = object()
+        with platform_env.cleared(self.fixture_home(), ANGELO_HEADLESS="0"), \
+                patch.dict(sys.modules, modules), \
+                patch.object(carry, "_ran", False), patch.object(carry, "last_result", None), \
+                patch.object(carry, "_others_running", lambda: False), \
+                patch.object(data_migration, "last_result", None), patch.object(state_migration, "last_result", None):
+            before = {name: getattr(angelo_agent, name, missing) for name in stubs}
+            for name, stub in stubs.items():
+                setattr(angelo_agent, name, stub)
+            try:
+                yield angelo_agent
+            finally:
+                for name, value in before.items():
+                    if value is missing:
+                        delattr(angelo_agent, name)
+                    else:
+                        setattr(angelo_agent, name, value)
+
+    def bounded(self, function, what):
+        """``function()`` on a thread of its own: a hang (a lock a finalizer waits on) fails within the cap."""
+        outcome = {}
+
+        def run():
+            try:
+                function()
+            except BaseException as exc:
+                outcome["error"] = exc
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(timeout=host_waits.CAP_S)
+        self.assertFalse(worker.is_alive(), what + " hung")
+        if "error" in outcome:
+            raise outcome["error"]
+
+    def released_at_cleanup(self, *stores):
+        """Before the temporary folder goes (NTFS refuses removing a folder with a file open in it): every queue of
+        ``stores`` drained first (a pending batch pins its store, and a queued write can take a released lease
+        again), then each surviving store's lease released and the garbage collected; then, waited for within the cap,
+        every lease descriptor that was open under the product folder is closed and no lease there is OS-locked. Weak
+        references only, so the test's own drops still decide when each store goes."""
+        held = [(weakref.ref(store), weakref.ref(store._writer)) for store in stores]
+
+        def release():
+            for _store, writer in held:
+                group = getattr(writer(), "_group_commit", None)
+                if group is not None:
+                    self.assertTrue(group.wait_idle(host_waits.CAP_S), "a chat's queued writes did not drain")
+                group = None
+            opened = lease_descriptors(self.product)
+            for store, writer in held:
+                for alive in (store(), writer()):
+                    if alive is not None:
+                        session_lease.release(alive)
+                alive = None
+            gc.collect()
+            descriptors = list(opened.values())
+
+            def closed():
+                return (not any(descriptor_open(*one) for one in descriptors)
+                        and not any(lease_locked(lease) for lease in lease_files(self.product)))
+            host_waits.until(closed, what="every lease under the product folder closed before it is removed")
+
+        self.addCleanup(release)
+
+    def stream(self, *chats, count=25):
+        """Each ``(store, state)`` saves ``count`` non-barrier background appends, interleaved."""
+        with patch.object(sessions_module, "VERIFY_JOURNAL", False):
+            for idx in range(count):
+                for store, state in chats:
+                    state["messages"].append({"role": "user", "text": f"stream-{idx}"})
+                    store.save(state, barrier=False)
+
+    def test_dropped_session_stores_release_leases_before_windows_directory_rename(self):
+        """Windows refuses renaming a folder (WinError 5) while any file inside it has an open handle, even with
+        FILE_SHARE_DELETE. Right before a migration renames folders, ``carry_over`` calls
+        ``session_lease.release_for_migration()``, so uncollected stores from earlier tests or an add-on
+        disable/re-enable never block the rename even with automatic cyclic GC disabled. Judged by the descriptors
+        and the OS locks themselves; a chat this process still has open elsewhere keeps its lease."""
+        self.gc_disabled()
+        elsewhere = Path(self.temp.name).resolve() / "elsewhere"
+        elsewhere.mkdir(mode=0o700)
+        bystander = SessionStore(elsewhere, str(uuid.uuid4()))
+        bystander.save(bystander.new("claude_subscription"))
+        kept = session_lease.lease_path(bystander.path)
+        kept_descriptor = lease_descriptors(elsewhere)[kept]
+
+        def carried(pointers=None):
+            drop_in_cycle(self.old)
+            abandoned = lease_descriptors(self.old)
+            # With automatic GC off, the store dropped in a cycle still holds an open, locked lease until carry()
+            # sweeps it.
+            self.assertTrue(abandoned, "a store dropped in a cycle should hold an uncollected lease under gc.disable()")
+            self.assertTrue(all(descriptor_open(*held) and lease_locked(lease) for lease, held in abandoned.items()))
+            with patch.object(folder_moves, "move_entry", ntfs_rename(folder_moves.move_entry, abandoned)):
+                result = self.carry()
+            self.assertEqual(result.status, "migrated", result.message)
+            self.assertEqual([lease for lease, held in abandoned.items() if descriptor_open(*held)], [])
+            self.assertEqual([lease for lease in lease_files(self.new) if lease_locked(lease)], [])
+            self.assertTrue(descriptor_open(*kept_descriptor) and lease_locked(kept), "only unowned leases close")
+
+        self.seed()
+        carried()
+
+        # Also exercise the per-entry rename path (retained profile -> leases/ renamed directly, then pointers.json).
+        self.old = self.product / "5.4/config" / state_paths.STATE_FOLDER
+        self.config = self.product / "5.5/config"
+        self.new = self.config / state_paths.STATE_FOLDER
+        self.seed(self.old)
+        (self.old / "codex-profile/x").mkdir(parents=True)
+        (self.old / "pointers.json").write_text(json.dumps({"work": str(self.old / "workspace")}))
+        carried()
+        self.assertEqual(json.loads((self.new / "pointers.json").read_text()), {"work": str(self.new / "workspace")})
+        session_lease.release(bystander)
+        self.assertFalse(lease_locked(kept))
+
+    def test_first_registration_rename_after_settled_background_saves_closes_unowned_leases(self):
+        """The first registration's carry-over renames the earlier version's folder after two chats there streamed
+        background saves, settled before it: one closed (``session_lease.release``, as ``Controller.close`` on
+        disable) and the last the journal daemon dispatched, one dropped unclosed in a cycle. The real
+        ``angelo_agent.register()`` path, under the NTFS rename rule, finishes and leaves no lease open. Coverage
+        limits: ``serve_last`` counts a synchronous-fallback drain as a dispatch, and the direct
+        ``release_for_migration`` check above can also pass by garbage collection alone when the lease closer
+        releases first (the closer is not gated before ``_guard``), and since chat B is released before the
+        migration and chat A's descriptor is the one checked, a daemon retaining its last writer can still pass."""
+        self.gc_disabled()
+
+        # A still-live store's lease is preserved by release_for_migration(); only unowned leases close.
+        self.seed()
+        drop_in_cycle(self.old)
+        dropped = lease_descriptors(self.old)
+        self.assertTrue(dropped)
+        live_keep = SessionStore(self.old, str(uuid.uuid4()))
+        live_keep.save(live_keep.new("claude_subscription"))
+        live_lease = session_lease.lease_path(live_keep.path)
+        live = lease_descriptors(self.old)[live_lease]
+        session_lease.release_for_migration()
+        self.assertEqual([lease for lease, held in dropped.items() if descriptor_open(*held)], [])
+        self.assertTrue(descriptor_open(*live) and lease_locked(live_lease))
+        session_lease.release(live_keep)
+        self.assertFalse(descriptor_open(*live) or lease_locked(live_lease))
+        del live_keep
+
+        # Two real chats streaming non-barrier background group-commit saves in the earlier version's folder.
+        chat_a = SessionStore(self.old, str(uuid.uuid4()), async_commit=True)
+        chat_b = SessionStore(self.old, str(uuid.uuid4()), async_commit=True)
+        self.released_at_cleanup(chat_a, chat_b)
+        state_a = chat_a.new("claude_subscription")
+        state_b = chat_b.new("claude_subscription")
+        with patch.object(sessions_module, "VERIFY_JOURNAL", False):
+            chat_a.save(state_a, barrier=True)
+            chat_b.save(state_b, barrier=True)
+        self.stream((chat_a, state_a), (chat_b, state_b))
+        chat_a.flush()
+        chat_b.flush()
+        # The daemon's last dispatch is chat_b's, by name (a writer the daemon keeps would keep its lease).
+        serve_last(chat_b, state_b)
+        abandoned = lease_descriptors(self.old)[session_lease.lease_path(chat_a.path)]
+        self.assertTrue(descriptor_open(*abandoned))
+        session_lease.release(chat_b)
+        cycle = [chat_a, chat_b]
+        cycle.append(cycle)
+        del chat_a, chat_b, cycle, state_a, state_b
+        self.assertTrue(descriptor_open(*abandoned), "chat_a is dropped in a cycle, its lease still open")
+
+        calls = []
+        with self.addon_with_real_migrations(calls) as addon:
+            watched = lease_descriptors(self.old)
+            with patch.object(folder_moves, "move_entry", ntfs_rename(folder_moves.move_entry, watched)):
+                self.bounded(addon.register, "angelo_agent.register() during migration lease cleanup")
+            self.assertIsNotNone(carry.last_result)
+            self.assertEqual(carry.last_result.status, "migrated", carry.last_result.message)
+            self.assertIn("ui.register", calls)
+        self.assertFalse(descriptor_open(*abandoned))
+        self.assertEqual([lease for lease in lease_files(self.new) if lease_locked(lease)], [])
+        session_group_commit.flush_all()
+
+    def test_a_second_registration_with_no_work_never_flushes_or_sweeps(self):
+        """Disable and re-enable (register, unregister, register) with automatic GC on while two chats stream
+        background saves and one of them is dropped in a cycle: the second registration has nothing to move, so it
+        never calls ``flush_all()`` (a finalizer waiting on ``_by_path_lock`` deadlocked it there) nor the
+        pre-rename sweep. Known limit: coverage of a queued B write reacquiring after explicit release is
+        timing-dependent."""
+        was_enabled = gc.isenabled()
+        gc.enable()
+        self.addCleanup(lambda: None if was_enabled else gc.disable())
+        self.seed()   # The first registration moves an earlier version's state: its one sweep.
+        sweeps, flushes, calls = [], [], []
+        real_sweep = session_lease.release_for_migration
+
+        def sweep():
+            sweeps.append(threading.current_thread().name)
+            return real_sweep()
+
+        def refused_flush(*args, **kwargs):
+            flushes.append(threading.current_thread().name)
+            raise AssertionError("flush_all() was called during a registration")
+
+        with self.addon_with_real_migrations(calls) as addon, \
+                patch.object(session_lease, "release_for_migration", sweep):
+            self.bounded(addon.register, "the first registration")
+            self.assertEqual(carry.last_result.status, "migrated", carry.last_result.message)
+            self.assertEqual(len(sweeps), 1)
+
+            # This version's chats stream background saves; the add-on is disabled with work still queued.
+            chat_a = SessionStore(self.new, str(uuid.uuid4()), async_commit=True)
+            chat_b = SessionStore(self.new, str(uuid.uuid4()), async_commit=True)
+            self.released_at_cleanup(chat_a, chat_b)
+            state_a = chat_a.new("claude_subscription")
+            state_b = chat_b.new("claude_subscription")
+            with patch.object(sessions_module, "VERIFY_JOURNAL", False):
+                chat_a.save(state_a, barrier=True)
+                chat_b.save(state_b, barrier=True)
+            self.stream((chat_a, state_a), (chat_b, state_b))
+            self.bounded(addon.unregister, "the add-on's unregister()")
+            session_lease.release(chat_b)
+            cycle = [chat_a, chat_b]
+            cycle.append(cycle)
+            del chat_a, chat_b, cycle
+
+            with patch.object(session_group_commit, "flush_all", refused_flush), \
+                    patch.object(session_journal, "flush_all", refused_flush):
+                self.bounded(addon.register, "the second registration")
+            self.assertEqual(flushes, [], "a registration with nothing to move never flushes the journals")
+            self.assertEqual(len(sweeps), 1, "a registration with nothing to move never sweeps leases")
+            self.assertEqual(carry.last_result.status, "migrated", "the session keeps its first result")
+            self.assertEqual(calls.count("ui.register"), 2)
+        gc.collect()
+        session_group_commit.flush_all()
+
+    def test_release_for_migration_runs_only_when_a_rename_actually_happens(self):
+        """Normal no-work, isolated, and deferred launches never run the migration GC/lease sweep."""
+        from angelo_agent import data_migration, state_migration
+
+        calls = []
+        real_release = session_lease.release_for_migration
+
+        def counted():
+            calls.append(1)
+            return real_release()
+
+        with patch.object(session_lease, "release_for_migration", counted):
+            self.assertEqual(carry.carry_over(self.config, environ={"ANGELO_STATE_DIR": str(self.new)}).status, "isolated")
+            self.assertEqual(carry.carry_over(self.config, environ={}, others_running=lambda: False).status, "nothing")
+            self.assertEqual(data_migration.migrate_legacy_data(environ={"ANGELO_CONNECTIONS_DIR": str(self.new)}).status, "isolated")
+            self.assertEqual(state_migration.migrate_state_folder(self.config, environ={"ANGELO_STATE_DIR": str(self.new)}).status, "isolated")
+            self.assertEqual(state_migration.migrate_state_folder(self.config, environ={}).status, "nothing")
+            self.assertEqual(calls, [])
+
+            self.seed()
+            self.assertEqual(carry.carry_over(self.config, environ={}, others_running=lambda: True).status, carry.DEFERRED)
+            self.assertEqual(calls, [])
+
+            self.assertEqual(carry.carry_over(self.config, environ={}, others_running=lambda: False).status, "migrated")
+            self.assertEqual(len(calls), 1)
+
+            self.assertEqual(carry.carry_over(self.config, environ={}, others_running=lambda: False).status, "nothing")
+            self.assertEqual(len(calls), 1)
 
     # Beside the move ---------------------------------------------------------------------------------------------
 
@@ -638,6 +1110,9 @@ class VersionCarryOverTests(unittest.TestCase):
         (self.old_config / settings_import.GPU_STARTUP_RECORD).write_text("vulkan failed\n")
         (self.old.parent.parent / settings_import.BACKUP_FOLDER).mkdir()
         (self.old.parent.parent / "scripts/addons").mkdir(parents=True)
+        # A relink a crash stopped: its twin reaches the state too, and is no setting either.
+        twin = carry.links.twin_of(self.old)
+        twin.symlink_to(self.old, target_is_directory=True)
         target = Path(self.temp.name) / "copy"
         root = self.old.parent.parent
         shutil.copytree(root, target, symlinks=True, ignore=settings_import.previous_ignore(root))

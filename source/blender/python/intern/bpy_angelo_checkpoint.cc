@@ -2,14 +2,19 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 /** Private synchronous checkpoint capability. A Python dictionary never certifies bytes. */
 #include <Python.h>
+#include <algorithm>
 #include <array>
+#include <cerrno>
 #include <climits>
+#include <cstdint>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <optional>
 #include <limits>
 #include <string>
 #include <utility>
+#include <fcntl.h> /* O_* / _O_* flags, F_DUPFD_CLOEXEC. */
 #include <sys/stat.h>
 #ifdef WIN32
 #  include <io.h>
@@ -22,6 +27,7 @@
 #include "BLI_memory_utils.hh"
 #include "BLI_vector.hh"
 #include "BLI_fileops.hh"
+#include "BLI_function_ref.hh"
 #include "BKE_context.hh"
 #include "BKE_callbacks.hh"
 #include "BKE_global.hh"
@@ -29,14 +35,19 @@
 #include "BKE_main.hh"
 #include "BLO_readfile.hh"
 #include "DNA_windowmanager_types.h"
+#include "ED_undo.hh"
 #include "WM_api.hh"
 #include "bpy_capi_utils.hh"
 #include "bpy_app_handlers.hh"
 #include "bpy_angelo_checkpoint.hh"
 #include "bpy_angelo_checkpoint_binding.hh"
+#include "bpy_angelo_undo.hh"
 #include "../../windowmanager/intern/wm_checkpoint.hh"
 
 namespace blender {
+/* Registered on `_bpy` during module init (implemented in `bpy_angelo_wake.cc`). */
+int BPY_angelo_wake_register_extra(PyObject *bpy_mod);
+
 namespace {
 constexpr const char *capture_name = "angelo.native_checkpoint_capture";
 struct FileStamp {
@@ -820,7 +831,8 @@ constexpr const char *restore_name = "angelo.native_checkpoint_restore";
 struct NativeRestore {
   PyObject *resource = nullptr;
   bool active = false, attempted = false, consuming = false;
-  std::string identity, logical_path;
+  bool one_file_replaced = false;
+  std::string identity, logical_path, one_file_session;
   int base = -1, runtime = -1;
   FileStamp base_stamp, runtime_stamp;
   std::unique_ptr<ed::sculpt_paint::checkpoint::DecodePlan> plan;
@@ -959,14 +971,24 @@ static PyObject *restore_admission_end_target_call(PyObject *, PyObject *capsule
 /** ``prepare_restore(recovery, admission=None)``: decode and read the prepared pair. With an
  * admission (``restore_admission``), every admission here reads the RAM plus what that Restore's
  * safety capture took, and how it ended is recorded in it (``restore_admission_state``). */
-static PyObject *prepare_restore_call(PyObject *, PyObject *args)
+static PyObject *prepare_restore(PyObject *resource, PyObject *admission_capsule, const bool one_file)
 {
   using namespace ed::sculpt_paint::checkpoint;
-  PyObject *resource, *admission_capsule = Py_None;
-  if (!require_main_thread() || !PyArg_ParseTuple(args, "O|O", &resource, &admission_capsule) ||
-      !exact_recovery(resource))
-  {
-    return nullptr;
+  if (!require_main_thread() || !exact_recovery(resource)) { return nullptr; }
+  auto restore = std::make_unique<NativeRestore>();
+  if (one_file) {
+    PyObject *session = PyObject_CallMethod(resource, "_native_one_file_session", nullptr);
+    if (!session) { return nullptr; }
+    const char *value = PyUnicode_CheckExact(session) ? PyUnicode_AsUTF8(session) : nullptr;
+    CaptureID session_id;
+    if (value && parse_capture_id(value, session_id)) {
+      restore->one_file_session = value;
+    }
+    Py_DECREF(session);
+    if (restore->one_file_session.empty()) {
+      PyErr_SetString(PyExc_ValueError, "One-file recovery requires a verified request checkpoint");
+      return nullptr;
+    }
   }
   RestoreAdmission *admission = nullptr;
   if (admission_capsule != Py_None) {
@@ -981,7 +1003,6 @@ static PyObject *prepare_restore_call(PyObject *, PyObject *args)
     admission->consumed = true;
   }
   AdmissionOutcome outcome(admission ? &admission->prepare : nullptr);
-  auto restore = std::make_unique<NativeRestore>();
   restore->resource = Py_NewRef(resource);
   PyObject *binding = PyObject_CallMethod(resource, "_native_begin", nullptr);
   if (!binding) { Py_DECREF(restore->resource); return nullptr; }
@@ -991,11 +1012,13 @@ static PyObject *prepare_restore_call(PyObject *, PyObject *args)
   bool success = PyArg_ParseTuple(binding, "ssii", &identity, &logical_path,
                                    &restore->base, &restore->runtime) &&
                  parse_capture_id(identity, capture_id);
+  const bool has_runtime = restore->runtime != -1;
   if (success) {
     restore->identity = identity;
     restore->logical_path = logical_path;
     success = file_stamp(restore->base, restore->base_stamp) && restore->base_stamp.bytes &&
-              file_stamp(restore->runtime, restore->runtime_stamp) && restore->runtime_stamp.bytes;
+              (has_runtime ? (file_stamp(restore->runtime, restore->runtime_stamp) &&
+                              restore->runtime_stamp.bytes) : one_file);
   }
   Py_DECREF(binding);
   ReportList reports;
@@ -1018,7 +1041,7 @@ static PyObject *prepare_restore_call(PyObject *, PyObject *args)
   size_t base_backing_bytes = 0;
   success = success && WM_checkpoint_memory_limits(limits, restore->base_stamp.bytes, &reports, &base_backing_bytes);
   const char *error = nullptr;
-  if (success) {
+  if (success && has_runtime) {
     restore->plan = companion_decode_prepare(restore->runtime_stamp.bytes, capture_id, limits,
         [&](const uint64_t offset, MutableSpan<std::byte> bytes) {
           if (offset > uint64_t(INT64_MAX) || BLI_lseek(restore->runtime, int64_t(offset), SEEK_SET) < 0) {
@@ -1032,6 +1055,11 @@ static PyObject *prepare_restore_call(PyObject *, PyObject *args)
           return true;
         }, &error);
     success = bool(restore->plan) && companion_decode_geometry(*restore->plan, &error);
+  }
+  else if (success) {
+    /* A sealed version-3 capture had no companion. Read only its BASE descriptor. */
+    restore->plan = std::make_unique<DecodePlan>();
+    restore->plan->capture_id = capture_id;
   }
   if (success) {
     auto add_id = [&](const uint64_t token, const short code) {
@@ -1057,14 +1085,14 @@ static PyObject *prepare_restore_call(PyObject *, PyObject *args)
     restore->base_data = BLO_read_checkpoint_from_descriptor(restore->logical_path.c_str(),
                                                             restore->base, &read_report, tokens);
     success = bool(restore->base_data) && tokens.complete;   /* Its data budget counts its own refusal. */
-    if (success) {
+    if (success && has_runtime) {
       restore->cold = WM_checkpoint_cold_prepare(*restore->base_data->main, *restore->plan, tokens, &reports);
       success = restore->cold != nullptr;
     }
   }
   FileStamp base, runtime;
   success = success && file_stamp(restore->base, base) && base == restore->base_stamp &&
-            file_stamp(restore->runtime, runtime) && runtime == restore->runtime_stamp;
+            (!has_runtime || (file_stamp(restore->runtime, runtime) && runtime == restore->runtime_stamp));
   if (!success) {
     PyObject *type, *value, *traceback;
     PyErr_Fetch(&type, &value, &traceback);
@@ -1086,6 +1114,18 @@ static PyObject *prepare_restore_call(PyObject *, PyObject *args)
     admission->prepare = RestoreAdmission::Outcome::Done;
   }
   return capsule;
+}
+
+static PyObject *prepare_restore_call(PyObject *, PyObject *args)
+{
+  PyObject *resource, *admission = Py_None;
+  if (!PyArg_ParseTuple(args, "O|O", &resource, &admission)) { return nullptr; }
+  return prepare_restore(resource, admission, false);
+}
+
+static PyObject *prepare_one_file_restore_call(PyObject *, PyObject *resource)
+{
+  return prepare_restore(resource, Py_None, true);
 }
 static bool safety_content_valid(NativeCapture &safety, Main &main,
                                  const WMCheckpointContentScope scope = WMCheckpointContentScope::Full)
@@ -1130,11 +1170,30 @@ static uint64_t restore_handler_errors = 0;
  * whether the previous document was freed. */
 static bool run_native_restore(NativeRestore &restore, ReportList &reports,
                                FunctionRef<bool(Main &, WMCheckpointContentScope)> validate_source,
-                               bool &r_replaced)
+                               bool &r_replaced,
+                               const UndoCaptureScope *one_file_guard = nullptr,
+                               FunctionRef<void()> *one_file_replacing = nullptr)
 {
   const uint64_t errors_before = BPY_app_handlers_error_count();
   BLI_SCOPED_DEFER([&]() { restore_handler_errors = BPY_app_handlers_error_count() - errors_before; });
   BlendFileData *base_data = std::exchange(restore.base_data, nullptr);
+  if (!restore.cold) {
+    BLI_assert(one_file_guard && restore.runtime == -1);
+    /* No Sculpt companion needs installing. The existing protected publisher establishes
+     * the new document's initial Undo boundary after normal load callbacks. */
+    return WM_checkpoint_restore(BPY_context_get(), base_data, restore.logical_path.c_str(),
+        validate_source,
+        [](Main &) { return true; },
+        [](Main &, CheckpointCaptureOwner *) { return true; },
+        [&](Main &, CheckpointCaptureOwner *owner) {
+          const char *error = nullptr;
+          if (ED_angelo_undo_checkpoint_initial(BPY_context_get(), owner, &error)) { return true; }
+          BKE_report(&reports, RPT_ERROR, error ? error : "Could not publish the request checkpoint Undo boundary");
+          return false;
+        },
+        [](Main &, CheckpointCaptureOwner *) { return true; },
+        []() {}, &reports, &r_replaced, one_file_guard, one_file_replacing);
+  }
   struct CallbackBridge { NativeRestore *restore; ReportList *reports; } callback_bridge{&restore, &reports};
   ScopedCheckpointCallbackObserver callback_observer(base_data->main, &callback_bridge,
       [](void *data, Main *main) -> void * {
@@ -1162,7 +1221,8 @@ static bool run_native_restore(NativeRestore &restore, ReportList &reports,
       [&](Main &main, CheckpointCaptureOwner *owner) {
         return WM_checkpoint_cold_preserve_callback_edits(main, *restore.cold, owner, &reports);
       },
-      [&]() { WM_checkpoint_cold_runtime_end(*restore.cold); }, &reports, &r_replaced);
+      [&]() { WM_checkpoint_cold_runtime_end(*restore.cold); }, &reports, &r_replaced,
+      one_file_guard, one_file_replacing);
   return success && callback_observer.valid();
 }
 static PyObject *restore_call(PyObject *, PyObject *args)
@@ -1179,7 +1239,8 @@ static PyObject *restore_call(PyObject *, PyObject *args)
   if (!restore_lease) { return nullptr; }
   NativeCapsuleLease safety_lease(safety_capsule, safety->consuming);
   if (!safety_lease) { return nullptr; }
-  if (!restore->active || restore->attempted || !restore->cold || !restore->base_data ||
+  if (!restore->one_file_session.empty() || !restore->active || restore->attempted ||
+      !restore->cold || !restore->base_data ||
       !safety->complete || !safety->post_attempted || safety->post_failed || safety->active ||
       !safety->terminal_safety || safety->safety_consumed ||
       safety->resources_released || !safety->content ||
@@ -1242,6 +1303,70 @@ static PyObject *restore_call(PyObject *, PyObject *args)
     return nullptr;
   }
   Py_RETURN_TRUE;
+}
+
+/** The terminal import can transfer its guard only to its already verified request pair. */
+static PyObject *restore_one_file_call(PyObject *, PyObject *args)
+{
+  if (!require_main_thread()) { return nullptr; }
+  PyObject *capsule;
+  const char *transaction;
+  if (!PyArg_ParseTuple(args, "Os:restore_one_file", &capsule, &transaction)) { return nullptr; }
+  auto *restore = static_cast<NativeRestore *>(PyCapsule_GetPointer(capsule, restore_name));
+  if (!restore) { return nullptr; }
+  NativeCapsuleLease lease(capsule, restore->consuming);
+  if (!lease) { return nullptr; }
+  if (restore->one_file_session.empty() || !restore->active || restore->attempted ||
+      (!restore->cold && restore->runtime != -1) ||
+      !restore->base_data) {
+    PyErr_SetString(PyExc_ValueError, "One-file recovery requires the prepared request checkpoint");
+    return nullptr;
+  }
+  PyObject *validation = PyObject_CallMethod(restore->resource, "_validate", nullptr);
+  if (!validation) { return nullptr; }
+  Py_DECREF(validation);
+  FileStamp base, runtime;
+  if (!file_stamp(restore->base, base) || !(base == restore->base_stamp) ||
+      (restore->runtime != -1 &&
+       (!file_stamp(restore->runtime, runtime) || !(runtime == restore->runtime_stamp)))) {
+    PyErr_SetString(PyExc_ValueError, "The prepared request checkpoint files changed");
+    return nullptr;
+  }
+  const UndoCaptureScope *guard = BPY_angelo_one_file_checkpoint_guard(
+      restore->one_file_session.c_str(), restore->identity.c_str(), transaction);
+  if (!guard) {
+    PyErr_SetString(PyExc_ValueError, "Only the terminal import's request checkpoint is admitted");
+    return nullptr;
+  }
+  restore->attempted = true;
+  ReportList reports;
+  BKE_reports_init(&reports, RPT_STORE);
+  BLI_SCOPED_DEFER([&]() { BKE_reports_free(&reports); });
+  Main *source = CTX_data_main(BPY_context_get());
+  auto retire_import = []() { BPY_angelo_one_file_checkpoint_replacing(); };
+  FunctionRef<void()> replacing = retire_import;
+  const bool success = run_native_restore(*restore, reports,
+      [&](Main &main, const WMCheckpointContentScope) { return &main == source && G_MAIN == source; },
+      restore->one_file_replaced, guard, &replacing);
+  if (!success) {
+    if (!PyErr_Occurred()) {
+      raise_with_reports(PyExc_RuntimeError,
+                         restore->one_file_replaced ?
+                             "Request checkpoint Restore failed after replacing the document" :
+                             "Request checkpoint Restore was refused before replacing the document",
+                         reports);
+    }
+    return nullptr;
+  }
+  Py_RETURN_TRUE;
+}
+
+static PyObject *one_file_restore_replaced_call(PyObject *, PyObject *capsule)
+{
+  if (!require_main_thread()) { return nullptr; }
+  const auto *restore = static_cast<NativeRestore *>(PyCapsule_GetPointer(capsule, restore_name));
+  if (!restore) { return nullptr; }
+  return PyBool_FromLong(restore->one_file_replaced);
 }
 /** The safety capture identity whose reload the current failed document admits, or None. */
 static PyObject *failed_restore_safety_call(PyObject *, PyObject *)
@@ -1345,7 +1470,8 @@ static PyObject *reload_failed_restore_call(PyObject *, PyObject *capsule)
   if (!lease) { return nullptr; }
   Main *main = CTX_data_main(BPY_context_get());
   const FailedRestore admitted = std::exchange(failed_restore, {});
-  if (!admitted.main || admitted.main != main || G_MAIN != main || restore->identity != admitted.safety_id ||
+  if (!restore->one_file_session.empty() || !admitted.main || admitted.main != main || G_MAIN != main ||
+      restore->identity != admitted.safety_id ||
       !restore->active || restore->attempted || !restore->cold || !restore->base_data)
   {
     PyErr_SetString(PyExc_ValueError,
@@ -1441,6 +1567,728 @@ static PyObject *test_skip_next_sculpt_gate_call(PyObject *, PyObject *)
   Py_RETURN_NONE;
 }
 #endif
+
+/* -------------------------------------------------------------------- */
+/** \name GIL-Free Blend File Segmenter & RFC 7693 BLAKE2b-256
+ *
+ * Mirrors `angelo_agent/snapshot_blocks.py:BlendSegmenter` bit-for-bit so
+ * background snapshot ingest cuts and hashes large `.blend` files in C++
+ * without holding the GIL or allocating intermediate Python bytes objects
+ * for already-deduplicated chunks.
+ * \{ */
+
+class Blake2b256 {
+  static constexpr uint64_t IV[8] = {
+      0x6a09e667f3bcc908ULL,
+      0xbb67ae8584caa73bULL,
+      0x3c6ef372fe94f82bULL,
+      0xa54ff53a5f1d36f1ULL,
+      0x510e527fade682d1ULL,
+      0x9b05688c2b3e6c1fULL,
+      0x1f83d9abfb41bd6bULL,
+      0x5be0cd19137e2179ULL,
+  };
+  static constexpr uint8_t SIGMA[10][16] = {
+      {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+      {14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3},
+      {11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4},
+      {7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8},
+      {9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13},
+      {2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9},
+      {12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11},
+      {13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10},
+      {6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5},
+      {10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0},
+  };
+
+  uint64_t h_[8];
+  uint64_t t0_ = 0;
+  uint64_t t1_ = 0;
+  uint8_t buf_[128];
+  size_t buflen_ = 0;
+
+  static inline uint64_t rotr64(const uint64_t x, const unsigned n)
+  {
+    return (x >> n) | (x << (64U - n));
+  }
+
+  static inline uint64_t load_u64_le(const uint8_t *p)
+  {
+    return uint64_t(p[0]) | (uint64_t(p[1]) << 8) | (uint64_t(p[2]) << 16) |
+           (uint64_t(p[3]) << 24) | (uint64_t(p[4]) << 32) | (uint64_t(p[5]) << 40) |
+           (uint64_t(p[6]) << 48) | (uint64_t(p[7]) << 56);
+  }
+
+  static inline void store_u64_le(uint8_t *p, const uint64_t v)
+  {
+    p[0] = uint8_t(v & 0xffU);
+    p[1] = uint8_t((v >> 8) & 0xffU);
+    p[2] = uint8_t((v >> 16) & 0xffU);
+    p[3] = uint8_t((v >> 24) & 0xffU);
+    p[4] = uint8_t((v >> 32) & 0xffU);
+    p[5] = uint8_t((v >> 40) & 0xffU);
+    p[6] = uint8_t((v >> 48) & 0xffU);
+    p[7] = uint8_t((v >> 56) & 0xffU);
+  }
+
+  static inline void mix(uint64_t v[16],
+                         const int a,
+                         const int b,
+                         const int c,
+                         const int d,
+                         const uint64_t x,
+                         const uint64_t y)
+  {
+    v[a] = v[a] + v[b] + x;
+    v[d] = rotr64(v[d] ^ v[a], 32);
+    v[c] = v[c] + v[d];
+    v[b] = rotr64(v[b] ^ v[c], 24);
+    v[a] = v[a] + v[b] + y;
+    v[d] = rotr64(v[d] ^ v[a], 16);
+    v[c] = v[c] + v[d];
+    v[b] = rotr64(v[b] ^ v[c], 63);
+  }
+
+  void add_counter(const uint64_t inc)
+  {
+    t0_ += inc;
+    if (t0_ < inc) {
+      t1_++;
+    }
+  }
+
+  void compress(const uint8_t block[128], const bool last)
+  {
+    uint64_t m[16];
+    for (int i = 0; i < 16; i++) {
+      m[i] = load_u64_le(block + i * 8);
+    }
+    uint64_t v[16];
+    for (int i = 0; i < 8; i++) {
+      v[i] = h_[i];
+      v[i + 8] = IV[i];
+    }
+    v[12] ^= t0_;
+    v[13] ^= t1_;
+    if (last) {
+      v[14] = ~v[14];
+    }
+    for (int r = 0; r < 12; r++) {
+      const uint8_t *s = SIGMA[r % 10];
+      mix(v, 0, 4, 8, 12, m[s[0]], m[s[1]]);
+      mix(v, 1, 5, 9, 13, m[s[2]], m[s[3]]);
+      mix(v, 2, 6, 10, 14, m[s[4]], m[s[5]]);
+      mix(v, 3, 7, 11, 15, m[s[6]], m[s[7]]);
+      mix(v, 0, 5, 10, 15, m[s[8]], m[s[9]]);
+      mix(v, 1, 6, 11, 12, m[s[10]], m[s[11]]);
+      mix(v, 2, 7, 8, 13, m[s[12]], m[s[13]]);
+      mix(v, 3, 4, 9, 14, m[s[14]], m[s[15]]);
+    }
+    for (int i = 0; i < 8; i++) {
+      h_[i] ^= v[i] ^ v[i + 8];
+    }
+  }
+
+ public:
+  Blake2b256() { reset(); }
+
+  void reset()
+  {
+    for (int i = 0; i < 8; i++) {
+      h_[i] = IV[i];
+    }
+    h_[0] ^= 0x01010020ULL; /* unkeyed, fanout=1, depth=1, digest_size=32 */
+    t0_ = 0;
+    t1_ = 0;
+    buflen_ = 0;
+  }
+
+  void update(const uint8_t *data, size_t len)
+  {
+    while (len > 0) {
+      if (buflen_ == 128) {
+        add_counter(128);
+        compress(buf_, false);
+        buflen_ = 0;
+      }
+      if (buflen_ == 0 && len > 128) {
+        add_counter(128);
+        compress(data, false);
+        data += 128;
+        len -= 128;
+        continue;
+      }
+      const size_t take = std::min(len, size_t(128) - buflen_);
+      std::memcpy(buf_ + buflen_, data, take);
+      buflen_ += take;
+      data += take;
+      len -= take;
+    }
+  }
+
+  std::array<uint8_t, 32> finalize()
+  {
+    add_counter(uint64_t(buflen_));
+    std::memset(buf_ + buflen_, 0, size_t(128) - buflen_);
+    compress(buf_, true);
+    std::array<uint8_t, 32> out{};
+    for (int i = 0; i < 4; i++) {
+      store_u64_le(out.data() + i * 8, h_[i]);
+    }
+    return out;
+  }
+};
+
+struct BlendSegmentEntry {
+  uint64_t offset = 0;
+  uint64_t length = 0;
+  std::array<uint8_t, 32> digest{};
+};
+
+struct BlendSegmentResult {
+  Vector<BlendSegmentEntry> segments;
+  std::array<uint8_t, 32> file_digest{};
+  const char *format = "fixed";
+  uint64_t blocks = 0;
+  const char *fallback = "";
+  uint64_t read_bytes = 0;
+  int io_error = 0;
+};
+
+static bool fd_seek_zero(const int fd)
+{
+  /* On Windows the C runtime ends the process for a descriptor that is not open. */
+  if (!BLI_file_descriptor_is_open(fd)) {
+    errno = EBADF;
+    return false;
+  }
+#ifdef WIN32
+  return _lseeki64(fd, 0, SEEK_SET) == 0;
+#else
+  return lseek(fd, 0, SEEK_SET) == 0;
+#endif
+}
+
+static ptrdiff_t fd_read_some(const int fd, uint8_t *dst, const size_t max_bytes)
+{
+#ifdef WIN32
+  const unsigned int to_read = static_cast<unsigned int>(
+      std::min<size_t>(max_bytes, size_t(INT_MAX)));
+  return _read(fd, dst, to_read);
+#else
+  while (true) {
+    const ssize_t n = read(fd, dst, max_bytes);
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    return n;
+  }
+#endif
+}
+
+class BlendFdStream {
+  static constexpr size_t BUF_SIZE = 256 * 1024;
+  /* How much is read between two asks of `stop_`: a whole scene file is read with the GIL released,
+   * so this is where a cancelled snapshot ingest is noticed (2.3.0 Windows audit, AUD-W4-04). */
+  static constexpr uint64_t STOP_CHECK_BYTES = 64ULL * 1024ULL * 1024ULL;
+  int fd_ = -1;
+  FunctionRef<bool()> stop_;
+  uint64_t unchecked_ = 0;
+  std::unique_ptr<uint8_t[]> buf_;
+  size_t pos_ = 0;
+  size_t len_ = 0;
+  uint8_t pushback_[64]{};
+  size_t pushback_pos_ = 0;
+  size_t pushback_len_ = 0;
+  bool eof_ = false;
+
+  bool refill()
+  {
+    if (eof_ || io_error != 0) {
+      return false;
+    }
+    if (stop_ && unchecked_ >= STOP_CHECK_BYTES) {
+      unchecked_ = 0;
+      if (stop_()) {
+        io_error = ECANCELED;
+        eof_ = true;
+        return false;
+      }
+    }
+    const ptrdiff_t n = fd_read_some(fd_, buf_.get(), BUF_SIZE);
+    if (n < 0) {
+      io_error = errno ? errno : EIO;
+      eof_ = true;
+      return false;
+    }
+    if (n == 0) {
+      eof_ = true;
+      return false;
+    }
+    pos_ = 0;
+    len_ = size_t(n);
+    unchecked_ += uint64_t(n);
+    return true;
+  }
+
+ public:
+  int io_error = 0;
+
+  /* `fd` was checked by `segment_blend_fd` (`fd_seek_zero`); `stop` (may be empty) is asked every
+   * `STOP_CHECK_BYTES` read, and a true answer ends the stream with `ECANCELED`. */
+  explicit BlendFdStream(const int fd, const FunctionRef<bool()> stop = {})
+      : fd_(fd), stop_(stop), buf_(std::make_unique<uint8_t[]>(BUF_SIZE))
+  {
+  }
+
+  void unread(const uint8_t *data, const size_t count)
+  {
+    if (count == 0) {
+      return;
+    }
+    const size_t remaining = pushback_len_ - pushback_pos_;
+    BLI_assert(count + remaining <= sizeof(pushback_));
+    if (remaining > 0) {
+      std::memmove(pushback_ + count, pushback_ + pushback_pos_, remaining);
+    }
+    std::memcpy(pushback_, data, count);
+    pushback_pos_ = 0;
+    pushback_len_ = count + remaining;
+  }
+
+  size_t read_exact(uint8_t *dst, const size_t count)
+  {
+    size_t done = 0;
+    while (done < count) {
+      if (pushback_pos_ < pushback_len_) {
+        const size_t take = std::min(count - done, pushback_len_ - pushback_pos_);
+        std::memcpy(dst + done, pushback_ + pushback_pos_, take);
+        pushback_pos_ += take;
+        done += take;
+        continue;
+      }
+      if (pos_ < len_) {
+        const size_t take = std::min(count - done, len_ - pos_);
+        std::memcpy(dst + done, buf_.get() + pos_, take);
+        pos_ += take;
+        done += take;
+        continue;
+      }
+      if (!refill()) {
+        break;
+      }
+    }
+    return done;
+  }
+
+  uint64_t hash_up_to(const uint64_t count, Blake2b256 &seg_hasher, Blake2b256 &whole_hasher)
+  {
+    uint64_t done = 0;
+    while (done < count) {
+      if (pushback_pos_ < pushback_len_) {
+        const size_t take = size_t(std::min<uint64_t>(count - done, pushback_len_ - pushback_pos_));
+        const uint8_t *ptr = pushback_ + pushback_pos_;
+        seg_hasher.update(ptr, take);
+        whole_hasher.update(ptr, take);
+        pushback_pos_ += take;
+        done += take;
+        continue;
+      }
+      if (pos_ < len_) {
+        const size_t take = size_t(std::min<uint64_t>(count - done, len_ - pos_));
+        const uint8_t *ptr = buf_.get() + pos_;
+        seg_hasher.update(ptr, take);
+        whole_hasher.update(ptr, take);
+        pos_ += take;
+        done += take;
+        continue;
+      }
+      if (!refill()) {
+        break;
+      }
+    }
+    return done;
+  }
+};
+
+static inline bool is_ascii_digit(const uint8_t c)
+{
+  return c >= '0' && c <= '9';
+}
+
+static inline int32_t read_i32_le(const uint8_t *p)
+{
+  const uint32_t v = uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) |
+                     (uint32_t(p[3]) << 24);
+  return static_cast<int32_t>(v);
+}
+
+static inline int32_t read_i32_be(const uint8_t *p)
+{
+  const uint32_t v = (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) |
+                     uint32_t(p[3]);
+  return static_cast<int32_t>(v);
+}
+
+static inline int64_t read_i64_le(const uint8_t *p)
+{
+  const uint64_t v = uint64_t(p[0]) | (uint64_t(p[1]) << 8) | (uint64_t(p[2]) << 16) |
+                     (uint64_t(p[3]) << 24) | (uint64_t(p[4]) << 32) | (uint64_t(p[5]) << 40) |
+                     (uint64_t(p[6]) << 48) | (uint64_t(p[7]) << 56);
+  return static_cast<int64_t>(v);
+}
+
+static void segment_blend_fd(const int fd,
+                             const int64_t expected_size,
+                             BlendSegmentResult &out,
+                             const FunctionRef<bool()> stop)
+{
+  constexpr uint64_t MAX_SEGMENT_BYTES = 1024ULL * 1024ULL;
+  constexpr uint64_t STANDALONE_BLOCK_BYTES = 64ULL * 1024ULL;
+  constexpr uint64_t GROUP_TARGET_BYTES = 16ULL * 1024ULL;
+  constexpr size_t V1_HEADER_BYTES = 17;
+
+  if (!fd_seek_zero(fd)) {
+    out.io_error = errno ? errno : EIO;
+    return;
+  }
+
+  BlendFdStream stream(fd, stop);
+  Blake2b256 whole_hasher;
+  uint64_t position = 0;
+
+  auto emit_fixed_tail = [&]() {
+    while (true) {
+      Blake2b256 seg_hasher;
+      const uint64_t seg_offset = position;
+      const uint64_t got = stream.hash_up_to(MAX_SEGMENT_BYTES, seg_hasher, whole_hasher);
+      if (got == 0) {
+        break;
+      }
+      position += got;
+      out.segments.append({seg_offset, got, seg_hasher.finalize()});
+    }
+  };
+
+  uint8_t header[V1_HEADER_BYTES];
+  const size_t header_read = stream.read_exact(header, V1_HEADER_BYTES);
+  if (stream.io_error != 0) {
+    out.io_error = stream.io_error;
+    return;
+  }
+
+  enum class Layout { Fixed, V1, V0 };
+  Layout layout = Layout::Fixed;
+  size_t header_size = 0;
+  size_t bhead_size = 0;
+  bool big_endian = false;
+
+  if (header_read >= 7 && std::memcmp(header, "BLENDER", 7) == 0) {
+    if (header_read >= V1_HEADER_BYTES && header[7] == '1' && header[8] == '7' &&
+        header[9] == '-' && header[10] == '0' && header[11] == '1' && header[12] == 'v' &&
+        is_ascii_digit(header[13]) && is_ascii_digit(header[14]) && is_ascii_digit(header[15]) &&
+        is_ascii_digit(header[16]))
+    {
+      layout = Layout::V1;
+      header_size = V1_HEADER_BYTES;
+      bhead_size = 32;
+      out.format = "blocks-v1";
+    }
+    else if (header_read >= 12 && (header[7] == '_' || header[7] == '-') &&
+             (header[8] == 'v' || header[8] == 'V') && is_ascii_digit(header[9]) &&
+             is_ascii_digit(header[10]) && is_ascii_digit(header[11]))
+    {
+      layout = Layout::V0;
+      header_size = 12;
+      bhead_size = (header[7] == '_') ? 20 : 24;
+      big_endian = (header[8] == 'V');
+      out.format = "blocks-v0";
+    }
+  }
+
+  if (layout == Layout::Fixed) {
+    out.format = "fixed";
+    out.fallback = "unrecognized or compressed file header";
+    stream.unread(header, header_read);
+    emit_fixed_tail();
+    out.io_error = stream.io_error;
+    out.read_bytes = position;
+    out.file_digest = whole_hasher.finalize();
+    return;
+  }
+
+  /* Emit header segment and push back any excess bytes read past header_size. */
+  {
+    Blake2b256 hdr_hasher;
+    hdr_hasher.update(header, header_size);
+    whole_hasher.update(header, header_size);
+    out.segments.append({0, uint64_t(header_size), hdr_hasher.finalize()});
+    position = uint64_t(header_size);
+    if (header_read > header_size) {
+      stream.unread(header + header_size, header_read - header_size);
+    }
+  }
+
+  bool group_open = false;
+  uint64_t group_offset = 0;
+  uint64_t group_size = 0;
+  Blake2b256 group_hasher;
+
+  auto flush_group = [&]() {
+    if (group_open) {
+      out.segments.append({group_offset, group_size, group_hasher.finalize()});
+      group_open = false;
+      group_size = 0;
+    }
+  };
+
+  uint8_t head[32];
+  while (true) {
+    const size_t got_head = stream.read_exact(head, bhead_size);
+    if (stream.io_error != 0) {
+      out.io_error = stream.io_error;
+      return;
+    }
+    if (got_head == 0) {
+      break;
+    }
+    if (got_head < bhead_size) {
+      out.fallback = "truncated block header";
+      stream.unread(head, got_head);
+      break;
+    }
+    const int64_t length = (layout == Layout::V1) ?
+                               read_i64_le(head + 16) :
+                               int64_t(big_endian ? read_i32_be(head + 4) : read_i32_le(head + 4));
+    if (length < 0 || int64_t(position) > expected_size - int64_t(bhead_size) ||
+        length > expected_size - int64_t(position) - int64_t(bhead_size))
+    {
+      out.fallback = "block length outside the file";
+      stream.unread(head, bhead_size);
+      break;
+    }
+    out.blocks++;
+    const uint64_t total = uint64_t(bhead_size) + uint64_t(length);
+    const bool is_endb = (std::memcmp(head, "ENDB", 4) == 0);
+    if (total >= STANDALONE_BLOCK_BYTES) {
+      flush_group();
+      Blake2b256 seg_hasher;
+      const uint64_t first_offset = position;
+      seg_hasher.update(head, bhead_size);
+      whole_hasher.update(head, bhead_size);
+      const uint64_t first_target = std::min<uint64_t>(uint64_t(length),
+                                                       MAX_SEGMENT_BYTES - uint64_t(bhead_size));
+      const uint64_t first_got = stream.hash_up_to(first_target, seg_hasher, whole_hasher);
+      if (stream.io_error != 0) {
+        out.io_error = stream.io_error;
+        return;
+      }
+      position += uint64_t(bhead_size) + first_got;
+      out.segments.append({first_offset, uint64_t(bhead_size) + first_got, seg_hasher.finalize()});
+      uint64_t remaining = uint64_t(length) - first_got;
+      while (remaining > 0) {
+        Blake2b256 piece_hasher;
+        const uint64_t piece_offset = position;
+        const uint64_t piece_target = std::min<uint64_t>(MAX_SEGMENT_BYTES, remaining);
+        const uint64_t piece_got = stream.hash_up_to(piece_target, piece_hasher, whole_hasher);
+        if (stream.io_error != 0) {
+          out.io_error = stream.io_error;
+          return;
+        }
+        if (piece_got == 0) {
+          out.fallback = "truncated block data";
+          break;
+        }
+        position += piece_got;
+        remaining -= piece_got;
+        out.segments.append({piece_offset, piece_got, piece_hasher.finalize()});
+      }
+    }
+    else {
+      const bool is_data = (std::memcmp(head, "DATA", 4) == 0);
+      if (group_open && (!is_data || group_size >= GROUP_TARGET_BYTES)) {
+        flush_group();
+      }
+      if (!group_open) {
+        group_open = true;
+        group_offset = position;
+        group_size = 0;
+        group_hasher.reset();
+      }
+      group_hasher.update(head, bhead_size);
+      whole_hasher.update(head, bhead_size);
+      group_size += uint64_t(bhead_size);
+      position += uint64_t(bhead_size);
+      const uint64_t data_got = stream.hash_up_to(uint64_t(length), group_hasher, whole_hasher);
+      if (stream.io_error != 0) {
+        out.io_error = stream.io_error;
+        return;
+      }
+      group_size += data_got;
+      position += data_got;
+      if (data_got < uint64_t(length)) {
+        out.fallback = "truncated block data";
+        break;
+      }
+    }
+    if (is_endb) {
+      break;
+    }
+  }
+
+  flush_group();
+  emit_fixed_tail();
+  out.io_error = stream.io_error;
+  out.read_bytes = position;
+  out.file_digest = whole_hasher.finalize();
+}
+
+static PyObject *segment_blend_file_call(PyObject *, PyObject *args)
+{
+  int fd = -1;
+  long long expected_size = 0;
+  PyObject *cancelled = Py_None;
+  if (!PyArg_ParseTuple(args, "iL|O", &fd, &expected_size, &cancelled)) {
+    return nullptr;
+  }
+  if (fd < 0 || expected_size < 0 || !BLI_file_descriptor_is_open(fd)) {
+    PyErr_SetString(
+        PyExc_ValueError, "A valid open file descriptor and non-negative size are required");
+    return nullptr;
+  }
+  if (cancelled != Py_None && !PyCallable_Check(cancelled)) {
+    PyErr_SetString(PyExc_TypeError, "cancelled must be a callable or None");
+    return nullptr;
+  }
+  /* The file is read with the GIL released: read a duplicate of its descriptor, which no other
+   * thread can close meanwhile (a closed one ends the process in Windows' C runtime), and which no
+   * program started meanwhile inherits. The caller keeps the one it gave open through this call;
+   * the two share a file position, which only this call moves while it runs. */
+#ifdef WIN32
+  /* Made non-inheritable in one step (`_dup` makes an inheritable handle first). */
+  HANDLE duplicate = nullptr;
+  if (!DuplicateHandle(GetCurrentProcess(),
+                       reinterpret_cast<HANDLE>(_get_osfhandle(fd)),
+                       GetCurrentProcess(),
+                       &duplicate,
+                       0,
+                       FALSE,
+                       DUPLICATE_SAME_ACCESS))
+  {
+    PyErr_SetFromWindowsErr(0);
+    return nullptr;
+  }
+  const int own = _open_osfhandle(reinterpret_cast<intptr_t>(duplicate),
+                                  _O_RDONLY | _O_BINARY | _O_NOINHERIT);
+  if (own < 0) {
+    CloseHandle(duplicate);
+    PyErr_SetString(PyExc_OSError, "The snapshot's file could not be opened again");
+    return nullptr;
+  }
+#else
+  const int own = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+  if (own < 0) {
+    PyErr_SetFromErrno(PyExc_OSError);
+    return nullptr;
+  }
+#endif
+  /* Closed on every way out, an exception's included. */
+  struct OwnedDescriptor {
+    int descriptor;
+    ~OwnedDescriptor()
+    {
+#ifdef WIN32
+      _close(this->descriptor);
+#else
+      close(this->descriptor);
+#endif
+    }
+  } owned{own};
+
+  BlendSegmentResult result;
+  bool stopped = false;
+  bool stop_failed = false;
+  try {
+    /* The GIL is released for the read and held again on every way out of this block. */
+    struct ReleasedGIL {
+      PyThreadState *state = PyEval_SaveThread();
+      ~ReleasedGIL()
+      {
+        if (state != nullptr) {
+          PyEval_RestoreThread(state);
+        }
+      }
+    } released;
+    /* `cancelled()`, asked with the GIL held again: true (or an error, which is raised) stops,
+     * and it is never asked again after. */
+    auto stop = [&]() -> bool {
+      if (cancelled == Py_None || stopped) {
+        return stopped;
+      }
+      PyEval_RestoreThread(released.state);
+      released.state = nullptr;
+      PyObject *answer = PyObject_CallNoArgs(cancelled);
+      const int truth = answer ? PyObject_IsTrue(answer) : -1;
+      Py_XDECREF(answer);
+      released.state = PyEval_SaveThread();
+      stop_failed = truth < 0;
+      stopped = truth != 0;
+      return stopped;
+    };
+    segment_blend_fd(owned.descriptor, int64_t(expected_size), result, stop);
+  }
+  catch (const std::bad_alloc &) {
+    return PyErr_NoMemory();
+  }
+  catch (...) {
+    PyErr_SetString(PyExc_RuntimeError, "The snapshot's file could not be segmented");
+    return nullptr;
+  }
+
+  if (stop_failed) {
+    return nullptr; /* The error `cancelled()` raised. */
+  }
+  if (stopped) {
+    Py_RETURN_NONE; /* Cancelled: nothing segmented (`snapshot_blocks.CANCELLED`). */
+  }
+  if (result.io_error != 0) {
+    errno = result.io_error;
+    PyErr_SetFromErrno(PyExc_OSError);
+    return nullptr;
+  }
+
+  PyObject *py_segments = PyList_New(Py_ssize_t(result.segments.size()));
+  if (!py_segments) {
+    return nullptr;
+  }
+  for (int64_t i = 0; i < result.segments.size(); i++) {
+    const BlendSegmentEntry &seg = result.segments[i];
+    PyObject *item = Py_BuildValue("(KKy#)",
+                                   static_cast<unsigned long long>(seg.offset),
+                                   static_cast<unsigned long long>(seg.length),
+                                   reinterpret_cast<const char *>(seg.digest.data()),
+                                   Py_ssize_t(32));
+    if (!item) {
+      Py_DECREF(py_segments);
+      return nullptr;
+    }
+    PyList_SET_ITEM(py_segments, Py_ssize_t(i), item);
+  }
+
+  PyObject *ret = Py_BuildValue("(Oy#sKsK)",
+                                py_segments,
+                                reinterpret_cast<const char *>(result.file_digest.data()),
+                                Py_ssize_t(32),
+                                result.format,
+                                static_cast<unsigned long long>(result.blocks),
+                                result.fallback,
+                                static_cast<unsigned long long>(result.read_bytes));
+  Py_DECREF(py_segments);
+  return ret;
+}
+
+/** \} */
+
 static PyMethodDef methods[] = {
     {"capture", capture_call, METH_VARARGS, nullptr},
     {"capture_facts", facts_call, METH_VARARGS, nullptr},
@@ -1455,6 +2303,9 @@ static PyMethodDef methods[] = {
     {"restore_admission_begin_target", restore_admission_begin_target_call, METH_VARARGS, nullptr},
     {"restore_admission_end_target", restore_admission_end_target_call, METH_O, nullptr},
     {"prepare_restore", prepare_restore_call, METH_VARARGS, nullptr},
+    {"prepare_one_file_restore", prepare_one_file_restore_call, METH_O, nullptr},
+    {"restore_one_file", restore_one_file_call, METH_VARARGS, nullptr},
+    {"one_file_restore_replaced", one_file_restore_replaced_call, METH_O, nullptr},
     {"restore", restore_call, METH_VARARGS, nullptr},
     {"close_restore", close_restore_call, METH_O, nullptr},
     {"failed_restore_safety", failed_restore_safety_call, METH_NOARGS, nullptr},
@@ -1467,6 +2318,7 @@ static PyMethodDef methods[] = {
     {"is_recovery_copy", is_recovery_copy_call, METH_VARARGS, nullptr},
     {"restored_save_pending", restored_save_pending_call, METH_NOARGS, nullptr},
     {"set_state_root", set_state_root_call, METH_VARARGS, nullptr},
+    {"_segment_blend_file", segment_blend_file_call, METH_VARARGS, nullptr},
 #ifdef WITH_GTESTS
     {"_test_skip_next_sculpt_gate", test_skip_next_sculpt_gate_call, METH_NOARGS, nullptr},
     {"_test_available_memory", test_available_memory_call, METH_O, nullptr},
@@ -1484,6 +2336,14 @@ PyObject *BPY_angelo_checkpoint_module()
   if (mod && PyModule_AddObjectRef(mod, "capture_never_packs", Py_True) < 0) {
     Py_DECREF(mod);
     return nullptr;
+  }
+  if (mod) {
+    PyObject *modules = PyImport_GetModuleDict();
+    PyObject *bpy_mod = modules ? PyDict_GetItemString(modules, "_bpy") : nullptr;
+    if (bpy_mod && BPY_angelo_wake_register_extra(bpy_mod) < 0) {
+      Py_DECREF(mod);
+      return nullptr;
+    }
   }
   return mod;
 }

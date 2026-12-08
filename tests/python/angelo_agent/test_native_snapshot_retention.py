@@ -245,6 +245,68 @@ class RetentionNoticeTests(unittest.TestCase):
         self.assertIn("packing a new snapshot: disk full", failed)
         self.assertIn("stay available", failed)
 
+    def test_over_limit_notice_dedup_keys_reason_and_unreclaimed_bytes_only(self):
+        protected = [{"ref": "a/c", "reason": "safety/protected snapshot"}]
+        other_protected = [{"ref": "a/d", "reason": "safety/protected snapshot"}]
+        unreclaimed = {"kind": "maintained", "notify": "chat",
+                       "summary": self.summary(budget_met=False, pressure_budget_met=True,
+                                               protected=protected, remaining_unavailable_bytes=512 * 1024)}
+        unreclaimed_other_ref = {"kind": "maintained", "notify": "chat",
+                                 "summary": self.summary(budget_met=False, pressure_budget_met=True,
+                                                         protected=other_protected,
+                                                         remaining_unavailable_bytes=512 * 1024)}
+        unreclaimed_bigger = {"kind": "maintained", "notify": "chat",
+                              "summary": self.summary(budget_met=False, pressure_budget_met=True,
+                                                      protected=protected, remaining_unavailable_bytes=768 * 1024)}
+        protected_over = {"kind": "maintained", "notify": "chat",
+                          "summary": self.summary(budget_met=False, pressure_budget_met=False,
+                                                  protected=protected, remaining_unavailable_bytes=768 * 1024)}
+        protected_other_leftover = {"kind": "maintained", "notify": "chat",
+                                    "summary": self.summary(budget_met=False, pressure_budget_met=False,
+                                                            protected=protected,
+                                                            remaining_unavailable_bytes=256 * 1024)}
+        snapshot_service._post(self.ui, unreclaimed, snapshot_service.notice_text(unreclaimed))
+        snapshot_service._post(self.ui, unreclaimed, snapshot_service.notice_text(unreclaimed))
+        self.assertEqual(self.controller.emit.call_count, 1)
+        self.assertIn("unreclaimed", self.controller.emit.call_args_list[-1].args[1]["text"])
+
+        snapshot_service._post(self.ui, protected_over_same_bytes := {
+            "kind": "maintained", "notify": "chat",
+            "summary": self.summary(budget_met=False, pressure_budget_met=False,
+                                    protected=protected, remaining_unavailable_bytes=512 * 1024),
+        }, snapshot_service.notice_text(protected_over_same_bytes))
+        self.assertEqual(self.controller.emit.call_count, 2,
+                         "switching from unreclaimed notice to protection notice must not be suppressed")
+        self.assertIn("protected", self.controller.emit.call_args_list[-1].args[1]["text"])
+
+        snapshot_service._post(self.ui, protected_other_leftover, snapshot_service.notice_text(protected_other_leftover))
+        self.assertEqual(self.controller.emit.call_count, 2,
+                         "leftover byte count must key only the unreclaimed-data notice, not protection")
+
+        snapshot_service._post(self.ui, unreclaimed_other_ref, snapshot_service.notice_text(unreclaimed_other_ref))
+        self.assertEqual(self.controller.emit.call_count, 3,
+                         "switching back to unreclaimed notice must report again")
+        self.assertIn("unreclaimed", self.controller.emit.call_args_list[-1].args[1]["text"])
+
+        snapshot_service._post(self.ui, unreclaimed, snapshot_service.notice_text(unreclaimed))
+        self.assertEqual(self.controller.emit.call_count, 3,
+                         "unrelated protected refs must not re-report the same unreclaimed notice")
+
+        snapshot_service._post(self.ui, unreclaimed_bigger, snapshot_service.notice_text(unreclaimed_bigger))
+        self.assertEqual(self.controller.emit.call_count, 4,
+                         "changed unreclaimed byte count must re-report unreclaimed notice")
+
+        snapshot_service._post(self.ui, protected_over, snapshot_service.notice_text(protected_over))
+        self.assertEqual(self.controller.emit.call_count, 5)
+        self.assertIn("protected", self.controller.emit.call_args_list[-1].args[1]["text"])
+
+        deferred = {"kind": "maintained", "notify": "chat",
+                    "summary": self.summary(budget_met=False, pressure_budget_met=True,
+                                            budget_deferred=True, byte_removals_deferred=True,
+                                            remaining_deferred_bytes=512 * 1024)}
+        self.assertIsNone(snapshot_service.notice_text(deferred),
+                          "deferred byte-pressure run must not emit a bogus over-limit notice")
+
 
 if __name__ == "__main__":
     unittest.main()

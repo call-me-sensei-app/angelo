@@ -7,26 +7,25 @@ before Blender reads a byte of it:
 
 * **Format from the content, never the name.** ``sniff`` reads the first bytes;
   the library's MIME type is only a hint. Admitted: PNG, JPEG and WebP images;
-  GLB, binary FBX (7.1-7.7), OBJ and USD (``usdc``, ``usda``, ``usdz``) models.
+  GLB, binary FBX (7.1-7.7), OBJ and static standalone USD models.
   Refused with a reason: ``.blend`` (it can carry scripts and drivers), ``.gltf``
   with side files, ASCII FBX, GIF and anything else.
 * **Size caps** per kind (``MAX_BYTES``), checked against the declared size, while
   downloading (``team_library_transfer``) and here.
-* **Decompression bounds.** Every image, including the textures embedded in a GLB,
-  FBX or USDZ, is at most ``MAX_SIDE`` pixels a side and ``MAX_PIXELS`` in all,
+* **Decompression bounds.** Every image, including the textures embedded in a GLB
+  or FBX, is at most ``MAX_SIDE`` pixels a side and ``MAX_PIXELS`` in all,
   read from its header, and a model's embedded textures total at most
   ``MAX_TOTAL_PIXELS``. GLB accessors and meshopt views total at most
   ``MAX_DECODED`` bytes; before decoding, Angelo's glTF importer refuses a Draco
   stream whose header declares more geometry than its accessors and a meshopt
   view outside the extension's specification. Every zlib-compressed FBX array is
   inflated here with a hard output bound and must decode to exactly its declared
-  length; their total is at most ``MAX_DECODED``. USDZ entries must be stored
-  uncompressed, as the format requires, so a USDZ can't inflate.
+  length; their total is at most ``MAX_DECODED``.
 * **No path traversal.** A GLB may reference nothing outside itself (every
-  ``uri`` is a ``data:`` URI); an OBJ ``mtllib`` is a bare file name (nothing
-  beside the download exists, so it resolves to nothing); an FBX texture path
-  may not climb out of its folder; USDZ entry names are relative and never
-  climb. USD layers' asset paths are checked in Blender with ``pxr``
+  ``uri`` is a ``data:`` URI); an OBJ ``mtllib`` is checked as a bare file name
+  and skipped by the one-file importer; an FBX texture path
+  may not climb out of its folder (the importer reads embedded textures only).
+  USDZ is refused on recognition. USD layers' asset paths are checked in Blender with ``pxr``
   (``team_library_import.check_usd``).
 
 Standard library only; no bpy.
@@ -36,10 +35,12 @@ import json
 import os
 import re
 import struct
-import zipfile
-import zlib
+from io import BytesIO
+from itertools import islice
 
-from . import gltf_checks
+from . import gltf_checks, one_file_feedback
+from .fbx_binary_scan import scan_binary
+from .fbx_file import read_header
 from .gltf_checks import Refused  # noqa: F401  (one class: a file that is not admitted, a fixed sentence)
 
 MiB = 1024 * 1024
@@ -47,23 +48,19 @@ MAX_BYTES = {"image": 64 * MiB, "model": 256 * MiB}
 MAX_SIDE = 16384
 MAX_PIXELS = 8192 * 8192
 MAX_TOTAL_PIXELS = 4 * MAX_PIXELS  # All textures embedded in one model (about 1 GB decoded as RGBA).
-MAX_DECODED = 1024 * MiB
 MAX_JSON = 64 * MiB
-MAX_FBX_NODES = 2_000_000
-MAX_FBX_DEPTH = 48
-MAX_ZIP_ENTRIES = 4096
 HEADER_BYTES = 4 * MiB  # Enough of any image to read its dimensions (JPEG markers may follow large EXIF data).
 
 IMAGE_FORMATS = {"png": ".png", "jpeg": ".jpg", "webp": ".webp"}
-MODEL_FORMATS = {"glb": ".glb", "fbx": ".fbx", "obj": ".obj", "usdc": ".usdc", "usda": ".usda", "usdz": ".usdz"}
+MODEL_FORMATS = {"glb": ".glb", "fbx": ".fbx", "obj": ".obj", "usdc": ".usdc", "usda": ".usda"}
 FORMAT_NAMES = {"png": "PNG", "jpeg": "JPEG", "webp": "WebP", "glb": "GLB", "fbx": "FBX", "obj": "OBJ",
                 "usdc": "USD", "usda": "USD", "usdz": "USDZ"}
 SUPPORTED = "PNG, JPEG or WebP images and GLB, binary FBX, OBJ or USD models"
 FBX_MAGIC = b"Kaydara FBX Binary  \x00\x1a\x00"
-_ARRAY_ITEM = {ord("f"): 4, ord("d"): 8, ord("l"): 8, ord("i"): 4, ord("b"): 1}
-_SCALAR = {ord("Y"): 2, ord("C"): 1, ord("I"): 4, ord("F"): 4, ord("D"): 8, ord("L"): 8}
-_FBX_PATHS = (b"RelativeFilename", b"FileName", b"Filename")
-_OBJ_STATEMENT = re.compile(r"^\s*(#|v|vt|vn|vp|f|l|p|o|g|s|mg|mtllib|usemtl|cstype|deg|curv|surf|parm|end)(\s|$)")
+_OBJ_SPACE = bytes(range(33))
+_OBJ_SIGNED_SPACE = _OBJ_SPACE + bytes(range(128, 256))
+_OBJ_STATEMENT = re.compile(
+    rb"^(?:#|(?:v|vt|vn|vp|f|l|p|o|g|s|mg|mtllib|usemtl|cstype|deg|curv|surf|parm|end)(?:[\x00-\x20]|$))")
 
 
 class NotImported(ValueError):
@@ -77,9 +74,10 @@ class ImportFailed(RuntimeError):
     import created remains and the scene reads exactly as before it.
     """
 
-    def __init__(self, message, *, scene_unchanged):
+    def __init__(self, message, *, scene_unchanged, native_import=None):
         super().__init__(message)
         self.scene_unchanged = scene_unchanged
+        self.native_import = native_import
 
 
 def kind_of(fmt):
@@ -128,11 +126,16 @@ def sniff(head):
 
 
 def _looks_like_obj(head):
-    text = head.decode("utf-8", "ignore") if head else ""
-    lines = [line for line in text.splitlines()[:-1 if len(head) >= 65536 else None] if line.strip()][:400]
-    if not lines or any(not _OBJ_STATEMENT.match(line) for line in lines[:60]):
-        return False
-    return any(line.lstrip().startswith("v ") for line in lines)
+    # Recognize the byte syntax common to both native char signednesses. A bounded
+    # header can end in the middle of a logical statement.
+    lines = _obj_lines(BytesIO(head), _OBJ_SPACE, complete=len(head) < 65536)
+    found_vertex = False
+    for index, line in enumerate(islice(filter(None, lines), 400)):
+        if index < 60 and not _OBJ_STATEMENT.match(line):
+            return False
+        if len(line) > 1 and line.startswith(b"v") and line[1] in _OBJ_SPACE:
+            found_vertex = True
+    return found_vertex
 
 
 # Image headers ---------------------------------------------------------------
@@ -223,6 +226,8 @@ def inspect(path, expected_kind=""):
     with open(path, "rb") as handle:
         head = handle.read(65536)
     fmt = sniff(head)
+    if fmt == "usdz":
+        raise one_file_feedback.refuse(Refused, one_file_feedback.USDZ)
     kind = kind_of(fmt)
     if expected_kind and kind != expected_kind:
         raise Refused("The file's content (%s) doesn't match its library kind (%s); it wasn't imported."
@@ -237,11 +242,9 @@ def inspect(path, expected_kind=""):
     elif fmt == "glb":
         facts.update(_check_glb(path, size))
     elif fmt == "fbx":
-        facts.update(_check_fbx(path, size))
+        facts.update(_check_fbx(path))
     elif fmt == "obj":
         _check_obj(path)
-    elif fmt == "usdz":
-        facts.update(_check_usdz(path, size))
     return facts
 
 
@@ -261,6 +264,11 @@ def _check_glb(path, size):
             raise Refused("This GLB file's description is unreadable.") from None
         if not isinstance(document, dict):
             raise Refused("This GLB file's description is unreadable.")
+        extensions = [document.get(key) for key in ("extensions", "extensionsUsed", "extensionsRequired")]
+        extensions.extend(primitive.get("extensions") for mesh in _items(document, "meshes")
+                          for primitive in _items(mesh, "primitives"))
+        if any("KHR_materials_variants" in group for group in extensions if isinstance(group, (dict, list))):
+            raise one_file_feedback.refuse(Refused, one_file_feedback.VARIANTS)
         binary_at = 20 + json_length + (-json_length % 4)
         binary_length = 0
         handle.seek(binary_at)
@@ -298,185 +306,55 @@ def _items(document, field):
     return gltf_checks.items(document, field, "This GLB file")
 
 
-def _check_fbx(path, size):
+def _check_fbx(path):
     with open(path, "rb") as handle:
-        header = handle.read(27)
-        version = struct.unpack_from("<I", header, 23)[0] if len(header) == 27 else 0
-        if not 7100 <= version <= 7700:
-            raise Refused("FBX version %s isn't supported; export FBX 7.1 to 7.7 (binary) or GLB." % version)
-        record = struct.Struct("<QQQB" if version >= 7500 else "<IIIB")
-        totals = {"decoded": 0, "nodes": 0, "textures": 0}
-        _fbx_nodes(handle, record, 27, size, 0, totals)
-    return {"textures": totals["textures"]}
-
-
-_FBX_TEXTURES = (b"Texture", b"Video")
-
-
-def _fbx_nodes(handle, record, start, stop, depth, totals, paths=None):
-    """Walk one node list in ``[start, stop)``, up to its closing null record.
-
-    ``paths``: the list a Texture or Video node's own path children report their values into. Blender's FBX importer
-    (``import_fbx.blen_read_texture_image``) opens RelativeFilename, else FileName, else Filename, and with none of
-    them non-empty it opens the node's NAME as the path: that name is then checked like a path (re-review r3 G1)."""
-    if depth > MAX_FBX_DEPTH:
-        raise Refused("This FBX file nests too deeply.")
-    position = start
-    while position + record.size <= stop:
-        handle.seek(position)
-        end, count, length, name_length = record.unpack(handle.read(record.size))
-        if end == 0:
-            return
-        totals["nodes"] += 1
-        if not position < end <= stop or totals["nodes"] > MAX_FBX_NODES:
-            raise Refused("This FBX file is malformed.")
-        name = handle.read(name_length)
-        properties = position + record.size + name_length
-        if properties + length > end:
-            raise Refused("This FBX file is malformed.")
-        texture = name in _FBX_TEXTURES
-        strings, own = ([] if texture else None), ([] if texture else None)
-        _fbx_properties(handle, name, count, properties, properties + length, totals, strings, paths)
-        if properties + length < end:
-            _fbx_nodes(handle, record, properties + length, end, depth + 1, totals, own)
-        if texture and not any(own):
-            for value in strings:   # Its name ("Name\x00\x01Class") is the path the importer opens.
-                _check_fbx_path(value.split(b"\x00\x01", 1)[0], network_only=bool(totals.get("paths_only")))
-        position = end
-    if depth:
-        raise Refused("This FBX file is truncated.")
-
-
-def _fbx_properties(handle, name, count, start, stop, totals, strings=None, paths=None):
-    handle.seek(start)
-    for _ in range(count):
-        code = handle.read(1)
-        if not code:
-            raise Refused("This FBX file is truncated.")
-        code = code[0]
-        if code in _SCALAR:
-            handle.seek(_SCALAR[code], os.SEEK_CUR)
-        elif code in _ARRAY_ITEM:
-            raw = handle.read(12)
-            if len(raw) < 12:
-                raise Refused("This FBX file is truncated.")
-            length, encoding, compressed = struct.unpack("<III", raw)
-            declared = length * _ARRAY_ITEM[code]
-            totals["decoded"] += declared
-            if totals["decoded"] > MAX_DECODED or handle.tell() + compressed > stop:
-                raise Refused("This FBX file decodes to more than %d MB, or is malformed; it wasn't imported."
-                              % (MAX_DECODED // MiB))
-            if totals.get("paths_only"):
-                handle.seek(compressed, os.SEEK_CUR)
-            elif encoding == 1:
-                _bounded_inflate(handle.read(compressed), declared)
-            elif encoding == 0 and compressed == declared:
-                handle.seek(compressed, os.SEEK_CUR)
-            else:
-                raise Refused("This FBX file has a malformed array.")
-        elif code in (ord("S"), ord("R")):
-            raw = handle.read(4)
-            if len(raw) < 4:
-                raise Refused("This FBX file is truncated.")
-            length = struct.unpack("<I", raw)[0]
-            if handle.tell() + length > stop:
-                raise Refused("This FBX file is malformed.")
-            if name == b"Content" and code == ord("R") and length > 0 and not totals.get("paths_only"):
-                data = handle.read(min(length, HEADER_BYTES))
-                handle.seek(length - len(data), os.SEEK_CUR)
-                totals["textures"] += 1
-                check_embedded_image(data, "A texture embedded in this FBX file", totals)
-            elif name in _FBX_PATHS and code == ord("S"):
-                value = handle.read(length)
-                _check_fbx_path(value, network_only=bool(totals.get("paths_only")))
-                if paths is not None:
-                    paths.append(value)
-            elif strings is not None and code == ord("S"):
-                strings.append(handle.read(length))
-            else:
-                handle.seek(length, os.SEEK_CUR)
-        else:
-            raise Refused("This FBX file has an unknown property type.")
-    if handle.tell() != stop:
-        raise Refused("This FBX file is malformed.")
-
-
-def _check_fbx_path(raw, network_only=False):
-    """A texture path never names another computer or a device; for a lone downloaded file it never climbs out of
-    its folder either (``network_only``: a reader that unpacked a whole folder relinks the rest itself)."""
-    text = raw.decode("utf-8", "replace")
-    if _network_or_device(text):
-        raise Refused("This FBX file points at a file on another computer or a device; it wasn't imported.")
-    if not network_only and ".." in re.split(r"[\\/]", text):
-        raise Refused("This FBX file points at files outside its folder; it wasn't imported. Embed the textures "
-                      "(or save as GLB).")
+        return scan_binary(handle, read_header(handle), check_image=check_embedded_image, image_header=HEADER_BYTES)
 
 
 def _network_or_device(text):
-    """Not a local file path's shape (``untrusted_paths.local_form``): opening it on Windows could try SMB sign-in
-    (sending the person's NTLM hash) or reach a device. Checked from the text alone."""
     from .untrusted_paths import local_form
     return not local_form(text)
 
 
-def fbx_paths_checked(path):
-    """Only that no texture path of a binary FBX names another computer or a device, without judging embedded images
-    or inflating arrays: for a file another reader opens in its own process with its folder (the Fab converter)."""
-    size = os.path.getsize(path)
-    with open(path, "rb") as handle:
-        header = handle.read(27)
-        version = struct.unpack_from("<I", header, 23)[0] if len(header) == 27 else 0
-        if not 7100 <= version <= 7700:
-            raise Refused("FBX version %s isn't supported; export FBX 7.1 to 7.7 (binary) or GLB." % version)
-        record = struct.Struct("<QQQB" if version >= 7500 else "<IIIB")
-        _fbx_nodes(handle, record, 27, size, 0, {"decoded": 0, "nodes": 0, "textures": 0, "paths_only": True})
-
-
-def _bounded_inflate(data, declared):
-    inflater = zlib.decompressobj()
-    try:
-        output = inflater.decompress(data, declared + 1)
-    except zlib.error:
-        raise Refused("This FBX file has a corrupt compressed array.") from None
-    if len(output) != declared or inflater.unconsumed_tail or not inflater.eof:
-        raise Refused("This FBX file's compressed data doesn't match its declared size; it wasn't imported.")
+def _obj_lines(raw_lines, space, *, complete=True):
+    """OBJParser splits at LF and folds backslash, whitespace and LF into one space."""
+    continued = bytearray()
+    for raw in raw_lines:
+        if raw.endswith(b"\n"):
+            tail = raw.rstrip(space)
+            if tail.endswith(b"\\"):
+                continued.extend(tail[:-1])
+                continued.append(32)
+                continue
+        elif not complete:
+            # A complete physical line can already identify a continued statement.
+            if continued:
+                yield continued.lstrip(space)
+            return
+        line = (continued + raw if continued else raw).removesuffix(b"\n").lstrip(space)
+        continued.clear()
+        yield line
+    if complete and continued:
+        yield continued.lstrip(space)
 
 
 def _check_obj(path):
+    # OBJParser compares plain char to ' '. The first pass preserves every high
+    # byte, so only files with those bytes need the signed-char pass as well.
     with open(path, "rb") as handle:
-        for raw in handle:
-            line = raw.strip()
-            if not line.startswith(b"mtllib"):
-                continue
-            for name in line.split()[1:]:
-                text = name.decode("utf-8", "replace")
-                if "/" in text or "\\" in text or ".." in text or ":" in text:
+        for space in (_OBJ_SPACE, _OBJ_SIGNED_SPACE):
+            handle.seek(0)
+            ascii_only = True
+            for line in _obj_lines(handle, space):
+                ascii_only = ascii_only and line.isascii()
+                if len(line) <= 6 or line[:6] != b"mtllib" or line[6] not in space:
+                    continue
+                name = line[7:].strip(b" \t\r\n")
+                if len(name) > 2 and name.startswith(b'"') and name.endswith(b'"'):
+                    name = name[1:-1]
+                if (not name or name == b"." or re.search(rb"[/\\:\x00-\x1f]|\.\.", name)
+                        or _network_or_device(name.decode("utf-8", errors="surrogateescape"))):
                     raise Refused("This OBJ file points at material files elsewhere on disk; it wasn't imported. "
                                   "Save the model as GLB to keep its materials.")
-
-
-def _check_usdz(path, size):
-    try:
-        archive = zipfile.ZipFile(path)
-    except (zipfile.BadZipFile, OSError):
-        raise Refused("This USDZ file is malformed.") from None
-    with archive:
-        entries = archive.infolist()
-        if not entries or len(entries) > MAX_ZIP_ENTRIES:
-            raise Refused("This USDZ file is empty or has too many entries.")
-        total, pixels = 0, {}
-        for entry in entries:
-            name = entry.filename
-            parts = re.split(r"[\\/]", name)
-            if (entry.compress_type != zipfile.ZIP_STORED or entry.flag_bits & 0x1 or name.startswith(("/", "\\"))
-                    or ".." in parts or ":" in name):
-                raise Refused("This USDZ file isn't a valid package (compressed, encrypted or escaping entries); "
-                              "it wasn't imported.")
-            total += entry.file_size
-            if name.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
-                with archive.open(entry) as member:
-                    check_embedded_image(member.read(HEADER_BYTES), "A texture in this USDZ file", pixels)
-        if total > size:
-            raise Refused("This USDZ file is malformed.")
-        layers = [e.filename for e in entries if e.filename.lower().endswith((".usd", ".usda", ".usdc"))]
-    return {"entries": len(entries), "layers": layers}
+            if ascii_only:
+                break

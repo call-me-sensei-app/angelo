@@ -43,7 +43,7 @@ def chat():
 
 def view_state():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def controller():
@@ -128,18 +128,18 @@ def steps():
         for _ in range(200):
             v = view_state()
             at_page = v["history_range"][0] == 0 if boundary == "first" else v["history_range"][1] == v["history_range"][2]
-            offset = chat_view._scroll.get((chat()[0].as_pointer(), control.state["id"]), 0)
+            offset = chat_view._scroll.get((chat()[0].session_uid, control.state["id"]), 0)
             at_pixel = offset >= v.get("max_scroll", 0) if boundary == "first" else offset == 0
             reached = at_page and at_pixel
             if reached:
                 break
-            chat_view._scroll[(chat()[0].as_pointer(), control.state["id"])] = v.get("max_scroll", 0) if boundary == "first" else 0
+            chat_view._scroll[(chat()[0].session_uid, control.state["id"])] = v.get("max_scroll", 0) if boundary == "first" else 0
             from qa_input import chat_point   # The chat's points as window pixels (its scale and mirror).
             send(direction, *chat_point(chat()[0], v["message_viewport"]), 'PRESS')
             yield 0.08
         check("wheel_reaches_" + boundary, reached)
         if boundary == "latest":
-            scroll_key = (chat()[0].as_pointer(), control.state["id"])
+            scroll_key = (chat()[0].session_uid, control.state["id"])
             chat_view._scroll[scroll_key] = view_state()["max_scroll"]
             chat()[0].tag_redraw()
             yield 0.2
@@ -190,7 +190,7 @@ def steps():
             members = view_state().get("history_group_members", {})
             check("open_group_survives_real_page_click", bool(members)
                   and any(key in view_state()["expanded"] for key in members))
-            scroll_key = (chat()[0].as_pointer(), control.state["id"])
+            scroll_key = (chat()[0].session_uid, control.state["id"])
             chat_view._scroll[scroll_key] = view_state()["max_scroll"]
             view_state().setdefault("progress_drawn", {}).clear()
             control.busy = True  # Synthetic busy state; no worker or provider is started.

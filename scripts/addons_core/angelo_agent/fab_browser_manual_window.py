@@ -139,8 +139,84 @@ def owned_manual_windows(browser, *, seconds=2):
     with browser._lock:
         return _owned_manual_windows_locked(browser, seconds=seconds)
 
-@contextmanager
+def window_present_macos(pid, window):
+    """During the sign-in wait (review 16549a8fe9b MUST 2): the window server's own record of exactly ``window``
+    (kCGWindowListOptionIncludingWindow), which lists it while it is minimized, hidden or offscreen and not once it
+    closed, so Chrome left running with no window reads as closed. True while it exists and ``pid`` owns it; False
+    when it is gone or another process owns its number now; None when it can't be read (the caller asks again). Only
+    the window's number and owner are read, never its title or contents."""
+    try:
+        cg, cf, keys = _frameworks()
+    except (BrowserUnavailable, OSError, ValueError):
+        return None
+    if type(window) is not int or not 0 < window < 2 ** 32 or type(pid) is not int or pid <= 1:
+        return None
+    array = cg.CGWindowListCopyWindowInfo(8, window)   # kCGWindowListOptionIncludingWindow: that window alone.
+    if not array:
+        return None
+    try:
+        count = cf.CFArrayGetCount(array)
+        if count == 0:
+            return False
+        if count != 1:
+            return None
+        item = cf.CFArrayGetValueAtIndex(array, 0)
+        found = []
+        for key in ('kCGWindowNumber', 'kCGWindowOwnerPID'):
+            value, output = cf.CFDictionaryGetValue(item, keys[key]), C.c_int64()
+            if (not value or cf.CFGetTypeID(value) != cf.CFNumberGetTypeID()
+                    or not cf.CFNumberGetValue(value, 4, C.byref(output))):
+                return None
+            found.append(output.value)
+        if found[0] != window:
+            return None
+        return found[1] == pid
+    finally:
+        cf.CFRelease(array)
+
+
+def browser_windows_macos(pid):
+    """The normal (layer 0) windows ``pid`` owns now, minimized or offscreen included; None when unreadable."""
+    try:
+        cg, cf, keys = _frameworks()
+    except (BrowserUnavailable, OSError, ValueError):
+        return None
+    array = cg.CGWindowListCopyWindowInfo(0, 0)   # kCGWindowListOptionAll: offscreen and minimized windows too.
+    if not array:
+        return None
+    try:
+        found, count = [], cf.CFArrayGetCount(array)
+        if not 0 <= count <= 8192:
+            return None   # Not read whole: never "none left" (review f346746ec52 SHOULD).
+        for index in range(count):
+            item, facts = cf.CFArrayGetValueAtIndex(array, index), []
+            for key in ('kCGWindowOwnerPID', 'kCGWindowLayer', 'kCGWindowNumber'):
+                value, output = cf.CFDictionaryGetValue(item, keys[key]), C.c_int64()
+                if (not value or cf.CFGetTypeID(value) != cf.CFNumberGetTypeID()
+                        or not cf.CFNumberGetValue(value, 4, C.byref(output))):
+                    return None
+                facts.append(output.value)
+            if facts[0] == pid and facts[1] == 0:
+                found.append(facts[2])
+        return found
+    finally:
+        cf.CFRelease(array)
+
+
+def _linux_owner():
+    return sys.platform.startswith('linux')
+
+
 def _application_api():
+    """``(activate, terminate)`` for an exact PID: AppKit on macOS, X11 and the leader's normal quit on Linux."""
+    if _linux_owner():
+        from .fab_browser_manual_window_linux import application_api
+        return application_api()
+    return _application_api_macos()
+
+
+@contextmanager
+def _application_api_macos():
     """Public exact-PID AppKit requests in a local pool; never a cached termination certificate."""
     if sys.platform != 'darwin':
         raise BrowserUnavailable('PLATFORM_UNVERIFIED')
@@ -192,6 +268,9 @@ def _activation_api():
 
 def foreground_manual_window(browser, *, seconds=2, stop=None):
     """Initial startup15s, then foreground proof<=2s. No titles/page data; caller cancellation never grants readiness."""
+    if _linux_owner():
+        from .fab_browser_manual_window_linux import foreground_manual_window as linux
+        return linux(browser, seconds=seconds, stop=stop)
     if type(browser) is not BrowserProcess:
         raise BrowserUnavailable('MANUAL_WINDOW_UNAVAILABLE')
     with browser._lock:

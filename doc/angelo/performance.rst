@@ -102,6 +102,41 @@ delivery requires. A small cache serves identical unchanged requests without
 drawing or encoding again. Views are requested at checkpoints, not one per
 object edit (`Visual observations`_).
 
+The PNG threads are kept between views, and in a background Blender (workers,
+headless sessions) up to two offscreen buffers too (``view_capture_pool``). A
+buffer keeps the draw state of the view it drew: framebuffers of the GPU context
+it drew in and EEVEE's warm engine data (a pooled MATERIAL view drew in about
+half the time of a fresh one, 300 against 600 ms at 512 pixels on the Linux
+release build). A buffer is drawn, reused and freed only inside a draw scope
+(``WM_angelo_background_draw_context_enter``): the draw manager's viewport GPU
+context, bound without waiting and without nesting, and the binding found at
+entry restored after it. The scope is refused at once when any thread holds or
+awaits the draw lock (a render and its callbacks, a draw in progress) or another
+context is bound; the capture then gets fresh buffers, never pooled, and a drain
+keeps every buffer referenced until a later drain can free it under its own
+context (a buffer's last reference frees its GPU objects at once). A GUI
+Blender's windows each have their own context, so there each capture batch gets
+fresh buffers. The pool is drained at a file load (``load_pre``; nothing is
+pooled until ``load_post`` or ``load_post_fail``, and if a script removed the
+hook, nothing pooled before is reused), at the application's exit
+(``exit_pre``, which also closes the pool, so a later exit handler's draw is
+freed at once), once more after the exit stopped every job (a job may hold the
+draw lock at ``exit_pre``, or a script may have removed it:
+``BPY_angelo_exit_drain`` in ``WM_exit_ex``), and by the add-on's unregister; a
+drain with nothing pooled does no GPU work and never starts the GPU. All of
+these run while Blender's GPU and draw state still exist, never from Python's
+``atexit``: that runs after Blender freed its data, render engines and draw
+caches, and freeing a buffer that drew a view there crashed every process that
+had drawn one on quit. As a last resort, ``GPUOffScreen`` itself leaves its GPU
+objects once teardown began (``gpu_py_offscreen.cc``). Only the PNG threads end
+at ``atexit`` (``test_native_gpu_exit_lifetime``, ``test_blender_view_pool_exit``).
+A debug build asserts when the pool's exit drain kept any of its own offscreens
+(``BPY_angelo_exit_drain``: the drain returns False). An offscreen a script
+keeps (a draw handler's, as in Blender's ``gpu.7.py`` example) is the script's
+to free before teardown (``exit_pre`` or its add-on's unregister): left alive,
+its GPU objects outlive Blender's GPU module, which a release build tolerates
+and an allocator with leak assertions (a debug Vulkan build's VMA) reports.
+
 Continuous image uploads are not lower-latency by default: they add GPU
 readback, encoding, bandwidth, input processing and context cost, and the
 supported coding-agent sessions are not continuous video inference streams.
@@ -774,6 +809,29 @@ looks, redraws nothing; an animation runs while what it animates is visible and 
   imports it, so a machine without a GPU never reaches its drawing code.
   ``test_blender_stale_frames`` proves it on a state the suite owns.
 
+Angelo's timer callbacks never loop on a bool
+=============================================
+
+Blender reads a ``bpy.app.timers`` callback's return as the delay to its next run: None ends
+it and a number re-runs it after that many seconds. ``False`` is 0 (every event-loop pass, for
+ever), ``True`` is one second, a negative number is clamped to 0, and any other value (a tuple)
+is a conversion error that ends the timer with a message. For a callback whose module is
+Angelo's (``angelo_agent`` and below, ``angelo_*``, ``_console_angelo*``; through
+``functools.partial``, bound methods and a confined script's trampoline, composed in any order;
+a callable object by its class's module), ``handle_returned_value`` in ``bpy_app_timers.cc``
+ends the timer on a bool or a negative delay and prints the callback's qualified name and what
+it returned. The module and name are read from the function's and the class's own storage, so
+the check runs none of the callable's code. Registration is untouched: ``register``,
+``unregister``, ``is_registered``, duplicates and file-load cleanup are Blender's own. A
+``None``, a nonnegative number or NaN (``0.0`` and NaN still re-run on every pass under
+Blender's rule, which bounded settling loops use on purpose) is read as before, one
+conversion of the value, and never looks the callback up; only a bool or a negative delay is
+refused. The walk recognizes ``functools.partial``'s exact type as it was at startup; a
+partial subclass counts by its class's module. Other modules' callbacks keep Blender's rule.
+One-shot callbacks use ``timer_once.once``. ``test_blender_timer_returns`` (GUI) proves it in
+the event loop; ``test_native_timer_returns`` reads the shipped callbacks statically as a
+best-effort aid (its stated limits are in ``timer_returns.py``).
+
 Live-agent latency harness
 ==========================
 
@@ -784,7 +842,38 @@ fresh launch, classified by that position and never by a cache hit) and the
 rest are follow-ups in a running chat. Its tasks reuse the closed host checks of ``eval_agent_tasks.py``
 where they exist: a read-only question, cube creation, a transform,
 bevel-and-shade, a material, and a staged preview that the harness then accepts
-through the human UI continuation. Approvals are the product default, Auto ·
+through the human UI continuation. The preview task passes only through a
+successful commit of the checked change (``eval_grading_live.preview_step_missing``):
+its location check must hold, and an ``angelo_accept_preview`` call must have
+completed with a committed result and no error, written the checked object in a
+change family that carries the check (``CHECK_FAMILIES``; any other check kind
+fails closed), in a turn with no other scene change before or after it (any call
+that may have changed the scene by the product's own rule: a completed call of
+Angelo's own scene tools that does not say it left the scene unchanged, such as
+a typed edit or a worker's merge, or any call whose result says it may have
+changed it; a declined call, a provider's web search and workspace files do not). With the harness's
+Accept, only that Accept's own call counts (its exact call id) and its commit
+receipt must have completed; without one, the model's own accept. Each record
+keeps every accept's outcome (``preview_commits``: who ran it, its status, the
+change families it wrote on the checked objects, whether its change list was cut
+short or the scene changed after it; no content). A live move, a failed or
+attempted accept, a commit of another object, any other change in the turn, a cut-short change
+list and a record without that evidence fail, with the reason in the host check.
+The rule is strict on every side alike: when the model's own accept commits and
+the harness then accepts a second, leftover preview that does not write the
+checked object at all, the task fails (a leftover that writes it passes: both
+changes came through previews). Before 2026-11-26 the location alone was graded (a live
+move passed); from 2026-11-26 to 2026-11-28 an attempted accept or an Accept's
+timing field was taken as the commit. Saved runs graded before the commit
+recorder hold no commit outcome: under the maintainer's 2026-11-28 ruling their
+499 preview passes (every saved pass, all of them Angelo's: 390 in head-to-head
+runs, 109 in Angelo-only runs; the MCP side has no preview task; 157 saved fails
+unchanged) are
+kept and reported as "not commit-evidenced (unproven)": their records cannot rule
+out either
+false pass, and every 2.2.0 claim about preview tasks rests only on runs made with
+the commit recorder.
+Approvals are the product default, Auto ·
 bounded edits: the product approves every bounded mutation itself (typed
 edits, programs, recipes, preview Accept and Discard, sculpting and flow
 edits), as it does for a person, so a model's own preview Accept applies
@@ -1370,6 +1459,35 @@ grids:
 
 Programs on a mesh above the input limit stop at that limit with an actionable
 error.
+
+Runtime RNA in exact program checks
+-----------------------------------
+
+``test_blender_runtime_fingerprints.py`` builds the same scene in each app:
+256 mesh objects with distinct materials, unset and stored Angelo properties,
+and nonempty runtime collections. Its ``runtime-fingerprints.json`` records
+counts and fractions for the native closure digest, custom-link admission and
+stage isolation. A material's closure is measured through its mesh object.
+Stage coverage uses one object and its material per probe. Wall times measure
+the full scene and include the Python fallback when the app uses it. Three
+samples follow a warmup. The fixture also compares closure membership, digest
+change detection and isolation decisions through both readers.
+
+Run on the same machine against frozen R1 (``7cb3a85ccff``), the pre-fix build
+and the candidate. Use each baseline's own bundled add-on with the release
+fixture from this checkout. Set ``binary`` to each baseline's executable in
+turn, and ``candidate`` to the matching candidate executable.
+
+.. code-block:: sh
+
+   ANGELO_QA_ADDRESS_BASELINE=1 ANGELO_EVAL_ADDON=app \
+     python3 tests/python/angelo_agent/run_native_suites.py --binary "$binary" \
+     --allow-addon-mismatch --include test_blender_runtime_fingerprints
+   python3 tests/python/angelo_agent/run_native_suites.py --binary "$candidate" \
+     --include test_blender_runtime_fingerprints
+
+Compare the native fractions for all six object/material checks to R1 and the
+wall-time medians to both baselines before re-stamping the instruction ratchet.
 
 Shared reads within a pass
 --------------------------

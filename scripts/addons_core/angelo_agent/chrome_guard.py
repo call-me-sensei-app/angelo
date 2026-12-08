@@ -13,14 +13,14 @@ arrows, part A).
 
 import bpy
 
-from . import live_windows
+from . import live_windows, timer_once
 
 CHROME = ("show_region_header", "show_region_ui", "show_region_toolbar")
 # An editor just made is kept bare for this long (a new window may set its regions up a pass later), a bounded settle,
 # never a poll. Hides are never animated (``turn_off``): an animated hide reads as shown until its slide ends.
 SETTLE = 1.0
 _owner = object()   # msgbus owner of every subscription here; cleared and renewed per file.
-guarded = {}        # space pointer -> area pointer of each editor kept without chrome (GUI suites read it).
+guarded = {}        # Space number -> area number of each editor kept without chrome (GUI suites read it).
 undone = []         # (space pointer, names) each time a subscription hid chrome again (GUI suites read it).
 
 
@@ -32,7 +32,7 @@ def shown(area):
 
 def _window_of(area):
     return next((w for w, a in live_windows.window_areas(bpy.context.window_manager)
-                 if a.as_pointer() == area.as_pointer()), None)
+                 if a.session_uid == area.session_uid), None)
 
 
 def turn_off(window, area, names):
@@ -60,23 +60,29 @@ def hide(area, window=None):
     return names
 
 
-def _hide_space(space_pointer):
+def _space_key(area):
+    """The editor ``area`` shows, by its own session number (Space.session_uid): Swap Areas copies spaces into new
+    ones under the same areas, which take new numbers; a maximized area shows the same space, which keeps its."""
+    return area.spaces.active.session_uid
+
+
+def _hide_space(space_key):
     for window, area in live_windows.window_areas(bpy.context.window_manager):
-        if area.spaces.active.as_pointer() == space_pointer:
+        if _space_key(area) == space_key:
             names = hide(area, window)
             if names:
-                undone.append((space_pointer, names))
+                undone.append((space_key, names))
             return bool(names)
     return False
 
 
-def _changed(space_pointer):
+def _changed(space_key):
     """msgbus: a chrome flag of a guarded editor changed; turn it off again if it came on, now and once more a moment
     later. The interim dbe022dddb9 line pressed N and T over the Generation Flows tab: the hide made from the message
     came undone as Blender finished showing the region, and the sidebar and toolbar stayed. One follow-up per change
     the person (or a script) made, never a poll."""
-    if _hide_space(space_pointer):
-        bpy.app.timers.register(lambda: _hide_space(space_pointer) and None, first_interval=0.25)
+    if _hide_space(space_key):
+        bpy.app.timers.register(timer_once.once(_hide_space, space_key), first_interval=0.25)
 
 
 def guard(area, window=None):
@@ -91,13 +97,13 @@ def guard(area, window=None):
     for name in CHROME:
         if hasattr(space, name):
             bpy.msgbus.subscribe_rna(key=space.path_resolve(name, False), owner=_owner,
-                                     args=(space.as_pointer(),), notify=_changed)
-    guarded[space.as_pointer()] = area.as_pointer()
+                                     args=(_space_key(area),), notify=_changed)
+    guarded[_space_key(area)] = area.session_uid
     import time
-    pointer, until = area.as_pointer(), time.monotonic() + SETTLE
+    pointer, until = area.session_uid, time.monotonic() + SETTLE
 
     def settle():   # Bounded: SETTLE seconds after the editor is made, then the subscriptions alone keep it.
-        target = next((a for _w, a in live_windows.window_areas(bpy.context.window_manager) if a.as_pointer() == pointer),
+        target = next((a for _w, a in live_windows.window_areas(bpy.context.window_manager) if a.session_uid == pointer),
                       None)
         if target is not None:
             hide(target)
@@ -112,13 +118,13 @@ def _shown(*_args):
     a tab is guarded again each time it is shown."""
     from . import flow_window
     windows = live_windows.windows(bpy.context.window_manager)
-    owned = {a.as_pointer() for a in flow_window.owned_areas(windows, bpy.data.workspaces)}
+    owned = {a.session_uid for a in flow_window.owned_areas(windows, bpy.data.workspaces)}
     for window in windows:
         for area in live_windows.areas(window):
-            if area.as_pointer() in owned:
+            if area.session_uid in owned:
                 names = hide(area, window)
                 if names:
-                    undone.append((area.spaces.active.as_pointer(), names))
+                    undone.append((_space_key(area), names))
 
 
 def guard_all():
@@ -135,7 +141,7 @@ def guard_all():
 @bpy.app.handlers.persistent
 def _loaded(*_args):
     if not bpy.app.background:
-        bpy.app.timers.register(lambda: guard_all() and None, first_interval=0.1)
+        bpy.app.timers.register(timer_once.once(guard_all), first_interval=0.1)
 
 
 class ANGELO_OT_owned_area_key(bpy.types.Operator):

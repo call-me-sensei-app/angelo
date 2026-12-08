@@ -30,6 +30,7 @@ from host_test_policy import environment_skip
 from test_native_version_carry_over import carry  # noqa: F401
 from angelo_agent import carry_over_finish as finish, carry_over_links as links  # noqa: E402
 from angelo_agent import carry_over_moves as moves_module  # noqa: E402
+from angelo_agent import session_lease  # noqa: E402
 
 Base = base.VersionCarryOverTests
 
@@ -101,6 +102,55 @@ class LinkTests(unittest.TestCase):
         self.assertTrue((self.new / "sessions").is_dir(), "the chats arrived")
         self.assertFalse(os.path.lexists(twin))
 
+    def test_a_lone_twin_is_never_renamed_while_another_angelo_runs_and_the_deferral_reaches_it(self):
+        """Discovery with no record (missing or damaged) is read only: another Angelo still running may reach the
+        state through the twin (its session_redirect), so a launch that defers renames nothing and works through the
+        twin itself; the relink is finished by a launch that finds no other Angelo."""
+        data = self.linked_state()
+        twin = links.twin_of(self.old)
+        os.unlink(self.old)   # As a Windows relink a crash stopped: the link removed, its absolute twin left.
+        twin.symlink_to(data, target_is_directory=True)
+        deferred = self.carry(others=lambda: True)
+        self.assertEqual(deferred.status, carry.DEFERRED, deferred.message)
+        self.assertTrue(links.is_link(twin), "a deferring launch renamed the twin another Angelo may use")
+        self.assertFalse(os.path.lexists(self.old))
+        self.assertEqual(carry.deferred_source, twin, "the deferred session must work through the path that exists")
+        moved = self.carry()
+        self.assertEqual(moved.status, "migrated", moved.message)
+        self.assertTrue(os.path.samefile(self.new, data))
+        self.assertFalse(os.path.lexists(twin))
+
+    def test_a_deferred_session_works_on_the_state_through_a_lone_twin(self):
+        """The deferring launch's own session (``carry_over_on_startup``): its redirect is the state folder itself, a
+        link resolved, so snapshot storage (which refuses a link for its root) opens there and a chat saves."""
+        from angelo_agent import state_paths
+        from angelo_agent.checkpoints import CheckpointStore
+        from angelo_agent.sessions import SessionStore
+        data = self.linked_state()
+        twin = links.twin_of(self.old)
+        os.unlink(self.old)
+        twin.symlink_to(data, target_is_directory=True)
+        self.addCleanup(setattr, state_paths, "session_redirect", state_paths.session_redirect)
+        self.addCleanup(setattr, carry, "_ran", carry._ran)
+        self.addCleanup(setattr, carry, "last_result", carry.last_result)
+        carry._ran = False
+        with patch.object(carry, "_others_running", lambda: True):
+            result = carry.carry_over_on_startup(self.config)
+        self.assertEqual(result.status, carry.DEFERRED, result.message)
+        redirect = state_paths.session_redirect
+        self.assertFalse(os.path.islink(redirect), "the session works through a link snapshot storage refuses")
+        self.assertTrue(os.path.samefile(redirect, data))
+        CheckpointStore(redirect, self.session)   # Raised for a link root.
+        store = SessionStore(redirect, self.session)
+        self.addCleanup(session_lease.release, store)   # Before it loads: its lease never outlives the test.
+        state = store.load()
+        state["messages"].append({"role": "user", "text": "saved while the other Angelo runs"})
+        store.save(state)
+        self.assertTrue(links.is_link(twin), "the deferring session renamed the twin")
+        session_lease.release(store)   # Closed before teardown: on NTFS an open lease keeps the folder from going.
+        self.assertFalse(base.lease_locked(session_lease.lease_path(store.path)))
+        del store
+
     def test_a_twin_beside_something_else_at_its_name_is_kept_and_the_move_never_ends_done(self):
         data = self.linked_state()
         twin = links.twin_of(self.old)
@@ -109,7 +159,11 @@ class LinkTests(unittest.TestCase):
         self.old.mkdir()   # The earlier version opened since and made a folder of its own there.
         (self.old / "intro.json").write_text("{}")
         result = self.carry()
-        self.assertNotEqual(result.status, "migrated", result.message)
+        # Reported (never skipped for the near-empty folder there, never another version taken instead): both named.
+        self.assertEqual(result.status, "failed", result.message)
+        self.assertIn(twin.name, result.message)
+        self.assertIn(str(self.old), result.message)
+        self.assertFalse(self.new.exists(), "state moved past a stopped relink beside something else")
         self.assertTrue(links.is_link(twin), "the twin is never removed")
         self.assertTrue((twin / "sessions").is_dir())
         record = carry.read_record(self.config)

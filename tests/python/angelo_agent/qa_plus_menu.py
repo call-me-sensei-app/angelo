@@ -20,6 +20,8 @@ list, so a suite uses one click helper for every popup.
 
 import time
 
+from qa_plus_menu_shapes import LAST, blank_hits, invisible, recorded_shapes, to_framebuffer  # noqa: F401
+
 KIND = "add"
 GROUP, BACK = "popup_add_group", "popup_add_back"
 SETTLE = 1.5   # Seconds a sent tile or Back click has to draw its page before it is sent again.
@@ -28,6 +30,15 @@ _sent = {}     # ("open" | "back", group) -> when it was sent.
 
 def popup(view):
     return (view or {}).get("popover") or {}
+
+
+def drawn(view):
+    """Whether the menu's last draw shows its current scroll: its hits are what is on screen. After a wheel step the
+    scroll moves at once and the hits only at the next draw, which a slow draw (right-to-left text under software GL)
+    can leave for longer than a suite's tick; a step read in between aims at the rows of the scroll before."""
+    menu = popup(view)
+    layout = menu.get("layout")
+    return not layout or abs(layout.get("drawn_scroll", menu.get("scroll", 0)) - menu.get("scroll", 0)) < 0.5
 
 
 def is_open(view):
@@ -58,14 +69,20 @@ def hit(view, action, matches=None):
 
 
 def drawn_page(view):
-    """The page the last draw showed (the group whose Back it registered), else None: the top level or search."""
+    """The page the last draw showed (``popover["drawn_page"]``; else the group whose Back it registered), else None:
+    the top level or search. 2.2.0: in a list too short to pin its header, Back scrolls out of view with it."""
+    state = popup(view)
+    if "drawn_page" in state:
+        return state["drawn_page"]
     return next((value for _, found, value in hits(view) if found == BACK), None)
 
 
 def at_top(view):
-    """The menu is open and its last draw was the top level: no page, no search, the tiles drawn."""
+    """The menu is open and its last draw was the top level: no page, no search, a tile of its grid drawn (any tile:
+    in a small chat the composer's folded controls lead the grid, and no group tile need be in view)."""
+    cells = {(cell.get("action"), cell.get("value")) for cell in (popup(view).get("layout") or {}).get("cells") or ()}
     return (is_open(view) and page(view) is None and not popup(view).get("query") and drawn_page(view) is None
-            and any(found == GROUP for _, found, _ in hits(view)))
+            and any((found, value) in cells for _, found, value in hits(view)))
 
 
 def on_page(view, group):
@@ -86,6 +103,36 @@ def group_of(matches):
     return chat_destinations.PARENTS.get(matches)
 
 
+def holder(view, action=None, matches=None, group=None):
+    """The page of the collapsed tile (a section folded by ``chat_add_layout.fit``, or the More link) that holds
+    ``group``, else the feature (``action``, ``matches``), when the last draw folded it; else None. 2.2.0: at a small
+    window or a large Resolution Scale a feature inside a collapsed section has no tile of its own, and suites that
+    only clicked or scrolled reported it missing."""
+    state = popup(view)
+    collapsed = state.get("collapsed") or {}
+    if not collapsed:
+        return None
+    key = group
+    if key is None and action is not None:
+        test = _matcher(matches)
+        key = next((entry.get("feature") for entry in state.get("entries") or ()
+                    if entry.get("action") == action and test(entry.get("value"))), None)
+    return next((tile for tile, members in collapsed.items() if key is not None and key in members), None)
+
+
+def toward(view, action, value):
+    """The wheel step that brings the top level's tile (``action``, ``value``) into view, from where the last draw laid
+    it out (``layout["cells"]``): ``"scroll_up"`` when it lies above the list, ``"scroll"`` below; ``"missing"`` when
+    no tile opens it."""
+    geometry = popup(view).get("layout") or {}
+    cell = next((cell for cell in geometry.get("cells") or () if cell.get("action") == action
+                 and cell.get("value") == value), None)
+    area, box = geometry.get("list_rect"), geometry.get("rect") or (view or {}).get("popup_rect")
+    if cell is None or not area:
+        return "missing", None
+    return ("scroll_up" if cell["rect"][1] + cell["rect"][3] > area[1] + area[3] else "scroll"), box
+
+
 def _recent(key, now):
     return now - _sent.get(key, -SETTLE) < SETTLE
 
@@ -102,36 +149,57 @@ def step(view, action=None, matches=None, group=None, now=None):
     ``action``. ``group`` is the page the row is on (default: the feature's built-in group, ``group_of``; None for a
     top-level row). Returns (kind, rect):
 
+    A feature or group inside a collapsed tile (``holder``) is reached through that tile's page first.
+
     ``"click"`` the row's rect; ``"there"`` (no ``action``: the page is drawn); ``"open"`` the group's tile and
     ``"back"`` another page's Back button, to click; ``"scroll"`` / ``"scroll_up"`` the popup's rect, to wheel down or up
     over (up when the row is listed above what is drawn); ``"wait"`` while
     the last draw is not yet the one a sent click asked for; ``"missing"`` when the menu does not offer it, even
     scrolled to its end."""
     now = time.monotonic() if now is None else now
-    if not hits(view):
+    if not hits(view) or not drawn(view):
         return "wait", None
     menu = is_open(view)
     group = group if group is not None else (group_of(matches) if menu else None)
     shown = drawn_page(view) if menu else None
+    via = holder(view, action, matches, group) if menu else None   # A collapsed section's page on the way.
     _sent.pop(("open", shown), None)   # What was clicked is drawn: a later click may be sent again.
     for key in [key for key in _sent if key[0] == "back" and key[1] != shown]:
         _sent.pop(key)
-    if menu and shown is not None and shown != group:   # Another page (or a top-level row asked for): Back first.
+    if menu and shown is not None and shown not in (group, via):   # Another page (or a top-level row): Back first.
         if _recent(("back", shown), now):
             return "wait", None
         return _send(("back", shown), now, "back", hit(view, BACK, shown))
+    if menu and via and shown is None and (hit(view, GROUP, group) if group else hit(view, action, matches)) is None:
+        if page(view) == via or _recent(("open", via), now):   # The collapsed tile's page first.
+            return "wait", None
+        if hit(view, GROUP, via) is None:   # Scrolled out of view: wheel towards where it is laid out.
+            return toward(view, GROUP, via)
+        return _send(("open", via), now, "open", hit(view, GROUP, via))
     if menu and group and shown != group:
         if page(view) == group or _recent(("open", group), now):   # Clicked: its page is not drawn yet.
             return "wait", None
-        return _send(("open", group), now, "open", hit(view, GROUP, group))
+        tile = hit(view, GROUP, group)
+        if tile is None:   # Its tile is scrolled out of what is drawn (a short window): wheel to it first.
+            return _toward(view, GROUP, group)
+        return _send(("open", group), now, "open", tile)
     if action is None:
         return "there", None
     rect = hit(view, action, matches)
     if rect is not None:
         return "click", rect
+    if menu and shown is None and not popup(view).get("query") and not callable(matches) and matches is not None:
+        kind, box = toward(view, action, matches)   # A top-level tile scrolled out of view: towards it.
+        if kind != "missing":
+            return kind, box
+    return _toward(view, action, matches)
+
+
+def _toward(view, action, matches):
+    """The wheel step towards a row the popup lists but does not draw: up when it is above what is drawn, else down
+    while the list goes on; ``"missing"`` at its end."""
     state, geometry = popup(view), popup(view).get("layout") or {}
     box = geometry.get("rect") or (view or {}).get("popup_rect")
-    # Above what is drawn (a page opens with its chosen row centred): wheel up; else down while the list goes on.
     rows, test = state.get("rows") or [], _matcher(matches)
     target = next((i for i, row in enumerate(rows) if row.get("action") == action and test(row.get("value"))), None)
     drawn = [i for i, row in enumerate(rows) if row.get("action") and hit(view, row["action"], row.get("value"))]
@@ -172,6 +240,47 @@ def reach(view_fn, act, action=None, matches=None, group=None, tries=40):
                                                                            taken))
 
 
+def words_whole(lines, title):
+    """Do ``lines`` show ``title`` broken only where a line may break (a space, a ZERO WIDTH SPACE, after a hyphen,
+    beside a Chinese or Japanese character), never inside a word? A line may end in a word shortened with "…" (only
+    a word wider than its tile is: ``text_layout.word_lines``), which must start that word. Right-to-left titles are
+    stored visual: their lines' words must be the title's words, or a shortened one. 2.2.0: "Anhäng|en" at
+    Resolution Scale 4."""
+    from angelo_agent import rtl_text, text_layout
+    ellipsis, gaps = text_layout.ELLIPSIS, (" ", text_layout.BREAK)
+    if rtl_text.has_rtl(title):   # Compared in reading order: shaping changes a shortened word's last letter.
+        def logical(text):
+            return rtl_text.to_logical(text) if rtl_text.is_visual(text) else text
+        words = [word.replace(ellipsis, "") for word in logical(title).split()]
+        for line in lines:
+            for token in logical(line).split():
+                stem = token.replace(ellipsis, "")
+                if stem not in words and not (ellipsis in token and any(word.startswith(stem) for word in words)):
+                    return False
+        return True
+    whole, at = title.strip(" " + text_layout.BREAK), 0
+    for n, line in enumerate(lines):
+        while at < len(whole) and whole[at] in gaps:
+            at += 1
+        shortened = line.endswith(ellipsis) and not whole[at:].startswith(line)
+        stem = line[:-1] if shortened else line
+        if not whole.startswith(stem, at):
+            return False
+        at += len(stem)
+        if shortened:   # The rest of the shortened word is not shown: on to the next break.
+            if at >= len(whole) or whole[at] in gaps:
+                return False   # "…" after a whole word is no shortening.
+            while at < len(whole) and whole[at] not in gaps and not text_layout.breaks_anywhere(whole[at]):
+                at += 1
+            continue
+        if at < len(whole) and n < len(lines) - 1:
+            before, after = whole[at - 1], whole[at]
+            if not (after in gaps or before == "-" or text_layout.breaks_anywhere(before)
+                    or text_layout.breaks_anywhere(after)):
+                return False
+    return at >= len(whole.rstrip(" " + text_layout.BREAK))
+
+
 def inside(rect, box, slack=0.5):
     """``rect`` (x, y, w, h) is non-empty and lies wholly inside ``box``, to ``slack`` px."""
     x, y, w, h = rect
@@ -184,19 +293,23 @@ def fold(view, region_size):
     """Every feature the top level shows (``chat_destinations.shown()``) in view at once, as the last draw left the menu: a hit with its
     entry's action and the feature's id lying wholly inside the popup, the popup wholly inside its region
     (``region_size``: width, height) and its layout's ``max_scroll`` 0 (nothing below a fold), on the top level. A
-    record for the suite's JSON; ``ok`` is the verdict. A feature the menu does not list (unregistered, or offered
-    under another action) is ``missing``."""
+    feature whose section the window had no room for (``chat_add_layout.fit``) is reached ``through`` its section's
+    tile (or the More link), which must be in view the same way. A record for the suite's JSON; ``ok`` is the verdict.
+    A feature the menu does not list (unregistered, or offered under another action) is ``missing``."""
     from angelo_agent import chat_destinations
     state, box = popup(view), (view or {}).get("popup_rect")
     geometry = state.get("layout") or {}
     offered = {entry["value"]: entry["action"] for entry in chat_destinations.entries()}
     features, missing, outside = {}, [], []
+    holders = {member: page for page, members in (state.get("collapsed") or {}).items() for member in members}
     for feature_id in chat_destinations.shown():
-        action = offered.get(feature_id)
-        rect = hit(view, action, feature_id) if action else None
+        action, through = offered.get(feature_id), holders.get(feature_id)
+        rect = hit(view, action, feature_id) if action and not through else None
+        if through:
+            rect = hit(view, "popup_add_group", through)
         within = bool(rect and box and inside(rect, box))
         features[feature_id] = {"action": action, "rect": [round(v, 1) for v in rect] if rect else None,
-                                "inside": within}
+                                "inside": within, "through": through}
         if rect is None:
             missing.append(feature_id)
         elif not within:
@@ -211,9 +324,11 @@ def fold(view, region_size):
     record = {"region": [int(width), int(height)], "popup_rect": [round(v, 1) for v in box] if box else None,
               "popup_inside_region": fits, "two_columns": two_columns, "page": page(view),
               "drawn_page": drawn_page(view), "query": state.get("query") or "", "scroll": state.get("scroll", 0),
-              "max_scroll": geometry.get("max_scroll"), "features": features, "missing": missing, "outside": outside}
+              "max_scroll": geometry.get("max_scroll"), "collapsed": geometry.get("collapsed") or [],
+              "features": features, "missing": missing, "outside": outside}
+    # Two columns wherever the full grid shows; a window that collapsed sections may lay them in one (2.2.0).
     record["ok"] = (at_top(view) and fits and geometry.get("max_scroll") == 0 and not missing and not outside
-                    and two_columns is not False)
+                    and (two_columns is not False or bool(record["collapsed"])))
     return record
 
 
@@ -270,8 +385,8 @@ def crossings(view, records, slack=1.0):
     header or the hint crosses a band; one clipped to its list does not. Returns [(text, visible rect)]."""
     geometry = popup(view).get("layout") or {}
     x, y, w, h = geometry["rect"]
-    lx, ly, lw, lh = geometry["list_rect"]
-    area = geometry.get("area") or geometry["list_rect"]
+    lx, ly, lw, lh = geometry.get("page_rect") or geometry["list_rect"]   # A page's room (2.2.0: the grid keeps a
+    area = geometry.get("area") or geometry["list_rect"]                  # cue band under its rows; a page its own).
     sx, sy, sw, sh = geometry["strip"]
     search = geometry["search"]
     bands = [(search[1], search[1] + search[3]),            # the bar
@@ -287,66 +402,6 @@ def crossings(view, records, slack=1.0):
         bottom, top = visible[1], visible[1] + visible[3]
         if not any(low - slack <= bottom and top <= high + slack for low, high in bands if high > low):
             found.append((value, [round(v, 1) for v in visible]))
-    return found
-
-
-def recorded_shapes(redraw):
-    """Run ``redraw()`` and return every filled shape and stroke the + menu drew, in order: (kind, rect, colour), rect
-    the shape's box (a stroke's, widened by its thickness). Records only while ``chat_add_menu.draw`` runs."""
-    from angelo_agent import chat_add_menu, chat_view
-    shapes, live = [], {"drawing": False}
-    shape, stroke, draw = chat_view.shape, chat_view.stroke, chat_add_menu.draw
-
-    def recording_shape(x, y, width, height, color, radius=0):
-        if live["drawing"]:
-            shapes.append(("shape", (x, y, width, height), tuple(color)))
-        return shape(x, y, width, height, color, radius)
-
-    def recording_stroke(x1, y1, x2, y2, color=chat_view.MUTED, thickness=1.2):
-        if live["drawing"]:
-            half = thickness / 2
-            shapes.append(("stroke", (min(x1, x2) - half, min(y1, y2) - half, abs(x2 - x1) + thickness,
-                                      abs(y2 - y1) + thickness), tuple(color)))
-        return stroke(x1, y1, x2, y2, color, thickness)
-
-    def recording_draw(*args, **kwargs):
-        live["drawing"] = True
-        try:
-            return draw(*args, **kwargs)
-        finally:
-            live["drawing"] = False
-    chat_view.shape, chat_view.stroke, chat_add_menu.draw = recording_shape, recording_stroke, recording_draw
-    try:
-        redraw()
-    finally:
-        chat_view.shape, chat_view.stroke, chat_add_menu.draw = shape, stroke, draw
-    return shapes
-
-
-def _contains(outer, inner, slack=0.5):
-    return (outer[0] - slack <= inner[0] and outer[1] - slack <= inner[1]
-            and inner[0] + inner[2] <= outer[0] + outer[2] + slack and inner[1] + inner[3] <= outer[1] + outer[3] + slack)
-
-
-def invisible(shapes, ground, threshold=0.03):
-    """Shapes and strokes that cannot be seen: each is composited (its alpha) over the colour beneath it, the last
-    earlier shape whose box holds it (else ``ground``), and is invisible when the result differs from that colour by
-    less than ``threshold`` in every channel: a cut-out drawn in translucent teal over a teal rim, a teal stroke on a
-    teal disc (1.0.8: web, link, feedback and bake maps glyphs read as solid blocks). Returns [(kind, rect, colour)]."""
-    seen, found = [], []
-    for kind, rect, color in shapes:
-        if rect[2] <= 0 or rect[3] <= 0:
-            continue
-        # What lies under it: for a shape, the last earlier shape holding all of it; for a stroke, the one holding its
-        # middle (a stroke may cross a rim into its opening, as a globe's meridians do, and is seen there).
-        probe = rect if kind == "shape" else (rect[0] + rect[2] / 2, rect[1] + rect[3] / 2, 0, 0)
-        beneath = next((composite for box, composite in reversed(seen) if _contains(box, probe)), tuple(ground[:3]))
-        alpha = color[3] if len(color) > 3 else 1.0
-        result = tuple(c * alpha + b * (1 - alpha) for c, b in zip(color[:3], beneath))
-        if kind == "shape":
-            seen.append((rect, result))
-        if rect[2] * rect[3] >= 4 and max(abs(r - b) for r, b in zip(result, beneath)) < threshold:
-            found.append((kind, [round(v, 1) for v in rect], [round(c, 3) for c in color]))
     return found
 
 

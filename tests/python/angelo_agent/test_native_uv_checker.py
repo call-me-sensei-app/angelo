@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 from angelo_agent import card_kit as kit, chat_destinations, uv_checker_card, view_looks, view_spec  # noqa: E402
 from test_native_notice_cards import VIEW  # noqa: E402
 from test_native_select_through import function_bodies, untranslated  # noqa: E402
+from addon_registration import registration  # noqa: E402  At once or in a deferred stage.
 
 SOURCE = ROOT / "source/blender"
 OVERLAY = SOURCE / "draw/engines/overlay"
@@ -120,7 +121,11 @@ class NativeSources(unittest.TestCase):
         self.assertNotIn("= blf_mono_font_render", gen)   # Named in a comment only, never used.
         self.assertLess(text.index("std::lock_guard lock(checker_text_mutex);"),
                         text.index("checker_text_font_ensure()"))
-        self.assertLess(text.index("checker_text_font_ensure()"), text.index("BLF_size("))
+        self.assertLess(text.index("checker_text_font_ensure()"), text.index("BLF_size_checked("))
+        # A font that cannot be sized draws no labels: the check returns before the buffer is set up.
+        sized = text.index("if (!BLF_size_checked(")
+        self.assertLess(sized, text.index("return;", sized))
+        self.assertLess(text.index("return;", sized), text.index("BLF_buffer("))
         ensure = function_bodies(gen)["checker_text_font_ensure"]
         self.assertIn("checker_text_font = BLF_load_mono_default_private();", ensure)
         self.assertNotIn("BLF_enable", ensure)   # No flag set after the font is published.
@@ -129,12 +134,13 @@ class NativeSources(unittest.TestCase):
         blf = (SOURCE / "blenfont/intern/blf.cc").read_text()
         bodies = function_bodies(blf)
         load = bodies["BLF_load_unique_flags"]
-        self.assertLess(load.index("std::lock_guard lock(g_blf_load_mutex);"), load.index("font->flags |= flags;"))
-        self.assertLess(load.index("font->flags |= flags;"), load.index("global_font[i] = font;"))
+        self.assertLess(load.index("std::lock_guard lock(g_blf_load_mutex);"), load.index("blf_load_new_locked("))
+        new = bodies["blf_load_new_locked"]   # Called with the load lock held.
+        self.assertLess(new.index("font->flags |= flags;"), new.index("blf_font_register(i, font);"))
         for name in ("BLF_unload_all", "BLF_reset_fonts"):
             self.assertIn("std::lock_guard lock(g_blf_load_mutex);", bodies[name], name)
             self.assertIn("BLF_PRIVATE", bodies[name], name)
-        for name in ("blf_search_by_filepath", "blf_search_by_mem_name", "BLF_unload"):
+        for name in ("blf_search_by_filepath_locked", "blf_search_by_mem_name_locked", "BLF_unload"):
             self.assertIn("BLF_PRIVATE", bodies[name], name)
         default = (SOURCE / "blenfont/intern/blf_font_default.cc").read_text()
         self.assertIn("BLF_MONOSPACED | BLF_PRIVATE | BLF_NO_FALLBACK", function_bodies(default)["BLF_load_mono_default_private"])
@@ -179,9 +185,7 @@ class Controls(unittest.TestCase):
         director = (ADDON / "director.py").read_text()
         self.assertLess(director.index("TOPBAR_MT_editor_menus.draw_collapsible(context, self.layout)"),
                         director.index("uv_checker.draw_director(self.layout, context)"))
-        init = (ADDON / "__init__.py").read_text()
-        self.assertIn("uv_checker.register()", init)
-        self.assertIn("uv_checker.unregister()", init)
+        self.assertEqual(registration((ADDON / "__init__.py").read_text(encoding="utf-8"), "uv_checker"), (True, True))
         for keymap in (ROOT / "scripts/presets/keyconfig").rglob("*.py"):
             self.assertNotIn("uv_checker", keymap.read_text(), keymap)
 
@@ -238,6 +242,7 @@ class Card(unittest.TestCase):
                                                ("target", "1024", "target_density", 1024.0),
                                                ("objects", "SELECTED", "use_selected_only", True),
                                                ("flipped", None, "show_flipped", True),
+                                               ("show", None, "show", True),   # UV Map sets only while it is on.
                                                ("uv_map", "RENDER", "uv_map", "RENDER")):
             self.card.act(action, value, self.host)
             self.assertEqual(getattr(self.state, field), expected, action)
@@ -289,6 +294,28 @@ class Card(unittest.TestCase):
             timers[0]()
             self.assertEqual(len(counted), opened_count + 1)
             card.closed("closed")
+            self.assertEqual(handlers.depsgraph_update_post, [])
+
+    def test_the_card_opened_after_a_file_open_still_follows_the_scene(self):   # handlers audit r1/r3 SHOULD.
+        counted = []
+        handlers = SimpleNamespace(depsgraph_update_post=[])
+        fake_bpy = SimpleNamespace(app=SimpleNamespace(handlers=handlers))
+        with mock.patch.dict(sys.modules, {"bpy": fake_bpy}):
+            first = uv_checker_card.UVCheckerCard(1, [], lambda settings: counted.append(1) or (len(counted), []))
+            first.opened(SimpleNamespace(redraw=lambda: None, close=lambda how="": None, after=lambda s, f: None))
+            first.closed("lost")   # card_host._load_pre: File > Open closes the visible card...
+            handlers.depsgraph_update_post[:] = [h for h in handlers.depsgraph_update_post   # ...and Blender's reset
+                                                 if "_bpy_persistent" in getattr(h, "__dict__", {})]   # keeps these.
+            timers = []
+            second = uv_checker_card.UVCheckerCard(1, [], lambda settings: counted.append(1) or (len(counted), []))
+            second.opened(SimpleNamespace(redraw=lambda: None, close=lambda how="": None,
+                                          after=lambda seconds, function: timers.append(function)))
+            before = len(counted)
+            for handler in list(handlers.depsgraph_update_post):
+                handler(None, None)   # An edit in the opened file.
+            timers[0]()
+            self.assertEqual(len(counted), before + 1, "the next card counts again after a scene update")
+            second.closed("closed")
             self.assertEqual(handlers.depsgraph_update_post, [])
 
     def test_a_view_that_is_gone_closes_the_card(self):

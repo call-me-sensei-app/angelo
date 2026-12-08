@@ -8,11 +8,14 @@
  */
 
 #include <algorithm>
+#include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <system_error>
 
 /* needed for directory lookup */
 #ifndef WIN32
@@ -51,6 +54,7 @@
 
 #include "BLT_translation.hh"
 
+#include "BKE_angelo_writer_inputs.hh"
 #include "BKE_appdir.hh"
 #include "BKE_cloth.hh"
 #include "BKE_collection.hh"
@@ -105,14 +109,24 @@ static CLG_LogRef LOG = {"physics.pointcache"};
  * where it keeps its files, and the name of what owns it (files are named after it when the cache has no name). */
 static Vector<angelo_writers::Input, 8> angelo_cache_inputs(const PTCacheID *pid)
 {
+  using angelo_writers::InputKind;
+  using angelo_writers::Property;
   Vector<angelo_writers::Input, 8> inputs;
   const ID *owner = pid->owner_id;
-  inputs.append({owner, pid->cache, "PointCache", "filepath"});
-  for (const char *prop : {"name", "index", "use_external", "use_disk_cache", "use_library_path"}) {
-    inputs.append({owner, nullptr, "PointCache", prop});
+  const PointCache *cache = pid->cache;
+  const bool external = cache != nullptr && (cache->flag & PTCACHE_EXTERNAL);
+  inputs.append({InputKind::Location, external ? owner : nullptr, cache, Property::PointCache_filepath});
+  for (const Property property : {Property::PointCache_index,
+                                  Property::PointCache_use_external,
+                                  Property::PointCache_use_disk_cache,
+                                  Property::PointCache_use_library_path}) {
+    inputs.append({InputKind::Refinement, owner, cache, property});
   }
-  if (pid->cache != nullptr && pid->cache->name[0] == '\0') {
-    inputs.append({owner, nullptr, "ID", "name"}); /* Only a cache with no name is named after its owner (M6). */
+  if (cache != nullptr && cache->name[0] != '\0') {
+    inputs.append({InputKind::NamePart, owner, cache, Property::PointCache_name});
+  }
+  else if (!external) {
+    inputs.append({InputKind::NamePart, owner, owner, Property::ID_name});
   }
   return inputs;
 }
@@ -126,9 +140,12 @@ static const void *angelo_original_cache(const PTCacheID *pid)
   }
   ListBaseT<PTCacheID> pids;
   BKE_ptcache_ids_from_object(&pids, reinterpret_cast<Object *>(const_cast<ID *>(original)), nullptr, 0);
-  const void *found = pid->cache;
+  const void *found = nullptr;
   for (const PTCacheID &other : pids) {
-    if (other.type == pid->type && other.cache != nullptr && other.cache->index == pid->cache->index) {
+    if (other.cache == pid->cache ||
+        (other.type == pid->type && other.cache != nullptr && pid->cache->index >= 0 &&
+         other.cache->index == pid->cache->index))
+    {
       found = other.cache;
       break;
     }
@@ -141,6 +158,8 @@ static const char *angelo_cache_refusal(const PTCacheID *pid, const char *path)
 {
   return angelo_writers::refusal_for(path, angelo_cache_inputs(pid), [&]() { return angelo_original_cache(pid); });
 }
+
+static bool ptcache_id_clear_checked(PTCacheID *pid, int mode, uint frame);
 
 static int ptcache_data_size[] = {
     sizeof(uint),     /* BPHYS_DATA_INDEX */
@@ -1608,6 +1627,9 @@ static PTCacheFile *ptcache_file_open(PTCacheID *pid, int mode, int cfra)
   }
 
   if (!fp) {
+    if (mode != PTCACHE_FILE_READ) {
+      angelo_writers::record_failure(N_("Could not write the point cache"), filepath);
+    }
     return nullptr;
   }
 
@@ -1618,12 +1640,15 @@ static PTCacheFile *ptcache_file_open(PTCacheID *pid, int mode, int cfra)
 
   return pf;
 }
-static void ptcache_file_close(PTCacheFile *pf)
+static bool ptcache_file_close(PTCacheFile *pf, const bool writing = false)
 {
-  if (pf) {
-    fclose(pf->fp);
-    MEM_delete(pf);
+  if (!pf) {
+    return true;
   }
+  const bool flushed = !writing || (fflush(pf->fp) == 0 && ferror(pf->fp) == 0);
+  const bool closed = fclose(pf->fp) == 0;
+  MEM_delete(pf);
+  return flushed && closed;
 }
 
 static bool ptcache_file_compressed_read(PTCacheFile *pf,
@@ -2121,7 +2146,9 @@ static int ptcache_mem_frame_to_disk(PTCacheID *pid, PTCacheMem *pm)
   bool ok = true;
   uint i;
 
-  BKE_ptcache_id_clear(pid, PTCACHE_CLEAR_FRAME, pm->frame);
+  if (!ptcache_id_clear_checked(pid, PTCACHE_CLEAR_FRAME, pm->frame)) {
+    return 0;
+  }
 
   pf = ptcache_file_open(pid, PTCACHE_FILE_WRITE, pm->frame);
 
@@ -2172,7 +2199,7 @@ static int ptcache_mem_frame_to_disk(PTCacheID *pid, PTCacheMem *pm)
     }
   }
 
-  ptcache_file_close(pf);
+  ok &= ptcache_file_close(pf, true);
 
   if (!ok && G.debug & G_DEBUG) {
     CLOG_ERROR(&LOG, "Error writing to disk cache");
@@ -2454,7 +2481,9 @@ static int ptcache_write_stream(PTCacheID *pid, int cfra, int totpoint)
   PTCacheFile *pf = nullptr;
   int error = 0;
 
-  BKE_ptcache_id_clear(pid, PTCACHE_CLEAR_FRAME, cfra);
+  if (!ptcache_id_clear_checked(pid, PTCACHE_CLEAR_FRAME, cfra)) {
+    return 0;
+  }
 
   pf = ptcache_file_open(pid, PTCACHE_FILE_WRITE, cfra);
 
@@ -2475,10 +2504,10 @@ static int ptcache_write_stream(PTCacheID *pid, int cfra, int totpoint)
   }
 
   if (!error && pid->write_stream) {
-    pid->write_stream(pf, pid->calldata);
+    error = !pid->write_stream(pf, pid->calldata);
   }
 
-  ptcache_file_close(pf);
+  error |= !ptcache_file_close(pf, true);
 
   if (error && G.debug & G_DEBUG) {
     printf("Error writing to disk cache\n");
@@ -2571,7 +2600,9 @@ static int ptcache_write_needed(PTCacheID *pid, int cfra, int *overwrite)
 
   /* always start from scratch on the first frame */
   if (cfra && cfra == cache->startframe) {
-    BKE_ptcache_id_clear(pid, PTCACHE_CLEAR_ALL, cfra);
+    if (!ptcache_id_clear_checked(pid, PTCACHE_CLEAR_ALL, cfra)) {
+      return 0;
+    }
     cache->flag &= ~PTCACHE_REDO_NEEDED;
     return 1;
   }
@@ -2610,7 +2641,9 @@ static int ptcache_write_needed(PTCacheID *pid, int cfra, int *overwrite)
   if (efra >= cache->startframe && cfra > efra) {
     if (ofra >= cache->startframe && efra - ofra < cache->step) {
       /* overwrite previous frame */
-      BKE_ptcache_id_clear(pid, PTCACHE_CLEAR_FRAME, efra);
+      if (!ptcache_id_clear_checked(pid, PTCACHE_CLEAR_FRAME, efra)) {
+        return 0;
+      }
       *overwrite = 1;
     }
     return 1;
@@ -2639,10 +2672,18 @@ int BKE_ptcache_write(PTCacheID *pid, uint cfra)
   }
 
   if (pid->write_stream) {
-    ptcache_write_stream(pid, cfra, totpoint);
+    error = !ptcache_write_stream(pid, cfra, totpoint);
   }
   else if (pid->write_point) {
     error += ptcache_write(pid, cfra, overwrite);
+  }
+  if (error) {
+    if (ptcache_uses_disk(pid)) {
+      char filepath[MAX_PTCACHE_FILE];
+      ptcache_filepath(pid, filepath, cfra, true, true);
+      angelo_writers::record_failure(N_("Could not write the point cache"), filepath);
+    }
+    return 0;
   }
 
   /* Mark frames skipped if more than 1 frame forwards since last non-skipped frame. */
@@ -2662,7 +2703,7 @@ int BKE_ptcache_write(PTCacheID *pid, uint cfra)
 
   cache->flag |= PTCACHE_FLAG_INFO_DIRTY;
 
-  return !error;
+  return 1;
 }
 /* you'll need to close yourself after!
  * mode - PTCACHE_CLEAR_ALL,
@@ -2670,10 +2711,23 @@ int BKE_ptcache_write(PTCacheID *pid, uint cfra)
 
 /* Clears & resets. */
 
-void BKE_ptcache_id_clear(PTCacheID *pid, int mode, uint cfra)
+static bool ptcache_delete_file(const PTCacheID *pid, const char *path)
+{
+  if (const char *refusal = angelo_cache_refusal(pid, path)) {
+    CLOG_ERROR(&LOG, "%s: '%s'", refusal, path);
+    return false;
+  }
+  if (BLI_delete(path, false, false) != 0) {
+    angelo_writers::record_failure(N_("Could not clear the point cache"), path);
+    return false;
+  }
+  return true;
+}
+
+static bool ptcache_id_clear_checked(PTCacheID *pid, int mode, uint cfra)
 {
   uint len; /* store the length of the string */
-  uint sta, end;
+  int sta, end;
 
   /* mode is same as fopen's modes */
   DIR *dir;
@@ -2684,11 +2738,11 @@ void BKE_ptcache_id_clear(PTCacheID *pid, int mode, uint cfra)
   char ext[MAX_PTCACHE_FILE];
 
   if (!pid || !pid->cache || pid->cache->flag & PTCACHE_BAKED) {
-    return;
+    return true;
   }
 
   if (pid->cache->flag & PTCACHE_IGNORE_CLEAR) {
-    return;
+    return true;
   }
 
   sta = pid->cache->startframe;
@@ -2697,7 +2751,7 @@ void BKE_ptcache_id_clear(PTCacheID *pid, int mode, uint cfra)
 #ifndef DURIAN_POINTCACHE_LIB_OK
   /* don't allow clearing for linked objects */
   if (pid->owner_id && pid->owner_id->lib) {
-    return;
+    return true;
   }
 #endif
 
@@ -2711,7 +2765,11 @@ void BKE_ptcache_id_clear(PTCacheID *pid, int mode, uint cfra)
 
         dir = opendir(path);
         if (dir == nullptr) {
-          return;
+          if (ELEM(errno, ENOENT, ENOTDIR)) {
+            return true;
+          }
+          angelo_writers::record_failure(N_("Could not clear the point cache"), path);
+          return false;
         }
 
         len = ptcache_filepath(pid, filepath, cfra, false, false); /* no path */
@@ -2725,35 +2783,44 @@ void BKE_ptcache_id_clear(PTCacheID *pid, int mode, uint cfra)
 
         ptcache_filepath_ext_append(pid, ext, 0, false, 0);
 
+        char expected_name[MAX_PTCACHE_FILE];
         while ((de = readdir(dir)) != nullptr) {
-          if (strstr(de->d_name, ext)) {               /* Do we have the right extension? */
-            if (STREQLEN(filepath, de->d_name, len)) { /* Do we have the right prefix. */
-              if (mode == PTCACHE_CLEAR_ALL) {
-                pid->cache->last_exact = std::min(pid->cache->startframe, 0);
-                BLI_path_join(path_full, sizeof(path_full), path, de->d_name);
-                if (!angelo_cache_refusal(pid, path_full)) { /* Angelo: as its writes. */
-                  BLI_delete(path_full, false, false);
-                }
-              }
-              else {
-                /* read the number of the file */
-                const int frame = ptcache_frame_from_filename(de->d_name, ext);
-
-                if (frame != -1) {
-                  if ((mode == PTCACHE_CLEAR_BEFORE && frame < cfra) ||
-                      (mode == PTCACHE_CLEAR_AFTER && frame > cfra))
-                  {
-                    BLI_path_join(path_full, sizeof(path_full), path, de->d_name);
-                    if (!angelo_cache_refusal(pid, path_full)) { /* Angelo: as its writes. */
-                      BLI_delete(path_full, false, false);
-                    }
-                    if (pid->cache->cached_frames && frame >= sta && frame <= end) {
-                      pid->cache->cached_frames[frame - sta] = 0;
-                    }
-                  }
-                }
-              }
-            }
+          if (!STREQLEN(filepath, de->d_name, len) || !BLI_path_extension_check(de->d_name, ext)) {
+            continue;
+          }
+          const char *frame_begin = de->d_name + len;
+          const char *frame_end = de->d_name + strlen(de->d_name) - strlen(ext);
+          if (frame_begin >= frame_end) {
+            continue;
+          }
+          int frame;
+          const auto parsed = std::from_chars(frame_begin, frame_end, frame);
+          if (parsed.ec != std::errc() || parsed.ptr != frame_end) {
+            continue;
+          }
+          if (mode != PTCACHE_CLEAR_ALL &&
+              ((mode == PTCACHE_CLEAR_BEFORE && frame >= int(cfra)) ||
+               (mode == PTCACHE_CLEAR_AFTER && frame <= int(cfra))))
+          {
+            continue;
+          }
+          /* The cache's clear can only name files this cache would write. A longer cache name
+           * can share this prefix and index, and a suffix match alone does not identify a frame. */
+          ptcache_filepath(pid, expected_name, frame, false, true);
+          if (!STREQ(expected_name, de->d_name)) {
+            continue;
+          }
+          BLI_path_join(path_full, sizeof(path_full), path, de->d_name);
+          if (!ptcache_delete_file(pid, path_full)) {
+            closedir(dir);
+            pid->cache->flag |= PTCACHE_FLAG_INFO_DIRTY;
+            return false;
+          }
+          if (mode == PTCACHE_CLEAR_ALL) {
+            pid->cache->last_exact = std::min(pid->cache->startframe, 0);
+          }
+          if (pid->cache->cached_frames && frame >= sta && frame <= end) {
+            pid->cache->cached_frames[frame - sta] = 0;
           }
         }
         closedir(dir);
@@ -2803,8 +2870,8 @@ void BKE_ptcache_id_clear(PTCacheID *pid, int mode, uint cfra)
       if (ptcache_uses_disk(pid)) {
         if (BKE_ptcache_id_exist(pid, cfra)) {
           ptcache_filepath(pid, filepath, cfra, true, true); /* no path */
-          if (!angelo_cache_refusal(pid, filepath)) { /* Angelo: as its writes. */
-            BLI_delete(filepath, false, false);
+          if (!ptcache_delete_file(pid, filepath)) {
+            return false;
           }
         }
       }
@@ -2819,13 +2886,19 @@ void BKE_ptcache_id_clear(PTCacheID *pid, int mode, uint cfra)
           }
         }
       }
-      if (pid->cache->cached_frames && cfra >= sta && cfra <= end) {
-        pid->cache->cached_frames[cfra - sta] = 0;
+      if (pid->cache->cached_frames && int(cfra) >= sta && int(cfra) <= end) {
+        pid->cache->cached_frames[int(cfra) - sta] = 0;
       }
       break;
   }
 
   pid->cache->flag |= PTCACHE_FLAG_INFO_DIRTY;
+  return true;
+}
+
+void BKE_ptcache_id_clear(PTCacheID *pid, int mode, uint cfra)
+{
+  ptcache_id_clear_checked(pid, mode, cfra);
 }
 
 bool BKE_ptcache_id_exist(PTCacheID *pid, int cfra)
@@ -3244,11 +3317,9 @@ static void ptcache_dt_to_str(char *str, size_t str_maxncpy, double dtime)
   }
 }
 
-void BKE_ptcache_bake(PTCacheBaker *baker)
+bool BKE_ptcache_bake(PTCacheBaker *baker, ReportList *reports)
 {
-  /* Angelo: a bake run synchronously is its own writer job (begun inside a script region when a script ran it); a bake
-   * job's thread has the job's (BLI_angelo_writers.hh). */
-  const angelo_writers::OwnJob angelo_writer;
+  angelo_writers::RefusalScope writes;
   const Main *bmain = baker->bmain;
   Scene *scene = baker->scene;
   ViewLayer *view_layer = baker->view_layer;
@@ -3292,11 +3363,9 @@ void BKE_ptcache_bake(PTCacheBaker *baker)
           if (pid2.type == PTCACHE_TYPE_SMOKE_DOMAIN) {
             if (pid2.cache && !(pid2.cache->flag & PTCACHE_BAKED)) {
               if (bake || pid2.cache->flag & PTCACHE_REDO_NEEDED) {
-                BKE_ptcache_id_clear(&pid2, PTCACHE_CLEAR_ALL, 0);
-              }
-              if (bake) {
-                pid2.cache->flag |= PTCACHE_BAKING;
-                pid2.cache->flag &= ~PTCACHE_BAKED;
+                if (!ptcache_id_clear_checked(&pid2, PTCACHE_CLEAR_ALL, 0)) {
+                  break;
+                }
               }
             }
           }
@@ -3304,13 +3373,13 @@ void BKE_ptcache_bake(PTCacheBaker *baker)
         pidlist2.free_no_destruct();
       }
 
-      if (bake || cache->flag & PTCACHE_REDO_NEEDED) {
-        BKE_ptcache_id_clear(pid, PTCACHE_CLEAR_ALL, 0);
+      if (!writes.message() && (bake || cache->flag & PTCACHE_REDO_NEEDED)) {
+        ptcache_id_clear_checked(pid, PTCACHE_CLEAR_ALL, 0);
       }
 
       startframe = std::max(cache->last_exact, cache->startframe);
 
-      if (bake) {
+      if (bake && !writes.message()) {
         endframe = cache->endframe;
         cache->flag |= PTCACHE_BAKING;
       }
@@ -3323,10 +3392,16 @@ void BKE_ptcache_bake(PTCacheBaker *baker)
   }
   else {
     for (SETLOOPER_VIEW_LAYER(*bmain, scene, view_layer, sce_iter, base)) {
+      if (writes.message()) {
+        break;
+      }
       /* cache/bake everything in the scene */
       BKE_ptcache_ids_from_object(&pidlist, base->object, scene, MAX_DUPLI_RECUR);
 
       for (pid = pidlist.first(); pid; pid = pid->next) {
+        if (writes.message()) {
+          break;
+        }
         cache = pid->cache;
         if ((cache->flag & PTCACHE_BAKED) == 0) {
           if (pid->type == PTCACHE_TYPE_PARTICLES) {
@@ -3348,11 +3423,15 @@ void BKE_ptcache_bake(PTCacheBaker *baker)
                  (cache->flag & PTCACHE_SIMULATION_VALID) == 0) &&
                 (render || bake))
             {
-              BKE_ptcache_id_clear(pid, PTCACHE_CLEAR_ALL, 0);
+              if (!ptcache_id_clear_checked(pid, PTCACHE_CLEAR_ALL, 0)) {
+                break;
+              }
             }
           }
           else if (((cache->flag & PTCACHE_BAKED) == 0) && (render || bake)) {
-            BKE_ptcache_id_clear(pid, PTCACHE_CLEAR_ALL, 0);
+            if (!ptcache_id_clear_checked(pid, PTCACHE_CLEAR_ALL, 0)) {
+              break;
+            }
           }
 
           startframe = std::min(startframe, cache->startframe);
@@ -3385,6 +3464,9 @@ void BKE_ptcache_bake(PTCacheBaker *baker)
   stime = ptime = BLI_time_now_seconds();
 
   for (int fr = scene->r.cfra; fr <= endframe; fr += baker->quick_step, scene->r.cfra = fr) {
+    if (writes.message()) {
+      break;
+    }
     BKE_scene_graph_update_for_newframe(depsgraph);
 
     if (baker->update_progress) {
@@ -3419,7 +3501,7 @@ void BKE_ptcache_bake(PTCacheBaker *baker)
     }
 
     /* NOTE: breaking baking should leave calculated frames in cache, not clear it */
-    if (cancel || G.is_break) {
+    if (cancel || G.is_break || writes.message()) {
       break;
     }
 
@@ -3430,35 +3512,48 @@ void BKE_ptcache_bake(PTCacheBaker *baker)
     /* start with newline because of \r above */
     ptcache_dt_to_str(run, sizeof(run), BLI_time_now_seconds() - stime);
     printf("\nBake %s %s (%i frames simulated).\n",
-           (cancel ? "canceled after" : "finished in"),
+           (cancel || writes.message() ? "canceled after" : "finished in"),
            run,
            scene->r.cfra - startframe);
   }
 
-  /* clear baking flag */
-  if (pid && cache) {
-    cache->flag &= ~(PTCACHE_BAKING | PTCACHE_REDO_NEEDED);
-    cache->flag |= PTCACHE_SIMULATION_VALID;
+  /* Write the info files before publishing any new baked cache in this job. */
+  Vector<PointCache *> baked_caches;
+  const auto finish_cache = [&](PTCacheID &cache_id) {
+    PointCache &cache = *cache_id.cache;
+    if (cache.flag & PTCACHE_BAKED) {
+      return;
+    }
+    const bool baking = (cache.flag & PTCACHE_BAKING) != 0;
+    cache.flag &= ~PTCACHE_BAKING;
     if (bake) {
-      cache->flag |= PTCACHE_BAKED;
-      /* write info file */
-      if (ptcache_uses_disk(pid)) {
-        if (pid->type == PTCACHE_TYPE_PARTICLES) {
-          /* Since writing this from outside the bake job, make sure the ParticleSystem and
-           * PTCacheID is in a fully evaluated state. */
-          PTCacheID pid_eval;
-          Object *ob = reinterpret_cast<Object *>(pid->owner_id);
-          Object *ob_eval = DEG_get_evaluated(depsgraph, ob);
-          ParticleSystem *psys = static_cast<ParticleSystem *>(pid->calldata);
-          ParticleSystem *psys_eval = psys_eval_get(depsgraph, ob, psys);
-          BKE_ptcache_id_from_particles(&pid_eval, ob_eval, psys_eval);
-          BKE_ptcache_write(&pid_eval, 0);
+      if (!baking) {
+        return;
+      }
+      baked_caches.append(&cache);
+      if (!writes.message() && ptcache_uses_disk(&cache_id)) {
+        if (cache_id.type == PTCACHE_TYPE_PARTICLES) {
+          /* Particle info comes from the fully evaluated particle system. */
+          Object *object = id_cast<Object *>(cache_id.owner_id);
+          Object *evaluated_object = DEG_get_evaluated(depsgraph, object);
+          ParticleSystem *particles = static_cast<ParticleSystem *>(cache_id.calldata);
+          ParticleSystem *evaluated_particles = psys_eval_get(depsgraph, object, particles);
+          PTCacheID evaluated_id;
+          BKE_ptcache_id_from_particles(&evaluated_id, evaluated_object, evaluated_particles);
+          BKE_ptcache_write(&evaluated_id, 0);
         }
         else {
-          BKE_ptcache_write(pid, 0);
+          BKE_ptcache_write(&cache_id, 0);
         }
       }
     }
+    else if (!writes.message()) {
+      cache.flag &= ~(baker->quick_step > 1 ? PTCACHE_OUTDATED : PTCACHE_REDO_NEEDED);
+      cache.flag |= PTCACHE_SIMULATION_VALID;
+    }
+  };
+  if (baker->pid.owner_id) {
+    finish_cache(baker->pid);
   }
   else {
     for (SETLOOPER_VIEW_LAYER(*bmain, scene, view_layer, sce_iter, base)) {
@@ -3472,49 +3567,42 @@ void BKE_ptcache_bake(PTCacheBaker *baker)
           continue;
         }
 
-        cache = pid.cache;
-
-        if (baker->quick_step > 1) {
-          cache->flag &= ~(PTCACHE_BAKING | PTCACHE_OUTDATED);
-        }
-        else {
-          cache->flag &= ~(PTCACHE_BAKING | PTCACHE_REDO_NEEDED);
-        }
-
-        cache->flag |= PTCACHE_SIMULATION_VALID;
-
-        if (bake) {
-          cache->flag |= PTCACHE_BAKED;
-          if (ptcache_uses_disk(&pid)) {
-            if (pid.type == PTCACHE_TYPE_PARTICLES) {
-              /* Since writing this from outside the bake job, make sure the ParticleSystem and
-               * PTCacheID is in a fully evaluated state. */
-              PTCacheID pid_eval;
-              Object *ob = reinterpret_cast<Object *>(pid.owner_id);
-              Object *ob_eval = DEG_get_evaluated(depsgraph, ob);
-              ParticleSystem *psys = static_cast<ParticleSystem *>(pid.calldata);
-              ParticleSystem *psys_eval = psys_eval_get(depsgraph, ob, psys);
-              BKE_ptcache_id_from_particles(&pid_eval, ob_eval, psys_eval);
-              BKE_ptcache_write(&pid_eval, 0);
-            }
-            else {
-              BKE_ptcache_write(&pid, 0);
-            }
-          }
-        }
+        finish_cache(pid);
       }
       pidlist.free_no_destruct();
+    }
+  }
+
+  const char *failure = writes.message();
+  if (!failure) {
+    for (PointCache *cache : baked_caches) {
+      cache->flag &= ~PTCACHE_REDO_NEEDED;
+      cache->flag |= PTCACHE_BAKED | PTCACHE_SIMULATION_VALID;
     }
   }
 
   scene->r.framelen = frameleno;
   scene->r.cfra = cfrao;
 
-  if (bake) { /* already on cfra unless baking */
+  if (bake && !failure) { /* An unsuccessful bake must not simulate more frames on the way out. */
     BKE_scene_graph_update_for_newframe(depsgraph);
   }
 
-  /* TODO: call redraw all windows somehow */
+  if (const char *message = writes.message()) {
+    /* Settle the final bake flags after frame restoration so cache flags and return status agree. */
+    for (PointCache *cache : baked_caches) {
+      cache->flag &= ~(PTCACHE_BAKED | PTCACHE_SIMULATION_VALID);
+      cache->flag |= PTCACHE_OUTDATED;
+    }
+    if (reports) {
+      BKE_angelo_report_write_error(reports, message, writes.path());
+    }
+    else {
+      writes.report();
+    }
+    return false;
+  }
+  return true;
 }
 
 /* Helpers */
@@ -3553,20 +3641,27 @@ void BKE_ptcache_mem_to_disk(PTCacheID *pid)
   cache->flag &= ~PTCACHE_BAKED;
 
   /* PTCACHE_DISK_CACHE flag was set already */
-  BKE_ptcache_id_clear(pid, PTCACHE_CLEAR_ALL, 0);
+  if (!ptcache_id_clear_checked(pid, PTCACHE_CLEAR_ALL, 0)) {
+    cache->flag |= baked;
+    cache->flag &= ~PTCACHE_DISK_CACHE;
+    return;
+  }
 
   /* restore possible bake flag */
   cache->flag |= baked;
 
   for (; pm; pm = pm->next) {
     if (ptcache_mem_frame_to_disk(pid, pm) == 0) {
+      char filepath[MAX_PTCACHE_FILE];
+      ptcache_filepath(pid, filepath, pm->frame, true, true);
+      angelo_writers::record_failure(N_("Could not write the point cache"), filepath);
       cache->flag &= ~PTCACHE_DISK_CACHE;
       break;
     }
   }
 
   /* write info file */
-  if (cache->flag & PTCACHE_BAKED) {
+  if ((cache->flag & (PTCACHE_BAKED | PTCACHE_DISK_CACHE)) == (PTCACHE_BAKED | PTCACHE_DISK_CACHE)) {
     BKE_ptcache_write(pid, 0);
   }
 }
@@ -3599,7 +3694,20 @@ void BKE_ptcache_toggle_disk_cache(PTCacheID *pid)
   }
 
   if (cache->flag & PTCACHE_DISK_CACHE) {
+    angelo_writers::RefusalScope writes;
     BKE_ptcache_mem_to_disk(pid);
+    if (writes.message()) {
+      cache->flag &= ~PTCACHE_DISK_CACHE;
+      cache->last_exact = last_exact;
+      cache->flag |= PTCACHE_FLAG_INFO_DIRTY;
+      writes.report();
+      return;
+    }
+    if (!(cache->flag & PTCACHE_DISK_CACHE)) {
+      cache->last_exact = last_exact;
+      cache->flag |= PTCACHE_FLAG_INFO_DIRTY;
+      return;
+    }
   }
   else {
     BKE_ptcache_disk_to_mem(pid);

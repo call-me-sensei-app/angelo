@@ -77,7 +77,7 @@ def window():
 
 
 def area(name):
-    return next(a for a in window().screen.areas if a.as_pointer() == ctx[name])
+    return next(a for a in window().screen.areas if a.session_uid == ctx[name])
 
 
 def region(name, kind='WINDOW'):
@@ -314,7 +314,7 @@ def script():
     screen = window().screen
     nodes = max((a for a in screen.areas if a.type == 'VIEW_3D'), key=lambda a: a.width * a.height)
     browser = next(a for a in screen.areas if a.type == 'PROPERTIES')
-    ctx["nodes"], ctx["browser"] = nodes.as_pointer(), browser.as_pointer()
+    ctx["nodes"], ctx["browser"] = nodes.session_uid, browser.session_uid
     nodes.type = 'NODE_EDITOR'
     set_editor(window(), browser, ui_type='ASSETS')
     yield .6

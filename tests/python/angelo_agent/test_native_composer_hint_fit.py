@@ -28,7 +28,8 @@ ENGLISH = ("This chat works on scene 'Ground floor living room with the long bay
 GERMAN = ("Dieser Chat arbeitet in der Szene „Ground floor living room with the long bay window and fireplace“. "
           "Wechsle zu dieser Szene, um fortzufahren.")
 CHINESE = "这个对话在场景「Ground floor living room with the long bay window and fireplace」中工作。切换到该场景以继续。"
-HELD_OUT = (ENGLISH, GERMAN, CHINESE, JAPANESE, "Do anything", "甲" * 30 + "。" + "乙" * 400 + "。", "wordy " * 300)
+HELD_OUT = (ENGLISH, GERMAN, CHINESE, JAPANESE, "Do anything", "甲" * 30 + "。" + "乙" * 400 + "。", "wordy " * 300,
+            "Scene: MarshlandLightingBlockingFinalLayoutVersionSevenScaleTest")
 
 # (chat area pixels, display pixel size, interface scale): the T4 VM (1x pixels), a Retina Mac (2x pixels), a 150%
 # Windows laptop, and narrow and wide docks; the chat lays out in pixels / (pixel size * scale) units.
@@ -103,19 +104,22 @@ class HintFit(unittest.TestCase):
                     self.blf.size(7, 12 * scale)
                     self.assertLessEqual(self.blf.dimensions(7, row.rstrip("…"))[0] / scale,
                                          self.composer.hint_width(width), (pixels, scale, row))
-        self.assertEqual(seen, {"whole", "sentences", "prefix"})   # Every regime exercised, not one.
+        # Every regime exercised, not one: "words" where a word is wider than a row (review C-S2: "anythi / ng").
+        self.assertEqual(seen, {"whole", "sentences", "prefix", "words"})
 
     def test_the_t4_2x_chat_shows_the_first_sentence_and_a_wide_one_the_whole_hint(self):
         """The same 2x setting on a 326-pixel chat: on the T4's 1x display (163 units) the Japanese hint takes more
-        than eight rows, so its first sentence, then an ellipsis; on a Retina display (81 units) not even that
-        sentence fits, so every row; 1300 Retina pixels (325 units) hold it whole."""
+        than eight rows, so its first sentence, then an ellipsis; on a Retina display (81 units) the scene's Latin
+        name has a word wider than a row, so the whole words before it and an ellipsis (2.2.0 review C-S3: words are
+        the wrapper's own, and it had cut "Ground" mid-word after "「"); 1300 Retina pixels (325 units) hold it whole."""
         rows = self.composer.hint_rows(JAPANESE, 326 / 2.0, 12, self.wrap_at(2.0), 7)
         self.assertEqual(self.judge(rows, JAPANESE, 326 / 2.0, 2.0), ("sentences", True), rows)
         self.assertEqual("".join(rows).replace(" ", ""),   # Rows drop the spaces they end on.
                          JAPANESE[:JAPANESE.index("。") + 1].replace(" ", "") + "…")
         rows = self.composer.hint_rows(JAPANESE, 326 / 4.0, 12, self.wrap_at(4.0), 7)
-        self.assertEqual(self.judge(rows, JAPANESE, 326 / 4.0, 4.0), ("prefix", True), rows)
-        self.assertEqual(len(rows), self.composer.HINT_ROWS)
+        self.assertEqual(self.judge(rows, JAPANESE, 326 / 4.0, 4.0), ("words", True), rows)
+        self.assertLessEqual(len(rows), self.composer.HINT_ROWS)
+        self.assertFalse(any(row.rstrip("\u2026").endswith(("Grou", "Groun")) for row in rows), rows)
         rows = self.composer.hint_rows(JAPANESE, 1300 / 4.0, 12, self.wrap_at(4.0), 7)
         self.assertEqual(self.judge(rows, JAPANESE, 1300 / 4.0, 4.0), ("whole", True), rows)
 
@@ -132,6 +136,30 @@ class HintFit(unittest.TestCase):
         self.assertEqual(self.judge(wide, ENGLISH, 700, 1.0), ("whole", True))
         self.assertFalse(self.judge([wide[0] + "…"], ENGLISH, 700, 1.0)[1])   # An ellipsis where it fits.
         self.assertFalse(self.judge([ENGLISH.replace("Switch", "Go")], ENGLISH, 700, 1.0)[1])   # Other words.
+
+    def test_the_verdict_respects_composer_cap_below_hint_rows(self):
+        """A short 2x chat (Windows T4 900px) caps rows below HINT_ROWS via state['composer_cap']."""
+        width, scale, cap = 172.0, 2.0, 3
+        text = ("Этот чат работал с файлом Ground floor living room with the long bay window and fireplace.blend. "
+                "Продолжить с файлом Ground floor living room with the long bay window and fireplace copy.blend?")
+        rows = self.composer.hint_rows(text, width, 12, self.wrap_at(scale), 7, cap=cap)
+        self.assertEqual(len(rows), cap)
+        wrap = self.wrap_at(scale)
+        regime, ok = self.qa.verdict(
+            rows, text, lambda value: len(wrap(value, self.composer.hint_width(width), 12, 7)),
+            cap, self.composer.sentence_ends)
+        self.assertEqual((regime, ok), ("prefix", True), rows)
+        state = {"hint": text, "hint_rows": rows, "composer": (24, 68, width, 92),
+                 "font_size": 12, "text_scale": scale, "hint_width": self.composer.hint_width(width),
+                 "composer_cap": cap}
+        area = mock.MagicMock(session_uid=99)
+        fake_view = mock.MagicMock(_font=7)
+        with mock.patch.object(self.qa, "drawn", return_value=state), \
+                mock.patch.dict(sys.modules, {"angelo_agent.chat_view": fake_view}):
+            passed, seen = self.qa.as_the_chat_allows(area, text)
+        self.assertTrue(passed, seen)
+        self.assertEqual(seen["max_rows"], cap)
+        self.assertEqual(seen["regime"], "prefix")
 
     def test_the_composer_records_the_width_its_hint_wrapped_to(self):
         source = (ROOT / "scripts/addons_core/angelo_agent/chat_composer.py").read_text(encoding="utf-8")

@@ -44,9 +44,33 @@ SECOND = 10_000_000
 TIMES = {"st_mtime_ns", "st_ctime_ns", "st_mtime", "st_ctime", "st_birthtime", "st_birthtime_ns", "st_change_time"}
 # Each Angelo function that reads a stat time without the helper, and why it needs none (the audit of 2026-11-04).
 NEEDS_NONE = {
+    "addons_core/angelo_agent/studio_claims.py:_identity":
+        "compares a result path's stat with its opened descriptor's, taken moments apart (that the open reached the "
+        "file looked at); the session cache keys through _cache_key, which settles",
+    "angelo/publisher_darwin_custody.py:Custody.check_subject":
+        "compares immutable APFS staging file identities and metadata across held and no-follow named descriptors",
+    "angelo/publisher_darwin_launch.py:_file_binding":
+        "compares metadata for the same protected toolchain file before and after checking its identity and digest",
+    "angelo/publisher_dmg_scan.py:_entry_state":
+        "compares descriptor snapshots while scanning entries read from a verified read-only image mount",
+    "angelo/publisher_inputs.py:BoundFile.__init__":
+        "records the held immutable input's metadata for equality checks alongside its identity and manifest digest",
+    "addons_core/angelo_agent/decal_images.py:_signature":
+        "names where a decal picture was read from (file, time, size) so its marks are read again after a new file; "
+        "its marks, previews and reliefs are keyed to the pixels Blender holds (their fingerprints and the picture's "
+        "revisions, which a reload bumps). A normal map stored as colour is the one copy read from the file itself: a "
+        "file rewritten in place while Blender holds the earlier pixels is a stated limit (decals.rst Limits: reload "
+        "the picture), with or without a coarse clock",
+    "addons_core/angelo_agent/cli_windows.py:node_has_hooks":
+        "keys a remembered answer (does this node.exe have module.register) by path, size and time: a Node replaced in "
+        "place within one coarse tick by a file of the same size would keep an older answer, and every launch still "
+        "judges the program it starts and asks C first",
     "addons_core/angelo_agent/context_folder_working.py:file_signature":
         "builds the signature tuple only; the witness a write is bound to is settled where it is taken "
         "(WorkingFolder.signature) and kept (write_note's after), and a fresh stat is compared with that settled one",
+    "addons_core/angelo_agent/engine_export_files.py:_stamp":
+        "builds the signature tuple. export_chosen settles the original destination before the export starts "
+        "and compares fresh stats with that witness before publication",
     "addons_core/angelo_agent/context_folder_working.py:WorkingFolder._sweep":
         "compares a temporary file's age with a ten-minute bound to remove one a stopped write left: a coarse clock "
         "moves that by a tick, never past the bound",
@@ -98,6 +122,7 @@ NEEDS_NONE = {
     "addons_core/angelo_agent/checkpoint_timeline.py:_file_identity": "trust needs the same identity and content",
     "addons_core/angelo_agent/codex_login.py:login_stamp": "the stamp holds the file's SHA-256: its bytes decide",
     "addons_core/angelo_agent/connections.py:ConnectionStore.signature": "every writer replaces it: a new file index",
+    "addons_core/angelo_agent/personal_endpoints.py:signature": "every writer replaces it: a new file index",
     "addons_core/angelo_agent/crash_log.py:crash_files": "orders crash logs by age",
     "addons_core/angelo_agent/document_file_identity.py:identity_of": "a creation stamp names the file, not its bytes",
     "addons_core/angelo_agent/document_file_identity.py:_stat_like":
@@ -111,6 +136,8 @@ NEEDS_NONE = {
     "addons_core/angelo_agent/job_store.py:copy_output":
         "its copy is copy_stable_file's, which settles the opened file before the first read",
     "addons_core/angelo_agent/library_fetch.py:trim": "orders cached downloads by age",
+    "addons_core/angelo_agent/motion_job_safety.py:sweep_clips": "an age (an hour) for motion clips a crashed or quit "
+                                                                  "job left; a running job's clip is minutes old",
     "addons_core/angelo_agent/memory_projects.py:_stamp": "the shape of the receipt's stamp, settled at admission",
     "addons_core/angelo_agent/pycache_retention.py:prune": "an age for unused bytecode folders",
     "addons_core/angelo_agent/references.py:ReferenceStore.content": "attachments are immutable: a new one, a new file",
@@ -118,11 +145,20 @@ NEEDS_NONE = {
     "addons_core/angelo_agent/session_journal.py:_identity":
         "read settles its witness; a save's own write witness cannot order another writer (documented)",
     "addons_core/angelo_agent/session_kept.py:recovered_index": "a listed time for kept chats",
+    "addons_core/angelo_agent/sibling_files.py:FileStamp.from_stat":
+        "observed metadata witness for browser confirmations and same-process remembered palette ownership (in-place "
+        "metadata-preserving edit limit documented in pixel_art.rst); never a cross-session cache",
     "addons_core/angelo_agent/snapshot_ingest.py:_adopt": "the identity seal of the stat _ingest settled",
     "addons_core/angelo_agent/snapshot_ingest.py:_stable": "the comparison of the stat _ingest settled",
     "addons_core/angelo_agent/start_card.py:modified_times": "a shown modification time",
     "addons_core/angelo_agent/studio_assets.py:_file_state": "generation outputs are written once; the scan settles",
     "addons_core/angelo_agent/studio_assets.py:remove_stale_temporaries": "an age for leftover temporary files",
+    "addons_core/angelo_agent/team_account_owned.py:OwnedSignIn._ending_signature":
+        "keys the ending-check cache by the record file's identity (every writer replaces team-refresh.json whole via "
+        "atomic replace, never rewriting in place) and the create-only ending folder's file names",
+    "addons_core/angelo_agent/team_ended_files.py:read_ended":
+        "reads st_mtime only as an approximate timestamp fallback when a create-only ending file's JSON payload is "
+        "unreadable or malformed (never for caching or change detection)",
     "addons_core/angelo_agent/update_stage_mac.py:fingerprint": "macOS only: APFS stamps fine-grained times",
     "addons_core/angelo_agent/update_stage_linux.py:fingerprint":
         "Linux only: ext4, btrfs and xfs stamp nanosecond times; any change refuses the stage",
@@ -817,6 +853,7 @@ def unsettled_uses(source):
 # helper call on one stat never exempts another.
 SETTLED_IN = {
     "addons_core/angelo_agent/chat_destinations.py:_app_states": ("stat", {}),
+    "addons_core/angelo_agent/chat_workspace.py:_read": ("found", {}),
     "addons_core/angelo_agent/conversation_search.py:SearchIndex._signature": ("status", {}),
     "addons_core/angelo_agent/blend_file_listing.py:read":
         ("opened", {"<field names>": "held and after, compared with opened, the settled witness, after the scan"}),
@@ -848,6 +885,7 @@ SETTLED_IN = {
         ("status", {"again": "read again after the read and compared with the settled stamps taken at open: whether "
                              "the same file held still through it"}),
     "addons_core/angelo_agent/studio_agent.py:fingerprint": ("path.stat()", {}),
+    "addons_core/angelo_agent/studio_claims.py:_cache_key": ("seen", {}),
     "addons_core/angelo_agent/studio_agent.py:StudioAgent._export":
         ("opened", {"finished": "compared with opened, the settled witness, after the copy"}),
     "addons_core/angelo_agent/studio_assets_host.py:_signature.stamp": ("info", {}),

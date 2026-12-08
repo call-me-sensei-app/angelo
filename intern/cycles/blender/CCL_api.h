@@ -13,6 +13,9 @@ struct Image;
 
 /* Create python module _cycles used by addon. */
 void *CCL_python_module_init();
+/* Angelo: the `PyModuleDef` that `_cycles` is made from (its method table is gated in place by the script
+ * confinement, whatever module object is made from it). */
+void *CCL_python_module_def();
 
 void CCL_log_init();
 void CCL_implicit_sharing_init();

@@ -37,6 +37,7 @@ MAX_NAME = 128
 # Types whose zero user count means nothing: Blender keeps them without users.
 NEVER_UNUSED = frozenset({"scenes", "window_managers", "screens", "workspaces", "libraries"})
 SKIPPED_COLLECTIONS = frozenset({"all_ids"})
+INTERNAL = "angelo_internal"   # A custom property on Angelo's own session data (templates): never listed as unused.
 UNUSED_RULE = ("Unused: no user, so a save and reload drops it. Data used only by other unused data is not counted, "
                "and a fake user keeps data that nothing else uses (kept_by_fake_user).")
 NODE_OWNERS = ("materials", "worlds", "lights", "textures", "linestyles")
@@ -96,7 +97,7 @@ class _Scan:
                 if kind in NEVER_UNUSED:
                     continue
                 users = block.users
-                if users == 0:
+                if users == 0 and not block.get(INTERNAL):
                     unused += 1
                     self.unused.append({"type": kind, "name": block.name[:MAX_NAME]})
                 elif users == 1 and block.use_fake_user:

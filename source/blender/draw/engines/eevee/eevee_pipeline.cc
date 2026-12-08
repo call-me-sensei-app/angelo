@@ -642,6 +642,11 @@ bool ForwardPipeline::use_colored_transparency() const
   return has_colored_transparency_ || has_holdout_;
 }
 
+bool ForwardPipeline::is_empty() const
+{
+  return !has_opaque_ && !has_transparent_ && inst_.render_buffers.data.transparent_id == -1;
+}
+
 void ForwardPipeline::render(View &view,
                              gpu::Texture *depth_tx,
                              Framebuffer &prepass_fb,
@@ -660,13 +665,23 @@ void ForwardPipeline::render(View &view,
 
   GPU_debug_group_begin("Forward.Opaque");
 
-  prepass_fb.bind();
-  prepass_.render(view, prepass_hide_from_raycast_fb, nullptr, true);
+  if (has_opaque_) {
+    prepass_fb.bind();
+    prepass_.render(view, prepass_hide_from_raycast_fb, nullptr, true);
+  }
 
   inst_.hiz_buffer.set_dirty();
   inst_.hiz_buffer.update();
 
-  inst_.shadows.render(view, extent);
+  /* Deferred layers already run `tilemap_usage_ps_` (which includes `tilemap_usage_transparent_ps_`
+   * for all alpha-blended forward bounding boxes). Skip the redundant forward shadow update only
+   * when no opaque forward geometry modified depth AND the deferred shadow update provably
+   * completed without an interactive view-budget backlog. */
+  if (has_opaque_ || inst_.pipelines.deferred.is_empty() ||
+      !inst_.shadows.last_update_completed())
+  {
+    inst_.shadows.render(view, extent);
+  }
   inst_.volume_probes.set_view(view);
   inst_.sphere_probes.set_view(view);
 
@@ -749,7 +764,8 @@ void DeferredLayerBase::gbuffer_pass_sync(Instance &inst)
   gbuffer_ps_.bind_resources(inst.cryptomatte);
 
   DRWState state = DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_EQUAL | DRW_STATE_WRITE_STENCIL |
-                   DRW_STATE_CLIP_CONTROL_UNIT_RANGE | DRW_STATE_STENCIL_ALWAYS;
+                   DRW_STATE_CLIP_CONTROL_UNIT_RANGE |
+                   (is_probe_ ? DRW_STATE_STENCIL_ALWAYS : DRW_STATE_STENCIL_EQUAL);
 
   static constexpr const char *subpass_names[2 /*Hybrid*/][2 /*Raycast*/][2 /*DoubleSided*/] = {
       {{"Deferred.NoRaycast.SingleSided", "Deferred.NoRaycast.DoubleSided"},
@@ -817,6 +833,9 @@ void DeferredLayer::begin_sync()
   }
 
   this->gbuffer_pass_sync(inst_);
+  closure_bin_count_ = 0;
+  has_thickness_from_shadow_ = false;
+  has_per_sample_gbuffer_ = false;
 }
 
 bool DeferredLayer::do_merge_direct_indirect_eval(const Instance &inst)
@@ -885,6 +904,11 @@ void DeferredLayer::end_sync(bool is_first_pass,
                               GPU_ATTACHMENT_IGNORE,
                               GPU_ATTACHMENT_IGNORE});
       sub.shader_set(sh);
+      sub.bind_ssbo("adaptive_tile_buf", &inst_.film.adaptive_tile_read_ssbo_ptr());
+      sub.push_constant("adaptive_tile_extent", &inst_.film.adaptive_tile_extent_ref());
+      sub.push_constant("adaptive_film_extent", &inst_.film.adaptive_film_extent_ref());
+      sub.push_constant("adaptive_overscan", &inst_.film.adaptive_overscan_ref());
+      sub.push_constant("use_adaptive_tiles", &inst_.film.adaptive_skip_active_ref());
       if (GPU_stencil_classify_buffer_workaround()) {
         /* Binding any buffer to satisfy the binding. The buffer is not actually used. */
         sub.bind_ssbo("dummy_workaround_buf", &inst_.film.aovs_info);
@@ -920,8 +944,7 @@ void DeferredLayer::end_sync(bool is_first_pass,
       PassSimple &pass = eval_light_ps_;
       pass.init();
 
-      /* TODO(fclem): Could also skip if no material uses thickness from shadow. */
-      if (closure_bits_ & CLOSURE_TRANSMISSION) {
+      if ((closure_bits_ & CLOSURE_TRANSMISSION) && has_thickness_from_shadow_) {
         PassSimple::Sub &sub = pass.sub("Eval.ThicknessFromShadow");
         sub.shader_set(inst_.shaders.static_shader_get(DEFERRED_THICKNESS_AMEND));
         sub.bind_resources(inst_.lights);
@@ -1051,6 +1074,34 @@ void DeferredLayer::end_sync(bool is_first_pass,
       pass.barrier(GPU_BARRIER_TEXTURE_FETCH | GPU_BARRIER_SHADER_IMAGE_ACCESS);
       pass.draw_procedural(GPU_PRIM_TRIS, 1, 3);
     }
+    {
+      PassSimple &pass = feedback_copy_ps_;
+      pass.init();
+      pass.shader_set(inst_.shaders.static_shader_get(DEFERRED_FEEDBACK_COPY));
+      pass.bind_texture("src_combined_tx", &inst_.render_buffers.combined_tx);
+      pass.bind_image("dst_feedback_img", &radiance_feedback_tx_);
+      pass.bind_ssbo("adaptive_tile_buf", &inst_.film.adaptive_tile_read_ssbo_ptr());
+      pass.push_constant("adaptive_tile_extent", &inst_.film.adaptive_tile_extent_ref());
+      pass.push_constant("adaptive_film_extent", &inst_.film.adaptive_film_extent_ref());
+      pass.push_constant("adaptive_overscan", &inst_.film.adaptive_overscan_ref());
+      pass.barrier(GPU_BARRIER_TEXTURE_FETCH | GPU_BARRIER_SHADER_IMAGE_ACCESS);
+      pass.dispatch(&feedback_copy_dispatch_size_);
+      pass.barrier(GPU_BARRIER_TEXTURE_FETCH | GPU_BARRIER_SHADER_IMAGE_ACCESS);
+    }
+    {
+      PassSimple &pass = adaptive_gbuf_mask_ps_;
+      pass.init();
+      pass.shader_set(inst_.shaders.static_shader_get(DEFERRED_ADAPTIVE_GBUF_MASK));
+      pass.state_set(DRW_STATE_WRITE_STENCIL | DRW_STATE_STENCIL_ALWAYS);
+      pass.state_stencil(
+          uint8_t(StencilBits::ADAPTIVE_SKIP), uint8_t(StencilBits::ADAPTIVE_SKIP), 0xFFu);
+      pass.bind_ssbo("adaptive_tile_buf", &inst_.film.adaptive_tile_read_ssbo_ptr());
+      pass.push_constant("adaptive_tile_extent", &inst_.film.adaptive_tile_extent_ref());
+      pass.push_constant("adaptive_film_extent", &inst_.film.adaptive_film_extent_ref());
+      pass.push_constant("adaptive_overscan", &inst_.film.adaptive_overscan_ref());
+      pass.push_constant("adaptive_halo_tiles", &inst_.film.adaptive_gbuf_halo_tiles_ref());
+      pass.draw_procedural(GPU_PRIM_TRIS, 1, 3);
+    }
   }
 }
 
@@ -1065,6 +1116,7 @@ PassMain::Sub *DeferredLayer::prepass_add(blender::Material *blender_mat,
 PassMain::Sub *DeferredLayer::material_add(blender::Material *blender_mat, GPUMaterial *gpumat)
 {
   eClosureBits closure_bits = shader_closure_bits_from_flag(gpumat);
+  const int mat_bin_count = to_gbuffer_bin_count(closure_bits);
   if (closure_bits == eClosureBits(0)) {
     /* Fix the case where there is no active closure in the shader.
      * In this case we force the evaluation of emission to avoid disabling the entire layer by
@@ -1072,7 +1124,10 @@ PassMain::Sub *DeferredLayer::material_add(blender::Material *blender_mat, GPUMa
     closure_bits |= CLOSURE_EMISSION;
   }
   closure_bits_ |= closure_bits;
-  closure_count_ = max_ii(closure_count_, count_bits_i(closure_bits));
+  /* Material shaders are compiled with `closure_bin_count = to_gbuffer_bin_count(mat_bits)`,
+   * and unlit materials write a single `GBUF_UNLIT` slot into bin 0. */
+  closure_bin_count_ = max_ii(closure_bin_count_, mat_bin_count);
+  closure_count_ = max_ii(closure_count_, max_ii(1, mat_bin_count));
 
   PassMain::Sub *pass = get_gbuffer_subpass(blender_mat, gpumat);
   PassMain::Sub *material_pass = &pass->sub(GPU_material_get_name(gpumat));
@@ -1080,10 +1135,27 @@ PassMain::Sub *DeferredLayer::material_add(blender::Material *blender_mat, GPUMa
   uint8_t material_stencil_bits = 0u;
   if (blender_mat->blend_flag & MA_BL_THICKNESS_FROM_SHADOW) {
     material_stencil_bits |= uint8_t(StencilBits::THICKNESS_FROM_SHADOW);
+    has_thickness_from_shadow_ = true;
   }
-  /* We use this opportunity to clear the stencil bits. The undefined areas are discarded using the
-   * gbuf header value. */
-  material_pass->state_stencil(0xFFu, material_stencil_bits, 0xFFu);
+  if (GPU_material_flag_get(gpumat,
+                            GPU_MATFLAG_SHADER_TO_RGBA | GPU_MATFLAG_LIGHTING | GPU_MATFLAG_AO |
+                                GPU_MATFLAG_RAYCAST | GPU_MATFLAG_TRANSPARENT |
+                                GPU_MATFLAG_HOLDOUT | GPU_MATFLAG_STOCHASTIC_CLOSURE))
+  {
+    has_per_sample_gbuffer_ = true;
+  }
+  const eClosureBits bsdf_bits = closure_bits &
+                                 (CLOSURE_DIFFUSE | CLOSURE_SSS | CLOSURE_REFRACTION |
+                                  CLOSURE_TRANSLUCENT | CLOSURE_REFLECTION | CLOSURE_CLEARCOAT);
+  if (count_bits_i(uint32_t(bsdf_bits)) > mat_bin_count) {
+    /* Multiple distinct closure types compete for the same GBuffer bin (stochastic selection). */
+    has_per_sample_gbuffer_ = true;
+  }
+  /* Test bit ADAPTIVE_SKIP == 0 so hardware early stencil rejects converged adaptive tiles before
+   * executing heavy procedural GBuffer shaders; active tiles pass and write material stencil bits
+   * into bits 0..6. */
+  material_pass->state_stencil(
+      0x7Fu, material_stencil_bits, uint8_t(StencilBits::ADAPTIVE_SKIP));
 
   return material_pass;
 }
@@ -1095,7 +1167,10 @@ gpu::Texture *DeferredLayer::render(View &render_view,
                                     Framebuffer &gbuffer_fb,
                                     int2 extent,
                                     RayTraceBuffer &rt_buffer,
-                                    gpu::Texture *radiance_behind_tx)
+                                    gpu::Texture *radiance_behind_tx,
+                                    bool reuse_gbuffer,
+                                    Texture *cached_emission_tx,
+                                    bool adaptive_gbuf_skip)
 {
   if (closure_count_ == 0) {
     return radiance_behind_tx;
@@ -1109,30 +1184,50 @@ gpu::Texture *DeferredLayer::render(View &render_view,
   constexpr eGPUTextureUsage usage_write = GPU_TEXTURE_USAGE_SHADER_WRITE;
   constexpr eGPUTextureUsage usage_rw = usage_read | usage_write;
 
-  if (use_screen_transmission_) {
-    /* Update for refraction. */
+  if (!reuse_gbuffer) {
+    if (use_screen_transmission_) {
+      /* Update for refraction. */
+      inst_.hiz_buffer.update();
+    }
+
+    GPU_framebuffer_bind(prepass_fb);
+    /* Clear stencil buffer so that prepass can tag it. Then draw a full-screen triangle that will
+     * clear AOVs for all the pixels touched by this layer. */
+    GPU_framebuffer_clear_stencil(prepass_fb, 0xFFu);
+    prepass_.render(render_view, prepass_hide_from_raycast_fb, rb.depth_tx, true);
+    if (!clear_aovs_ps_.is_empty()) {
+      inst_.manager->submit(clear_aovs_ps_);
+    }
+    if (adaptive_gbuf_skip) {
+      inst_.manager->submit(adaptive_gbuf_mask_ps_);
+    }
+
+    inst_.hiz_buffer.swap_layer();
+    /* Update for lighting pass or AO node. */
     inst_.hiz_buffer.update();
   }
-
-  GPU_framebuffer_bind(prepass_fb);
-  /* Clear stencil buffer so that prepass can tag it. Then draw a full-screen triangle that will
-   * clear AOVs for all the pixels touched by this layer. */
-  GPU_framebuffer_clear_stencil(prepass_fb, 0xFFu);
-  prepass_.render(render_view, prepass_hide_from_raycast_fb, rb.depth_tx, true);
-  if (!clear_aovs_ps_.is_empty()) {
-    inst_.manager->submit(clear_aovs_ps_);
-  }
-
-  inst_.hiz_buffer.swap_layer();
-  /* Update for lighting pass or AO node. */
-  inst_.hiz_buffer.update();
 
   inst_.volume_probes.set_view(render_view);
   inst_.sphere_probes.set_view(render_view);
   inst_.shadows.render(render_view, extent);
 
-  inst_.gbuffer.bind(gbuffer_fb);
-  inst_.manager->submit(gbuffer_ps_, render_view);
+  if (!reuse_gbuffer) {
+    /* Zero-TBDR-load GBuffer bind: active & halo tiles (`state < 2u`, stencil bit 7 == 0) render
+     * full materials while converged tiles (`state >= 2u`, stencil bit 7 == 1) are hardware
+     * early-stencil rejected and remain cleanly cleared (`header == 0`, zero DRAM load). */
+    inst_.gbuffer.bind(gbuffer_fb, false);
+    inst_.manager->submit(gbuffer_ps_, render_view);
+
+    if (cached_emission_tx != nullptr) {
+      cached_emission_tx->ensure_2d(
+          GPU_texture_format(rb.combined_tx),
+          extent,
+          GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_ATTACHMENT);
+      if (cached_emission_tx->is_valid()) {
+        GPU_texture_copy(*cached_emission_tx, rb.combined_tx);
+      }
+    }
+  }
 
   /* Only three layers of closures are ever written,. */
   direct_radiance_txs_.acquire_2d_array(
@@ -1141,10 +1236,10 @@ gpu::Texture *DeferredLayer::render(View &render_view,
 
   if (use_raytracing_) {
     indirect_result_ = inst_.raytracing.render(
-        rt_buffer, radiance_behind_tx, closure_bits_, render_view);
+        rt_buffer, radiance_behind_tx, closure_bits_, closure_bin_count_, render_view);
   }
   else if (use_split_radiance_) {
-    indirect_result_ = inst_.raytracing.alloc_only(rt_buffer);
+    indirect_result_ = inst_.raytracing.alloc_only(rt_buffer, max_ii(1, closure_bin_count_));
   }
   else {
     indirect_result_ = inst_.raytracing.alloc_dummy(rt_buffer);
@@ -1159,11 +1254,20 @@ gpu::Texture *DeferredLayer::render(View &render_view,
   radiance_feedback_tx_ = rt_buffer.feedback_ensure(!use_feedback_output_, extent);
 
   const bool modify_radiance = do_modify_radiance(inst_);
+  const bool masked_feedback_copy = inst_.film.adaptive_skip_active();
+  if (use_feedback_output_ && masked_feedback_copy) {
+    feedback_copy_dispatch_size_ = int3(math::divide_ceil(extent, int2(FILM_GROUP_SIZE)), 1);
+  }
 
   if (use_feedback_output_ && modify_radiance) {
     /* We need to do a copy before the combine pass (otherwise we have a dependency issue) to save
      * the emission and the previous layer's radiance. */
-    GPU_texture_copy(radiance_feedback_tx_, rb.combined_tx);
+    if (masked_feedback_copy) {
+      inst_.manager->submit(feedback_copy_ps_, render_view);
+    }
+    else {
+      GPU_texture_copy(radiance_feedback_tx_, rb.combined_tx);
+    }
   }
 
   GPU_framebuffer_bind(combined_fb);
@@ -1171,7 +1275,12 @@ gpu::Texture *DeferredLayer::render(View &render_view,
 
   if (use_feedback_output_ && !modify_radiance) {
     /* We skip writing the radiance during the combine pass. Do a simple fast copy. */
-    GPU_texture_copy(radiance_feedback_tx_, rb.combined_tx);
+    if (masked_feedback_copy) {
+      inst_.manager->submit(feedback_copy_ps_, render_view);
+    }
+    else {
+      GPU_texture_copy(radiance_feedback_tx_, rb.combined_tx);
+    }
   }
 
   indirect_result_.release();
@@ -1280,7 +1389,10 @@ void DeferredPipeline::render(View & /*main_view*/,
                               Framebuffer &gbuffer_fb,
                               int2 extent,
                               RayTraceBuffer &rt_buffer_opaque_layer,
-                              RayTraceBuffer &rt_buffer_refract_layer)
+                              RayTraceBuffer &rt_buffer_refract_layer,
+                              bool reuse_gbuffer,
+                              Texture *cached_emission_tx,
+                              bool adaptive_gbuf_skip)
 {
   gpu::Texture *feedback_tx = nullptr;
 
@@ -1292,7 +1404,10 @@ void DeferredPipeline::render(View & /*main_view*/,
                                      gbuffer_fb,
                                      extent,
                                      rt_buffer_opaque_layer,
-                                     feedback_tx);
+                                     feedback_tx,
+                                     reuse_gbuffer,
+                                     cached_emission_tx,
+                                     adaptive_gbuf_skip);
   GPU_debug_group_end();
 
   GPU_debug_group_begin("Deferred.Refract");

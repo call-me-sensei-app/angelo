@@ -9,10 +9,12 @@
  */
 
 #include <string>
+#include <utility>
 
 #include "BLI_iterator.hh"
 #include "BLI_map.hh"
 #include "BLI_set.hh"
+#include "BLI_vector.hh"
 #include "BLI_sys_types.hh"
 
 #include "DNA_collection_types.h"
@@ -34,6 +36,7 @@ struct CollectionImport;
 struct CollectionExport;
 struct CollectionObject;
 struct Main;
+struct ReportList;
 struct Object;
 struct Scene;
 struct ViewLayer;
@@ -56,6 +59,27 @@ enum {
 };
 
 using CollectionObjectMap = Map<const Object *, CollectionObject *>;
+
+/**
+ * Angelo: what a collection repair (#BKE_collections_object_remove_invalids,
+ * #BKE_main_collections_parent_relations_rebuild) does with the user a link it frees held: a
+ * duplicate object entry or child collection, or a child that closes a cycle. Where user counts
+ * are maintained every link holds one counted user, so freeing a link must give it back, under
+ * the same rule ID remapping counted it with. Every caller states its rule (no default), so a new
+ * caller cannot leave counts one high by omission.
+ */
+enum class CollectionRepairUsers : uint8_t {
+  /**
+   * Leave every user count as it is: for callers that recompute counts afterwards (file reading
+   * before #BKE_main_id_refcount_recompute, link/append's reload), or where no counting remap has
+   * left anything to free. #ID_REMAP_SKIP_USER_REFCOUNT remaps map to it.
+   */
+  Keep,
+  /** Give the freed link's user back unless its ID is outside Main (ID remapping's own rule). */
+  GiveBack,
+  /** Give the freed link's user back, IDs outside Main too (#ID_REMAP_FORCE_USER_REFCOUNT). */
+  GiveBackForced,
+};
 
 struct CollectionParent {
   struct CollectionParent *next, *prev;
@@ -80,6 +104,18 @@ struct CollectionRuntime {
 
   /** An optional map for faster lookups on #Collection.gobject */
   CollectionObjectMap *gobject_hash = nullptr;
+
+  /**
+   * Angelo: the collections this one shows directly (its children, and its objects' instance
+   * collections), for the dependency-cycle check (#BKE_collection_shows). Valid while
+   * `shown_generation` equals the process's instancing generation: reset by any change of this
+   * collection's objects or children, by #BKE_collection_object_instancing_changed for its objects,
+   * and by #BKE_collection_instancing_changed for any change of an object's instance collection.
+   * The check then costs per instancer, not per object. Read and written on the main thread only;
+   * another thread (an icon preview) walks without it.
+   */
+  Vector<const Collection *> shown;
+  uint64_t shown_generation = 0;
 
   uint8_t tag = 0;
 };
@@ -312,8 +348,9 @@ bool BKE_scene_collections_object_remove(Main *bmain, Scene *scene, Object *ob, 
  *
  * \note In case of duplicates, the first CollectionObject in the list is kept, all others are
  * removed.
+ * \param users: what to do with the user a removed duplicate held (see #CollectionRepairUsers).
  */
-void BKE_collections_object_remove_invalids(Main *bmain);
+void BKE_collections_object_remove_invalids(Main *bmain, CollectionRepairUsers users);
 
 /**
  * Remove all NULL children from parent collections of changed \a collection.
@@ -335,7 +372,31 @@ void BKE_collections_child_remove_nulls(Main *bmain,
 
 bool BKE_collection_is_in_scene(Collection *collection);
 void BKE_collections_after_lib_link(Main *bmain);
+/**
+ * Whether adding `object` to `collection` would make a dependency cycle: its instance collection
+ * shows `collection` through child collections or nested instancers at any depth. The same check
+ * #BKE_collection_object_add refuses an add with.
+ */
 bool BKE_collection_object_cyclic_check(Main *bmain, Object *object, Collection *collection);
+/**
+ * Whether `target` is `from` or inside what `from` shows, through child collections and the
+ * collections their objects instance, at any depth: placing something that shows `from` inside
+ * `target` would make a dependency cycle.
+ */
+bool BKE_collection_shows(const Collection *from, const Collection *target);
+/**
+ * Angelo: an object's instance collection changed (any code that writes
+ * `Object::instance_collection` calls it, test_native_instance_collection_writers): every
+ * collection's #CollectionRuntime::shown is recomputed when next needed.
+ */
+void BKE_collection_instancing_changed();
+/**
+ * Angelo: `ob`'s instance collection changed: the #CollectionRuntime::shown of the collections of
+ * `bmain` (its scenes' own included) that hold `ob` are recomputed when next needed. A new object
+ * in no collection costs nothing, so a loop that makes instancers and links them keeps every
+ * other collection's list.
+ */
+void BKE_collection_object_instancing_changed(Main *bmain, const Object *ob);
 
 /* Object list cache. */
 
@@ -419,6 +480,65 @@ bool BKE_collection_cycle_find(Collection *new_ancestor, Collection *collection)
  * \return true if cycles are found and fixed.
  */
 bool BKE_collection_cycles_fix(Main *bmain, Collection *collection);
+/** Angelo: links a remap rewrote, as (owner, new target): a collection (a scene's own one too) and the child
+ * collection or object it now holds, or an object and the collection it now instances. */
+using CollectionLinks = Set<std::pair<const ID *, const ID *>>;
+/**
+ * Angelo: break every dependency cycle among `bmain`'s collections (and its scenes' own
+ * collections), through child links and objects' instance collections at any depth: a file saved
+ * before the checks, or a remap, can make one no add would accept, and evaluating it recursed
+ * without end. Each back edge goes: an instance collection is cleared, a child link removed, or an
+ * object a remap put into a collection that holds it elsewhere too leaves that collection.
+ * The repair never walks the collections' runtime parents while it removes links (a remap may have
+ * left them stale, even cyclic): it rebuilds them once at the end and frees the object caches of
+ * what it changed then. Each owner it changes is marked changed in place for memfile undo.
+ * \param users_counted: whether ID user counts already include these links (a remap) or are
+ * recomputed afterwards (reading a file).
+ * \param changed: the links a remap rewrote (#CollectionLinks): a cycle loses one of them, never a
+ * link the remap did not touch (inside a kit others share); without any on the cycle, the link
+ * closing it.
+ * \param reports: each removed link is reported there as a warning too (reading a file); without
+ * one, to the innermost #CollectionInstancingRepairReports alive, else only logged.
+ * \return the number of links broken.
+ */
+int BKE_main_collections_instancing_cycles_fix(Main *bmain,
+                                               bool users_counted,
+                                               const CollectionLinks *changed = nullptr,
+                                               ReportList *reports = nullptr);
+/**
+ * Angelo: a remap turned `owner`'s link to child `child` into a link to `owner` itself, which the
+ * remap removes (a collection never contains itself). Logged and reported like the repairs of
+ * #BKE_main_collections_instancing_cycles_fix, so that removal is never silent.
+ */
+void BKE_collection_self_link_removed_report(const Collection *owner, const ID *child);
+/**
+ * Angelo: while alive (on the main thread), the dependency-cycle repairs a remap makes are
+ * reported to `reports` as warnings. Operator dispatch (exec, invoke, modal) and
+ * #RNA_function_call install one with the caller's list, so any operator or RNA function whose
+ * remap repairs the scene says what it removed, and nothing is kept for a later, unrelated
+ * caller (the file browser's exec too). Without one, a repair is only logged: a drop's own copy
+ * step (an asset localized before its operator runs) has no list to report to. A scope given no
+ * list leaves an outer one's.
+ */
+class CollectionInstancingRepairReports {
+ public:
+  explicit CollectionInstancingRepairReports(ReportList *reports);
+  ~CollectionInstancingRepairReports();
+  CollectionInstancingRepairReports(const CollectionInstancingRepairReports &) = delete;
+  CollectionInstancingRepairReports &operator=(const CollectionInstancingRepairReports &) = delete;
+
+ private:
+  ReportList *previous_;
+  /** Off the main thread, or given no list, the scope is inert: it touches no shared pointer. */
+  bool active_;
+};
+/**
+ * Angelo: whether making `collection` the instance collection of `ob` would make a dependency
+ * cycle: a collection it shows (itself included) holds `ob`, read live (never the instanced-object
+ * cache, which can be stale). Needs no Main; off the main thread it reads the collections' object
+ * lists and never builds their object maps.
+ */
+bool BKE_object_instance_collection_cycle_check(const Object *ob, const Collection *collection);
 
 bool BKE_collection_has_collection(const Collection *parent, const Collection *collection);
 
@@ -432,11 +552,14 @@ Collection *BKE_collection_parent_editable_find_recursive(const ViewLayer *view_
  *
  * \note Given collection is assumed to already have valid parents.
  */
-void BKE_collection_parent_relations_rebuild(Collection *collection);
+void BKE_collection_parent_relations_rebuild(Collection *collection,
+                                             CollectionRepairUsers users);
 /**
  * Rebuild parent relationships from child ones, for all collections in given \a bmain.
+ * \param users: what to do with the user a removed duplicate or cycle-closing child held (see
+ * #CollectionRepairUsers).
  */
-void BKE_main_collections_parent_relations_rebuild(Main *bmain);
+void BKE_main_collections_parent_relations_rebuild(Main *bmain, CollectionRepairUsers users);
 
 /**
  * Perform some validation on integrity of the data of this collection.

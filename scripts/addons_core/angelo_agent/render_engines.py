@@ -147,7 +147,7 @@ def choices(scene):
     engine, preset = scene.render.engine, preset_of(scene)
     rows = [{"value": "engine:" + EEVEE, "label": engine_name(EEVEE), "translate": False, "subtitle": WHY[EEVEE],
              "glyph": "eevee",
-             "selected": engine == EEVEE, "operator": "angelo.render_engine_set",
+             "selected": engine == EEVEE, "operator": "angelo.render_engine_set", "opens": "done",
              "properties": (("engine", EEVEE), ("preset", "NONE"))}]
     if has_cycles(scene):
         line = device_line()
@@ -155,19 +155,22 @@ def choices(scene):
             rows.append({"value": "engine:%s:%s" % (CYCLES, name), "label": cycles_label(name), "translate": False,
                          "subtitle": _why(name, line), "glyph": "cycles",
                          "selected": engine == CYCLES and preset == name, "operator": "angelo.render_engine_set",
-                         "properties": (("engine", CYCLES), ("preset", name))})
+                         "opens": "done", "properties": (("engine", CYCLES), ("preset", name))})
     from . import engine_setup, engine_status
     for identifier, name, addon in others():   # Workbench, then every engine an add-on installed (V-Ray, LuxCore...).
         note = engine_status.row_note(addon) if addon else None   # Its vendor's service or sign-in, when missing.
         rows.append({"value": "engine:" + identifier, "label": name, "translate": False, "subtitle": note or ((ADDON_WHY, {"module": addon}) if addon else WHY.get(
                          identifier, SHIPPED_WHY)),
                      "glyph": "engine", "selected": engine == identifier, "operator": "angelo.render_engine_set",
+                     # A vendor's engine may show its sign-in card first (engine_status); any other applies at once.
+                     "opens": ("done", "card") if addon in engine_status.VENDORS else "done",
                      "properties": (("engine", identifier), ("preset", "NONE"))})
     for found in _found(engine_setup):   # Installed but not on yet: choosing one sets it up (engine_setup).
         rows.append({"value": "setup:" + found["module"], "label": found["name"], "translate": False,
                      "subtitle": engine_status.row_note(found["module"], on=False) or engine_setup.SETUP_WHY,
                      "glyph": "engine", "selected": False,
-                     "operator": "angelo.render_engine_setup", "properties": (("module", found["module"]),)})
+                     "operator": "angelo.render_engine_setup", "properties": (("module", found["module"]),),
+                     "opens": ("done", "card") if found["module"] in engine_status.VENDORS else "done"})
     return rows
 
 
@@ -214,7 +217,7 @@ def menu_rows(window):
     rows += [dict(row, kind="row") for row in choices(scene)]
     rows.append({"kind": "section", "label": n_("AI")})
     rows.append({"kind": "row", "value": "ai_render", "label": AI_LABEL, "subtitle": AI_WHY, "glyph": "ai_render",
-                 "operator": "angelo.ai_render", "properties": ()})
+                 "operator": "angelo.ai_render", "properties": (), "opens": "card"})
     return rows
 
 
@@ -258,14 +261,16 @@ class ANGELO_OT_render_engine_set(Operator):
                          options={'SKIP_SAVE'})
 
     def execute(self, context):
-        try:
-            engine, preset, line = apply(context.scene, self.engine, None if self.preset == "NONE" else self.preset)
-        except (ValueError, TypeError, AttributeError) as error:
+        from . import card_scene, engine_status
+        try:   # The one scene it renders with, which its vendor card belongs to (card_scene.resolve).
+            scope = card_scene.resolve(context)
+            scene = scope.scene
+            engine, preset, line = apply(scene, self.engine, None if self.preset == "NONE" else self.preset)
+        except (ValueError, TypeError, AttributeError) as error:   # card_scene.Refused is a ValueError.
             self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
-        name = current_label(context.scene)
-        from . import engine_status
-        engine_status.after_choice(context.scene)   # An installed engine not signed in yet: its vendor's sign-in.
+        name = current_label(scene)
+        engine_status.after_choice(scene, scope)   # An installed engine not signed in yet: its vendor's sign-in.
         self.report({'WARNING'} if line and line[1] else {'INFO'},
                     rpt_("Rendering with {engine}. {device}", engine=name, device=line[0]) if line else
                     rpt_("Rendering with {engine}", engine=name))
@@ -281,22 +286,28 @@ class ANGELO_OT_render_engine_setup(Operator):
     module: StringProperty(options={'SKIP_SAVE'})
 
     def execute(self, context):
-        from . import engine_setup, engine_status
+        from . import card_scene, engine_setup, engine_status
+        try:   # The one scene it renders with, now or once its vendor's service answers (card_scene.resolve).
+            scope = card_scene.resolve(context)
+        except card_scene.Refused as why:
+            self.report({'ERROR'}, str(why))
+            return {'CANCELLED'}
+        scene = scope.scene
         # Only an add-on the switcher lists, found again now: never a folder named by the caller.
         found = next((row for row in engine_setup.found() if row["module"] == self.module), None)
         if found is None:
             self.report({'ERROR'}, rpt_(NOT_FOUND, module=self.module))
             return {'CANCELLED'}
-        if engine_status.hold_set_up(found):   # Its vendor's sign-in service first: Angelo's card, not theirs.
+        if engine_status.hold_set_up(found, scope):   # Its vendor's sign-in service first: Angelo's card, not theirs.
             return {'FINISHED'}
         try:
             added = engine_setup.set_up(found["module"], found["name"], found["source"])
         except engine_setup.SetupError as error:
             self.report({'ERROR'}, rpt_(error.template, **error.fields))
             return {'CANCELLED'}
-        apply(context.scene, added[0])
-        self.report({'INFO'}, rpt_("Rendering with {engine}", engine=current_label(context.scene)))
-        engine_status.after_set_up(context.window, found["module"], current_label(context.scene))
+        apply(scene, added[0])
+        self.report({'INFO'}, rpt_("Rendering with {engine}", engine=current_label(scene)))
+        engine_status.after_set_up(context.window, found["module"], current_label(scene), scope)
         _redraw()
         return {'FINISHED'}
 
@@ -391,7 +402,8 @@ def _menu_rows(chosen, fit_target):
         return []
     prefix = "render_engine:"   # i18n: row id, never shown
     return [cd.leaf("render_engine", prefix + row["value"], row["label"], row["subtitle"], row["glyph"],
-                    row["operator"], row["properties"], translate=row.get("translate", True))
+                    row["operator"], row["properties"], translate=row.get("translate", True),
+                    opens=row["opens"])
             for row in choices(scene)]
 
 

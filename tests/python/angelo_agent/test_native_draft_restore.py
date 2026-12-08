@@ -6,9 +6,11 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
+from angelo_agent import drafts as drafts_module
 from angelo_agent.drafts import read_chat_draft, write_chat_draft
 from angelo_agent.editor_registry import cached_editor_identity
 
@@ -33,19 +35,21 @@ class DraftAccessTests(unittest.TestCase):
 
     def test_uninitialized_native_input_does_not_fall_back_to_python_or_preview(self):
         python = SimpleNamespace(body="never change", current_character=2)
-        space = SimpleNamespace(language="python", history=[python], coding_agent_input=None, as_pointer=lambda: 1)
+        space = SimpleNamespace(language="python", history=[python], coding_agent_input=None, as_pointer=lambda: 1, session_uid=1)
         buffers = {1: {"angelo": {"history": [("old preview", 1)]}}}
-        self.assertIsNone(read_chat_draft(space, buffers))
-        write_chat_draft(space, ("new", 2), buffers)
+        with mock.patch.object(drafts_module, "space_key", lambda space: 1):   # Its area's key.
+            self.assertIsNone(read_chat_draft(space, buffers))
+            write_chat_draft(space, ("new", 2), buffers)
         self.assertEqual(python.body, "never change")
         self.assertEqual(buffers[1]["angelo"]["history"], [("old preview", 1)])
 
     def test_stock_preview_hidden_draft_updates_only_its_saved_chat_buffer(self):
         python = SimpleNamespace(body="Python", current_character=2)
-        space = SimpleNamespace(language="python", history=[python], as_pointer=lambda: 7)
+        space = SimpleNamespace(language="python", history=[python], as_pointer=lambda: 7, session_uid=7)
         buffers = {7: {"angelo": {"history": [("sent", 1), ("Chat A", 3)]}}}
-        self.assertEqual(read_chat_draft(space, buffers), ("Chat A", 3))
-        write_chat_draft(space, ("Chat B", 4), buffers)
+        with mock.patch.object(drafts_module, "space_key", lambda space: 7):   # Its area's key.
+            self.assertEqual(read_chat_draft(space, buffers), ("Chat A", 3))
+            write_chat_draft(space, ("Chat B", 4), buffers)
         self.assertEqual(buffers[7]["angelo"]["history"], [("sent", 1), ("Chat B", 4)])
         self.assertEqual(python.body, "Python")
 

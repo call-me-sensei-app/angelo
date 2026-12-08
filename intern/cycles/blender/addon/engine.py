@@ -62,34 +62,35 @@ def create(engine, data, region=None, v3d=None, rv3d=None, preview_osl=False):
     import _cycles
     import bpy
 
-    data = data.as_pointer()
-    prefs = bpy.context.preferences.as_pointer()
-    screen = 0
+    # Blender data goes to _cycles as the objects themselves, never as their addresses.
+    prefs = bpy.context.preferences
+    screen = None
     if region:
-        screen = region.id_data.as_pointer()
-        region = region.as_pointer()
+        screen = region.id_data
     if v3d:
-        screen = screen or v3d.id_data.as_pointer()
-        v3d = v3d.as_pointer()
+        screen = screen or v3d.id_data
     if rv3d:
-        screen = screen or rv3d.id_data.as_pointer()
-        rv3d = rv3d.as_pointer()
+        screen = screen or rv3d.id_data
 
-    engine.session = _cycles.create(engine.as_pointer(), prefs, data, screen, region, v3d, rv3d, preview_osl)
+    engine.session = _cycles.create(engine, prefs, data, screen, region, v3d, rv3d, preview_osl)
 
 
 def free(engine):
-    if hasattr(engine, "session"):
-        if engine.session:
-            import _cycles
-            _cycles.free(engine.session)
-        del engine.session
+    try:
+        session = getattr(engine, "session", None)
+    except ReferenceError:
+        return  # Blender freed the engine already: its session was retired with it.
+    if session:
+        import _cycles
+        engine.session = None
+        _cycles.free(session)
 
 
 def render(engine, depsgraph):
     import _cycles
-    if hasattr(engine, "session"):
-        _cycles.render(engine.session, depsgraph.as_pointer())
+    session = getattr(engine, "session", None)
+    if session:
+        _cycles.render(session, depsgraph)
 
 
 def render_frame_finish(engine):
@@ -104,19 +105,15 @@ def draw(engine, depsgraph, space_image):
     if not engine.session:
         return
 
-    depsgraph_ptr = depsgraph.as_pointer()
-    space_image_ptr = space_image.as_pointer()
-    screen_ptr = space_image.id_data.as_pointer()
-
     import _cycles
-    _cycles.draw(engine.session, depsgraph_ptr, screen_ptr, space_image_ptr)
+    _cycles.draw(engine.session, depsgraph, space_image.id_data, space_image)
 
 
 def bake(engine, depsgraph, obj, pass_type, pass_filter, width, height):
     import _cycles
     session = getattr(engine, "session", None)
-    if session is not None:
-        _cycles.bake(engine.session, depsgraph.as_pointer(), obj.as_pointer(), pass_type, pass_filter, width, height)
+    if session:
+        _cycles.bake(session, depsgraph, obj, pass_type, pass_filter, width, height)
 
 
 def reset(engine, data, depsgraph):
@@ -125,26 +122,20 @@ def reset(engine, data, depsgraph):
 
     prefs = bpy.context.preferences
     if prefs.experimental.use_cycles_debug and prefs.view.show_developer_ui:
-        _cycles.debug_flags_update(depsgraph.scene.as_pointer())
+        _cycles.debug_flags_update(depsgraph.scene)
     else:
         _cycles.debug_flags_reset()
 
-    data = data.as_pointer()
-    depsgraph = depsgraph.as_pointer()
     _cycles.reset(engine.session, data, depsgraph)
 
 
 def sync(engine, depsgraph, data):
     import _cycles
-    _cycles.sync(engine.session, depsgraph.as_pointer())
+    _cycles.sync(engine.session, depsgraph)
 
 
 def view_draw(engine, depsgraph, region, v3d, rv3d):
     import _cycles
-    depsgraph = depsgraph.as_pointer()
-    v3d = v3d.as_pointer()
-    rv3d = rv3d.as_pointer()
-
     # draw render image
     _cycles.view_draw(engine.session, depsgraph, v3d, rv3d)
 

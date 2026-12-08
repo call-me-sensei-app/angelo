@@ -14,9 +14,10 @@ worker thread, so no approval click between the end of the turn and the UI
 thread handling it can run a call whose answer nobody is waiting for. A call's start
 (``started``) is atomic with it: the revocation either lands first (the call is
 refused and nothing ran) or finds the call started (it runs and reports what it
-changed), never in between, since the last start check runs without the lock.
+changed). A deferred writer's final admission runs under that lock as well.
 """
 
+from contextlib import nullcontext
 import time
 
 from .flow_tool_spec import FLOW_USAGE
@@ -37,6 +38,21 @@ def tool_seconds(name):
     if name in STUDIO_USAGE:
         return MEDIA_SECONDS if name.endswith("generate") else APPROVAL_SECONDS
     return MEDIA_SECONDS if name in FLOW_USAGE else APPROVAL_SECONDS
+
+
+def folder_import(call):
+    """Whether a call reads a private payload from an attached folder."""
+    return getattr(call, "name", None) == "angelo_attachment_file" and "path" in getattr(call, "arguments", {})
+
+
+def expired(host, call):
+    """Check the same active time from folder metadata through the native write claim."""
+    if folder_import(call) and hasattr(host, "_folder_calls_held_at"):
+        with host.lock:
+            held_at = host._folder_calls_held_at
+            active_at = time.monotonic() if held_at is None else max(held_at, call.queued_at)
+            return active_at >= call.expires
+    return time.monotonic() >= call.expires
 
 
 def provider_seconds(name):
@@ -102,32 +118,47 @@ def revoke_turn_calls(host, fence):
     with ``TURN_ENDED``; ``cancel_tools`` does the same when the ``finished`` event is handled. Thread-safe: only
     a field write under the host lock, no Blender data. True when a call that never ran was revoked.
     """
+    from .one_file_target import TEAM_IMPORT, deferred_import, revoke_delivery
     unrun = False
     with host.lock:
+        for check in getattr(host, "_folder_admissions", {}).values():
+            if check.fence == fence and not check.settled and not check.call.revoked:
+                check.call.revoked = TURN_ENDED
+                unrun = True
         for call in list(host.pending.values()):
             staged = getattr(call, "staging", False) and not getattr(call, "mutation_started", False)
+            team_download = (getattr(call, "name", "") == TEAM_IMPORT
+                             and not call.mutation_started)
             if ((call.epoch, call.generation) == (fence.epoch, fence.generation)
-                    and (staged or not (call.committing or call.executing))):
-                call.revoked = ("The agent turn ended before the staged edit was applied. Inspect the scene before retrying."
-                                if staged else TURN_ENDED)
-                if not staged:   # It never ran: the chat says so when this request's end is handled (turn_end).
+                    and (staged or team_download or not (call.committing or call.executing))):
+                if staged:
+                    call.revoked = "The agent turn ended before the staged edit was applied. Inspect the scene before retrying."
+                elif team_download:
+                    revoke_delivery(host, call, ("The agent turn ended before the team library import was applied."
+                                                 if call.executing else TURN_ENDED))
+                elif getattr(call, "name", "") == "angelo_attachment_file" and deferred_import(call):
+                    revoke_delivery(host, call, TURN_ENDED)
+                else:
+                    call.revoked = TURN_ENDED
+                if not staged and not call.executing:   # The chat accounts for steps that never started (turn_end).
                     record, unrun = host.__dict__.setdefault("unrun_by_fence", {}), True
                     record.setdefault((fence.epoch, fence.generation), set()).add(call.id)
     return unrun
 
 
-def started(host, call, **marks):
+def started(host, call, *, ready=None, authority=None, **marks):
     """Set ``marks`` (``executing``, ``committing``, ``mutation_started``) on ``call`` unless a revocation landed since
     its last start check: under the lock ``revoke_turn_calls`` takes, so a turn's end never marks a call that then
     runs anyway (the start gap). False when revoked: nothing was started, and the caller refuses it as revoked.
-    A host with ``start_refusal`` (a worker's hosted chat: a Stop or consent marked on arrival) is asked here too."""
-    with host.lock:
+    A host with ``start_refusal`` (a worker's hosted chat: a Stop or consent marked on arrival) is asked here too.
+    A deferred writer may check its exact delivery with ``ready``, holding its authority through the marks."""
+    with host.lock, (authority if authority is not None else nullcontext()):
         refusal = getattr(host, "start_refusal", None)
         if not getattr(call, "revoked", "") and callable(refusal):
             reason = refusal(call)
             if reason:
                 call.revoked = reason
-        if getattr(call, "revoked", ""):
+        if getattr(call, "revoked", "") or (ready is not None and not ready()):
             return False
         for name, value in marks.items():
             setattr(call, name, value)

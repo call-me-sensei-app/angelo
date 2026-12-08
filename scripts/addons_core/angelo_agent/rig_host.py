@@ -251,6 +251,11 @@ def views(rig, args, references):
                                           references, markers=args.get("markers", False), label="current")}
 
 
+def grab(rig, args, references):
+    from . import hand_grab_ops
+    return hand_grab_ops.solve_readonly(rig, args, rig.window, references)
+
+
 def execute(window, name, arguments, references=None):
     args = validate_rig(name, arguments)
     started = time.perf_counter()
@@ -273,7 +278,7 @@ def _execute(window, name, args, references, started):
             if references is None and (name == "angelo_rig_hand_views" or args.get("pictures")):
                 raise RuntimeError("Bind a conversation reference store before drawing hand pictures")
         body = {"angelo_rig_hand_range": joint_range, "angelo_rig_hand_fist": fist, "angelo_rig_hand_pose": pose,
-                "angelo_rig_hand_views": views}[name](rig, args, references)
+                "angelo_rig_hand_views": views, "angelo_rig_hand_grab": grab}[name](rig, args, references)
     body.update({"success": True, "read_only": True, "scene_changed": False, "armature": rig.handle,
                  "mesh": rig.mesh_handle, "skinning_check": rig.checks,
                  "uncertain": bool(rig.uncertainty), "uncertainty": rig.uncertainty,

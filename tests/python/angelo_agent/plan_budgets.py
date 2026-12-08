@@ -123,7 +123,28 @@ entry that states the measured size (doc/angelo/agent_integration.rst).
 # angelo_context_folder_write (agent_chat.rst, "Folder as context"); its schema loads on first use, only in a chat with
 # a working folder. Without it the agent can't leave notes or a checklist in the person's folder except by scripts,
 # which have no write access there.
-PLAN_BUDGET_BYTES = 57410
+# Raised 57,410 -> 57,440 with toolset 63 (2.2.0, renumbered at integration), measured 57,402 -> 57,427 B ON (57,332 -> 57,357 OFF, +25): the deferred
+# name angelo_attachment_file (agent_chat.rst, "Using an attachment in the scene"); its schema loads on first use, named
+# by the turn that carries attachments. Without it an attached file reached the model's eyes but never the scene: a
+# script that opened the chat's copy was refused (agent scripts can't open Angelo's state).
+# Raised 57,440 -> 57,460 with toolset 66 (2.2.0, native-fbx; renumbered at integration), measured 57,427 -> 57,450 B
+# ON (57,357 -> 57,380 OFF, +23): the deferred name angelo_engine_export (engine_export.rst); its schema loads on first
+# use. Without it an engine export was a script of the exporter with guessed options and no read-back
+# (engine_export.rst, "Agent").
+# Raised 57,460 -> 58,640 with toolset 67 (v2.3.0 integrated F5final17 + Wave 2 + 2.5, measured 58,547 B OFF / 58,617 B ON):
+# semantic face selector fields (incl. strict inequality flags), parametric PIPE primitive, 4 deferred modeling kinds
+# (object_align, mesh_boolean, pattern_linear, pattern_radial), 2 spatial checks (mesh_section, mesh_clearance),
+# 6 deferred anime ops, hand_grab_prop + angelo_rig_hand_grab, and 3 shape key ops + shape_key_audit.
+# Default lean plan schema envelope stays <= 2,800 B (2,664 B OFF / 2,734 B ON).
+# Raised 58,640 -> 59,120 with v2.3.0 Wave 4 Top-8 deferred ops (+150 B), Track 5 round-trip eliminators (+209 B),
+# and 6 Anime Character Pipeline deferred kinds (+120 B; measured 59,032 B).
+# Wave 5 adds anim_layer (+13 B) and 3 wrapped kinds body_pose, root_motion_extract, rig_retarget (+49 B; wrapped_ops.rst).
+# Default lean plan schema envelope stays UNCHANGED <= 2,800 B (2,664 B OFF / 2,734 B ON; +0 B).
+PLAN_BUDGET_BYTES = 59200
+# v2.3.0 default lean plan schema envelope (2,664 B OFF / 2,734 B ON) + TypeScript reference in instructions
+# (96 action kinds + Wave 4 Track 5 TS signatures + Anime Character Pipeline + Wave 5): total Claude prefix ~40.1 KB OFF.
+LEAN_PLAN_BUDGET_BYTES = 2800
+CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES = 38100
 # Claude's instructions with the plan.
 # Raised 10,680 -> 10,720: the background-job sentence took the instructions 10,617 -> 10,714 B
 # (+97, measured; long_jobs.rst, "Model-visible bytes").
@@ -153,7 +174,14 @@ PLAN_BUDGET_BYTES = 57410
 # Raised 15,600 -> 15,610, measured 15,599 -> 15,609 B (+10): the view text names the free camera among views and
 # drops "1-3", since six reference pairs fit a call (performance.rst, "Free cameras"), in this text's wording (what
 # the call takes, no advice).
-CLAUDE_INSTRUCTION_BUDGET_BYTES = 15610
+# Raised 15,610 -> 15,664, measured 15,663 B on the merged tree (integration, 2026-11-28): toolset 63's Folder as context
+# sentence (+101 B, agent_chat.rst) joined with toolset 62's bake pieces; no text of its own.
+# Raised 15,664 -> 15,922, measured 15,921 B on the merged tree (ai-motion-220): the job reference's MOTION line and
+# BAKE_MAPS' targets and pack_files in its kind line (+258 B; the MOTION line was measured on v5 as +152 and +108).
+# Integration restamp (candidate L 12-01): measured 16,136 B on the merged tree = ai-motion's 15,921 + gap-bake's +215
+# (light_maps and node_maps in angelo_job_start's arguments); both in BUDGET-LEDGER-2.2.0.md.
+# Wave 5B Flesh adds the 85 B FEATURES fact clause (measured 16,221 B).
+CLAUDE_INSTRUCTION_BUDGET_BYTES = 16225
 # Every tool declared in full, as voice and external Codex threads declare them.
 # Raised 100,000 -> 101,200 with toolset 37: angelo_view's description states what each picture
 # shows, costs and leaves out (+1,632 B) and its schema gains region, image and frame (+256 B):
@@ -223,4 +251,57 @@ CLAUDE_INSTRUCTION_BUDGET_BYTES = 15610
 # layout, the uv_layout operation's parameters by name and type or enum (uv_layout.rst). Typed, a wrong key is refused
 # by the schema check before a round is spent (agent_integration.rst, "Toolset 58"). MODEL-FACING: approved by the
 # coordinator as a new capability, set from the merged tree's measurement.
-DECLARED_TOOLS_BUDGET_BYTES = 109750
+# Raised 109,750 -> 110,394 with toolset 62 (2.2.0, renumbered at integration), measured 109,740 -> 110,384 B (+644,
+# cached): BAKE_MAPS's pairs (several high-to-low pieces in one job; its handles typed as object handles, +189 of it,
+# so short handles in a pair resolve like target's), atlas (one texture set for several objects),
+# mesh_maps (material ID, curvature, thickness, object-space normal) and pack_files (custom packed files, one string
+# each), with no sentence of their own: the feature lookup
+# explains them (long_jobs.rst). Capabilities the agent had no other way to get; one job of pairs instead of a job per
+# piece: one approval instead of N and 8% less job time (benchmark_bake_pairs.py). Orchestrator ruling 2.2.0 (A),
+# BUDGET-LEDGER-2.2.0.md.
+# Then 110,394 -> 110,495, measured 110,384 -> 110,485 (+101): a pair's target, sources and cage are pointers, each the
+# handle or {"object": handle} (action_schema_types.POINTER; test_native_schema_consistency), as read-backs show them;
+# a model that wrote one wrapped was refused.
+# Then 110,495 -> 110,638, measured 110,485 -> 110,628 (+143): BAKE_MAPS's targets, declared to the agent for one
+# texture set of objects baked from their own surfaces (with atlas; 2.2.0 bake review, S4: the card could, the agent
+# could not, the parity floor).
+# Then 110,638 -> 110,654, measured 110,628 -> 110,644 (+16): a pair's objects are action_schema_types.POINTER itself,
+# which takes a $alias and either handle length too (test_native_schema_consistency: one way to name an object).
+# Raised 109,750 -> 110,460 with 2.2.0's MOTION kind (ai-motion-220), measured on release/v2.2.0 01b62ca3e1b
+# 109,740 -> 110,451 B (+711): angelo_job_start's MOTION kind (motion from words onto a character: segments, path,
+# reach, root_motion, seed) and one sentence, trimmed from +1,075 B (bounds and handle patterns are validated by
+# job_motion_spec, not declared). Without it the agent has no way to generate motion at all. Logged in the 2.2.0
+# budget ledger; the integrator restamps the merged total.
+# Raised 110,460 -> 110,832 with MOTION's poses and between (ai-motion-220), measured 110,451 -> 110,823 B (+372) after
+# trimming the description by 114 B (the receipt's check names and pose kinds, which the receipt and the schema's enum
+# already say): a character's own poses held at frames, and in-betweens between two keyed poses, which the agent can't
+# otherwise ask for. The per-kind fields line now lists both (2.2.0 break-it S10). Logged in the 2.2.0 budget ledger.
+# Merged with release 2.2.0 (b6edc4dae33, 110,654 for 110,644 B): 111,746 B measured on the merged tree (+1,102: MOTION's
+# fields as above, +1,083, and BAKE_MAPS' targets and pack_files named in its per-kind line, +19, which it took but
+# the line never stated: test_native_tool_kind_fields). Logged in the 2.2.0 budget ledger.
+# Lowered 111,756 -> 111,721: MOTION's description trimmed by 35 B (segment and reach shapes the schema already
+# gives), measured 111,711 B. Logged in the 2.2.0 budget ledger.
+# Then 110,654 -> 110,675, measured 110,644 -> 110,665 (+21; toolset 65, fbx fixes, renumbered at integration):
+# angelo_engine_fix's code enum gains clip_outside_range, the one-take FBX profile's cut clip (fbx_io.rst, "The engine
+# preflight"). The 21 B are the enum value itself, nothing to trim; without it the finding's typed fix
+# (fit_scene_range) is offered to the agent but its call is refused by the schema. The Claude plan schema is unchanged.
+# Then 110,675 -> 111,428, measured 110,665 -> 111,418 (+753; toolset 66, native-fbx, renumbered at integration;
+# coverage_prefix.py --parallel-on): angelo_engine_export declared in full for Codex, its description trimmed to what
+# changes a call (engine_export.rst, "Agent"). MODEL-FACING: the coordinator's gate decides it (BUDGET-LEDGER-2.2.0.md).
+# Toolset 66 export target enum drops the six compact JSON bytes for "WEB" and its comma. Applying that delta
+# to coverage_prefix.encoded()'s recorded result gives 111,418 -> 111,412 B, with the same 10 B headroom.
+# Then 111,422 -> 111,325, measured 111,412 -> 111,315 (-97; integrator's budget rule, 2026-11-30): the export's
+# description says only what changes a call (the preset, output and its default, free names, read-back, findings
+# grouped as angelo_engine_check's). Toolset 66's net over the base: +671 (110,644 -> 111,315); BUDGET-LEDGER-2.2.0.md.
+# Integration restamp (integrator-220, candidate L 12-01): merged tree 113,160 B = base 110,644 + native-fbx +671 +
+# ai-motion +1,048 + the BAKE_MAPS per-kind line +19 + gap-bake +778 (light_maps/node_maps +659, pass rules +8 and +111);
+# every line approved in BUDGET-LEDGER-2.2.0.md.
+# Raised 113,170 -> 114,640 with toolset 67 (v2.3.0 integrated F5final17 + Wave 2 + 2.5, measured 114,622 B):
+# semantic face selector fields, PIPE primitive, 4 deferred modeling kinds + 2 spatial checks, 6 deferred anime kinds,
+# hand_grab_prop + angelo_rig_hand_grab, and 3 shape key kinds + shape_key_audit in codex_arguments.
+# Raised 114,640 -> 114,920 with v2.3.0 Wave 4 Top-8 + 6 Anime Character Pipeline deferred action names (measured 114,897 B).
+# Wave 5 adds anim_layer (+13 B) and 3 wrapped kinds body_pose, root_motion_extract, rig_retarget (+49 B; wrapped_ops.rst).
+# Then 115,000 -> 114,889, measured 114,968 -> 114,857 (-111; 2.3.0, coordinator's 2.2.0 L follow-up): BAKE_MAPS's
+# declaration keeps only what the schema cannot say about light_maps passes; the finer pass rules are refused with
+# their fix by check_light (long_jobs.rst, "Lighting maps"), never a wrong map. The same 32 B headroom.
+DECLARED_TOOLS_BUDGET_BYTES = 114889

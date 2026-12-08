@@ -58,7 +58,7 @@ from angelo_agent import ui  # noqa: E402  (bundled add-on path)
 ui._authentication.start = lambda *args, **kwargs: None
 ui.refresh_connected_models = lambda *args, **kwargs: None
 addon_utils.enable("angelo_agent", default_set=False, persistent=False)
-from qa_humanoid import FRAMES, angle, humanoid, walk, world_dir  # noqa: E402
+from qa_humanoid import FRAMES, angle, humanoid, planted_walk, walk, world_dir  # noqa: E402
 bpy.context.preferences.use_preferences_save = False
 
 REPORT = OUT / "retarget.json"
@@ -191,35 +191,120 @@ def facing_case(src):
           {"worst_degrees": round(worst, 2), "travel_error": round(travel_error, 3)})
 
 
-def planted_walk(obj, names, height):
-    """Hips travel at a steady speed; each foot's IK effector stands still on the floor for half a step and swings
-    forward, lifted, for the other half: feet that really are planted. Relative to the hips a planted foot runs from
-    half a stride ahead to under them, inside the lowered leg's reach."""
-    bpy.ops.angelo.add_ik_controls(armature=obj.name)
-    action = bpy.data.actions.new(obj.name + "PlantedWalk")
-    obj.animation_data_create().action = action
-    s, stride = height / 1.8, 0.6 * height / 1.8
-    hips = obj.pose.bones[names["Hips"]]
-    effectors = {side: next(b.name for b in obj.data.bones if b.get("angelo_ik_kind") == "effector"
-                            and b.get("angelo_ik_for") == names[side + "Foot"]) for side in ("Left", "Right")}
+def object_travel_case():
+    """A source that travels and turns as an object (its armature object keyed, as a motion-capture import or a
+    character moved in Object Mode is), with its walk on its bones: the target follows the object's travel, scaled by
+    the hips' heights, and its turn, with KEEP and with planted feet (2.2.0 v6 review M4: the world transform was read
+    once, so the object's travel and turn were lost)."""
+    src = humanoid("TravelSource", SOURCE, 1.8, 0, clavicles=True, root=False)
+    walk(src, SOURCE)
+    for f in (FRAMES[0], FRAMES[-1]):
+        u = (f - FRAMES[0]) / max(FRAMES[-1] - FRAMES[0], 1)
+        src.location = (0.0, 1.5 * u, 0.0)
+        src.rotation_euler.z = math.radians(30.0 * u)
+        src.keyframe_insert("location", frame=f)
+        src.keyframe_insert("rotation_euler", frame=f)
+    for planted in (False, True):
+        label = "planted" if planted else "keep"
+        tgt = humanoid("TravelTarget" + label, TARGET, 1.26, 40, clavicles=False, root=True)
+        result = run("retarget_animation", source=src.name, target=tgt.name, root_motion='KEEP', plant_feet=planted)
+        worst, travel_error = 180.0, 1.0
+        if result == {'FINISHED'}:
+            worst, starts = 0.0, None
+            for f in SAMPLES:
+                bpy.context.scene.frame_set(f)
+                for role in LIMBS + ["Spine"]:
+                    worst = max(worst, angle(world_dir(src, SOURCE[role])[0], world_dir(tgt, TARGET[role])[0]))
+                hs, ht = world_dir(src, SOURCE["Hips"])[1], world_dir(tgt, TARGET["Hips"])[1]
+                starts = starts or (hs.copy(), ht.copy())
+            moved_src = Vector(((hs - starts[0]).x, (hs - starts[0]).y, 0.0)) * (1.26 / 1.8)
+            moved_tgt = Vector(((ht - starts[1]).x, (ht - starts[1]).y, 0.0))
+            travel_error = (moved_src - moved_tgt).length / max(moved_src.length, 1e-6)
+        check("object_travel_followed_%s" % label, worst < 5.0 and travel_error < 0.05,
+              {"worst_degrees": round(worst, 2), "travel_error": round(travel_error, 3)})
+
+
+def scaled_target_case(src):
+    """A target with an unapplied 2x object scale (an import's 0.01 is the same case): the limbs follow, the hips stand
+    at the scaled height, and no bone is keyed a scale of its own (2.2.0 v6 review M2: the object's scale went into
+    the hips' matrix, and every child landed short)."""
+    tgt = humanoid("TargetScaled", TARGET, 1.26, 40, clavicles=False, root=True)
+    tgt.scale = (2.0, 2.0, 2.0)
+    bpy.context.view_layer.update()
+    result = run("retarget_animation", source=src.name, target=tgt.name, root_motion='KEEP')
+    worst, ratio, scaled = 180.0, 0.0, []
+    if result == {'FINISHED'}:
+        worst, ratios = 0.0, []
+        for f in SAMPLES:
+            bpy.context.scene.frame_set(f)
+            for role in LIMBS + ["Spine"]:
+                worst = max(worst, angle(world_dir(src, SOURCE[role])[0], world_dir(tgt, TARGET[role])[0]))
+            ratios.append(world_dir(tgt, TARGET["Hips"])[1].z / world_dir(src, SOURCE["Hips"])[1].z)
+            scaled += [pb.name for pb in tgt.pose.bones if max(abs(v - 1.0) for v in pb.scale) > 1e-4]
+        ratio = max(ratios)
+    expected = 2.0 * 1.26 / 1.8
+    check("scaled_target_follows_at_its_size", worst < 5.0 and abs(ratio - expected) < 0.05 * expected and not scaled,
+          {"worst_degrees": round(worst, 2), "hips_ratio": round(ratio, 3), "expected": round(expected, 3),
+           "scaled_bones": sorted(set(scaled))[:6]})
+
+
+def _stance_slide(tgt, height):
+    """The target's left foot's worst horizontal drift over each of the source's left stances (planted_walk's)."""
+    stretches, run_, worst = [], [], 0.0
     for f in FRAMES:
-        forward = stride * (f - 1) / 20
-        # The hips sit 10% of the height lower than at rest, so a straight leg can reach every planted place.
-        hips.location = obj.data.bones[names["Hips"]].matrix_local.inverted().to_3x3() @ Vector(
-            (0, -forward, -0.1 * s))
-        hips.keyframe_insert("location", frame=f)
-        for side, phase in (("Left", 0), ("Right", 10)):
-            t = (f - 1 + phase) % 20
-            step = (f - 1 + phase) // 20
-            if t < 10:   # Stance: still on the floor.
-                offset, lift = stride * step + stride * 0.5 - (stride * phase / 20), 0.0
-            else:        # Swing: forward and lifted.
-                u = (t - 10) / 10
-                offset, lift = stride * step + stride * (0.5 + u) - (stride * phase / 20), 0.1 * s * math.sin(math.pi * u)
-            pb = obj.pose.bones[effectors[side]]
-            pb.location = obj.data.bones[effectors[side]].matrix_local.inverted().to_3x3() @ Vector((0, -offset, lift))
-            pb.keyframe_insert("location", frame=f)
-    return action
+        if (f - 1) % 20 < 10:
+            run_.append(f)
+        elif run_:
+            stretches.append(run_)
+            run_ = []
+    for frames_ in stretches:
+        points = []
+        for f in frames_:
+            bpy.context.scene.frame_set(f)
+            head = world_dir(tgt, TARGET["LeftFoot"])[1]
+            points.append(Vector((head.x, head.y)))
+        worst = max(worst, max((p - points[0]).length for p in points))
+    return worst, len(stretches)
+
+
+def planted_travel_case():
+    """A planted walk whose travel and a 30 degree turn are the armature object's, its stance feet still in the
+    world: planted onto the target, the target's foot holds still through each stance (2.2.0 v6 review r3)."""
+    src = humanoid("PlantedTravelSource", SOURCE, 1.8, 0, clavicles=True, root=False)
+    planted_walk(src, SOURCE, 1.8, travel_turn=30.0)
+    tgt = humanoid("PlantedTravelTarget", TARGET, 1.26, 40, clavicles=False, root=True)
+    result = run("retarget_animation", source=src.name, target=tgt.name, root_motion='KEEP', plant_feet=True)
+    worst, stretches = _stance_slide(tgt, 1.26) if result == {'FINISHED'} else (1.0, 0)
+    check("object_travel_planted_foot_holds_through_its_stance", worst < 0.005 * 1.26 and stretches >= 1,
+          {"worst_slide": round(worst, 4), "stretches": stretches})
+
+
+def nonuniform_target_case():
+    """A target scaled (2, 1, 1) as an object, the source's upper arms raised 45 degrees out to the side (a direction
+    the stretch would bend: a local 45 degrees shows at 63 or 27 in the world): each arm points as the source's does
+    in the world (2.2.0 v6 review r3)."""
+    src = humanoid("ObliqueSource", SOURCE, 1.8, 0, clavicles=True, root=False)
+    action = bpy.data.actions.new("ObliqueRaise")
+    src.animation_data_create().action = action
+    for side, sign in (("Left", 1.0), ("Right", -1.0)):
+        pb, bone = src.pose.bones[SOURCE[side + "UpperArm"]], src.data.bones[SOURCE[side + "UpperArm"]]
+        pb.rotation_mode = 'QUATERNION'
+        rest = bone.matrix_local.to_3x3()
+        aim = rest.col[1].rotation_difference(Vector((sign, 0.0, -1.0)).normalized()).to_matrix()
+        pb.matrix = Matrix.Translation(bone.head_local) @ (aim @ rest).to_4x4()
+        bpy.context.view_layer.update()
+        for f in (FRAMES[0], FRAMES[-1]):
+            pb.keyframe_insert("rotation_quaternion", frame=f)
+    tgt = humanoid("NonuniformTarget", TARGET, 1.26, 40, clavicles=False, root=True)
+    tgt.scale = (2.0, 1.0, 1.0)
+    bpy.context.view_layer.update()
+    result = run("retarget_animation", source=src.name, target=tgt.name, root_motion='KEEP')
+    worst = 180.0
+    if result == {'FINISHED'}:
+        bpy.context.scene.frame_set(FRAMES[0])
+        worst = max(angle(world_dir(src, SOURCE[side + "UpperArm"])[0], world_dir(tgt, TARGET[side + "UpperArm"])[0])
+                    for side in ("Left", "Right"))
+    check("nonuniform_target_arms_point_as_the_source", worst < 3.0, {"worst_degrees": round(worst, 2)})
 
 
 def planted_case():
@@ -227,24 +312,9 @@ def planted_case():
     planted_walk(src, SOURCE, 1.8)
     tgt = humanoid("PlantedTarget", TARGET, 1.26, 40, clavicles=False, root=True)
     result = run("retarget_animation", source=src.name, target=tgt.name, root_motion='KEEP', plant_feet=True)
-    stretches, worst = [], 1.0
-    if result == {'FINISHED'}:
-        worst, run_ = 0.0, []
-        for f in FRAMES:   # The source's stance frames for the left foot, from planted_walk's phase.
-            if (f - 1) % 20 < 10:
-                run_.append(f)
-            elif run_:
-                stretches.append(run_)
-                run_ = []
-        for frames_ in stretches:
-            points = []
-            for f in frames_:
-                bpy.context.scene.frame_set(f)
-                head = world_dir(tgt, TARGET["LeftFoot"])[1]
-                points.append(Vector((head.x, head.y)))
-            worst = max(worst, max((p - points[0]).length for p in points))
+    worst, stretches = _stance_slide(tgt, 1.26) if result == {'FINISHED'} else (1.0, 0)
     check("planted_feet_do_not_slide", worst < 0.005 * 1.26, {"worst_slide": round(worst, 4),
-                                                              "stretches": len(stretches)})
+                                                              "stretches": stretches})
 
 
 def game_rig_case(src):
@@ -283,6 +353,70 @@ def game_rig_case(src):
     check("clips_one_per_action", result == {'FINISHED'} and sorted(clips) == baked, {"clips": clips, "actions": baked})
 
 
+def _follows_source(src, tgt, label, degrees=12.0):
+    """The target's limbs (by its rig check's roles) point within ``degrees`` of the source's at every sample."""
+    from angelo_agent import game_rig, retarget, skeleton_check, skeleton_facts
+    roles = skeleton_check.check(skeleton_facts.gather(bpy.context.scene, tgt), "UNREAL")["roles"]
+    face = retarget._facing_turn(game_rig.role_map(src)[1], game_rig.role_map(tgt)[1])   # As retarget turns it.
+    worst, missing = 0.0, [r for r in LIMBS if r not in roles]
+    for f in SAMPLES:
+        bpy.context.scene.frame_set(f)
+        for role in LIMBS:
+            if role in roles:
+                worst = max(worst, angle(face @ world_dir(src, SOURCE[role])[0], world_dir(tgt, roles[role])[0]))
+    check(label, not missing and worst < degrees, {"worst_degrees": round(worst, 2), "missing": missing})
+
+
+def _keyed_bones(obj):
+    from angelo_agent import anim_channels
+    bag = anim_channels.channelbag(obj)
+    return {c.data_path.split('"')[1] for c in (bag.fcurves if bag else ()) if c.data_path.startswith("pose.bones")}
+
+
+def driven_target_cases(src):
+    """Rigs that drive their own deforming bones (rig_drive): Rigify's generated rig, its limbs switched to FK and
+    posed through its FK controls; and a hand-made rig whose deforming bones copy separate control bones (no Rigify
+    names), posed through those controls. Keys land on controls, never on the deforming bones."""
+    bpy.ops.preferences.addon_enable(module="rigify")
+    for other in bpy.context.selected_objects:
+        other.select_set(False)
+    bpy.ops.object.armature_human_metarig_add()
+    metarig = bpy.context.view_layer.objects.active
+    metarig.location.x = 4.0
+    bpy.ops.pose.rigify_generate()
+    rig = next(o for o in bpy.data.objects if o.type == 'ARMATURE' and o.data.get("rig_id") and o is not metarig)
+    bpy.ops.object.mode_set(mode='OBJECT')
+    result = run("retarget_animation", source=src.name, target=rig.name)
+    check("rigify_retarget_finished", result == {'FINISHED'})
+    _follows_source(src, rig, "rigify_limbs_follow_the_source")
+    keyed = _keyed_bones(rig)
+    check("rigify_keys_its_controls_not_its_deforming_bones", keyed and not any(rig.data.bones[n].use_deform
+                                                                                for n in keyed), sorted(keyed)[:12])
+    puppet = humanoid("Puppet", TARGET, 1.5, 25, clavicles=False, root=True)
+    puppet.location.x = -4.0
+    bpy.context.view_layer.objects.active = puppet
+    bpy.ops.object.mode_set(mode='EDIT')
+    eb = puppet.data.edit_bones
+    made = {}
+    for bone in list(eb):
+        copy = eb.new("def." + bone.name)
+        copy.head, copy.tail, copy.roll = bone.head, bone.tail, bone.roll
+        made[bone.name] = copy
+    for name, copy in made.items():
+        parent = eb[name].parent
+        copy.parent = made[parent.name] if parent else None
+        copy.use_deform, eb[name].use_deform = True, False
+    bpy.ops.object.mode_set(mode='OBJECT')
+    for name in made:
+        c = puppet.pose.bones["def." + name].constraints.new('COPY_TRANSFORMS')
+        c.target, c.subtarget = puppet, name
+    result = run("retarget_animation", source=src.name, target=puppet.name)
+    check("follower_retarget_finished", result == {'FINISHED'})
+    _follows_source(src, puppet, "follower_limbs_follow_the_source")
+    keyed = _keyed_bones(puppet)
+    check("follower_keys_its_controls", keyed and not any(n.startswith("def.") for n in keyed), sorted(keyed)[:12])
+
+
 def _glb_animation_names(path):
     data = path.read_bytes()
     length = struct.unpack_from("<I", data, 12)[0]
@@ -301,8 +435,13 @@ def main():
             src = retarget_case()
             facing_case(src)
             planted_case()
+            object_travel_case()
+            planted_travel_case()
+            scaled_target_case(src)
+            nonuniform_target_case()
             game_rig_case(src)
-        state["success"] = len(state["checks"]) >= 15 and all(state["checks"].values())
+            driven_target_cases(src)
+        state["success"] = len(state["checks"]) >= 23 and all(state["checks"].values())
     except Exception:
         state["error"] = traceback.format_exc()
     REPORT.write_text(json.dumps(state, indent=2, default=str))

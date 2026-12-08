@@ -4,6 +4,7 @@
 
 #ifdef WITH_METAL
 
+#  include <chrono>
 #  include <map>
 #  include <mutex>
 
@@ -47,6 +48,51 @@ bool MetalDevice::is_device_cancelled(const int ID)
   return get_device_by_ID(ID, lock) == nullptr;
 }
 
+bool MetalDevice::has_any_active_device(const std::vector<int> &device_ids)
+{
+  thread_scoped_lock lock(existing_devices_mutex);
+  for (const int id : device_ids) {
+    if (get_device_by_ID(id, lock) != nullptr) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void MetalDevice::report_kernel_compile_error(const std::vector<int> &device_ids,
+                                              MetalPipelineType pso_type,
+                                              const string &kernels_md5,
+                                              const string &error)
+{
+  thread_scoped_lock lock(existing_devices_mutex);
+  for (const int id : device_ids) {
+    MetalDevice *instance = get_device_by_ID(id, lock);
+    if (!instance) {
+      continue;
+    }
+    const auto &snapshot = instance->kernel_snapshot[pso_type];
+    if (snapshot && snapshot->kernels_md5 == kernels_md5) {
+      instance->set_error(error);
+    }
+  }
+}
+
+std::shared_ptr<const MetalKernelSnapshot> MetalDevice::get_kernel_snapshot(
+    MetalPipelineType pso_type) const
+{
+  thread_scoped_lock lock(existing_devices_mutex);
+  return kernel_snapshot[pso_type];
+}
+
+const string &MetalDevice::error_message()
+{
+  if (!has_error.load(std::memory_order_acquire)) {
+    static const string empty_str;
+    return empty_str;
+  }
+  return error_msg;
+}
+
 BVHLayoutMask MetalDevice::get_bvh_layout_mask(const uint64_t /*kernel_features*/) const
 {
   return use_metalrt ? BVH_LAYOUT_METAL : BVH_LAYOUT_BVH2;
@@ -54,15 +100,25 @@ BVHLayoutMask MetalDevice::get_bvh_layout_mask(const uint64_t /*kernel_features*
 
 void MetalDevice::set_error(const string &error)
 {
-  static std::mutex s_error_mutex;
-  std::lock_guard<std::mutex> lock(s_error_mutex);
-
-  Device::set_error(error);
-
-  if (!has_error) {
-    LOG_ERROR << "Refer to the Cycles GPU rendering documentation for possible solutions:\n"
-                 "https://docs.blender.org/manual/en/latest/render/cycles/gpu_rendering.html\n";
-    has_error = true;
+  bool notify = false;
+  {
+    std::lock_guard<std::mutex> lock(error_mutex_);
+    if (!has_error.load(std::memory_order_relaxed)) {
+      error_msg = error.empty() ? "Unknown Metal error" : error;
+      LOG_ERROR << error_msg;
+      fflush(stderr);
+      LOG_ERROR << "Refer to the Cycles GPU rendering documentation for possible solutions:\n"
+                   "https://docs.blender.org/manual/en/latest/render/cycles/gpu_rendering.html\n";
+      has_error.store(true, std::memory_order_release);
+      notify = true;
+    }
+    else {
+      LOG_ERROR << error;
+      fflush(stderr);
+    }
+  }
+  if (notify) {
+    MetalDeviceKernels::notify_all(mtlDevice);
   }
 }
 
@@ -239,6 +295,13 @@ MetalDevice::~MetalDevice()
   }
 #  endif
 
+  for (int i = 0; i < PSO_NUM; i++) {
+    if (mtlLibrary[i]) {
+      [mtlLibrary[i] release];
+      mtlLibrary[i] = nil;
+    }
+  }
+
   [mtlComputeCommandQueue release];
   [mtlGeneralCommandQueue release];
   if (mtlCounterSampleBuffer) {
@@ -254,7 +317,7 @@ void MetalDevice::add_to_residency_set(id<MTLResource> allocation)
     if (allocation && mtlResidencySet) {
       std::lock_guard<std::mutex> residency_lock(mtlResidencySet_mutex);
       [mtlResidencySet addAllocation:allocation];
-      mtlResidencySet_dirty = true;
+      mtlResidencySet_dirty.store(true, std::memory_order_release);
     }
   }
 #  endif
@@ -267,7 +330,7 @@ void MetalDevice::remove_from_residency_set(id<MTLResource> allocation)
     if (allocation && mtlResidencySet) {
       std::lock_guard<std::mutex> residency_lock(mtlResidencySet_mutex);
       [mtlResidencySet removeAllocation:allocation];
-      mtlResidencySet_dirty = true;
+      mtlResidencySet_dirty.store(true, std::memory_order_release);
     }
   }
 #  endif
@@ -302,11 +365,11 @@ void MetalDevice::prepare_residency()
 {
 #  if defined(MAC_OS_VERSION_15_0)
   if (@available(macos 15.0, *)) {
-    if (mtlResidencySet) {
+    if (mtlResidencySet && mtlResidencySet_dirty.load(std::memory_order_acquire)) {
       std::lock_guard<std::mutex> residency_lock(mtlResidencySet_mutex);
-      if (mtlResidencySet_dirty) {
-        mtlResidencySet_dirty = false;
+      if (mtlResidencySet_dirty.load(std::memory_order_relaxed)) {
         [mtlResidencySet commit];
+        mtlResidencySet_dirty.store(false, std::memory_order_release);
       }
     }
   }
@@ -427,11 +490,76 @@ string MetalDevice::preprocess_source(MetalPipelineType pso_type,
   return md5.get_hex();
 }
 
+struct BaseMetalSource {
+  string source;
+  string fingerprint;
+};
+
+static BaseMetalSource get_base_metal_source()
+{
+  const string source_dir = path_get("source");
+  auto expand_and_hash = [&]() -> BaseMetalSource {
+    BaseMetalSource result;
+    result.source = path_source_replace_includes("\n#include \"kernel/device/metal/kernel.metal\"\n",
+                                                 source_dir);
+    MD5Hash md5;
+    md5.append(result.source);
+    result.fingerprint = md5.get_hex();
+    return result;
+  };
+
+  if (getenv("CYCLES_METAL_NO_SOURCE_CACHE") != nullptr) {
+    return expand_and_hash();
+  }
+
+  static std::mutex s_source_cache_mutex;
+  static string s_cached_dir;
+  static BaseMetalSource s_cached_source;
+  std::lock_guard<std::mutex> lock(s_source_cache_mutex);
+  if (s_cached_dir != source_dir || s_cached_source.source.empty()) {
+    BaseMetalSource expanded = expand_and_hash();
+    /* Only cache complete expansions so transient read failures or missing kernel headers are
+     * never pinned for the lifetime of the process. */
+    const bool expansion_ok = !expanded.source.empty() &&
+                              expanded.source.find("#include \"kernel/") == string::npos &&
+                              expanded.source.find("#include \"util/") == string::npos;
+    if (expansion_ok) {
+      s_cached_dir = source_dir;
+      s_cached_source = expanded;
+    }
+    return expanded;
+  }
+  return s_cached_source;
+}
+
+static void hash_specialized_value(MD5Hash &md5, const int value)
+{
+  md5.append(reinterpret_cast<const uint8_t *>(&value), sizeof(value));
+}
+
+static void hash_specialized_value(MD5Hash &md5, const float value)
+{
+  md5.append(reinterpret_cast<const uint8_t *>(&value), sizeof(value));
+}
+
+static void hash_specialized_value(MD5Hash &md5, const float2 &value)
+{
+  const float components[2] = {value.x, value.y};
+  md5.append(reinterpret_cast<const uint8_t *>(components), sizeof(components));
+}
+
+static void hash_specialized_value(MD5Hash &md5, const float4 &value)
+{
+  const float components[4] = {value.x, value.y, value.z, value.w};
+  md5.append(reinterpret_cast<const uint8_t *>(components), sizeof(components));
+}
+
 void MetalDevice::make_source(MetalPipelineType pso_type, const uint64_t kernel_features)
 {
   string &source = this->source[pso_type];
-  source = "\n#include \"kernel/device/metal/kernel.metal\"\n";
-  source = path_source_replace_includes(source, path_get("source"));
+  BaseMetalSource base = get_base_metal_source();
+  source = std::move(base.source);
+  source_fingerprint[pso_type] = std::move(base.fingerprint);
 
   /* Perform any required specialization on the source.
    * With Metal function constants we can generate a single variant of the kernel source which can
@@ -456,34 +584,116 @@ bool MetalDevice::load_kernels(const uint64_t _kernel_features)
      */
     motion_blur = motion_blur || (kernel_features & KERNEL_FEATURE_OBJECT_MOTION);
 
-    /* Only request generic kernels if they aren't cached in memory. */
+    /* Only request generic kernels if they aren't cached in memory or already dispatched. */
     refresh_source_and_kernels_md5(PSO_GENERIC);
-    if (MetalDeviceKernels::should_load_kernels(this, PSO_GENERIC)) {
-      /* If needed, load them asynchronously in order to responsively message progress to the user.
-       */
-      int this_device_id = this->device_id;
-      auto compile_kernels_fn = ^() {
-        compile_and_load(this_device_id, PSO_GENERIC);
-      };
+    bool should_dispatch = false;
+    int this_device_id = 0;
+    string dispatched_md5;
+    {
+      thread_scoped_lock lock(existing_devices_mutex);
+      const auto &snapshot = kernel_snapshot[PSO_GENERIC];
+      if (device_id != 0 && snapshot && !has_error.load(std::memory_order_acquire) &&
+          !is_cancelled() && dispatched_compile_md5[PSO_GENERIC] != snapshot->kernels_md5 &&
+          MetalDeviceKernels::should_load_kernels(this, PSO_GENERIC, snapshot, device_id))
+      {
+        dispatched_compile_md5[PSO_GENERIC] = snapshot->kernels_md5;
+        dispatched_md5 = snapshot->kernels_md5;
+        this_device_id = this->device_id;
+        should_dispatch = true;
+      }
+    }
+    if (should_dispatch) {
+      if (MetalDeviceKernels::try_enter_async_task()) {
+        /* If needed, load them asynchronously in order to responsively message progress to the
+         * user. */
+        auto compile_kernels_fn = ^() {
+          bool async_tracked = true;
+          struct AsyncGuard {
+            bool &tracked;
+            ~AsyncGuard()
+            {
+              if (tracked) {
+                MetalDeviceKernels::exit_async_task();
+              }
+            }
+          } guard{async_tracked};
+          compile_and_load(this_device_id, PSO_GENERIC, &async_tracked);
+        };
 
-      dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
-                     compile_kernels_fn);
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+                       compile_kernels_fn);
+      }
+      else {
+        thread_scoped_lock lock(existing_devices_mutex);
+        if (dispatched_compile_md5[PSO_GENERIC] == dispatched_md5) {
+          dispatched_compile_md5[PSO_GENERIC].clear();
+        }
+      }
     }
   }
   return true;
 }
 
-void MetalDevice::refresh_source_and_kernels_md5(MetalPipelineType pso_type)
+void MetalDevice::refresh_source_and_kernels_md5(MetalPipelineType pso_type,
+                                                 const KernelData *data_override)
 {
-  string defines_md5 = preprocess_source(pso_type, kernel_features);
+  const bool no_source_cache = (getenv("CYCLES_METAL_NO_SOURCE_CACHE") != nullptr);
+  const uint64_t local_kernel_features = kernel_features;
+  const bool local_use_metalrt = use_metalrt;
+  const int local_max_threads = max_threads_per_threadgroup;
+  string defines_md5 = preprocess_source(pso_type, local_kernel_features);
 
-  /* Rebuild the source string if the injected block of #defines has changed. */
-  if (global_defines_md5[pso_type] != defines_md5) {
-    make_source(pso_type, kernel_features);
+  string local_source;
+  string local_source_fingerprint;
+  string local_defines_md5;
+  bool rebuild_source = false;
+  bool copied_from_sibling = false;
+  {
+    thread_scoped_lock lock(existing_devices_mutex);
+    rebuild_source = no_source_cache || (global_defines_md5[pso_type] != defines_md5) ||
+                     source[pso_type].empty();
+    if (!rebuild_source) {
+      local_source = source[pso_type];
+      local_source_fingerprint = source_fingerprint[pso_type];
+      local_defines_md5 = global_defines_md5[pso_type];
+    }
+    else if (!no_source_cache && pso_type == PSO_SPECIALIZED_SHADE &&
+             global_defines_md5[PSO_SPECIALIZED_INTERSECT] == defines_md5 &&
+             !source[PSO_SPECIALIZED_INTERSECT].empty())
+    {
+      /* PSO_SPECIALIZED_INTERSECT and PSO_SPECIALIZED_SHADE share identical preprocessed MSL
+       * source and KernelData patching; reuse it instead of re-expanding and re-patching. */
+      local_source = source[PSO_SPECIALIZED_INTERSECT];
+      local_source_fingerprint = source_fingerprint[PSO_SPECIALIZED_INTERSECT];
+      local_defines_md5 = defines_md5;
+      rebuild_source = false;
+      copied_from_sibling = true;
+    }
   }
 
-  string constant_values;
+  /* Rebuild the source string if the injected block of #defines has changed. */
+  if (rebuild_source) {
+    BaseMetalSource base = get_base_metal_source();
+    local_source = std::move(base.source);
+    local_source_fingerprint = std::move(base.fingerprint);
+    local_defines_md5 = preprocess_source(pso_type, local_kernel_features, &local_source);
+  }
+
+  KernelData local_data = {};
   if (pso_type != PSO_GENERIC) {
+    if (data_override) {
+      local_data = *data_override;
+    }
+    else if (launch_params) {
+      local_data = launch_params->data;
+    }
+  }
+
+  MD5Hash md5;
+  if (pso_type != PSO_GENERIC) {
+    /* Versioned exact-byte hashing of every specialized scalar/vector component (excluding struct
+     * padding) prevents decimal float aliasing and invalidates legacy lossy cache entries. */
+    md5.append("specialized_constants_v2\n");
     bool next_member_is_specialized = true;
 
 #  define KERNEL_STRUCT_MEMBER_DONT_SPECIALIZE next_member_is_specialized = false;
@@ -492,8 +702,8 @@ void MetalDevice::refresh_source_and_kernels_md5(MetalPipelineType pso_type)
      * match. */
 #  define KERNEL_STRUCT_MEMBER(parent, _type, name) \
     if (next_member_is_specialized) { \
-      constant_values += string(#parent "." #name "=") + \
-                         to_string(_type(launch_params->data.parent.name)) + "\n"; \
+      md5.append(#parent "." #name "="); \
+      hash_specialized_value(md5, _type(local_data.parent.name)); \
     } \
     else { \
       next_member_is_specialized = true; \
@@ -505,27 +715,54 @@ void MetalDevice::refresh_source_and_kernels_md5(MetalPipelineType pso_type)
 #  undef KERNEL_STRUCT_MEMBER_DONT_SPECIALIZE
   }
 
-  MD5Hash md5;
-  md5.append(constant_values);
-  md5.append(source[pso_type]);
-  if (use_metalrt) {
-    md5.append(string_printf("metalrt_features=%llu", kernel_features & METALRT_FEATURE_MASK));
+  md5.append(local_source);
+  if (local_use_metalrt) {
+    md5.append(string_printf("metalrt_features=%llu", local_kernel_features & METALRT_FEATURE_MASK));
   }
   if (pso_type != PSO_GENERIC) {
-    /* Include kernel_features since it's specialized but missed by the constant_values loop. */
-    md5.append(string_printf("kernel_features=%llu", launch_params->data.kernel_features));
+    /* Include kernel_features since it's specialized but missed by the data_template loop. */
+    md5.append(string_printf("kernel_features=%llu", local_data.kernel_features));
   }
-  kernels_md5[pso_type] = md5.get_hex();
+
+  auto snapshot = std::make_shared<MetalKernelSnapshot>();
+  snapshot->kernels_md5 = md5.get_hex();
+  snapshot->global_defines_md5 = local_defines_md5;
+  snapshot->kernel_features = local_kernel_features;
+  snapshot->use_metalrt = local_use_metalrt;
+  snapshot->max_threads_per_threadgroup = local_max_threads;
+  if (pso_type != PSO_GENERIC) {
+    snapshot->kernel_data_ = local_data;
+    snapshot->has_kernel_data = true;
+  }
+
+  {
+    thread_scoped_lock lock(existing_devices_mutex);
+    if (rebuild_source || copied_from_sibling) {
+      source[pso_type] = std::move(local_source);
+      source_fingerprint[pso_type] = std::move(local_source_fingerprint);
+      global_defines_md5[pso_type] = std::move(local_defines_md5);
+    }
+    kernels_md5[pso_type] = snapshot->kernels_md5;
+    kernel_snapshot[pso_type] = std::move(snapshot);
+    md5_generation.fetch_add(1, std::memory_order_release);
+  }
 }
 
-void MetalDevice::compile_and_load(const int device_id, MetalPipelineType pso_type)
+void MetalDevice::compile_and_load(const int device_id,
+                                   MetalPipelineType pso_type,
+                                   bool *async_tracked)
 {
   @autoreleasepool {
     /* Thread-safe front-end compilation. Typically the MSL->AIR compilation can take a few
      * seconds, so we avoid blocking device tear-down if the user cancels a render immediately. */
 
-    id<MTLDevice> mtlDevice;
+    id<MTLDevice> mtlDevice = nil;
+    id<MTLDevice> notify_mtl_device = nil;
+    id<MTLLibrary> reused_library = nil;
     string source;
+    string captured_defines_md5;
+    string captured_source_fingerprint;
+    string captured_kernels_md5;
 
     /* Safely gather any state required for the MSL->AIR compilation. */
     {
@@ -539,60 +776,143 @@ void MetalDevice::compile_and_load(const int device_id, MetalPipelineType pso_ty
         return;
       }
 
-      if (!MetalDeviceKernels::should_load_kernels(instance, pso_type)) {
-        /* We already have a full set of matching pipelines which are cached or queued. Return
-         * early to avoid redundant MTLLibrary compilation. */
-        metal_printf("Ignoreing %s compilation request - kernels already requested",
-                     kernel_type_as_string(pso_type));
+      const std::shared_ptr<const MetalKernelSnapshot> captured_snapshot =
+          instance->kernel_snapshot[pso_type];
+      captured_kernels_md5 = captured_snapshot ? captured_snapshot->kernels_md5 : string();
+      notify_mtl_device = [instance->mtlDevice retain];
+
+      auto clear_dispatched = [&]() {
+        if (!captured_kernels_md5.empty() &&
+            instance->dispatched_compile_md5[pso_type] == captured_kernels_md5)
+        {
+          instance->dispatched_compile_md5[pso_type].clear();
+        }
+      };
+
+      if (!captured_snapshot || MetalDeviceKernels::is_shutting_down() ||
+          instance->has_error.load(std::memory_order_acquire) || instance->is_cancelled())
+      {
+        clear_dispatched();
+        lock.unlock();
+        MetalDeviceKernels::notify_all(notify_mtl_device);
+        [notify_mtl_device release];
         return;
       }
 
-      mtlDevice = instance->mtlDevice;
-      source = instance->source[pso_type];
-    }
+      if (!MetalDeviceKernels::should_load_kernels(
+              instance, pso_type, captured_snapshot, device_id))
+      {
+        /* We already have a full set of matching pipelines which are cached or queued. Clear the
+         * front-end dispatch reservation so future feature additions or cache evictions can
+         * request newly needed pipelines cleanly. */
+        clear_dispatched();
+        metal_printf("Ignoring %s compilation request - kernels already requested",
+                     kernel_type_as_string(pso_type));
+        lock.unlock();
+        MetalDeviceKernels::notify_all(notify_mtl_device);
+        [notify_mtl_device release];
+        return;
+      }
 
-    /* Perform the actual compilation using our cached context. The MetalDevice can safely destruct
-     * in this time. */
+      captured_defines_md5 = instance->global_defines_md5[pso_type];
+      captured_source_fingerprint = instance->source_fingerprint[pso_type];
 
-    MTLCompileOptions *options = [[MTLCompileOptions alloc] init];
-
-    /* The fast math mode, as `fastMathEnabled = YES` was: that property is deprecated since
-     * macOS 15 in favor of `mathMode`. */
-    options.mathMode = MTLMathModeFast;
-    options.languageVersion = MTLLanguageVersion3_0;
-#  if defined(MAC_OS_VERSION_14_0)
-    if (@available(macos 14.0, *)) {
-      options.languageVersion = MTLLanguageVersion3_1;
-    }
-#  endif
-#  if defined(MAC_OS_VERSION_15_0)
-    if (@available(macos 15.0, *)) {
-      options.languageVersion = MTLLanguageVersion3_2;
-      if (const char *loglevel = getenv("MTL_LOG_LEVEL")) {
-        if (strcmp(loglevel, "MTLLogLevelDebug") == 0) {
-          options.enableLogging = true;
+      /* Reuse an already-compiled MTLLibrary with identical preprocessed defines and source
+       * fingerprint (unless source caching is disabled for live kernel editing). */
+      const bool allow_library_reuse = (getenv("CYCLES_METAL_NO_SOURCE_CACHE") == nullptr);
+      if (allow_library_reuse) {
+        for (int k = 0; k < PSO_NUM; k++) {
+          if (instance->mtlLibrary[k] != nil &&
+              instance->library_defines_md5[k] == captured_defines_md5 &&
+              instance->library_source_fingerprint[k] == captured_source_fingerprint)
+          {
+            reused_library = [instance->mtlLibrary[k] retain];
+            break;
+          }
         }
       }
-    }
-#  endif
 
-    if (getenv("CYCLES_METAL_PROFILING") || getenv("CYCLES_METAL_DEBUG")) {
-      path_write_text(path_cache_get(string_printf("%s.metal", kernel_type_as_string(pso_type))),
-                      source);
+      if (!reused_library) {
+        mtlDevice = [instance->mtlDevice retain];
+        source = instance->source[pso_type];
+      }
     }
 
     double starttime = time_dt();
-
     NSError *error = nullptr;
-    id<MTLLibrary> mtlLibrary = [mtlDevice newLibraryWithSource:@(source.c_str())
-                                                        options:options
-                                                          error:&error];
+    id<MTLLibrary> mtlLibrary = reused_library;
 
-    metal_printf("Front-end compilation finished in %.1f seconds (%s)",
-                 time_dt() - starttime,
-                 kernel_type_as_string(pso_type));
+    if (!mtlLibrary) {
+      if (MetalDeviceKernels::is_shutting_down()) {
+        [mtlDevice release];
+        [notify_mtl_device release];
+        return;
+      }
 
-    [options release];
+      /* Perform the actual compilation using our cached context. The MetalDevice can safely
+       * destruct in this time. */
+      MTLCompileOptions *options = [[MTLCompileOptions alloc] init];
+
+      /* The fast math mode, as `fastMathEnabled = YES` was: that property is deprecated since
+       * macOS 15 in favor of `mathMode`. */
+      options.mathMode = MTLMathModeFast;
+      options.languageVersion = MTLLanguageVersion3_0;
+#  if defined(MAC_OS_VERSION_14_0)
+      if (@available(macos 14.0, *)) {
+        options.languageVersion = MTLLanguageVersion3_1;
+      }
+#  endif
+#  if defined(MAC_OS_VERSION_15_0)
+      if (@available(macos 15.0, *)) {
+        options.languageVersion = MTLLanguageVersion3_2;
+        if (const char *loglevel = getenv("MTL_LOG_LEVEL")) {
+          if (strcmp(loglevel, "MTLLogLevelDebug") == 0) {
+            options.enableLogging = true;
+          }
+        }
+      }
+#  endif
+
+      if (getenv("CYCLES_METAL_PROFILING") || getenv("CYCLES_METAL_DEBUG")) {
+        path_write_text(path_cache_get(string_printf("%s.metal", kernel_type_as_string(pso_type))),
+                        source);
+      }
+
+      /* Release async task tracking across Apple's blocking newLibraryWithSource: call so process
+       * exit never stalls waiting for an uninterruptible background front-end compile; re-enter
+       * afterwards and discard cleanly if shutdown already started. */
+      bool paused_async_task = false;
+      if (async_tracked && *async_tracked) {
+        *async_tracked = false;
+        MetalDeviceKernels::exit_async_task();
+        paused_async_task = true;
+      }
+
+      mtlLibrary = [mtlDevice newLibraryWithSource:@(source.c_str())
+                                           options:options
+                                             error:&error];
+
+      metal_printf("Front-end compilation finished in %.1f seconds (%s)",
+                   time_dt() - starttime,
+                   kernel_type_as_string(pso_type));
+
+      [options release];
+      [mtlDevice release];
+
+      if (paused_async_task) {
+        if (!MetalDeviceKernels::try_enter_async_task()) {
+          if (mtlLibrary) {
+            [mtlLibrary release];
+          }
+          [notify_mtl_device release];
+          return;
+        }
+        *async_tracked = true;
+      }
+    }
+    else {
+      metal_printf("Reusing compiled MTLLibrary (%s)", kernel_type_as_string(pso_type));
+    }
 
     bool blocking_pso_build = (getenv("CYCLES_METAL_PROFILING") ||
                                MetalDeviceKernels::is_benchmark_warmup());
@@ -602,27 +922,73 @@ void MetalDevice::compile_and_load(const int device_id, MetalPipelineType pso_ty
     }
 
     /* Save the compiled MTLLibrary and trigger the AIR->PSO builds (if the MetalDevice still
-     * exists). */
+     * exists and the compiled source checksum still matches). Always clear the front-end
+     * dispatch reservation on every exit path. */
     {
       thread_scoped_lock lock(existing_devices_mutex);
       if (MetalDevice *instance = get_device_by_ID(device_id, lock)) {
+        auto clear_dispatched = [&](const string &md5_to_clear) {
+          if (!md5_to_clear.empty() &&
+              instance->dispatched_compile_md5[pso_type] == md5_to_clear)
+          {
+            instance->dispatched_compile_md5[pso_type].clear();
+          }
+        };
+
         if (mtlLibrary) {
           if (error && [error localizedDescription]) {
             LOG_WARNING << "MSL compilation messages: "
                         << [[error localizedDescription] UTF8String];
           }
 
-          instance->mtlLibrary[pso_type] = mtlLibrary;
+          if (instance->global_defines_md5[pso_type] != captured_defines_md5 ||
+              instance->source_fingerprint[pso_type] != captured_source_fingerprint)
+          {
+            metal_printf("Discarding stale %s MTLLibrary after source change",
+                         kernel_type_as_string(pso_type));
+            [mtlLibrary release];
+            mtlLibrary = nil;
+            clear_dispatched(captured_kernels_md5);
+          }
+          else {
+            if (instance->mtlLibrary[pso_type]) {
+              [instance->mtlLibrary[pso_type] release];
+            }
+            instance->mtlLibrary[pso_type] = mtlLibrary;
+            instance->library_defines_md5[pso_type] = captured_defines_md5;
+            instance->library_source_fingerprint[pso_type] = captured_source_fingerprint;
+            mtlLibrary = nil;
 
-          starttime = time_dt();
-          MetalDeviceKernels::load(instance, pso_type);
+            /* Queue PSOs using the latest snapshot matching this MTLLibrary so any features added
+             * during front-end compile (e.g. AO/Bevel/MNEE) are reconciled immediately. */
+            const std::shared_ptr<const MetalKernelSnapshot> load_snapshot =
+                instance->kernel_snapshot[pso_type];
+            starttime = time_dt();
+            if (load_snapshot) {
+              MetalDeviceKernels::load(instance, pso_type, load_snapshot, device_id);
+              clear_dispatched(load_snapshot->kernels_md5);
+            }
+            clear_dispatched(captured_kernels_md5);
+          }
         }
         else {
-          NSString *err = [error localizedDescription];
-          instance->set_error(string_printf("Failed to compile library:\n%s", [err UTF8String]));
+          clear_dispatched(captured_kernels_md5);
+          if (!MetalDeviceKernels::is_shutting_down()) {
+            const char *err_str = (error && [error localizedDescription]) ?
+                                      [[error localizedDescription] UTF8String] :
+                                      "Unknown error";
+            instance->set_error(string_printf("Failed to compile library:\n%s", err_str));
+          }
         }
       }
+      else if (mtlLibrary) {
+        [mtlLibrary release];
+        mtlLibrary = nil;
+      }
     }
+
+    MetalDeviceKernels::notify_all(notify_mtl_device);
+    [notify_mtl_device release];
 
     if (starttime && blocking_pso_build) {
       MetalDeviceKernels::wait_for_all();
@@ -881,24 +1247,86 @@ device_ptr MetalDevice::mem_alloc_sub_ptr(device_memory & /*mem*/,
 
 void MetalDevice::cancel()
 {
-  /* Remove this device's ID from the list of active devices. Any pending compilation requests
-   * originating from this session will be cancelled. */
-  thread_scoped_lock lock(existing_devices_mutex);
-  if (device_id) {
-    active_device_ids.erase(device_id);
-    device_id = 0;
+  /* Publish cancellation atomically and remove this device's ID from the list of active devices.
+   * Any pending compilation requests originating solely from this session will be cancelled. */
+  cancelled_.store(true, std::memory_order_release);
+  {
+    thread_scoped_lock lock(existing_devices_mutex);
+    if (device_id) {
+      active_device_ids.erase(device_id);
+      device_id = 0;
+    }
   }
+  MetalDeviceKernels::notify_all(mtlDevice);
 }
 
 bool MetalDevice::is_ready(string &status) const
 {
-  if (!error_msg.empty()) {
-    /* Avoid hanging if we had an error. */
+  if (has_error.load(std::memory_order_acquire) || is_cancelled() ||
+      MetalDeviceKernels::is_shutting_down())
+  {
+    /* Avoid hanging if we had an error, were cancelled, or are shutting down. */
     return true;
   }
 
-  int num_loaded = MetalDeviceKernels::get_loaded_kernel_count(this, PSO_GENERIC);
+  std::shared_ptr<const MetalKernelSnapshot> generic_snapshot;
+  bool front_end_in_flight = false;
+  int this_device_id = 0;
+  {
+    thread_scoped_lock lock(existing_devices_mutex);
+    generic_snapshot = kernel_snapshot[PSO_GENERIC];
+    front_end_in_flight = !dispatched_compile_md5[PSO_GENERIC].empty();
+    this_device_id = device_id;
+  }
+
+  int num_loaded = MetalDeviceKernels::get_loaded_kernel_count(
+      this, PSO_GENERIC, generic_snapshot);
   if (num_loaded < DEVICE_KERNEL_NUM) {
+    /* Self-heal if another session evicted a required generic variant while we were waiting and
+     * no front-end compilation is currently dispatched. */
+    if (!front_end_in_flight && generic_snapshot && this_device_id != 0 &&
+        MetalDeviceKernels::has_missing_unqueued_generic_kernels(this, generic_snapshot))
+    {
+      bool should_redispatch = false;
+      {
+        thread_scoped_lock lock(existing_devices_mutex);
+        if (device_id == this_device_id && kernel_snapshot[PSO_GENERIC] == generic_snapshot &&
+            dispatched_compile_md5[PSO_GENERIC].empty() &&
+            !has_error.load(std::memory_order_acquire) && !is_cancelled() &&
+            MetalDeviceKernels::should_load_kernels(
+                this, PSO_GENERIC, generic_snapshot, this_device_id))
+        {
+          dispatched_compile_md5[PSO_GENERIC] = generic_snapshot->kernels_md5;
+          should_redispatch = true;
+        }
+      }
+      if (should_redispatch) {
+        if (MetalDeviceKernels::try_enter_async_task()) {
+          auto compile_kernels_fn = ^() {
+            bool async_tracked = true;
+            struct AsyncGuard {
+              bool &tracked;
+              ~AsyncGuard()
+              {
+                if (tracked) {
+                  MetalDeviceKernels::exit_async_task();
+                }
+              }
+            } guard{async_tracked};
+            compile_and_load(this_device_id, PSO_GENERIC, &async_tracked);
+          };
+          dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+                         compile_kernels_fn);
+        }
+        else {
+          thread_scoped_lock lock(existing_devices_mutex);
+          if (dispatched_compile_md5[PSO_GENERIC] == generic_snapshot->kernels_md5) {
+            dispatched_compile_md5[PSO_GENERIC].clear();
+          }
+        }
+      }
+    }
+
     status = string_printf("%d / %d render kernels loaded (may take a few minutes the first time)",
                            num_loaded,
                            DEVICE_KERNEL_NUM);
@@ -917,6 +1345,12 @@ bool MetalDevice::is_ready(string &status) const
 
   metal_printf("MetalDevice::is_ready(...) --> true");
   return true;
+}
+
+void MetalDevice::wait_ready(int timeout_ms) const
+{
+  std::shared_ptr<const MetalKernelSnapshot> generic_snapshot = get_kernel_snapshot(PSO_GENERIC);
+  MetalDeviceKernels::wait_ready(this, generic_snapshot, timeout_ms);
 }
 
 bool MetalDevice::set_bvh_limits(size_t instance_count, size_t max_prim_count)
@@ -949,46 +1383,297 @@ bool MetalDevice::set_bvh_limits(size_t instance_count, size_t max_prim_count)
 
 void MetalDevice::optimize_for_scene(Scene *scene)
 {
-  MetalPipelineType specialization_level = kernel_specialization_level;
+  @autoreleasepool {
+    MetalPipelineType specialization_level = kernel_specialization_level;
 
-  if (!scene->params.background) {
-    /* In live viewport, don't specialize beyond intersection kernels for responsiveness. */
-    specialization_level = (MetalPipelineType)min(specialization_level, PSO_SPECIALIZED_INTERSECT);
-  }
-
-  /* For responsive rendering, specialize the kernels in the background, and only if there isn't an
-   * existing "optimize_for_scene" request in flight. */
-  int this_device_id = this->device_id;
-  auto specialize_kernels_fn = ^() {
-    for (int level = 1; level <= int(specialization_level); level++) {
-      compile_and_load(this_device_id, MetalPipelineType(level));
+    if (!scene->params.background) {
+      /* In live viewport, don't specialize beyond intersection kernels for responsiveness. */
+      specialization_level = (MetalPipelineType)min(specialization_level,
+                                                    PSO_SPECIALIZED_INTERSECT);
     }
-  };
 
-  /* In normal use, we always compile the specialized kernels in the background. */
-  bool specialize_in_background = true;
+    const int max_level = int(specialization_level);
+    if (max_level <= int(PSO_GENERIC) || has_error.load(std::memory_order_acquire) ||
+        is_cancelled() || MetalDeviceKernels::is_shutting_down())
+    {
+      return;
+    }
 
-  /* Block if a per-kernel profiling is enabled (ensure steady rendering rate). */
-  if (getenv("CYCLES_METAL_PROFILING") != nullptr) {
-    specialize_in_background = false;
-  }
+    /* Ensure specialized snapshots and checksums match the current scene before checking warm
+     * archives or dispatching background compilation. */
+    for (int level = 1; level <= max_level; level++) {
+      const MetalPipelineType pso_type = MetalPipelineType(level);
+      bool needs_refresh = false;
+      {
+        thread_scoped_lock lock(existing_devices_mutex);
+        const auto &snap = kernel_snapshot[pso_type];
+        needs_refresh = (!snap || !snap->has_kernel_data ||
+                         snap->kernel_features != kernel_features);
+      }
+      if (needs_refresh) {
+        refresh_source_and_kernels_md5(pso_type);
+      }
+    }
 
-  /* Block during benchmark warm-up to ensure kernels are cached prior to the observed run. */
-  if (MetalDeviceKernels::is_benchmark_warmup()) {
-    specialize_in_background = false;
-  }
+    /* In normal use, we always compile the specialized kernels in the background. */
+    bool specialize_in_background = true;
 
-  if (specialize_in_background) {
-    if (MetalDeviceKernels::num_incomplete_specialization_requests() == 0) {
-      dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
-                     specialize_kernels_fn);
+    /* Block if a per-kernel profiling is enabled (ensure steady rendering rate). */
+    if (getenv("CYCLES_METAL_PROFILING") != nullptr) {
+      specialize_in_background = false;
+    }
+
+    /* Block during benchmark warm-up to ensure kernels are cached prior to the observed run. */
+    if (MetalDeviceKernels::is_benchmark_warmup()) {
+      specialize_in_background = false;
+    }
+
+    int this_device_id = 0;
+    uint64_t my_gen = 0;
+    bool should_dispatch = false;
+    {
+      thread_scoped_lock lock(existing_devices_mutex);
+      if (device_id == 0 || has_error.load(std::memory_order_acquire) || is_cancelled()) {
+        return;
+      }
+      this_device_id = device_id;
+      if (specialize_in_background) {
+        my_gen = ++specialization_requested_gen;
+        specialization_requested_max_level = max_level;
+        if (!specialization_dispatched) {
+          specialization_dispatched = true;
+          should_dispatch = true;
+        }
+      }
+    }
+
+    if (specialize_in_background) {
+      if (should_dispatch) {
+        if (MetalDeviceKernels::try_enter_async_task()) {
+          auto bg_specialize_fn = ^() {
+            bool async_tracked = true;
+            struct AsyncGuard {
+              bool &tracked;
+              ~AsyncGuard()
+              {
+                if (tracked) {
+                  MetalDeviceKernels::exit_async_task();
+                }
+              }
+            } guard{async_tracked};
+
+            @autoreleasepool {
+              while (!MetalDeviceKernels::is_shutting_down()) {
+                /* Wait until PSO_GENERIC finishes loading so background specialization never
+                 * contends with MTLCompilerService or delays Session::is_ready(). */
+                bool aborted = false;
+                while (true) {
+                  id<MTLDevice> wait_mtl_device = nil;
+                  uint64_t wait_version = 0;
+                  bool done_waiting = false;
+                  {
+                    thread_scoped_lock lock(existing_devices_mutex);
+                    MetalDevice *instance = get_device_by_ID(this_device_id, lock);
+                    if (!instance || instance->has_error.load(std::memory_order_acquire) ||
+                        instance->is_cancelled() || MetalDeviceKernels::is_shutting_down())
+                    {
+                      if (instance) {
+                        instance->specialization_dispatched = false;
+                      }
+                      aborted = true;
+                      done_waiting = true;
+                    }
+                    else {
+                      wait_version = MetalDeviceKernels::get_cache_version(instance->mtlDevice);
+                      if (MetalDeviceKernels::get_loaded_kernel_count(
+                              instance, PSO_GENERIC, instance->kernel_snapshot[PSO_GENERIC]) ==
+                          DEVICE_KERNEL_NUM)
+                      {
+                        done_waiting = true;
+                      }
+                      else {
+                        wait_mtl_device = [instance->mtlDevice retain];
+                      }
+                    }
+                  }
+                  if (done_waiting) {
+                    break;
+                  }
+                  MetalDeviceKernels::wait_for_progress(wait_mtl_device, wait_version, 10);
+                  [wait_mtl_device release];
+                }
+
+                if (aborted) {
+                  break;
+                }
+
+                uint64_t target_gen = 0;
+                int target_max_level = int(PSO_GENERIC);
+                id<MTLDevice> notify_dev = nil;
+                {
+                  thread_scoped_lock lock(existing_devices_mutex);
+                  MetalDevice *instance = get_device_by_ID(this_device_id, lock);
+                  if (!instance || instance->has_error.load(std::memory_order_acquire) ||
+                      instance->is_cancelled() || MetalDeviceKernels::is_shutting_down())
+                  {
+                    if (instance) {
+                      instance->specialization_dispatched = false;
+                    }
+                    break;
+                  }
+                  target_gen = instance->specialization_requested_gen;
+                  target_max_level = instance->specialization_requested_max_level;
+                  notify_dev = [instance->mtlDevice retain];
+                }
+
+                for (int level = 1; level <= target_max_level; level++) {
+                  if (!async_tracked || MetalDeviceKernels::is_shutting_down() ||
+                      MetalDevice::is_device_cancelled(this_device_id))
+                  {
+                    aborted = true;
+                    break;
+                  }
+                  compile_and_load(this_device_id, MetalPipelineType(level), &async_tracked);
+                  if (!async_tracked) {
+                    /* Shutdown occurred while blocked in newLibraryWithSource:; exit immediately
+                     * without touching ShaderCache or MetalDevice statics. */
+                    [notify_dev release];
+                    return;
+                  }
+                }
+
+                bool has_newer_request = false;
+                {
+                  thread_scoped_lock lock(existing_devices_mutex);
+                  MetalDevice *instance = get_device_by_ID(this_device_id, lock);
+                  if (instance) {
+                    instance->specialization_completed_gen = target_gen;
+                    if (!aborted && !MetalDeviceKernels::is_shutting_down() &&
+                        !instance->has_error.load(std::memory_order_acquire) &&
+                        !instance->is_cancelled() &&
+                        instance->specialization_requested_gen > target_gen)
+                    {
+                      has_newer_request = true;
+                    }
+                    else {
+                      instance->specialization_dispatched = false;
+                    }
+                  }
+                }
+                MetalDeviceKernels::notify_all(notify_dev);
+                [notify_dev release];
+
+                if (!has_newer_request) {
+                  break;
+                }
+              }
+            }
+          };
+          dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+                         bg_specialize_fn);
+        }
+        else {
+          thread_scoped_lock lock(existing_devices_mutex);
+          specialization_dispatched = false;
+          return;
+        }
+      }
+
+      if (scene->params.background && max_level >= PSO_SPECIALIZED_SHADE) {
+        std::shared_ptr<const MetalKernelSnapshot> generic_snap;
+        std::shared_ptr<const MetalKernelSnapshot> intersect_snap;
+        std::shared_ptr<const MetalKernelSnapshot> shade_snap;
+        bool warm_archives_cached = false;
+        {
+          thread_scoped_lock lock(existing_devices_mutex);
+          generic_snap = kernel_snapshot[PSO_GENERIC];
+          intersect_snap = kernel_snapshot[PSO_SPECIALIZED_INTERSECT];
+          shade_snap = kernel_snapshot[PSO_SPECIALIZED_SHADE];
+          if (generic_snap && intersect_snap && shade_snap) {
+            const bool generic_cached =
+                MetalDeviceKernels::get_loaded_kernel_count(this, PSO_GENERIC, generic_snap) ==
+                    DEVICE_KERNEL_NUM ||
+                MetalDeviceKernels::has_cached_binary_archive(
+                    this,
+                    DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE,
+                    PSO_GENERIC,
+                    generic_snap->kernels_md5);
+            const bool specialized_cached =
+                MetalDeviceKernels::get_loaded_kernel_count(
+                    this, PSO_SPECIALIZED_SHADE, shade_snap) == DEVICE_KERNEL_NUM ||
+                MetalDeviceKernels::has_cached_binary_archive(
+                    this,
+                    DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE,
+                    PSO_SPECIALIZED_SHADE,
+                    shade_snap->kernels_md5);
+            warm_archives_cached = generic_cached && specialized_cached;
+          }
+        }
+
+        if (warm_archives_cached) {
+          /* Both generic and specialized archives already exist on disk (typically ~15-30ms to
+           * load once PSO_GENERIC is ready). Wait briefly so sample 0 starts directly on
+           * PSO_SPECIALIZED_SHADE instead of burning the initial sample batch on slower
+           * PSO_GENERIC, while capping the wait so a system MTLLibrary cache miss never stalls
+           * sync. */
+          const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(350);
+          while (true) {
+            id<MTLDevice> wait_mtl_device = nil;
+            uint64_t wait_version = 0;
+            bool done_waiting = false;
+            {
+              thread_scoped_lock lock(existing_devices_mutex);
+              MetalDevice *instance = get_device_by_ID(this_device_id, lock);
+              if (!instance || instance->has_error.load(std::memory_order_acquire) ||
+                  instance->is_cancelled() || MetalDeviceKernels::is_shutting_down())
+              {
+                done_waiting = true;
+              }
+              else {
+                wait_version = MetalDeviceKernels::get_cache_version(instance->mtlDevice);
+                const bool specialized_ready =
+                    (MetalDeviceKernels::get_loaded_kernel_count(
+                         instance, PSO_SPECIALIZED_INTERSECT, intersect_snap) ==
+                         DEVICE_KERNEL_NUM &&
+                     MetalDeviceKernels::get_loaded_kernel_count(
+                         instance, PSO_SPECIALIZED_SHADE, shade_snap) == DEVICE_KERNEL_NUM);
+                const bool specialized_finished_with_fallback =
+                    (instance->specialization_completed_gen >= my_gen &&
+                     MetalDeviceKernels::num_incomplete_specialization_requests() == 0);
+                if (specialized_ready || specialized_finished_with_fallback) {
+                  done_waiting = true;
+                }
+                else {
+                  wait_mtl_device = [instance->mtlDevice retain];
+                }
+              }
+            }
+            if (done_waiting) {
+              break;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+              [wait_mtl_device release];
+              break;
+            }
+            const int remaining_ms = int(
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+            if (remaining_ms <= 0) {
+              [wait_mtl_device release];
+              break;
+            }
+            MetalDeviceKernels::wait_for_progress(
+                wait_mtl_device, wait_version, min(remaining_ms, 10));
+            [wait_mtl_device release];
+          }
+        }
+      }
     }
     else {
-      metal_printf("\"optimize_for_scene\" request already in flight - dropping request");
+      for (int level = 1; level <= max_level; level++) {
+        compile_and_load(this_device_id, MetalPipelineType(level));
+      }
     }
-  }
-  else {
-    specialize_kernels_fn();
   }
 }
 
@@ -998,9 +1683,11 @@ void MetalDevice::const_copy_to(const char *name, void *host, const size_t size)
     assert(size == sizeof(KernelData));
     memcpy((uint8_t *)&launch_params->data, host, sizeof(KernelData));
 
-    /* Refresh the kernels_md5 checksums for specialized kernel sets. */
+    /* Refresh immutable compilation snapshots & checksums for specialized kernel sets from the
+     * incoming KernelData buffer. */
+    const KernelData *incoming_data = static_cast<const KernelData *>(host);
     for (int level = 1; level <= int(kernel_specialization_level); level++) {
-      refresh_source_and_kernels_md5(MetalPipelineType(level));
+      refresh_source_and_kernels_md5(MetalPipelineType(level), incoming_data);
     }
     return;
   }

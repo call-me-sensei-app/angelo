@@ -23,8 +23,9 @@ import threading
 import bpy
 from bpy.types import Operator
 
-from . import (grant_guard, managed_policy, policy_notes, preferences_ui, team_connections, team_endpoints, team_lock,
-               team_org_policy, team_pages, team_token_store, team_usage_buffer, team_usage_reports, connection_access)
+from . import (grant_guard, managed_policy, policy_notes, preferences_ui, team_connections, team_endpoints,
+               team_errors, team_lock, team_org_policy, team_pages, team_token_store, team_usage_buffer,
+               team_usage_reports, connection_access)
 from .display_text import Text, shown
 from .generative import bind_team_generation
 from .key_store import store_text
@@ -32,7 +33,8 @@ from .provider_registry import PROVIDER_NAMES, is_coding
 from .runtime_bindings import end_connection
 from .saved_keys import profile_id
 from .team_account import TeamAccount
-from .team_view import OFFLINE, RESTORING, SIGNED_IN, SIGNING_IN
+from .team_view import LOST_ENDS, OFFLINE, RESTORING, SIGNED_IN, SIGNING_IN
+from .team_offline import offline_retry
 from .ui_text import iface_, n_
 from . import team_chat, text_layout
 from .team_chat import (CHAT_SIGNING_IN, note_window_event, team_only_options, welcome_action,  # noqa: F401 (re-exported)
@@ -55,7 +57,6 @@ NOT_OFFERED = n_("Not offered by your team: {providers}.")
 INVITE = n_("Sign in with your Angelo organization account to use your team's provider keys. "
             "Personal connections keep working with or without a team.")
 INVITE_REQUIRED = n_("Sign in with your Angelo organization account to use AI features.")
-OFFLINE_RETRY = n_("Retrying every minute. Personal connections keep working.")
 STORED = n_("Your sign-in is kept in {store}.")
 STORED_UNREADABLE = n_("Your sign-in is saved in {store}, but this build can't read it; you'll sign in again after "
                        "restarting.")
@@ -181,8 +182,8 @@ def binding(record):
         gateway = team_endpoints.gateway_origin()
     except ValueError as error:
         raise ValueError(*error.args) from None
-    view = _account.view()
-    scope = "|".join((_account.console_url, view.org_id, view.user_id))
+    view = _account.view()   # One snapshot: the record's owner, its readiness and the scope tokens must match.
+    scope = team_connections.bound_scope(view, _account.console_url, record)
     return bind_team_generation(record, team_connections.health(view, record), gateway.url, _account, scope)
 
 
@@ -274,14 +275,13 @@ def busy_team_chat(ui):
 
 
 def draw_new_connection(layout):
-    """AI Providers' New connection button, unless the organization allows only team connections."""
-    if managed_policy.current().allow_personal_connections:
+    """AI Providers' New connection button, only where personal connections may be used now (personal_allowed)."""
+    if connection_access.personal_allowed():
         layout.operator("angelo.new_connection", text="New connection", icon='ADD')
 
 
-def _wrapped(layout, text, icon='NONE'):
-    """Translate, then wrap: a translation can be longer than its English source."""
-    for index, line in enumerate(text_layout.label_rows(shown(text))):
+def _wrapped(layout, text, icon='NONE'):  # Translated (no pointer to this page: team_errors.at_fix), then wrapped.
+    for index, line in enumerate(text_layout.label_rows(shown(team_errors.at_fix(text)))):
         layout.label(text=line, icon=icon if index == 0 else 'NONE', translate=False)
 
 
@@ -308,49 +308,49 @@ def draw(layout, ui):
         for note in notes:
             _wrapped(box, note, 'ERROR')
         if not policy.allow_personal_connections:
-            _wrapped(box, Text(managed_policy.PERSONAL_OFF))
+            _wrapped(box, managed_policy.off_reason(policy, "allow_personal_connections", managed_policy.PERSONAL_OFF))
     layout.separator()
     layout.label(text="Angelo team")
     box = layout.box()
     if _account is None:
         _wrapped(box, _reason or Text(UNAVAILABLE), 'ERROR')
-        return policy.allow_personal_connections
+        return connection_access.personal_allowed()   # The one rule for every personal row.
     view = _account.view()
     if view.status == SIGNED_IN:
         _draw_signed_in(box, view)
     elif view.status == SIGNING_IN:
         _wrapped(box, Text(WAITING, console=_account.console_url), 'TIME')
         row = box.row()
-        row.operator("angelo.team_copy_sign_in_link", text="Copy sign-in link")
+        row.operator("angelo.team_copy_sign_in_link", text="Copy Sign-In Link")
         row.operator("angelo.team_cancel_sign_in", text="Cancel")
     elif view.status == RESTORING:
         box.label(text="Restoring your Angelo sign-in…", icon='TIME')
     elif view.status == OFFLINE:
         _wrapped(box, view.message or Text(team_connections.SIGN_IN), 'ERROR')
-        if policy.allow_personal_connections:
-            _wrapped(box, Text(OFFLINE_RETRY))
-        box.operator("angelo.team_sign_out", text="Sign out")
+        if retry := offline_retry(policy):   # What happens to personal connections meanwhile (one rule).
+            _wrapped(box, retry)
+        box.operator("angelo.team_sign_out", text="Sign Out")
     else:
-        _wrapped(box, Text(INVITE_REQUIRED if policy.team_only else INVITE))
-        if view.message:
-            _wrapped(box, view.message, 'INFO')
+        _wrapped(box, Text(INVITE if connection_access.personal_allowed() else INVITE_REQUIRED))
+        if view.message:  # Why it is signed out: flagged when a sign-in this person had was lost.
+            _wrapped(box, view.message, 'ERROR' if view.ended in LOST_ENDS else 'INFO')
         problem = managed_policy.sign_in_problem(policy)
         if problem:
             _wrapped(box, problem, 'ERROR')
         else:
-            box.operator("angelo.team_sign_in", text="Sign in to Angelo team", icon='URL')
-    return policy.allow_personal_connections and not (policy.require_team_sign_in and not view.signed_in)
+            box.operator("angelo.team_sign_in", text=team_connections.sign_in_text(view), icon='URL', translate=False)
+    return connection_access.personal_allowed()   # The one rule for every personal row.
 
 
 def _draw_signed_in(box, view):
+    from . import team_access
     row = box.row()
-    row.label(text=shown(Text(SIGNED_IN_AS, org=view.org_name, email=view.email or iface_("signed in"))),
-              icon='COMMUNITY', translate=False)
+    row.label(text=shown(Text(SIGNED_IN_AS, org=team_access.org_title(view.org_name),
+                              email=view.email or iface_("signed in"))), icon='COMMUNITY', translate=False)
     row.operator("angelo.team_refresh", text="", icon='FILE_REFRESH')
-    row.operator("angelo.team_sign_out", text="Sign out")
+    row.operator("angelo.team_sign_out", text="Sign Out")
     if _storage(view):
         _wrapped(box, _storage(view))
-    from . import team_access
     from .team_chat import access
     state = access()
 
@@ -396,7 +396,7 @@ def open_in_browser(url):
 
 class ANGELO_OT_team_sign_in(Operator):
     bl_idname = "angelo.team_sign_in"
-    bl_label = "Sign in to Angelo team"
+    bl_label = "Sign In to Angelo Team"   # team_connections.SIGN_IN_TEAM
     bl_description = ("Open your browser to sign in with your Angelo organization account. Angelo listens on "
                       "127.0.0.1 only until the browser answers (at most 10 minutes)")
 
@@ -419,7 +419,7 @@ class ANGELO_OT_team_sign_in(Operator):
 
 class ANGELO_OT_team_cancel_sign_in(Operator):
     bl_idname = "angelo.team_cancel_sign_in"
-    bl_label = "Cancel Sign-in"
+    bl_label = "Cancel Sign-In"
     bl_description = "Stop waiting for the browser and close the sign-in listener"
 
     def execute(self, context):
@@ -431,7 +431,7 @@ class ANGELO_OT_team_cancel_sign_in(Operator):
 
 class ANGELO_OT_team_copy_sign_in_link(Operator):
     bl_idname = "angelo.team_copy_sign_in_link"
-    bl_label = "Copy Sign-in Link"
+    bl_label = "Copy Sign-In Link"
     bl_description = "Copy the console link to open in a browser yourself (it contains no secret)"
 
     def execute(self, context):
@@ -455,9 +455,9 @@ class ANGELO_OT_team_refresh(Operator):
 
 class ANGELO_OT_team_sign_out(Operator):
     bl_idname = "angelo.team_sign_out"
-    bl_label = "Sign out of Angelo team"
-    bl_description = ("Sign this computer out of your Angelo team: the sign-in is revoked and removed from this "
-                      "computer. Personal connections are not affected")
+    bl_label = "Sign Out of Angelo Team"
+    bl_description = ("Sign this computer out of your Angelo team: the sign-in is revoked and removed from this computer. "
+                      "Personal connections stay available unless your organization's policy requires a team sign-in")
 
     def invoke(self, context, event):
         return context.window_manager.invoke_confirm(self, event)

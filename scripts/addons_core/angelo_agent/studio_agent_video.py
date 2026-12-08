@@ -63,4 +63,5 @@ def price_note(choice, options, inputs):
     """' · 5 s 720p · ≈ $1.21' for the approval card (kept English, as the rest of its label)."""
     usd = video_price(choice, options, inputs)
     shape = "%d s%s" % (options["duration"], " " + options["resolution"] if options["resolution"] else "")
-    return " · %s · %s" % (shape, "≈ $%.2f" % usd if usd is not None else "price unknown")
+    from .media_disclosure import amount
+    return " · %s · %s" % (shape, "≈ $" + amount(usd) if usd is not None else "price unknown")

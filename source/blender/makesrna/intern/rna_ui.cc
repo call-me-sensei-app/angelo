@@ -1191,6 +1191,28 @@ static const AssetWeakReference *asset_shelf_get_active_asset(const AssetShelfTy
   return active_asset;
 }
 
+static bool asset_shelf_angelo_own_empty_state(const AssetShelfType *shelf_type, const AssetShelf *shelf)
+{
+  extern FunctionRNA *rna_AssetShelf_angelo_own_empty_state_func;
+
+  PointerRNA ptr = RNA_pointer_create_discrete(
+      nullptr, shelf_type->rna_ext.srna, nullptr); /* dummy */
+  FunctionRNA *func = rna_AssetShelf_angelo_own_empty_state_func;
+
+  ParameterList list;
+  RNA_parameter_list_create(&list, &ptr, func);
+  RNA_parameter_set_lookup(&list, "shelf", &shelf);
+  shelf_type->rna_ext.call(nullptr, &ptr, func, &list);
+
+  void *ret;
+  RNA_parameter_get_lookup(&list, "own", &ret);
+  const bool own = *static_cast<bool *>(ret);
+
+  RNA_parameter_list_free(&list);
+
+  return own;
+}
+
 static void asset_shelf_draw_context_menu(const bContext *C,
                                           const AssetShelfType *shelf_type,
                                           const asset_system::AssetRepresentation *asset,
@@ -1252,7 +1274,7 @@ static StructRNA *rna_AssetShelf_register(Main *bmain,
   dummy_shelf.type = shelf_type.get();
   PointerRNA dummy_shelf_ptr = RNA_pointer_create_discrete(nullptr, RNA_AssetShelf, &dummy_shelf);
 
-  bool have_function[4];
+  bool have_function[5];
 
   /* validate the python class */
   if (validate(&dummy_shelf_ptr, data, have_function) != 0) {
@@ -1302,6 +1324,8 @@ static StructRNA *rna_AssetShelf_register(Main *bmain,
   shelf_type->asset_poll = have_function[1] ? asset_shelf_asset_poll : nullptr;
   shelf_type->get_active_asset = have_function[2] ? asset_shelf_get_active_asset : nullptr;
   shelf_type->draw_context_menu = have_function[3] ? asset_shelf_draw_context_menu : nullptr;
+  shelf_type->angelo_own_empty_state = have_function[4] ? asset_shelf_angelo_own_empty_state :
+                                                          nullptr;
 
   StructRNA *srna = shelf_type->rna_ext.srna;
 
@@ -2597,6 +2621,17 @@ static void rna_def_asset_shelf(BlenderRNA *brna)
   parm = RNA_def_pointer(func, "asset", "AssetRepresentation", "", "The active asset");
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
   parm = RNA_def_pointer(func, "layout", "UILayout", "", "The layout to draw into");
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+
+  /* Angelo: a shelf type's own empty state (shelf_empty.py). */
+  func = RNA_def_function(srna, "angelo_own_empty_state", nullptr);
+  RNA_def_function_ui_description(
+      func,
+      "Whether the shelf type draws its own empty state for this shelf as it stands (its library "
+      "and catalog tab): the shelf then leaves out its stock \"No assets\" hint there");
+  RNA_def_function_flag(func, FUNC_NO_SELF | FUNC_REGISTER_OPTIONAL);
+  RNA_def_function_return(func, RNA_def_boolean(func, "own", false, "", ""));
+  parm = RNA_def_pointer(func, "shelf", "AssetShelf", "", "The shelf that lists nothing");
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
 
   prop = rna_def_asset_library_ui_reference_common(

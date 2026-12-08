@@ -8,6 +8,8 @@
  * Relinking, its journal and the read-only link walk (BKE_angelo_stage_links.hh).
  */
 
+#include <mutex>
+
 #include "BLI_listbase_iterator.hh"
 #include "BLI_map.hh"
 #include "BLI_set.hh"
@@ -25,6 +27,64 @@
 
 namespace blender {
 
+namespace {
+
+struct DetachedIDRegistry {
+  std::mutex mutex;
+  Set<const ID *> ids;
+};
+
+DetachedIDRegistry &detached_registry()
+{
+  static DetachedIDRegistry registry;
+  return registry;
+}
+
+}  // namespace
+
+AngeloDetachedIDRegistration::~AngeloDetachedIDRegistration()
+{
+  this->clear();
+}
+
+void AngeloDetachedIDRegistration::register_ids(const Span<ID *> detached)
+{
+  DetachedIDRegistry &registry = detached_registry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  this->ids.reserve(this->ids.size() + detached.size());
+  for (const ID *id : detached) {
+    if (id != nullptr && registry.ids.add(id)) {
+      this->ids.append(id);
+    }
+  }
+}
+
+void AngeloDetachedIDRegistration::clear()
+{
+  if (this->ids.is_empty()) {
+    return;
+  }
+  DetachedIDRegistry &registry = detached_registry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  for (const ID *id : this->ids) {
+    registry.ids.remove(id);
+  }
+  if (registry.ids.is_empty()) {
+    registry.ids.clear();
+  }
+  this->ids.clear();
+}
+
+bool BKE_angelo_stage_is_detached(const ID *id)
+{
+  if (id == nullptr) {
+    return false;
+  }
+  DetachedIDRegistry &registry = detached_registry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  return registry.ids.contains(id);
+}
+
 /** The IDs of \a ids that are in \a bmain: one pass over the lists of the types they have. */
 static Set<const ID *> present(Main &bmain, const Span<ID *> ids)
 {
@@ -38,9 +98,16 @@ static Set<const ID *> present(Main &bmain, const Span<ID *> ids)
   }
   Set<const ID *> found;
   for (const short type : types) {
-    for (ID &id : *which_libbase(&bmain, type)) {
+    ListBaseT<ID> *lb = which_libbase(&bmain, type);
+    if (lb == nullptr) {
+      continue;
+    }
+    for (ID &id : *lb) {
       if (wanted.contains(&id)) {
         found.add(&id);
+        if (found.size() == wanted.size()) {
+          return found;
+        }
       }
     }
   }
@@ -49,6 +116,22 @@ static Set<const ID *> present(Main &bmain, const Span<ID *> ids)
 
 bool BKE_angelo_stage_in_main(Main &bmain, const Span<ID *> ids)
 {
+  if (ids.size() == 1) {
+    const ID *target = ids[0];
+    if (target == nullptr) {
+      return false;
+    }
+    ListBaseT<ID> *lb = which_libbase(&bmain, GS(target->name));
+    if (lb == nullptr) {
+      return false;
+    }
+    for (ID &id : *lb) {
+      if (&id == target) {
+        return true;
+      }
+    }
+    return false;
+  }
   const Set<const ID *> found = present(bmain, ids);
   for (const ID *id : ids) {
     if (id == nullptr || !found.contains(id)) {
@@ -123,6 +206,90 @@ bool BKE_angelo_stage_links(
   return true;
 }
 
+bool BKE_angelo_stage_persisted_link_counts(Main &bmain,
+                                            ID *root,
+                                            const Span<ID *> owned_ids,
+                                            Vector<AngeloStageLinkTotal> &r_totals,
+                                            Vector<AngeloStageIdLinkCount> &r_per_id,
+                                            std::string &r_error)
+{
+  r_totals.clear();
+  r_per_id.clear();
+  constexpr int invalid_tags = ID_TAG_NO_MAIN | ID_TAG_TEMP_MAIN | ID_TAG_LOCALIZED |
+                               ID_TAG_COPIED_ON_EVAL;
+  auto valid_id = [&](const ID *id) -> bool {
+    return id != nullptr && (id->flag & ID_FLAG_EMBEDDED_DATA) == 0 &&
+           (id->tag & invalid_tags) == 0;
+  };
+  if (BKE_angelo_stage_is_detached(root)) {
+    r_error = "stage root is detached from Main";
+    return false;
+  }
+  if (!valid_id(root)) {
+    r_error = "stage root is not a live Main ID";
+    return false;
+  }
+  Set<const ID *> owned;
+  owned.reserve(owned_ids.size() + 1);
+  owned.add(root);
+  for (ID *id : owned_ids) {
+    if (BKE_angelo_stage_is_detached(id)) {
+      r_error = "an ID to count is detached from Main";
+      return false;
+    }
+    if (!valid_id(id)) {
+      r_error = "an ID to count is not a live Main ID";
+      return false;
+    }
+    owned.add(id);
+  }
+  constexpr LibraryForeachIDCallbackFlag non_persisted =
+      IDWALK_CB_LOOPBACK | IDWALK_CB_INTERNAL | IDWALK_CB_EMBEDDED |
+      IDWALK_CB_EMBEDDED_NOT_OWNING | IDWALK_CB_READFILE_IGNORE | IDWALK_CB_WRITEFILE_IGNORE |
+      IDWALK_CB_HASH_IGNORE;
+  Set<const ID *> seen;
+  seen.reserve(owned.size());
+  Vector<ID *> queue;
+  queue.reserve(owned.size());
+  seen.add(root);
+  queue.append(root);
+
+  Map<std::pair<short, short>, int64_t> total_map;
+  Map<std::pair<const ID *, short>, int64_t> id_map;
+
+  for (int64_t i = 0; i < queue.size(); i++) {
+    ID *cur = queue[i];
+    BKE_library_foreach_ID_link(
+        &bmain,
+        cur,
+        [&](LibraryIDLinkCallbackData *data) {
+          ID *target = *data->id_pointer;
+          if (target == nullptr || (data->cb_flag & non_persisted) != IDWALK_CB_NOP) {
+            return IDWALK_RET_NOP;
+          }
+          const short owner_code = GS(data->owner_id->name);
+          const short target_code = GS(target->name);
+          total_map.lookup_or_add({owner_code, target_code}, 0) += 1;
+          id_map.lookup_or_add({data->owner_id, target_code}, 0) += 1;
+          if (owned.contains(target) && seen.add(target)) {
+            queue.append(target);
+          }
+          return IDWALK_RET_NOP;
+        },
+        nullptr,
+        IDWALK_NOP);
+  }
+  r_totals.reserve(total_map.size());
+  for (const auto &item : total_map.items()) {
+    r_totals.append({item.key.first, item.key.second, item.value});
+  }
+  r_per_id.reserve(id_map.size());
+  for (const auto &item : id_map.items()) {
+    r_per_id.append({item.key.first, item.key.second, item.value});
+  }
+  return true;
+}
+
 bool BKE_angelo_stage_relink(Main &bmain,
                              const Span<ID *> ids,
                              const Span<std::pair<ID *, ID *>> pairs,
@@ -175,6 +342,13 @@ bool BKE_angelo_stage_relink(Main &bmain,
             ID *old_id = *data->id_pointer;
             ID *const *new_id = old_id ? mapping.lookup_ptr(old_id) : nullptr;
             if (new_id == nullptr || remap_skips(*data)) {
+              return IDWALK_RET_NOP;
+            }
+            /* An Action reports its slots' users and owners from the slot user cache, by value
+             * (`Slot::runtime_users()`, `runtime_owners()`): the pointer's address belongs to a
+             * temporary, and changing it only dirties the cache, which is rebuilt from the IDs'
+             * own slot assignments. Nothing to journal or restore there. */
+            if (GS(data->owner_id->name) == ID_AC && (data->cb_flag & IDWALK_CB_LOOPBACK)) {
               return IDWALK_RET_NOP;
             }
             /* A never-self pointer remapped to its own holder is cleared (unassigned). */

@@ -5,6 +5,9 @@
 The status bar shows which account and team are
 signed in, with a menu to view the profile and usage, see the person's own
 numbers, open Your devices, open AI Providers and sign out (or sign in).
+Signed out, it follows why (``AccountView.ended``): a sign-in lost without the
+person's asking says *Team: sign in again*; with nothing to report (a first
+launch) there is no item unless the managed policy names a team or requires one.
 
 The item is appended to Blender's ``STATUSBAR_HT_header`` (drawn after the
 version) and only reads ``team_account_ui``'s account view: drawing never does
@@ -19,9 +22,9 @@ import bpy
 from bpy.props import EnumProperty
 from bpy.types import Menu, Operator
 
-from . import managed_policy, team_account_ui
+from . import managed_policy, team_access, team_account_ui, team_connections
 from .display_text import Text, shown
-from .team_view import OFFLINE, RESTORING, SIGNED_IN, SIGNING_IN
+from .team_view import END_NONE, LOST_ENDS, OFFLINE, OTHER_ACCOUNT_ENDS, RESTORING, SIGNED_IN, SIGNING_IN
 from .ui_text import iface_, n_
 
 PAGES = (("PROFILE", n_("Profile and Usage"), n_("Your profile and usage in the Angelo console")),
@@ -30,9 +33,13 @@ PAGES = (("PROFILE", n_("Profile and Usage"), n_("Your profile and usage in the 
          ("PEOPLE", n_("People"), n_("Your team's people and seats in the Angelo console")),
          ("KEYS", n_("Keys", "Angelo"), n_("Your team's AI provider keys in the Angelo console")))
 SIGNED_IN_LABEL = n_("{org} · {name}")
-SIGNING_IN_LABEL = n_("Signing in…")
-OFFLINE_LABEL = n_("Team offline")
-SIGN_IN_LABEL = n_("Sign in")
+# The item is a control (it opens the account menu), so its labels are Title Case like Blender's.
+SIGNING_IN_LABEL = n_("Signing In…")
+OFFLINE_LABEL = n_("Team Offline")
+SIGN_IN_LABEL = n_("Sign In")
+SIGN_IN_AGAIN_LABEL = n_("Team: Sign In Again")
+NO_ACCESS_LABEL = n_("Team: No Access")   # OTHER_ACCOUNT_ENDS: signing in again with that account can't help.
+TEAM_OFF_LABEL = n_("Team Sign-In Off")
 NO_SEAT_LINE = n_("No seat · Contact your admin for access")
 SEAT_LINE = n_("Seat: yes")
 PERIOD_LINE = n_("This period: {tokens} tokens · {tasks} agent tasks · {generations} generations")
@@ -50,16 +57,25 @@ def short_number(value):
 def status_item(view, policy, unavailable=False):
     """``(text, icon)`` of the status-bar item for an account view (pure; tested on the host)."""
     if unavailable:
-        return (iface_("Team sign-in off"), 'ERROR') if policy.team_only else ("", 'NONE')
+        return (iface_(TEAM_OFF_LABEL), 'ERROR') if policy.team_only else ("", 'NONE')
     if view.status == SIGNED_IN:
         name = view.email.partition("@")[0] or view.email
-        return shown(Text(SIGNED_IN_LABEL, org=view.org_name, name=name)), ('COMMUNITY' if view.seat else 'ERROR')
+        label = shown(Text(SIGNED_IN_LABEL, org=team_access.org_title(view.org_name), name=name))
+        return label, ('COMMUNITY' if view.seat else 'ERROR')
     if view.status == SIGNING_IN:
         return iface_(SIGNING_IN_LABEL), 'TIME'
     if view.status == RESTORING:
         return "", 'TIME'
     if view.status == OFFLINE:
         return iface_(OFFLINE_LABEL), 'ERROR'
+    if view.ended in OTHER_ACCOUNT_ENDS:  # No longer a member, or refused: not "sign in again" (audit TS-3).
+        return iface_(NO_ACCESS_LABEL), 'ERROR'
+    if view.ended in LOST_ENDS:  # A sign-in this person had is gone without their asking.
+        return iface_(SIGN_IN_AGAIN_LABEL), 'ERROR'
+    if view.ended == END_NONE and not (policy.team_only or policy.organization):
+        # Nothing to say about a team: a first launch (or after the person's own sign-out and a restart) shows no
+        # team item; signing in stays in the chat's connect card, the + menu and AI Providers.
+        return "", 'NONE'
     return iface_(SIGN_IN_LABEL), ('ERROR' if policy.team_only else 'USER')
 
 
@@ -96,7 +112,7 @@ class ANGELO_MT_team_account(Menu):
         if view.status == SIGNED_IN:
             account.refresh_usage()
             layout.label(text=view.email or iface_("signed in"), icon='USER', translate=False)
-            layout.label(text=view.org_name, icon='COMMUNITY', translate=False)
+            layout.label(text=shown(team_access.org_title(view.org_name)), icon='COMMUNITY', translate=False)
             layout.label(text=iface_(SEAT_LINE) if view.seat else iface_(NO_SEAT_LINE),
                          icon='CHECKMARK' if view.seat else 'ERROR', translate=False)
             if not view.seat or view.providers == ():
@@ -117,15 +133,16 @@ class ANGELO_MT_team_account(Menu):
             return
         if view.status == SIGNING_IN:
             layout.label(text=iface_(team_account_ui.CHAT_SIGNING_IN), icon='TIME', translate=False)
-            layout.operator("angelo.team_copy_sign_in_link", text="Copy Sign-in Link")
-            layout.operator("angelo.team_cancel_sign_in", text="Cancel Sign-in")
+            layout.operator("angelo.team_copy_sign_in_link", text="Copy Sign-In Link")
+            layout.operator("angelo.team_cancel_sign_in", text="Cancel Sign-In")
             return
         if view.message:
             layout.label(text=shown(view.message), icon='INFO', translate=False)
         if view.status == OFFLINE:
             layout.operator("angelo.team_sign_out", text="Sign Out", icon='QUIT')
         elif view.status != RESTORING and not managed_policy.sign_in_problem(policy):
-            layout.operator("angelo.team_sign_in", text="Sign in to Angelo Team", icon='URL')
+            # Another account where needed (TS-3).
+            layout.operator("angelo.team_sign_in", text=team_connections.sign_in_text(view), icon='URL', translate=False)
         layout.operator("angelo.settings", text="AI Providers…", icon='PREFERENCES')
 
 

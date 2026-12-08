@@ -8,18 +8,17 @@ before any frame is read, authenticates with the token challenge, carries
 exactly one request and closes. The request handler may wait for main-thread
 work but never touches ``bpy``. There is no TCP or LAN listener of any kind.
 
-macOS and Linux share this Unix-socket transport. Windows named pipes are not
-implemented: ``start`` refuses there instead of falling back to anything else.
+macOS and Linux share this Unix-socket transport. Windows listens on a named pipe
+only this user can open (``cli_pipe_windows``), with the same handshake, frames,
+limits and handler; the client's user SID is checked there instead of a UID.
 """
 
 import atexit
 import hashlib
-import json
 import os
 import secrets
 import socket
 import stat
-import struct
 import sys
 import threading
 import time
@@ -27,36 +26,24 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import external_cli_protocol as protocol
-from . import external_build, owned_paths, product_env, swallowed_errors
+from . import cli_pipe_windows, external_build, owned_paths, swallowed_errors
+from .display_text import Text, console_detail, os_reason
+from .external_cli_files import (  # noqa: F401  (re-exported: callers and tests name them here)
+    RUNTIME_NAME, TransportUnavailable, create_private_directory, default_runtime_directory, process_alive,
+    socket_accepts, write_endpoint)
+from .external_cli_peer import Peer, peer_credentials, this_user  # noqa: F401  (re-exported)
+from .external_cli_reasons import (  # noqa: F401  (each also read as external_cli.<NAME>)
+    ABSOLUTE, NO_PRIVATE_FOLDER, UNSAFE_FOLDER, NOT_HERE, SOCKET_TOO_LONG, NO_BIND, NO_PUBLISH, NO_PIPE, NO_LISTENER,
+    UNSAFE_RECORD, NOT_YOURS, SOCKET_TAKEN, PIPE_TAKEN, held_by)
+
 
 # Private runtime directory and socket names. Renamed with the product; the CLI
 # finds the socket through the endpoint record, never by guessing this name.
-RUNTIME_NAME = "angelo"
 
 MAX_CONNECTIONS = 8
 # macOS sun_path is 104 bytes including the terminating NUL; Linux allows 108.
 SUN_PATH_LIMIT = 103
-SOL_LOCAL = 0          # <sys/un.h> on macOS
-LOCAL_PEERPID = 2      # <sys/un.h> on macOS; display-only
-XUCRED_SIZE = 76       # struct xucred: version, uid, ngroups, 16 groups
-XUCRED_VERSION = 0
 MAX_HELLO_BYTES = 16 * 1024
-
-
-class TransportUnavailable(RuntimeError):
-    """A human-readable reason local CLI access cannot listen; ``holder`` is ``(version, pid)`` of another Angelo
-    build that has it (``external_build``), for the panel to name."""
-
-    def __init__(self, message, holder=None):
-        super().__init__(message)
-        self.holder = holder
-
-
-@dataclass(frozen=True)
-class Peer:
-    uid: object = None      # None when the platform has no peer-credential API
-    pid: object = None      # display-only; PIDs can be reused
-    checked: bool = False
 
 
 @dataclass(frozen=True)
@@ -75,93 +62,11 @@ def key_id(key):
     return hashlib.sha256(b"angelo-app-key-id/1" + bytes(key)).hexdigest()[:32] if key else ""
 
 
-def peer_credentials(sock):
-    """Kernel-reported peer UID (and PID where available).
-
-    Raises OSError when an available API fails, so the caller refuses the
-    connection instead of trusting it. Platforms without an API return an
-    unchecked Peer; the private runtime directory is then the only boundary.
-    """
-    if hasattr(socket, "SO_PEERCRED"):  # Linux: struct ucred {pid_t; uid_t; gid_t}
-        raw = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII"))
-        pid, uid, _gid = struct.unpack("iII", raw)
-        return Peer(uid, pid, True)
-    if hasattr(socket, "LOCAL_PEERCRED"):  # macOS/BSD: struct xucred
-        raw = sock.getsockopt(SOL_LOCAL, socket.LOCAL_PEERCRED, XUCRED_SIZE)
-        version, uid = struct.unpack_from("=II", raw)
-        if version != XUCRED_VERSION:
-            raise OSError("Unknown peer credential structure version")
-        pid = None
-        if sys.platform == "darwin":
-            try:
-                pid = struct.unpack("=i", sock.getsockopt(SOL_LOCAL, LOCAL_PEERPID, 4))[0]
-            except OSError:
-                pid = None
-        return Peer(uid, pid, True)
-    return Peer()
-
-
-def default_runtime_directory(environ=None, platform=None, uid=None):
-    """``$XDG_RUNTIME_DIR/angelo``; macOS uses a short per-user ``$TMPDIR`` path."""
-    environ = os.environ if environ is None else environ
-    platform = sys.platform if platform is None else platform
-    uid = os.geteuid() if uid is None else uid
-    override, variable = product_env.lookup("CLI_RUNTIME_DIR", environ)
-    if override:
-        path = Path(override)
-        if not path.is_absolute():
-            raise TransportUnavailable(f"{variable} must be an absolute path")
-        return path
-    if platform == "darwin":
-        base = environ.get("TMPDIR") or "/tmp"
-        return Path(base) / f"{RUNTIME_NAME}-{uid}"
-    runtime = environ.get("XDG_RUNTIME_DIR")
-    if runtime and Path(runtime).is_absolute():
-        return Path(runtime) / RUNTIME_NAME
-    return Path("/tmp") / f"{RUNTIME_NAME}-{uid}"
-
-
-def create_private_directory(path):
-    path = Path(path)
-    try:
-        os.mkdir(owned_paths.require_writable(path), 0o700)
-    except FileExistsError:
-        pass
-    except OSError as error:
-        raise TransportUnavailable(f"Cannot create the private directory {path}: {error.strerror}") from error
-    try:
-        return protocol.check_private_directory(path)
-    except (protocol.UnsafePath, FileNotFoundError) as error:
-        raise TransportUnavailable(str(error)) from error
-
-
-def write_endpoint(path, record):
-    """Exclusive, owner-only and never through a link: O_EXCL|O_NOFOLLOW, 0600."""
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(owned_paths.require_writable(path), flags, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        json.dump(record, handle, allow_nan=False)
-        handle.flush()
-        os.fsync(handle.fileno())
-
-
-def process_alive(pid):
-    """Whether ``pid`` runs: the engine link's platform-aware check (never a signal-0 kill, which on Windows sends
-    Ctrl+C to that console process group and answers nothing; audit 2026-11-14 F1)."""
-    from .engine_link_protocol import process_alive as alive
-    return alive(pid)
-
-
-def socket_accepts(path, timeout=0.2):
-    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    probe.settimeout(timeout)
-    try:
-        probe.connect(str(path))
-        return True
-    except OSError:
-        return False
-    finally:
-        probe.close()
+def runtime_directory():
+    """This process's socket folder (``default_runtime_directory``), named for Angelo's own writes: a fixed folder
+    (``fixed_folders``), registered at startup, so local CLI/MCP access turned on after a script ran still binds."""
+    from . import fixed_folders
+    return fixed_folders.register(default_runtime_directory())
 
 
 class LocalCliServer:
@@ -187,7 +92,8 @@ class LocalCliServer:
         self._serving = set()   # Connection threads: each may still answer (and audit) after stop shuts its socket.
         self._stop = threading.Event()
         self._listener = self._thread = None
-        self.token = self.instance = self.socket_path = self.endpoint_path = None
+        self.token = self.instance = self.socket_path = self.pipe_name = self.endpoint_path = None
+        self.failure = None   # Why the listener stopped by itself (the host stops it and says so), else None.
         self.counters = {"accepted": 0, "refused_peer": 0, "refused_capacity": 0, "failed_authentication": 0}
 
     def _count(self, name):
@@ -199,28 +105,29 @@ class LocalCliServer:
         return self._listener is not None and not self._stop.is_set()
 
     def start(self):
-        """Main thread. Bind first, then publish the endpoint naming that socket."""
-        if sys.platform == "win32" or not hasattr(socket, "AF_UNIX"):
-            raise TransportUnavailable("Local CLI access is not implemented on this platform yet "
-                                       "(the Windows named-pipe transport is a later phase)")
-        runtime = create_private_directory(self.runtime_directory or default_runtime_directory())
+        """Main thread. Bind first, then publish the endpoint naming that socket (Windows: that pipe)."""
+        if sys.platform == "win32":
+            return self._start_windows()
+        if not hasattr(socket, "AF_UNIX"):
+            raise TransportUnavailable(Text(NOT_HERE))
+        runtime = create_private_directory(self.runtime_directory or runtime_directory())
         owned_paths.require_writable(self.state_directory).mkdir(parents=True, exist_ok=True, mode=0o700)
         cli_directory = create_private_directory(self.state_directory / "cli")
         scope = hashlib.sha256(os.fsencode(self.state_directory.resolve())).hexdigest()[:16]
         socket_path = runtime / f"{RUNTIME_NAME}-cli-{scope}.sock"
         if len(os.fsencode(socket_path)) > SUN_PATH_LIMIT:
-            raise TransportUnavailable(f"The socket path is longer than {SUN_PATH_LIMIT} bytes; "
-                                       "set ANGELO_CLI_RUNTIME_DIR to a shorter private directory")
+            raise TransportUnavailable(Text(SOCKET_TOO_LONG, limit=SUN_PATH_LIMIT, variable="ANGELO_CLI_RUNTIME_DIR"))
         endpoint = cli_directory / protocol.ENDPOINT_FILE
         self._clear_stale(endpoint, socket_path)
         token, instance = secrets.token_bytes(32), secrets.token_hex(16)
-        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        from . import addon_servers
+        listener = addon_servers.permit(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))   # Angelo's own server.
         previous = os.umask(0o077)
         try:
             listener.bind(str(socket_path))
         except OSError as error:
             listener.close()
-            raise TransportUnavailable(f"Cannot bind the local CLI socket: {error.strerror}") from error
+            raise TransportUnavailable(Text(NO_BIND, reason=os_reason(error))) from error
         finally:
             os.umask(previous)
         owned_paths.own(socket_path)   # What the cleanup may remove: C's record, not this object's attributes.
@@ -235,9 +142,39 @@ class LocalCliServer:
         except OSError as error:
             listener.close()
             self._unlink_socket(socket_path)
-            raise TransportUnavailable(f"Cannot publish the local CLI endpoint: {error.strerror}") from error
+            raise TransportUnavailable(Text(NO_PUBLISH, reason=os_reason(error))) from error
         self.token, self.instance = token, instance
         self.socket_path, self.endpoint_path = socket_path, endpoint
+        self._begin(listener)
+
+    def _start_windows(self):
+        """Windows: a fresh named pipe only this user can open, then the endpoint naming it (``cli_pipe_windows``)."""
+        owned_paths.require_writable(self.state_directory).mkdir(parents=True, exist_ok=True)
+        cli_directory = create_private_directory(self.state_directory / "cli")
+        endpoint = cli_directory / protocol.ENDPOINT_FILE
+        self._clear_stale(endpoint, None)
+        token, instance = secrets.token_bytes(32), secrets.token_hex(16)
+        name = cli_pipe_windows.new_name()
+        listener = cli_pipe_windows.PipeListener(name, self.max_connections * 2)
+        try:
+            listener.open()
+        except OSError as error:
+            raise TransportUnavailable(Text(NO_PIPE, reason=os_reason(error))) from error
+        try:
+            write_endpoint(endpoint, {"cli_protocol": protocol.CLI_PROTOCOL, "pipe": name, "pid": os.getpid(),
+                                      "instance": instance, "token": token.hex(), "created": time.time(),
+                                      **external_build.identity()})
+            owned_paths.own(endpoint)
+        except OSError as error:
+            listener.close()
+            raise TransportUnavailable(Text(NO_PUBLISH, reason=os_reason(error))) from error
+        self.token, self.instance = token, instance
+        self.pipe_name, self.endpoint_path = name, endpoint
+        self._begin(listener)
+
+    def _begin(self, listener):
+        from . import external_places   # Where this window's account store is, for processes apps launch (M2).
+        external_places.record(self.state_directory)
         # Quitting Angelo with access on still withdraws the record and socket.
         # Files only: atexit runs after Blender has freed its data.
         atexit.register(self._remove_files)
@@ -249,31 +186,35 @@ class LocalCliServer:
         except RuntimeError as error:   # No thread to accept on: withdrawn, as a start that failed (``thread_start``).
             self._thread = None
             self.stop()
-            raise TransportUnavailable(f"Cannot start the local CLI listener: {error}") from error
+            raise TransportUnavailable(Text(NO_LISTENER, reason=console_detail(error))) from error
 
     def _clear_stale(self, endpoint, socket_path):
-        owned_paths.require_writable(endpoint), owned_paths.require_writable(socket_path)
+        """A dead process's record goes; a live one refuses. ``socket_path`` None (Windows): no socket file exists."""
+        owned_paths.require_writable(endpoint)
         existing = None
         try:
             existing = protocol.read_endpoint(endpoint)
         except FileNotFoundError:
             pass
         except protocol.UnsafePath as error:
-            raise TransportUnavailable(f"Refusing an unsafe endpoint record: {error}. Remove it manually.") from error
+            raise TransportUnavailable(Text(UNSAFE_RECORD, reason=console_detail(error))) from error
         if existing is not None:
             pid = existing["pid"]
             if pid != os.getpid() and process_alive(pid):   # Never taken from it: the person quits it or turns it off.
                 version = external_build.holder_version(existing)
-                raise TransportUnavailable(external_build.holder_note(version, pid), holder=(version, pid))
+                raise TransportUnavailable(held_by(version, pid), holder=(version, pid))
             endpoint.unlink()  # A dead process's (or this process's leftover) record.
+        if socket_path is None:
+            return
+        owned_paths.require_writable(socket_path)   # C's check, before the socket at that name is looked at.
         try:
             info = os.lstat(socket_path)
         except FileNotFoundError:
             return
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
-            raise TransportUnavailable(f"Refusing to replace {socket_path}: it is not this user's socket")
+            raise TransportUnavailable(Text(NOT_YOURS, path=str(socket_path)))
         if existing is None and socket_accepts(socket_path):
-            raise TransportUnavailable("Another process is listening on this profile's CLI socket")
+            raise TransportUnavailable(Text(SOCKET_TAKEN))
         socket_path.unlink()
 
     @staticmethod
@@ -338,6 +279,11 @@ class LocalCliServer:
                 connection, _ = listener.accept()
             except TimeoutError:
                 continue
+            except cli_pipe_windows.PipeTaken as error:   # Never retried silently under a name someone else holds.
+                console_detail(error)   # The operating system's own words go to the console only (MW-4b).
+                self.failure = Text(PIPE_TAKEN)
+                self._stop.set()
+                return
             except OSError:
                 if self._stop.is_set():
                     return
@@ -345,7 +291,7 @@ class LocalCliServer:
                 continue
             if not self._slots.acquire(blocking=False):
                 self._count("refused_capacity")
-                self._refuse(connection, "busy", "Too many local CLI connections; retry shortly")
+                self._refuse(connection, "busy", protocol.BUSY)
                 continue
             self._count("accepted")
             worker = threading.Thread(target=self._serve, args=(connection,), daemon=True,
@@ -373,12 +319,13 @@ class LocalCliServer:
         with self._lock:
             self._connections.add(connection)
         try:
+            connection.settimeout(self.frame_timeout)   # Windows reads the client's preamble byte within it.
             try:
                 peer = self.peer_lookup(connection)
             except OSError:
                 self._count("refused_peer")
                 return
-            if peer.uid is not None and peer.uid != os.geteuid():
+            if peer.uid is not None and peer.uid != this_user():
                 # Refused before any frame is read; nothing about the instance leaks.
                 self._count("refused_peer")
                 return
@@ -420,32 +367,29 @@ class LocalCliServer:
 
     def _check_hello(self, hello, token, server_nonce):
         if hello.get("type") != "hello" or hello.get("cli_protocol") != protocol.CLI_PROTOCOL:
-            return protocol.envelope("incompatible", f"This Angelo speaks CLI protocol {protocol.CLI_PROTOCOL}"), None
+            return protocol.envelope("incompatible", protocol.CLI_MISMATCH), None
         if not protocol.valid_nonce(hello.get("client_nonce")):
             self._count("failed_authentication")
-            return protocol.envelope("unavailable", "Authentication failed"), None
+            return protocol.envelope("unavailable", protocol.AUTH_FAILED), None
         expected = protocol.client_proof(token, server_nonce, hello["client_nonce"])
         if not protocol.proof_matches(expected, hello.get("proof")):
             self._count("failed_authentication")
-            return protocol.envelope("unavailable", "Authentication failed; read the current endpoint record"), None
+            return protocol.envelope("unavailable", protocol.AUTH_STALE), None
         if not protocol.valid_label(hello.get("client")):
-            return protocol.envelope("invalid", "Use a client label of 1-32 characters from [A-Za-z0-9._-]"), None
+            return protocol.envelope("invalid", protocol.BAD_LABEL), None
         # A connected app's name is reserved for it: the call must also prove that app's own key. A key proof for a
         # name Angelo no longer knows is an app the person disconnected.
         app = self.apps().get(hello["client"])
         supplied = hello.get("app_proof")
         if app is None and hello["client"] in self.reserved():   # Connected, its key unreadable: never keyless.
-            return protocol.envelope("unavailable", "This app's key is missing; connect it again in "
-                                     "Preferences > AI Providers > External AI apps"), None
+            return protocol.envelope("unavailable", protocol.KEY_MISSING), None
         if app is None and supplied is not None:
-            return protocol.envelope("unavailable", "This app was disconnected in Angelo. Connect it again in "
-                                     "Preferences > AI Providers > External AI apps"), None
+            return protocol.envelope("unavailable", protocol.DISCONNECTED), None
         if app is not None:
             expected = protocol.app_proof(app, server_nonce, hello["client_nonce"])
             if not protocol.proof_matches(expected, supplied):
                 self._count("failed_authentication")
-                return protocol.envelope("unavailable", "This app's key does not match; connect it again in "
-                                         "Preferences > AI Providers > External AI apps"), None
+                return protocol.envelope("unavailable", protocol.KEY_MISMATCH), None
             theirs = hello.get("agent_protocol")   # An app's launcher of another build: say so, before any command.
             if theirs != external_build.AGENT_PROTOCOL:
                 return protocol.envelope("incompatible", external_build.launcher_mismatch(

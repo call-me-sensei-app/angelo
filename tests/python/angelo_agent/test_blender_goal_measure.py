@@ -86,7 +86,9 @@ def run_all():
     goal = G.new("Match the disc", G.WORDS, check=G.REFERENCE)
     goal["measure"] = {"reference": reference, "camera": dict(CAMERA), "targets": "VISIBLE", "locked": False}
     ctx["goal"] = goal
-    check("checkout_modules_loaded", str(ROOT) in goal_measure.__file__)
+    from eval_addon_source import verified_module_origin
+    check("checkout_modules_loaded",
+          bool(verified_module_origin(goal_measure, require_checkout_match=True)))
 
     empty = measure(ctx, "empty")
     check("an_empty_scene_is_unmeasured_with_why", empty["measured"] is False and "camera's view" in empty["reason"])

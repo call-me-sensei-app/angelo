@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
+# ANGELO_GCP_REQUEST_OWNER_INTERFACE=4
+# ANGELO_GCP_SIGNING_HOLD_INTERFACE=3
+# ANGELO_GCP_SIGNING_CERTIFICATE_INTERFACE=1
 #
 # Run the Windows identity validation on a throwaway Google Compute Engine machine, unattended.
 #
 #   scripts/angelo/gcp_windows_validate.sh up       create everything and start the run
 #   scripts/angelo/gcp_windows_validate.sh redo     send what changed since the commit the VM confirmed (redo --full: all of HEAD) and run the
-#                                                   build and validate stage again (only the changed files are rebuilt)
+#                                                   build and validate stage again (only the changed files are rebuilt).
+#                                                   Stop a running request before starting the next one.
 #   scripts/angelo/gcp_windows_validate.sh status   what stage is it in, is it finished
 #   scripts/angelo/gcp_windows_validate.sh logs     print the newest logs from the bucket
 #   scripts/angelo/gcp_windows_validate.sh fetch    download results (and the MSI) into ./windows-validation
-#   scripts/angelo/gcp_windows_validate.sh stop     power the VM off (it keeps its disk; `redo` starts it again)
-#   scripts/angelo/gcp_windows_validate.sh down     delete the VM, network, bucket and service account
+#   scripts/angelo/gcp_windows_validate.sh stop     power the VM off (it keeps its disk; `redo` starts it again; `unlock`: gcp_vm_lock.sh)
+#   scripts/angelo/gcp_windows_validate.sh down --disposable INSTANCE_ID   delete explicitly approved disposable resources
 #
 # The full-feature build (blender_release with every GPU device and its kernels, BlendThumb.dll, the MSI, then the
 # BACKGROUND native suites on it; windows_release_validate.ps1):
@@ -40,9 +44,9 @@
 #   scripts/angelo/gcp_windows_validate.sh send FILE.ps1 [gui]   run a PowerShell script there (gui: in the desktop session)
 #   scripts/angelo/gcp_windows_validate.sh sync                  send what changed since the confirmed commit, without a restart
 #   scripts/angelo/gcp_windows_validate.sh out [N]               the newest N command outputs (default 3)
-#   scripts/angelo/gcp_windows_validate.sh tools                 publish this checkout's queue tool (every redo does too):
-#                                                                the machine loads it at its next boot (Resolve-QueueTool)
+#   scripts/angelo/gcp_windows_validate.sh tools                 publish this checkout's queue tool for a boot of the same commit
 #   scripts/angelo/gcp_windows_validate.sh release [gui]         stop waiting for commands; the run continues and ends
+#   scripts/angelo/gcp_windows_validate.sh proof ACTION [...]   owned ordinary evidence (doc/angelo/windows_ordinary_proof.rst)
 #
 # The final measurement runs on Windows (doc/angelo/final_runs.rst; the commands are documented in this script); each waits for the stage, then confirms the VM stopped:
 #   scripts/angelo/gcp_windows_validate.sh bench prep            release build, install, freeze; wait for the RDP sign-in
@@ -51,9 +55,14 @@
 #   scripts/angelo/gcp_windows_validate.sh bench wait            re-attach: wait-off (the run's end, then the VM off)
 #   scripts/angelo/gcp_windows_validate.sh bench prepdry         prep then dry in one request (needs a kept sign-in)
 #     ANGELO_BENCH_CANDIDATE_WAIT_MINUTES=N, no candidate: pre-boot; returns at PREBOOT READY, the machine waiting
-#   scripts/angelo/gcp_windows_validate.sh bench deliver MSI     the pre-boot machine's candidate; then wait-off
+#   scripts/angelo/gcp_windows_validate.sh bench deliver MSI PREBOOT-REQUEST   the earlier ready request's candidate
+#   ANGELO_GCP_OWNERSHIP_RECEIPT=/absolute/unused/file and a unique ANGELO_VM_LOCK_SLUG=cut220-<request-id>
+#   opt a cold redo (including bench) into an atomic request receipt before it starts the VM.
+#   redo --signing-hold and request {ready,ties,run,fetch,put-identical,put-certificate,artifact,close} drive the cut-kit builder hold.
+#   put-certificate FILE EXACT_URI EXPECTED_SHA256 RECEIPT returns a verified generation to guarded repack.
+#   artifact {put,run} REQUEST PROOF INPUT submits once. artifact recover REQUEST PROOF reads the submitting hold.
 #   scripts/angelo/gcp_windows_validate.sh wait-preboot          re-attach to a pre-boot until PREBOOT READY
-#   (ANGELO_GCP_DRY_RUN=1: print what `bench` would send and start, and change nothing)
+#   (ANGELO_GCP_DRY_RUN=1: bench, redo, release-build print what they would send and change nothing; other changers refuse)
 #   scripts/angelo/gcp_windows_validate.sh clone NAME    another bench machine from the image $ANGELO_GCP_NAME-bench-base
 #                                                        (its own bucket; no sign-in); ANGELO_GCP_DRY_RUN=1 prints it
 #   scripts/angelo/gcp_windows_validate.sh oneshot-sources DIR   upload the one-shot tests' source pictures (checked
@@ -65,7 +74,9 @@
 # small set of Git LFS files the build needs, through a private bucket only the VM's service
 # account can read. The VM sits in its own network with no inbound rule except IAP's RDP range, so
 # nothing is reachable from the internet. It powers itself off when a run ends, and at the latest after ANGELO_GCP_MAX_HOURS (default 8) of one run (stopped, never deleted).
-# A running VM is billed per hour and its 300 GB disk while stopped; `down` deletes everything.
+# A running VM is billed per hour and its 300 GB disk while stopped; stop keeps them for another request.
+# Bash only (under zsh, BASH_REMATCH and the read-only `status` broke stages and the lock, 2026-11-28): re-run in bash.
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -euo pipefail
 
 PROJECT="${ANGELO_GCP_PROJECT:?set ANGELO_GCP_PROJECT}"
@@ -97,7 +108,9 @@ HEARTBEAT_MINUTES="${ANGELO_GCP_HEARTBEAT_MINUTES:-20}"
 STALL_MINUTES="${ANGELO_GCP_STALL_MINUTES:-45}"
 STALL_CONFIRM="${ANGELO_GCP_STALL_CONFIRM:-2}"   # Consecutive stalled readings (one poll apart) before a stop.
 BENCH_STOCK_URL="${ANGELO_BENCH_STOCK_URL:-https://download.blender.org/release/Blender5.2/blender-5.2.2-windows-x64.zip}"
-EXTRA_META=""
+EXTRA_META=""; GCP_WAIT_LOCK=""; GCP_WAIT_BOUND=0
+GCP_BENCH_WORK=""; GCP_KEEP_GUARD=0
+GCP_SIGNING_HOLD=0; GCP_SIGNING_ACCOUNT=""
 # A remote-signed release run (release-signing): asked for per run, never inferred from what the bucket holds.
 # Written on EVERY send, empty when unset: add-metadata merges keys, so a value left by an earlier run would otherwise
 # stay on the machine and turn a later run, a bench preparation included, into a signing run (break-it review 2, N4).
@@ -111,114 +124,102 @@ SIGNED_MSI_SHA256="${ANGELO_GCP_SIGNED_MSI_SHA256:-}"
 [[ -z "$SIGNED_MSI_SHA256" || "$SIGNED_MSI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "ANGELO_GCP_SIGNED_MSI_SHA256 must be a lowercase SHA-256" >&2; exit 2; }
 SA="$NAME-build"
 SA_EMAIL="$SA@$PROJECT.iam.gserviceaccount.com"
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${ANGELO_GCP_OUT:-$PWD/windows-validation}"
 
 g() { gcloud --project="$PROJECT" "$@"; }
-# macOS tar adds an AppleDouble "._name" entry for every file with extended attributes; on Windows those became
-# hundreds of stray files (._*.png beside each MSIX asset, ._*.dat among the icons) that tests and packaging picked up.
+# No AppleDouble "._name" entries from macOS tar (on Windows they became stray ._*.png/._*.dat files tests picked up).
 export COPYFILE_DISABLE=1
-# git archive runs the Git LFS smudge filter: without this it downloads every large file (metered) instead of
-# archiving its pointer. The large files the build needs travel separately (angelo-lfs.tar.gz).
+# git archive keeps LFS pointers, never downloading every large file (metered); the needed ones: angelo-lfs.tar.gz.
 export GIT_LFS_SKIP_SMUDGE=1
+export GIT_NO_REPLACE_OBJECTS=1
 
 # What the machine receives and how (archives, the delta, LFS files, `sync`): gcp_windows_source.sh.
-source "$ROOT/scripts/angelo/gcp_windows_source.sh"
+source "$ROOT/scripts/angelo/gcp_windows_source.sh"; source "$ROOT/scripts/angelo/gcp_vm_lock.sh"   # one sender per VM
+source "$ROOT/scripts/angelo/gcp_windows_ordinary_proof.sh"
 
-up() {
-  cd "$ROOT"
-  need_real_files
-  [[ -z "$(git status --porcelain --untracked-files=no)" ]] || { echo "Commit first: the archive is HEAD." >&2; exit 1; }
-  local work nonce head_sha; work="$(mktemp -d)"; nonce="$(date +%s)-$$"; head_sha="$(git rev-parse HEAD)"
-  local libs_sha; libs_sha="$(git ls-tree "$head_sha" lib/windows_x64 | awk '{print $3}')"
-
-  echo "== network (private: only IAP may reach RDP)"
-  g compute networks describe "$NAME-net" >/dev/null 2>&1 || g compute networks create "$NAME-net" --subnet-mode=custom
-  g compute networks subnets describe "$NAME-subnet" --region="$REGION" >/dev/null 2>&1 || \
-    g compute networks subnets create "$NAME-subnet" --network="$NAME-net" --region="$REGION" --range=10.77.0.0/24
-  g compute firewall-rules describe "$NAME-iap-rdp" >/dev/null 2>&1 || \
-    g compute firewall-rules create "$NAME-iap-rdp" --network="$NAME-net" --direction=INGRESS \
-      --allow=tcp:3389 --source-ranges=35.235.240.0/20
-
-  echo "== bucket and service account (least privilege: this bucket only)"
-  g storage buckets describe "gs://$BUCKET" >/dev/null 2>&1 || \
-    g storage buckets create "gs://$BUCKET" --location="$REGION" --uniform-bucket-level-access --public-access-prevention
-  g iam service-accounts describe "$SA_EMAIL" >/dev/null 2>&1 || g iam service-accounts create "$SA" --display-name="Angelo Windows validation"
-  g storage buckets add-iam-policy-binding "gs://$BUCKET" --member="serviceAccount:$SA_EMAIL" --role=roles/storage.objectAdmin >/dev/null
-  g storage rm --quiet "gs://$BUCKET/input/confirmed-commit" 2>/dev/null || true   # a new machine has proven nothing
-  send_source "$work" "$nonce" "" "$head_sha"
-  publish_tools
-  g storage rm -r "gs://$BUCKET/result/" "gs://$BUCKET/logs/" 2>/dev/null || true
-
-  echo "== VM"
-  local accel=() meta="angelo-bucket=$BUCKET,angelo-src-commit=$head_sha,angelo-src-nonce=$nonce,angelo-libs-sha=$libs_sha,angelo-gpu=$GPU,angelo-stop-when-done=$STOP_WHEN_DONE"
-  [[ "$GPU" == 1 ]] && accel=(--accelerator=type=nvidia-tesla-t4-vws,count=1)
-  g compute instances create "$NAME" --zone="$ZONE" --machine-type="$MACHINE" "${accel[@]}" \
-    --maintenance-policy=TERMINATE --image-family=windows-2022 --image-project=windows-cloud \
-    --boot-disk-size=300GB --boot-disk-type=pd-ssd --network="$NAME-net" --subnet="$NAME-subnet" \
-    --service-account="$SA_EMAIL" --scopes=storage-rw \
-    --max-run-duration="${MAX_HOURS}h" --instance-termination-action=STOP \
-    --metadata="$meta" --metadata-from-file="windows-startup-script-ps1=$ROOT/scripts/angelo/windows_cloud_bootstrap.ps1$(queue_loader)"
-  rm -rf "$work"
-  echo "Started. Watch with: $0 status   (the VM powers off when the run ends, or after ${MAX_HOURS}h; '$0 down' deletes everything)"
-}
-
-# What the machine has proven its tree to be (input/confirmed-commit, written by the machine only): only the files that
-# changed since then are sent, with their new times, so the incremental build recompiles just what depends on them;
-# extracting all of HEAD would stamp every file with the commit time and rebuild the whole tree. With no confirmed
-# commit (a cut-off or failed send, a new machine, redo --full) the send is all of HEAD.
-# The remote-command tool every boot loads (windows_cloud_bootstrap.ps1, Resolve-QueueTool): this checkout's copy and
-# its SHA-256 in the bucket, so a fix to the tool reaches the machine at its next boot without a send of the whole tree.
-publish_tools() {
-  local tmp; tmp="$(mktemp -d)"
-  [[ -f "$ROOT/scripts/angelo/windows_command_queue.ps1" ]] || { echo "No queue tool in this checkout: none published." >&2; return 0; }
-  cp "$ROOT/scripts/angelo/windows_command_queue.ps1" "$tmp/windows_command_queue.ps1"
-  python3 -I -c 'import hashlib, json, sys
-print(json.dumps({"windows_command_queue.ps1": {"sha256": hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest(),
-                                                "commit": sys.argv[2]}}))' "$tmp/windows_command_queue.ps1" \
-    "$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)" > "$tmp/manifest.json"
-  # Best effort: without it the machine loads its tree's copy and says so (windows_queue_loader.ps1).
-  g storage cp --quiet "$tmp/windows_command_queue.ps1" "$tmp/manifest.json" "gs://$BUCKET/tools/" ||
-    echo "The queue tool was not published: the machine uses its tree's copy." >&2
-  rm -rf "$tmp"
-}
-
-# The loader every boot runs (angelo-queue-loader metadata, beside the boot script), when this checkout has it.
-queue_loader() {
-  [[ -f "$ROOT/scripts/angelo/windows_queue_loader.ps1" ]] && echo ",angelo-queue-loader=$ROOT/scripts/angelo/windows_queue_loader.ps1"
-  return 0
+boot_metadata_files() {
+  printf 'windows-startup-script-ps1=%s/windows_cloud_bootstrap.ps1' "$1"
+  if [[ -f "$1/windows_queue_loader.ps1" ]]; then printf ',angelo-queue-loader=%s/windows_queue_loader.ps1' "$1"; fi
 }
 
 redo() {
+  local receipt="${ANGELO_GCP_OWNERSHIP_RECEIPT:-}" runtime="${3:-}" head_sha="${6:-}" work base="" nonce token retention="" queue_digest old_loader ordinary_meta tracked
   cd "$ROOT"
-  need_real_files
-  [[ -z "$(git status --porcelain --untracked-files=no)" ]] || { echo "Commit first: the archive is HEAD." >&2; exit 1; }
-  local work head_sha base="" nonce
-  work="$(mktemp -d)"; head_sha="$(git rev-parse HEAD)"; nonce="$(date +%s)-$$"
-  [[ "${2:-}" == "--full" ]] || base="$(confirmed_commit)"
-  send_source "$work" "$nonce" "$base" "$head_sha"
-  g storage rm -r "gs://$BUCKET/result/" "gs://$BUCKET/live/" 2>/dev/null || true
-  publish_tools
-  export ANGELO_GCP_RUN_SINCE="${nonce%%-*}"   # The send's start (epoch), for the stall check.
-  g compute instances add-metadata "$NAME" --zone="$ZONE" \
-    --metadata="angelo-min-free-gb=${ANGELO_GCP_MIN_FREE_GB:-30},angelo-src-nonce=$nonce,angelo-src-commit=$head_sha,angelo-stop-when-done=$STOP_WHEN_DONE,angelo-stages=$STAGES,angelo-hold-minutes=$HOLD,angelo-libs-sha=$(git ls-tree "$head_sha" lib/windows_x64 | awk '{print $3}'),angelo-release-allow-missing=$ALLOW_MISSING,angelo-release-dlss=$RELEASE_DLSS,angelo-release-sign=$RELEASE_SIGN,angelo-release-signed-msi-sha256=$SIGNED_MSI_SHA256${STOCK_URL:+,angelo-stock-blender-url=$STOCK_URL}$EXTRA_META" \
-    --metadata-from-file="windows-startup-script-ps1=$ROOT/scripts/angelo/windows_cloud_bootstrap.ps1$(queue_loader)"
-  if [[ "$(g compute instances describe "$NAME" --zone="$ZONE" --format='value(status)')" == "RUNNING" ]]; then
-    echo "The VM was running: its earlier maximum run time stays (set only while it is stopped)." >&2
-    g compute instances reset "$NAME" --zone="$ZONE"
-  else
-    g compute instances set-scheduling "$NAME" --zone="$ZONE" --max-run-duration="${ANGELO_GCP_RUN_DURATION:-${RUN_HOURS}h}" \
-      --instance-termination-action=STOP
-    # A start refused (no GPU in the zone) leaves the machine off with this send's limit: the default goes back.
-    g compute instances start "$NAME" --zone="$ZONE" || { restore_limit; exit 1; }
+  if [[ -n "$head_sha" ]]; then same_commit_still "$head_sha" || exit 3; else head_sha="$(sender_commit)" || exit 3; fi
+  if [[ "$GCP_SIGNING_HOLD" == 1 && -z "${ANGELO_GCP_EXPECTED_SOURCE:-}" ]]; then
+    vm_refuse "signing hold start requires ANGELO_GCP_EXPECTED_SOURCE."; exit 3
   fi
-  rm -rf "$work"
-  echo "Restarted; the validate stage runs again after the reboot. Watch with: $0 status"
+  ordinary_meta="$(ordinary_redo_metadata "$head_sha")" || exit 3
+  need_real_files "$head_sha"
+  tracked="$(git status --porcelain --untracked-files=no)" || exit 3
+  [[ -z "$tracked" ]] || { echo "Commit first: the archive is HEAD." >&2; exit 1; }
+  [[ "${ANGELO_GCP_DRY_RUN:-0}" != "1" ]] || { local was=""; [[ "${2:-}" == "--full" ]] || was="$(confirmed_commit)"
+    echo "dry run: would send $(git rev-parse --short=11 "$head_sha") ($([[ -n "$was" ]] && echo "the delta since ${was:0:11}" || echo "all of HEAD")) to $NAME and restart it (stages $STAGES); nothing was changed"; exit 0; }
+  if [[ -n "$receipt" ]]; then check_receipt_path "$receipt"; fi
+  token="$(vm_new_id)" || exit 3
+  nonce="$(date +%s)-$$-$token"
+  if [[ "$GCP_SIGNING_HOLD" == 1 ]]; then hold_intent "$head_sha" "$nonce" || exit 3; fi
+  if [[ -n "$receipt" ]]; then
+    vm_lock_take fresh "$head_sha" "$nonce" cold "$head_sha" || exit 3
+  else
+    vm_lock_take dispatch - "$nonce" cold "$head_sha" || exit 3
+  fi
+  if [[ "$GCP_SIGNING_HOLD" == 1 ]]; then
+    VM_NEW_REQUEST=0   # The recorded signing intent owns cleanup from here, even before a receipt.
+    hold_prepare "$head_sha" "$nonce" || exit 3
+  fi
+  work="$VM_JOURNAL/source"; mkdir "$work"
+  snapshot_windows_inputs "$work/boot" "$head_sha" boot
+  if [[ "$GCP_SIGNING_HOLD" == 1 ]]; then   # The boot's queue digest and startup script cover the signing hold.
+    snapshot_windows_inputs "$work/signing" "$head_sha" signing &&
+      hold_render_queue "$work/boot/windows_command_queue.ps1" "$head_sha" "$nonce" "$work/signing" &&
+      hold_write_signing_bootstrap "$nonce" "$work/boot/windows_cloud_bootstrap.ps1" "$work/signing/windows_cloud_bootstrap.ps1" &&
+      hold_record_boot "$work/boot" || exit 3
+  fi
+  queue_digest="$(queue_boot_digest "$work/boot")"
+  save_predecessor_result
+  prune_source_sends "$VM_CURRENT_NONCE" || exit 3
+  [[ "${2:-}" == "--full" ]] || base="$(confirmed_commit)"
+  vm_lock_require "$VM_LOCK_VALUE" && same_commit_still "$head_sha" || exit 3
+  send_source "$work" "$nonce" "$base" "$head_sha"
+  publish_tools "$work/boot" "$head_sha"
+  export ANGELO_GCP_RUN_SINCE="${nonce%%-*}"   # The send's start (epoch), for the stall check.
+  if [[ -n "$receipt" && -n "$runtime" ]]; then clear_stale_bench_metadata; fi
+  vm_lock_require "$VM_LOCK_VALUE" || exit 3
+  if [[ "+$STAGES+" == *+bench+* ]]; then retention=",angelo-workstation-retain=bench"; fi
+  if [[ ! -f "$work/boot/windows_queue_loader.ps1" ]]; then
+    old_loader="$(g compute instances describe "$NAME" --zone="$ZONE" --format='value(metadata.items.angelo-queue-loader)')"
+    if [[ -n "$old_loader" ]]; then vm_mutate "remove previous boot's queue loader" compute instances remove-metadata "$NAME" --zone="$ZONE" --keys=angelo-queue-loader; fi
+  fi
+  # The new lease's nonce only becomes adoptable after the predecessor's shared results are gone.
+  vm_remove_optional -r "gs://$BUCKET/result/" || exit 3
+  vm_remove_optional -r "gs://$BUCKET/live/" || exit 3
+  if [[ "$GCP_SIGNING_HOLD" == 1 ]]; then hold_sealed_iam || exit 3; fi
+  vm_mutate "set request metadata" compute instances add-metadata "$NAME" --zone="$ZONE" \
+    --metadata="angelo-dispatch-failed=,angelo-queue-sha256=$queue_digest,angelo-min-free-gb=${ANGELO_GCP_MIN_FREE_GB:-30},angelo-src-nonce=$nonce,angelo-src-commit=$head_sha,angelo-stop-when-done=$STOP_WHEN_DONE,angelo-stages=$STAGES,angelo-hold-minutes=$HOLD,angelo-libs-sha=$(git ls-tree "$head_sha" lib/windows_x64 | awk '{print $3}'),angelo-release-allow-missing=$ALLOW_MISSING,angelo-release-dlss=$RELEASE_DLSS,angelo-release-sign=$RELEASE_SIGN,angelo-release-signed-msi-sha256=$SIGNED_MSI_SHA256${STOCK_URL:+,angelo-stock-blender-url=$STOCK_URL}$EXTRA_META$retention$ordinary_meta" \
+    --metadata-from-file="$(boot_metadata_files "$work/boot")"
+  dispatch_redo "$head_sha" "$nonce" "$receipt" "$runtime" "${4:-}" "${5:-}"
+  rm -rf "$work"; echo "Restarted; the validate stage runs again after the reboot. Watch with: $0 status"
 }
 
 status() {
-  g compute instances describe "$NAME" --zone="$ZONE" --format="value(status)" 2>&1 | sed 's/^/VM: /' || true
-  echo "--- result objects:"; g storage ls "gs://$BUCKET/result/" 2>&1 | sed 's#.*/##' || true
+  local identity objects
+  vm_snapshot && [[ "$VM_CURRENT_BUCKET" == "$BUCKET" ]] && vm_lease_read || return 3
+  echo "VM: $VM_STATUS"
+  if [[ -n "$VM_CURRENT_FAILED" ]]; then
+    echo "FAILED: pre-start dispatch $VM_CURRENT_FAILED; shared results may belong to its predecessor." >&2
+    return 1
+  fi
+  if [[ -n "$VM_LEASE_NONCE" && "$VM_LEASE_NONCE" != - && "$VM_LEASE_NONCE" != "$VM_CURRENT_NONCE" ]]; then
+    vm_refuse "the reserved request has not published its boot nonce."; return 3
+  fi
+  identity="$VM_INSTANCE_ID|$VM_CURRENT_GENERATION|$VM_CURRENT_LOCK|$VM_CURRENT_NONCE|$VM_CURRENT_COMMIT"
+  objects="$(result_objects)" || return 3
+  vm_snapshot && [[ "$VM_CURRENT_BUCKET" == "$BUCKET" && -z "$VM_CURRENT_FAILED" &&
+    "$identity" == "$VM_INSTANCE_ID|$VM_CURRENT_GENERATION|$VM_CURRENT_LOCK|$VM_CURRENT_NONCE|$VM_CURRENT_COMMIT" ]] ||
+    { vm_refuse "the VM request changed while reading status."; return 3; }
+  echo "--- result objects: ${objects:-none}"
   echo "--- newest log lines:"; logs | tail -n 12
 }
 
@@ -234,14 +235,20 @@ fetch() {
   echo "Downloaded to $OUT"; ls -lh "$OUT"
 }
 
-stop() { g compute instances stop "$NAME" --zone="$ZONE"; }
+stop() {
+  stop_owned_vm || return 3
+  vm_lock_require "$VM_LOCK_VALUE" && vm_off "$VM_STATUS" || return 3
+  vm_lock_release_if_off
+}
 
 # Remote commands (windows_command_queue.ps1): only a machine started by `redo` with ANGELO_GCP_HOLD_MINUTES > 0 runs them.
 send() {
   local file="${2:?send FILE.ps1 [gui]}" prefix="cmd"
   [[ "${3:-}" == "gui" ]] && prefix="cmd-gui"
-  local name; name="$(date +%Y%m%d-%H%M%S)-$(basename "$file" .ps1)"
-  g storage cp --quiet "$file" "gs://$BUCKET/$prefix/$name.ps1"
+  local name
+  vm_continue_or_take && require_legacy_command_queue || return 3
+  name="$(date +%Y%m%d-%H%M%S)-$(basename "$file" .ps1)"
+  vm_mutate "queue PowerShell command" storage cp --quiet "$file" "gs://$BUCKET/$prefix/$name.ps1" || return 3
   echo "queued $prefix/$name; output: $0 out"
 }
 
@@ -259,8 +266,9 @@ out() {
 }
 
 release() {
-  local marker; marker="$(mktemp)"; echo release > "$marker"
-  g storage cp --quiet "$marker" "gs://$BUCKET/$([[ "${2:-}" == "gui" ]] && echo cmd-gui || echo cmd)-release"; rm -f "$marker"
+  require_owned_wait && require_legacy_command_queue || return 3
+  local marker="$VM_JOURNAL/release"; echo release > "$marker"
+  vm_mutate "release command queue" storage cp --quiet "$marker" "gs://$BUCKET/$([[ "${2:-}" == "gui" ]] && echo cmd-gui || echo cmd)-release"
 }
 
 # GPU toolkit installers for the release stage. They are licensed downloads (NVIDIA's CUDA Toolkit, OptiX SDK and DLSS
@@ -271,7 +279,8 @@ toolkits() {
   [[ $# -gt 0 ]] || { echo "toolkits FILE... (cuda_<version>_..._windows.exe, the OptiX SDK .exe, the AMD HIP SDK .exe, dlss-sdk-<version>-headers.zip)" >&2; exit 2; }
   local f
   for f in "$@"; do [[ -f "$f" ]] || { echo "$f is not a file" >&2; exit 1; }; done
-  g storage cp "$@" "gs://$BUCKET/toolkits/"
+  vm_publication || return 3
+  vm_mutate "publish toolkits" storage cp "$@" "gs://$BUCKET/toolkits/" || return 3
   g storage ls -l "gs://$BUCKET/toolkits/"
 }
 
@@ -297,8 +306,9 @@ print(" ".join(pin["required"] + pin["optional"]))' "$ROOT/scripts/addons_core/a
   done
   ( cd "$work" && shasum -a 256 -- *.exe > SHA256SUMS )
   if [[ -f "$dir/PROVENANCE.txt" ]]; then cp "$dir/PROVENANCE.txt" "$work/"; fi
-  g storage rm --quiet "gs://$BUCKET/agent-runtime/**" 2>/dev/null || true
-  g storage cp "$work"/* "gs://$BUCKET/agent-runtime/"
+  vm_publication || return 3
+  vm_remove_optional "gs://$BUCKET/agent-runtime/**" || return 3
+  vm_mutate "publish agent runtime" storage cp "$work"/* "gs://$BUCKET/agent-runtime/" || return 3
   g storage ls -l "gs://$BUCKET/agent-runtime/"
   rm -rf "$work"
 }
@@ -308,63 +318,51 @@ print(" ".join(pin["required"] + pin["optional"]))' "$ROOT/scripts/addons_core/a
 # its SHA-256 in SHA256SUMS; the build machine checks them all and refuses any file the sums do not name.
 release_signing() {
   local dir="${2:?release-signing DIR (certificate.crt, payload/..., optionally signed-msi/<name>.msi) or none}" work
-  g storage rm --quiet "gs://$BUCKET/release-signing/**" 2>/dev/null || true
-  [[ "$dir" == none ]] && { echo "release-signing inputs removed"; return 0; }
-  [[ -f "$dir/certificate.crt" && -d "$dir/payload" ]] || { echo "$dir needs certificate.crt and payload/" >&2; exit 1; }
-  if [[ -d "$dir/signed-msi" ]] && (( $(find "$dir/signed-msi" -type f -name '*.msi' | wc -l) != 1 )); then
-    echo "$dir/signed-msi must hold exactly one .msi" >&2; exit 1
+  local roots=(certificate.crt payload) signed_msi_dir="" msi_count
+  if [[ "$dir" == none ]]; then
+    vm_publication && vm_remove_optional "gs://$BUCKET/release-signing/**" || return 3
+    echo "release-signing inputs removed"; return 0
   fi
-  work="$(mktemp -d)"
-  ( cd "$dir" && find certificate.crt payload signed-msi -type f 2>/dev/null | LC_ALL=C sort | while read -r f; do shasum -a 256 -- "$f"; done ) > "$work/SHA256SUMS"
-  g storage cp --quiet --recursive "$dir/certificate.crt" "$dir/payload" "gs://$BUCKET/release-signing/"
-  [[ -d "$dir/signed-msi" ]] && g storage cp --quiet --recursive "$dir/signed-msi" "gs://$BUCKET/release-signing/"
-  g storage cp --quiet "$work/SHA256SUMS" "gs://$BUCKET/release-signing/SHA256SUMS"
+  [[ -f "$dir/certificate.crt" && -d "$dir/payload" ]] || { echo "$dir needs certificate.crt and payload/" >&2; exit 1; }
+  if [[ -d "$dir/signed-msi" ]]; then
+    signed_msi_dir="$dir/signed-msi"
+    roots+=(signed-msi)
+    msi_count="$(find "$signed_msi_dir" -type f -name '*.msi' | wc -l)" || return 1
+    if (( msi_count != 1 )); then
+      echo "$signed_msi_dir must hold exactly one .msi" >&2; return 1
+    fi
+  fi
+  work="$(mktemp -d)" || return 1
+  if ! ( cd "$dir" && find "${roots[@]}" -type f | LC_ALL=C sort |
+    while IFS= read -r f; do shasum -a 256 -- "$f" || exit 1; done ) > "$work/SHA256SUMS"; then
+    echo "Could not checksum release signing inputs in $dir." >&2
+    rm -rf "$work"
+    return 1
+  fi
+  vm_publication && vm_remove_optional "gs://$BUCKET/release-signing/**" || return 3
+  vm_mutate "publish release signing inputs" storage cp --quiet --recursive "$dir/certificate.crt" "$dir/payload" "gs://$BUCKET/release-signing/" || return 3
+  if [[ -n "$signed_msi_dir" ]]; then
+    vm_mutate "publish signed MSI" storage cp --quiet --recursive "$signed_msi_dir" "gs://$BUCKET/release-signing/" || return 3
+  fi
+  vm_mutate "publish signing checksums" storage cp --quiet "$work/SHA256SUMS" "gs://$BUCKET/release-signing/SHA256SUMS" || return 3
   echo "release-signing: $(wc -l < "$work/SHA256SUMS" | tr -d ' ') files; the next release run signs (Presigned)"
   rm -rf "$work"
 }
 
-# The one-shot tests' source pictures (doc/angelo/final_runs.rst, "What a machine holds"): never in the repository and
-# never public. Only a bucket with uniform access, public access prevention enforced and no allUsers or
-# allAuthenticatedUsers binding receives them; DIR is checked against the tests' SHA-256 pins first
-# (final_runs_sources.py) and only the pinned files travel. Prepare-Bench downloads and checks them again; a clone
-# gets a copy in its own bucket.
-oneshot_sources() {
-  local dir="${2:?oneshot-sources DIR (the folder holding the pictures the one-shot tests pin)}" info policy files f
-  [[ -d "$dir" ]] || { echo "$dir is not a folder" >&2; exit 1; }
-  info="$(g storage buckets describe "gs://$BUCKET" --format=json)"
-  policy="$(g storage buckets get-iam-policy "gs://$BUCKET" --format=json)"
-  python3 -c 'import json, sys
-bucket, policy = json.loads(sys.argv[1]), json.loads(sys.argv[2])
-members = {m for binding in policy.get("bindings", []) for m in binding.get("members", [])}
-problems = [p for p, bad in (("uniform bucket-level access is off", not bucket.get("uniform_bucket_level_access")),
-                             ("public access prevention is not enforced",
-                              bucket.get("public_access_prevention") != "enforced"),
-                             ("the bucket grants allUsers or allAuthenticatedUsers",
-                              bool(members & {"allUsers", "allAuthenticatedUsers"}))) if bad]
-sys.exit("not private: " + "; ".join(problems) if problems else 0)' "$info" "$policy" || {
-    echo "gs://$BUCKET is not private enough for the source pictures; nothing was uploaded." >&2; exit 1; }
-  files="$(python3 "$ROOT/tests/python/angelo_agent/final_runs_sources.py" paths --dir "$dir")" || {
-    echo "$dir does not hold the pinned pictures; nothing was uploaded." >&2; exit 1; }
-  while IFS= read -r f; do
-    g storage cp "$f" "gs://$BUCKET/bench/oneshot-sources/$(basename "$f")"
-  done <<< "$files"
-  g storage ls -l "gs://$BUCKET/bench/oneshot-sources/"
-}
-
-# Watching a run to its end (its result, the stall guard, wait_off): gcp_windows_wait.sh.
+# Dispatching a redo and watching a run to its end (its result, the stall guard, wait_off).
 source "$ROOT/scripts/angelo/gcp_windows_wait.sh"
 
 # The full-feature build: only the 'release' stage, the machine powering itself off at the end, then wait_off.
 release_build() {
-  local vm
+  local vm STAGES=release
   vm="$(g compute instances describe "$NAME" --zone="$ZONE" --format='value(status)' 2>/dev/null || echo MISSING)"
   [[ "$vm" == TERMINATED || "$vm" == STOPPED ]] || { echo "The VM is $vm: another run may be using it. Wait for it to power off first." >&2; exit 1; }
-  STAGES=release HOLD=0 STOP_WHEN_DONE=1 redo redo "${2:-}"
+  HOLD=0 STOP_WHEN_DONE=1 redo redo "${2:-}"
   wait_off
 }
 
 bench() {
-  local mode="${2:-}" claude_version codex_version work only="${ANGELO_BENCH_ONLY:-}"
+  local mode="${2:-}" claude_version codex_version head_sha work only="${ANGELO_BENCH_ONLY:-}"
   local wait_minutes="${ANGELO_BENCH_CANDIDATE_WAIT_MINUTES:-0}"
   case "$mode" in
     prep|dry|prepdry) ;;
@@ -372,8 +370,9 @@ bench() {
            echo "bench run sends BILLED model requests on the signed-in accounts: pass --authorize-billed-runs" >&2; exit 2; } ;;
     wait) wait_off; return ;;
     deliver) bench_deliver "$@"; return ;;
-    *) echo "usage: $0 bench prep|dry|prepdry|run --authorize-billed-runs|deliver MSI|wait" >&2; exit 2 ;;
+    *) echo "usage: $0 bench prep|dry|prepdry|run --authorize-billed-runs|deliver MSI [PREBOOT-REQUEST]|wait" >&2; exit 2 ;;
   esac
+  head_sha="$(sender_commit)" || return 3
   [[ "$wait_minutes" =~ ^[0-9]+$ ]] || { echo "ANGELO_BENCH_CANDIDATE_WAIT_MINUTES: whole minutes" >&2; exit 2; }
   if (( wait_minutes > 0 )); then
     [[ "$mode" == prep || "$mode" == prepdry ]] || { echo "pre-boot (ANGELO_BENCH_CANDIDATE_WAIT_MINUTES) is for prep or prepdry" >&2; exit 2; }
@@ -383,14 +382,19 @@ bench() {
   # The CLI versions the Mac measures with; the VM installs exactly these (a missing version fails the stage): Claude
   # Code from npm at the Mac's version, stock Codex from its GitHub release at the agent runtime's pinned version.
   claude_version="${ANGELO_BENCH_CLAUDE_VERSION:-$("$HOME/.local/bin/claude" --version 2>/dev/null | awk '{print $1}')}"
-  codex_version="${ANGELO_BENCH_CODEX_VERSION:-$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$ROOT/scripts/addons_core/angelo_agent/agent_runtime.json")}"
+  codex_version="${ANGELO_BENCH_CODEX_VERSION:-}"
+  if [[ -z "$codex_version" ]]; then
+    codex_version="$(git -C "$ROOT" cat-file blob "$head_sha:scripts/addons_core/angelo_agent/agent_runtime.json" |
+      python3 -I -c 'import json, sys; print(json.load(sys.stdin)["version"])')" || return 3
+  fi
   # The candidate: an MSI (a file here, uploaded; or vm:<path> on the machine) installed and frozen there; without
   # one, prep builds this commit (the 'release' stage) and the bench freezes that build.
   local candidate="${ANGELO_BENCH_CANDIDATE_MSI:-}" candidate_meta="" candidate_sha="${ANGELO_BENCH_CANDIDATE_SHA256:-}"
   if [[ -n "$candidate" && "$candidate" != vm:* ]]; then
     [[ -f "$candidate" ]] || { echo "ANGELO_BENCH_CANDIDATE_MSI: $candidate is not a file" >&2; exit 2; }
+    [[ "$candidate" == /* ]] || candidate="$PWD/$candidate"
     candidate_sha="$(shasum -a 256 "$candidate" | awk '{print $1}')"
-    candidate_meta="gs://$BUCKET/bench/candidate/${candidate_sha:0:12}-$(basename "$candidate")"
+    candidate_meta="gs://$BUCKET/bench/candidate/$candidate_sha.msi"
   elif [[ -n "$candidate" ]]; then
     candidate_meta="${candidate#vm:}"
   fi
@@ -406,8 +410,17 @@ bench() {
   # when unset, so a value an earlier send left in the metadata never carries over.
   local claude_account="${ANGELO_TEST_CLAUDE_ACCOUNT:-}"
   [[ "$claude_account" != *,* && "$claude_account" != *=* ]] || { echo "ANGELO_TEST_CLAUDE_ACCOUNT holds no , or =" >&2; exit 2; }
-  work="$(mktemp -d)"
-  python3 "$ROOT/tests/python/angelo_agent/final_runs_mcp.py" bundle --runtime "$runtime" --into "$work/mcp-runtime.tar.gz" >/dev/null
+  local temp_root="${TMPDIR:-/tmp}"
+  [[ "$temp_root" == /* ]] || temp_root="$PWD/$temp_root"   # redo changes directory.
+  # An existing vm_exit already cleans up GCP_BENCH_WORK. For a direct launch,
+  # vm_journal takes over from this local fallback before the first cloud write.
+  if [[ -z "$VM_JOURNAL" ]]; then
+    trap '[[ -z "$GCP_BENCH_WORK" ]] || rm -rf -- "$GCP_BENCH_WORK"' EXIT
+  fi
+  GCP_BENCH_WORK="$(mktemp -d "$temp_root/angelo-win-bench.XXXXXXXX")" || return 3
+  work="$GCP_BENCH_WORK"
+  git -C "$ROOT" cat-file blob "$head_sha:tests/python/angelo_agent/final_runs_mcp.py" > "$work/final_runs_mcp.py"
+  python3 -I "$work/final_runs_mcp.py" bundle --runtime "$runtime" --into "$work/mcp-runtime.tar.gz" >/dev/null
   # prep also brings the full-feature build to this commit (the 'release' stage, incremental) unless an MSI is the
   # candidate; the bench freezes the candidate.
   STAGES="$([[ "$mode" == prep && -z "$candidate" && "$wait_minutes" == 0 ]] && echo release+bench || echo bench)"; HOLD=0; STOP_WHEN_DONE=1
@@ -424,77 +437,53 @@ bench() {
   EXTRA_META+=",angelo-bench-candidate-msi=$candidate_meta,angelo-bench-candidate-sha256=$candidate_sha"
   EXTRA_META+=",angelo-bench-candidate-wait-minutes=$wait_minutes"
   # The request's named inputs, each validated and written on every send: the session folder, the API-key secret name.
-  source "$ROOT/scripts/angelo/gcp_windows_bench_inputs.sh"
+  git -C "$ROOT" cat-file blob "$head_sha:scripts/angelo/gcp_windows_bench_inputs.sh" > "$work/bench-inputs.sh"
+  source "$work/bench-inputs.sh"
   if [[ "${ANGELO_GCP_DRY_RUN:-0}" == "1" ]]; then
     echo "DRY RUN: nothing is uploaded or started."
     echo "  VM $NAME in $ZONE (project $PROJECT), bucket gs://$BUCKET; stage bench, mode $mode"
-    echo "  would upload: HEAD $(git -C "$ROOT" rev-parse --short HEAD) (as redo), $(ls -lh "$work/mcp-runtime.tar.gz" | awk '{print $5}') MCP runtime"
+    echo "  would upload: HEAD $(git -C "$ROOT" rev-parse --short "$head_sha") (as redo), $(ls -lh "$work/mcp-runtime.tar.gz" | awk '{print $5}') MCP runtime"
     echo "  metadata: angelo-stages=$STAGES${EXTRA_META//,/ }"
     echo "  then: wait-off (the run's DONE or FAILED, then confirm the VM is TERMINATED, stopping it if not)"
-    rm -rf "$work"; return 0
+    rm -rf -- "$work"
+    GCP_BENCH_WORK=""
+    return 0
   fi
   EXTRA_META+=",angelo-bench-codex-account=$codex_account"   # After the dry run's listing: it never prints the email.
   EXTRA_META+=",angelo-bench-claude-account=$claude_account"   # The same: never printed.
-  local vm
-  vm="$(g compute instances describe "$NAME" --zone="$ZONE" --format='value(status)' 2>/dev/null || echo MISSING)"
+  local vm; vm="$(vm_status)"
   [[ "$vm" == TERMINATED || "$vm" == STOPPED ]] || { echo "The VM is $vm: another run may be using it. Wait for it to power off first." >&2; exit 1; }
-  g storage cp "$work/mcp-runtime.tar.gz" "gs://$BUCKET/bench/mcp-runtime.tar.gz"
-  if [[ "$candidate_meta" == gs://* ]]; then g storage cp --no-clobber "$candidate" "$candidate_meta"; fi
-  rm -rf "$work"
-  redo bench
+  BENCH_CANDIDATE_SHA="$candidate_sha" redo bench "" "$work/mcp-runtime.tar.gz" "$candidate" "$candidate_meta" "$head_sha"
+  rm -rf -- "$work"
+  GCP_BENCH_WORK=""
   if (( wait_minutes > 0 )); then wait_preboot; return; fi
   local code=0
-  wait_off || code=1
+  wait_off || code=$?
   echo "Results: gcloud storage ls gs://$BUCKET/bench/  (logs: $0 logs)"
   return "$code"
 }
 
-# Another bench machine for a parallel model (doc/angelo/final_runs.rst, "Three machines"): an instance of the machine
-# image $NAME-bench-base (made from this machine while stopped and before any sign-in, so it holds the tools, the MCP
-# side and the frozen candidate but no credential), in the same zone and network, with its own bucket (the command
-# queue, the inputs and the results must not mix), readable by this machine's service account, which the image keeps.
-# The MCP bundle is copied over, so the bench stage finds its bundle; the tree's commit is not: the new machine's first
-# boot proves its own tree and publishes that (input/confirmed-commit), so the next send is a delta only from it. The new machine boots once, has nothing to do and powers itself off; it is left TERMINATED.
-clone() {
-  local new="${2:?clone NAME (for example angelo-bench-2)}" image="${ANGELO_GCP_IMAGE:-$NAME-bench-base}"
-  local bucket="$PROJECT-$new"
-  if [[ "${ANGELO_GCP_DRY_RUN:-0}" == "1" ]]; then
-    echo "DRY RUN: nothing is created."
-    echo "  bucket gs://$bucket ($REGION), objectAdmin for $SA_EMAIL"
-    echo "  copy gs://$BUCKET/bench/mcp-runtime.tar.gz and gs://$BUCKET/bench/oneshot-sources/* into it"
-    echo "  instance $new in $ZONE from machine image $image, metadata angelo-bucket=$bucket angelo-hold-minutes=0"
-    echo "  then: confirm $new is TERMINATED (it powers itself off after its first boot)"
-    return 0
-  fi
-  g compute machine-images describe "$image" >/dev/null || { echo "No machine image $image" >&2; exit 1; }
-  g storage buckets describe "gs://$bucket" >/dev/null 2>&1 || \
-    g storage buckets create "gs://$bucket" --location="$REGION" --uniform-bucket-level-access --public-access-prevention
-  g storage buckets add-iam-policy-binding "gs://$bucket" --member="serviceAccount:$SA_EMAIL" --role=roles/storage.objectAdmin >/dev/null
-  g storage cp "gs://$BUCKET/bench/mcp-runtime.tar.gz" "gs://$bucket/bench/mcp-runtime.tar.gz"
-  # The one-shot source pictures, bucket to bucket (both private; oneshot-sources): Prepare-Bench reads its own.
-  g storage cp "gs://$BUCKET/bench/oneshot-sources/*" "gs://$bucket/bench/oneshot-sources/"
-  g compute instances create "$new" --zone="$ZONE" --source-machine-image="$image" \
-    --metadata="angelo-bucket=$bucket,angelo-hold-minutes=0,angelo-stop-when-done=1"
-  ANGELO_GCP_NAME="$new" ANGELO_GCP_BUCKET="$bucket" ANGELO_GCP_WAIT_HOURS=1 "$0" wait-off || {
-    g compute instances stop "$new" --zone="$ZONE"; }
-  g compute instances describe "$new" --zone="$ZONE" --format='value(status)' | sed "s/^/$new: /"
-}
+source "$ROOT/scripts/angelo/gcp_windows_provision.sh"
 
-down() {
-  g compute instances delete "$NAME" --zone="$ZONE" --quiet 2>/dev/null || true
-  g compute firewall-rules delete "$NAME-iap-rdp" --quiet 2>/dev/null || true
-  g compute networks subnets delete "$NAME-subnet" --region="$REGION" --quiet 2>/dev/null || true
-  g compute networks delete "$NAME-net" --quiet 2>/dev/null || true
-  g storage rm -r "gs://$BUCKET" 2>/dev/null || true
-  g iam service-accounts delete "$SA_EMAIL" --quiet 2>/dev/null || true
-  echo "Deleted the VM, network, bucket and service account (anything already gone was skipped)."
-}
-
+# The live MCP wrapper sources these entry points to keep one operation guard across its workflow.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return; fi
+[[ "${ANGELO_GCP_DRY_RUN:-0}" != "1" ]] || case "${1:-}" in bench|clone|redo|release-build|status|logs|fetch|out|wait-off|wait-preboot|"") ;; *) echo "ANGELO_GCP_DRY_RUN=1: '${1:-}' has no dry run, so nothing was done" >&2; exit 2 ;; esac
 case "${1:-}" in
-  up) up ;; redo) redo "$@" ;; stop) stop ;; status) status ;; logs) logs ;; fetch) fetch ;; down) down ;;
-  send) send "$@" ;; sync) sync ;; out) out "$@" ;; tools) publish_tools; echo "published the queue tool to gs://$BUCKET/tools/ (loaded at the next boot)" ;; release) release "$@" ;; bench) bench "$@" ;;
+  up) up ;; stop) stop ;; unlock) unlock "$@" ;; status) status ;; logs) logs ;; fetch) fetch ;; down) down "$@" ;;
+  redo)
+    if [[ "${2:-}" == --signing-hold ]]; then
+      [[ $# == 2 ]] || exit 2
+      source "$ROOT/scripts/angelo/gcp_windows_signing_hold.sh"
+      hold_setup || exit 3
+    fi
+    redo redo "${2:-}" ;;
+  request)
+    shift
+    source "$ROOT/scripts/angelo/gcp_windows_signing_hold.sh"
+    signing_request "$@" ;;
+  send) send "$@" ;; sync) sync ;; out) out "$@" ;; tools) tools ;; release) release "$@" ;; bench) bench "$@" ;;
+  proof) ordinary_proof "$@" ;;
   toolkits) toolkits "$@" ;; agent-runtime) agent_runtime "$@" ;; release-build) release_build "$@" ;; release-signing) release_signing "$@" ;; wait-off) wait_off ;; wait-preboot) wait_preboot ;;
-  clone) clone "$@" ;;
-  oneshot-sources) oneshot_sources "$@" ;;
+  clone) clone "$@" ;; oneshot-sources) oneshot_sources "$@" ;;
   *) awk 'NR == 1 { next } /^#/ { print; next } { exit }' "$0"; exit 2 ;;
 esac

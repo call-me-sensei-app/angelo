@@ -19,15 +19,15 @@ Contract
   the bits upstream adds next; stock Blender ignores it when it opens the file.
 * ``SELECT_THROUGH_ENABLED(v3d)`` (``ED_view3d.hh``) is read only by region selection:
 
-  ================================== ============================================================
-  Mode                               Effect of Select Through
-  ================================== ============================================================
+  =================================== ============================================================
+  Mode                                Effect of Select Through
+  =================================== ============================================================
   Edit Mode, mesh (verts/edges/faces) box, lasso, circle: ``use_zbuf`` off, as in X-ray
-                                     (``view3d_select.cc``)
-  Weight/Vertex Paint, vertex mask   box, lasso, circle: as in X-ray
-  Particle Edit                      box, lasso, circle: keys skip the depth test
-                                     (``PE_set_view3d_data_ex``, ``particle_edit.cc``)
-  ================================== ============================================================
+                                      (``view3d_select.cc``)
+  Weight/Vertex Paint, vertex mask    box, lasso, circle: as in X-ray
+  Particle Edit                       box, lasso, circle: keys skip the depth test
+                                      (``PE_set_view3d_data_ex``, ``particle_edit.cc``)
+  =================================== ============================================================
 
 * Unchanged on purpose: click selection (``view3d.select``), the nearest-element lookups tools
   share (loop cut, knife, shortest path, the pre-selection gizmo, snapping) and particle brushes.

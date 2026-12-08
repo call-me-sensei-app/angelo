@@ -257,8 +257,9 @@ outside these sets falls back to reviewed Python.
    * - Modifiers created (this build and stock: 83 types)
      - 7: ``BEVEL``, ``SUBSURF``, ``SOLIDIFY``, ``MIRROR``, ``BOOLEAN``,
        ``NODES`` (``geometry_nodes``), ``ARMATURE`` (``armature_bind``)
-     - 47: 16 typed (also ``ARRAY``, ``DECIMATE``, ``WEIGHTED_NORMAL``, ``TRIANGULATE``,
-       ``SHRINKWRAP``, ``DISPLACE``, ``SCREW``, ``CURVE``, ``REMESH``, refused in this build) and 31 generic
+     - 47: 17 typed (also ``ARRAY``, ``DECIMATE``, ``WEIGHTED_NORMAL``, ``TRIANGULATE``,
+       ``SHRINKWRAP``, ``DISPLACE``, ``SCREW``, ``CURVE``, ``REMESH``, refused in this build, and Angelo's
+       ``FLESH``) and 30 generic
        (every mesh type with a bound, ``PARTICLE_SYSTEM`` included). Not created: 10 denied
        (files, caches, particle instances, volumes, fluid, ocean, node groups) and the Grease Pencil types,
        which do not apply to meshes
@@ -289,8 +290,8 @@ Summary
      - Baseline
      - Current
    * - Native typed
-     - 29
-     - 93
+     - 30
+     - 109
    * - Native partial
      - 5
      - 54
@@ -318,6 +319,11 @@ Objects
      - ``create_primitive``
      - H ``test_native_action_catalog``; N ``test_blender_action_kernels``, ``test_blender_derived_checks``
      - Name, location, rotation and scale are derived checks. The torus uses Blender's Add > Torus defaults (48 x 12 quads). No monkey.
+   * - Create parametric surfaces of revolution and 3D path sweeps
+     - Native typed
+     - ``create_lathe``, ``create_sweep``
+     - H ``test_native_w4_parametric``; N ``test_blender_w4_parametric``
+     - Pure-BMesh lathe (pole welding, hollow vessel wall offset, partial-arc cut-plane caps, cylindrical UVs) and 3D path sweep (LINEAR/CATMULL_ROM, rotation-minimizing Bishop frames, clamped miters, 7 presets + custom 2D profiles, concave-safe caps, perimeter/arc-length UVs).
    * - Create empties, text and Bezier curves (line or circle)
      - Native typed
      - ``create_object``
@@ -474,6 +480,48 @@ Mesh editing
      - ``operator_run`` (``mesh.*``)
      - H ``test_native_operator_run``; N ``test_blender_operator_run``
      - Blender's Edit-mode operators keep the shape keys; the typed topology kernels still refuse shape-key meshes.
+   * - Batched booleans and linear/radial patterns
+     - Native typed
+     - ``mesh_boolean``, ``pattern_linear``, ``pattern_radial``
+     - H ``test_native_w2_modeling``; N ``test_blender_w2_modeling``
+     - Disjoint multi-cutter boolean batching (auto MANIFOLD/EXACT with winding & material/VG preservation) and world-space linear/radial patterns.
+   * - Whole-mesh hygiene, outward winding repair, pure-BMesh auto-smooth and semantic bridge/grid-fill/cap/solidify/poke
+     - Native typed
+     - ``mesh_cleanup``, ``mesh_bridge_fill``
+     - H ``test_native_w4_parametric``; N ``test_blender_w4_parametric``
+     - One-call pure-BMesh merge/loose/degenerate cleanup, closed-shell signed-volume normal repair, symmetrize, angle sharp-edge auto-smooth, optional WEIGHTED_NORMAL, and semantic BRIDGE_LOOPS (auto boundary-loop pairing), quad GRID_FILL, CAP_HOLES, SOLIDIFY_SHELL, and POKE.
+   * - Spatial alignment and geometric verification
+     - Native typed
+     - ``object_align`` (checks: ``mesh_section``, ``mesh_clearance``)
+     - H ``test_native_w2_modeling``; N ``test_blender_w2_modeling``
+     - World-bounds alignment plus read-only cross-section loop/area and component-aware clearance verification.
+   * - Anime and stylized production toolkit
+     - Native typed
+     - ``anime_cel_shader``, ``anime_outline``, ``anime_face_normals``, ``anime_lineart``, ``anime_hair_strand``, ``anime_lighting``
+     - H ``test_native_w25_anime``; N ``test_blender_w25_anime``
+     - Blender 5.3 NPR/ColorRamp cel shaders, Cycles+EEVEE inverted-hull outlines, ellipsoidal face normals, GPv3 Line Art, tapered hair strands, and 3-point stylized lighting.
+   * - Procedural PBR shader preset library
+     - Native typed
+     - ``material_pbr_preset``
+     - H ``test_native_w4_placement_lookdev``; N ``test_blender_w4_placement_lookdev``
+     - 20 verified Blender 5.3 procedural Principled BSDF presets (metals, glass/water with EEVEE Next raytraced refraction, plastics, rubber, ceramic, wood, stone, concrete, brick, fabric, leather, car paint, neon) with color/roughness/metallic/scale/bump/wear/emission overrides, face selectors, ``also``, ``shared``, and Solid-view display sync.
+   * - One-shot auto-framed studio lighting, backdrop and turntable setup
+     - Native typed
+     - ``scene_studio_setup``
+     - H ``test_native_w4_placement_lookdev``; N ``test_blender_w4_placement_lookdev``
+     - Exact projective camera framing over all 8 combined subject world AABB corners, seated curved cyclorama/floor, inverse-square camera-relative AREA softboxes, linear 360-degree turntable keyframes, ``CAMERA_ONLY`` mode, and AgX color management.
+   * - Surface raycast placement and geometry-safe mirroring/arranging
+     - Native typed
+     - ``object_place_on_surface``, ``object_arrange``
+     - H ``test_native_w4_placement_lookdev``; N ``test_blender_w4_placement_lookdev``
+     - C-speed BVH raycast drop/lift/wall-mount with footprint contact modes and normal alignment (``NO_SURFACE_HIT`` on miss without mutation), plus baked asymmetric ``MIRROR_GEOMETRY`` (positive ``[1,1,1]`` scale, outward normals, centerline merge) and object-level ``RING``/``ARC``/``STACK`` arrangements.
+       Known 2.3.0 limit: when a parented/constrained target carries an active ``Copy Rotation`` constraint, ``object_place_on_surface`` computes its local move delta from the evaluated effective parent frame; remove/mute ``Copy Rotation`` or unparent before placement.
+       Known 2.3.0 limit: when a target carries an active ``Limit Location`` constraint, a location cap can leave a gap even when ``object_place_on_surface`` commits.
+   * - Anime character production pipeline
+     - Native typed
+     - ``anime_character_base``, ``anime_eye_kit``, ``anime_hair_style``, ``anime_face_sdf_shader``, ``anime_garment_fit``, ``anime_character_check``
+     - H ``test_native_w4_anime_character``; N ``test_blender_w4_anime_character``
+     - Parametric clean-quad anime head and body presets with deterministic landmarks, layered parallax eye/brow/mouth kits, 4-layer BVH-cleared hairstyles, packed 2D Face Shadow SDF shaders (EEVEE + Cycles), zero-clipping garment fitting with weight transfer, body mask and shape-key sync, and quantitative character QC verification.
 
 Modifiers
 =========
@@ -508,6 +556,21 @@ Claude's core ``modifier_add`` and ``modifier_configure`` schemas; a lookup of
 those kinds returns every type. A setting a call leaves out stays as it is, and a new
 modifier keeps Blender's default for it (``agent_execution.rst``, "Settings a
 call leaves out").
+
+Two stock relation fixes (10e64af4715). A Mask whose linked armature's library
+is missing reopens with an Empty placeholder that has no data; relation
+building skips it (``MOD_mask.cc``), where stock Blender read the null data
+and crashed. Editing a Boolean's Operand Type rebuilds the depsgraph relations
+(``rna_modifier.cc``), so switching it to Collection cuts once that
+collection's cutter moves into the target; before, the collection dependency
+was missing and the result stayed uncut. Both are pinned by
+``test_blender_stock_modifier_relations.py``. **Known limit (keyed or driven
+Operand Type):** an animated or driven Operand Type changes through animation,
+which bypasses the RNA update callback (``anim_sys.cc``), so the dependency
+graph can keep the relations built for the previous Operand Type until it is
+rebuilt. With both operands assigned, moving the newly active cutter while
+playback is paused may leave the result stale until then: editing Operand Type
+directly rebuilds them, or a reload does; editing Operation alone does not.
 
 .. list-table::
    :header-rows: 1
@@ -572,6 +635,12 @@ call leaves out").
      - ``modifier_add``, ``modifier_configure``
      - H ``test_native_modifier_stack``; N ``test_blender_modifier_stack``
      - The target or curve is a declared read dependency.
+   * - Angelo's ``FLESH`` modifier (joint squash and contact, doc/angelo/flesh.rst)
+     - Native typed
+     - ``modifier_add``, ``modifier_configure``
+     - H ``test_native_flesh``; N ``test_blender_flesh_agent``
+     - Colliders: a collection of the bound scene by name, read where it is (a still one; a moving one is refused);
+       one the same program creates is refused (it exists after commit). An unmeasured body measures itself.
    * - ``SCREW`` modifier
      - Native typed
      - ``modifier_add``, ``modifier_configure``
@@ -979,8 +1048,9 @@ Render settings and rendering
      - Full build only. Onto a target from its own surface or from ``sources`` (high to low, with an optional cage, extrusion and ray distance), into a named image (``image``), a new one (``resolution``) or each material's active Image Texture node; the person's selection and the materials are left as they were; a cancel puts the images back up to 4096 x 4096 pixels in all. UDIM images are baked into the tiles the target's faces lie in, each tile identified in the receipt, and put back from their saved tiles on cancel. Displacement needs Blender's Multires baker (reviewed Python).
    * - Bake every map at once (texture sets)
      - Native partial
-     - ``angelo_job_start`` (tool: ``BAKE_MAPS``); the Bake Maps card (chat bar's + menu)
-     - H ``test_native_bake_maps``, ``test_native_bake_maps_memory``; N ``test_blender_bake_maps_correctness``, ``test_blender_bake_maps_job``
+     - ``angelo_job_start`` (tool: ``BAKE_MAPS``); the Bake Maps card (chat bar :menuselection:`+ --> Create
+       --> Render --> Bake maps…`)
+     - H ``test_native_bake_maps``, ``test_native_bake_maps_memory``, ``test_native_bake_maps_halt``, ``test_native_bake_render_materials``, ``test_native_bake_light_node_start``, ``test_native_bake_multi_pass_source``; N ``test_blender_bake_maps_correctness``, ``test_blender_bake_maps_job``, ``test_blender_bake_maps_agent_start``, ``test_blender_bake_modifier_materials``, ``test_blender_bake_light_sessions``, ``test_blender_job_restore``
      - Full build only. Every PBR map the materials use (base color, metallic, roughness, tangent normal, emission, alpha, ambient occlusion, height), read from any node tree (mixes, adds, groups, procedurals), of one or more targets or high to low from ``sources``, into files packed per preset (separate, ORM, glTF, Unreal, Unity), PNG 8/16-bit or OpenEXR, with UDIM tiles and an optional baked material; the person's materials and images are left as they were (``long_jobs.rst``, "Texture sets"). Vector displacement and volume shaders are not baked.
    * - Video encoding
      - Not covered
@@ -1015,6 +1085,55 @@ Collections
      - none
      -
      - Programs refuse collection-instance objects as inputs.
+
+**Collection instancing cycles** (B7). A collection must never show an object
+that instances that collection, directly or through other collections.
+Moving or linking such an object or collection there is refused, naming it
+(Outliner, Move/Link, Light Linking). A remap or an override update that
+closes a cycle has one link of it cut (``BKE_main_collections_instancing_cycles_fix``;
+``bl_collection_instancing_cycles.py`` and its ``_more`` and ``_cost``
+variants). A remap records the links it rewrote and prefers to cut one of
+them; which part goes is still the repair's choice, so it can keep an
+instancer's only collection membership and clear its instance pointer instead.
+An override update repairs once its scope ends, without that record, so it
+cuts the link that closes the cycle as the walk finds it, which can be an older
+link than the one the update wrote (``lib_override.cc``). Copy and paste of such collections is covered by
+``bl_blendfile_copybuffer_circular.py``. Known limits in 2.3.0
+(review-ag1-0334):
+
+* **Mixed forced-batch user counts.** In one remap batch with forced user
+  counting, remapping a child onto an existing out-of-Main child while closing
+  a separate cycle can leave that child with one extra user. The repair's first
+  parent rebuild drops the duplicate with ``GiveBack`` before ``GiveBackForced``
+  runs. An ordinary remap that skipped counting an out-of-Main target can also
+  give back a user it never counted (``lib_remap.cc``, ``collection.cc``). The
+  collection's user count is then off by one until the file is reopened
+  (reading recounts every user). A count left too low can reach zero, and a
+  save then leaves out a collection nothing else uses.
+* **Transient cycle during an override update.** An intermediate override
+  swap can close a child-and-instancer cycle that a later swap in the same
+  update would clear. The immediate parent rebuild can drop the original child
+  link before the deferred cycle check runs, so the child is cut although the
+  final state had no cycle. Link it again after the update.
+* **Light Linking blank-space drop.** With a detached importer collection as
+  the receiver under an editable parent, dropping a mesh on blank space can add
+  it to the parent. The editability check reads the receiver, and the drop
+  pushes no Undo step for that change. Re-dropping a receiver already included
+  pushes a redundant Undo step (``light_linking.cc``,
+  ``interface_template_light_linking.cc``).
+* **Coverage of the bake drain before a remap.** A remap that would rewrite
+  an input a running bake holds drains that bake first, and only then clears
+  the set of rewritten links its cycle repair reads (``lib_remap.cc``). No
+  fixture yet starts a bake worker before such a remap, or drives a nested
+  teardown remap during the drain, so the existing remap fixtures
+  (``test_blender_bake_modifier_materials``) would also pass with that
+  ordering changed. Fixtures for both are planned for 2.4.0.
+* **Visual Geometry to Objects through an instancer.** When a generated
+  collection reaches the scene collection through an instancer, its placement
+  can be refused, and the step that excludes the new collections can then pass
+  a null layer collection to the flag setter
+  (``object_visual_geometry_to_objects.cc``). Run it where the generated
+  collections are not instanced by the scene collection's own objects.
 
 Visibility
 ==========
@@ -1189,11 +1308,11 @@ Armatures, constraints, drivers and shape keys
      - none
      -
      - Scripted expressions are arbitrary Python. Expression-free types (average, sum, min or max of declared transform channels) could be made safe, but staging refuses every driver before evaluation and revisions treat drivers as unsupported; admitting even those needs a reviewed change to both guards.
-   * - Shape keys (add, set value, keyframe the value)
+   * - Shape keys (add, set value, keyframe, cross-mesh sync, cleanup, batch ops, audit)
      - Native partial
-     - ``shape_key_add``, ``shape_key_value``
-     - H ``test_native_animation_edits``; N ``test_blender_animation_edits``
-     - ``operator_run`` adds remove, clear, copy, mirror, move, lock, retime and apply to basis (removing the last key, which deletes the Key datablock, is refused). Shaping a key's vertices is reviewed Python; typed topology kinds still refuse shape-key meshes.
+     - ``shape_key_add``, ``shape_key_value``, ``shape_key_sync``, ``shape_key_cleanup``, ``shape_key_batch``
+     - H ``test_native_animation_edits``, ``test_native_w25_shapekeys``; N ``test_blender_animation_edits``, ``test_blender_w25_shapekeys``
+     - ``shape_key_sync`` links/unlinks native ``AVERAGE``/``SINGLE_PROP`` drivers across character meshes or copies values; ``shape_key_cleanup`` removes empty/duplicate keys and broken drivers while protecting Basis and animated keys; ``shape_key_batch`` runs batch value/mute/solo/sort ops; ``shape_key_audit`` inspects categories, empties, duplicates, broken drivers, and sync coverage read-only. ``operator_run`` adds remove, clear, copy, mirror, move, lock, retime and apply to basis. Shaping a key's vertices is reviewed Python; typed topology kinds still refuse shape-key meshes.
    * - Rigify rigs
      - Reviewed Python
      - none
@@ -1219,6 +1338,30 @@ Armatures, constraints, drivers and shape keys
      - ``bone_set`` (``angelo_rig_hand_pose`` converts them)
      - H ``test_native_rig_tools``; N ``test_blender_rig_tools``
      - Flex, spread and twist from rest, whatever the bone roll; end joints follow, limits clamp and are named.
+   * - Finger-to-prop collision grab, penetration resolve, release and multi-frame keyframe bake
+     - Native typed
+     - ``hand_grab_prop`` (``angelo_rig_hand_grab`` solves read-only)
+     - H ``test_native_w25_finger_collision``, ``test_native_hand_grab_clearance``, ``test_native_hand_grab_displayed``
+       (ownership channels, own copies, routes); N ``test_blender_w25_finger_collision``,
+       ``test_blender_hand_grab_rigs``, ``test_blender_hand_grab_displayed`` (Subdivision + Displace, follows,
+       mirrored, layers, instances, what each route replays), ``test_blender_hand_grab_stacks`` (Mirror, Array,
+       Solidify, node groups and studs on the skin)
+     - Skinned hand mesh with exact angle-weighted pseudo-normal signed distance, anatomical joint limits, finger self-collision separation, self-body contact and warm-started animation baking. Offered only within the clearance asked for, judged again on the pose Blender shows; control rigs (Rigify) posed through their finger controls. Remaining 2.3.0 native fixture gaps: Simplify animation inside an NLA META strip, Action and slot preservation after stale-preview rejection, evaluated tessellation of a deformed n-gon, and a one-sided mirrored instance.
+   * - Full-body posing by role (hands, feet, head, hips) on humanoid and IK/Rigify rigs
+     - Native typed
+     - ``body_pose``
+     - H ``test_native_wrapped_ops``, ``test_native_wrapped_op_runner``; N ``test_blender_wrapped_ops``, ``test_blender_body_pose``, ``test_blender_ik_rig_revisions``
+     - Wrapped operator (``angelo.pose_body``) run inside a staged program with sealed operator identity, measured turn-budget admission, twist limits, and one Undo.
+   * - Extract root motion (onto root bone or in place)
+     - Native typed
+     - ``root_motion_extract``
+     - H ``test_native_wrapped_ops``, ``test_native_wrapped_op_runner``; N ``test_blender_wrapped_ops``, ``test_blender_root_motion``
+     - Wrapped operator (``angelo.extract_root_motion``) staged with calibrated frame/bone time budget and frame-stepped deadline enforcement.
+   * - Retarget animation between unlike humanoid rigs by role
+     - Native typed
+     - ``rig_retarget``
+     - H ``test_native_wrapped_ops``, ``test_native_wrapped_op_runner``; N ``test_blender_wrapped_ops``, ``test_blender_retarget``
+     - Wrapped operator (``angelo.retarget_animation``) staged with read-only source handle guard, twist read-back, IK control switch commit, and calibrated turn-budget admission.
 
 Animation
 =========
@@ -1297,6 +1440,11 @@ Animation
      - ``marker_edit``
      - H ``test_native_anim_edits``; N ``test_blender_anim_structure``
      - The bound scene's markers by unique name: add, rename, move, remove, bind a declared camera (or none); markers join the scene settings revision. Pose markers and markers of other scenes stay reviewed Python. ``markers`` check.
+   * - Animation layers on an object's Action: add (with keys), set name, mix mode, influence, mute and solo, activate, reorder, remove, merge down, flatten
+     - Native typed
+     - ``anim_layer``
+     - H ``test_native_anim_layers``; N ``test_blender_anim_layers_agent``
+     - The target's Action's layers by unique name, edited on the staged object's private Action copy that commit puts back (animation_layers.rst); the panel's operators run the same rules. ``nla`` check (``layers``, ``absent_layers``, ``active_layer``).
    * - Editing an Action shared with other objects, NLA strips or a fake user, for every user
      - Reviewed Python
      - none
@@ -1429,6 +1577,12 @@ Import and export
        engine-link save
      - H ``test_native_engine_preflight``; N ``test_blender_engine_preflight``
      - ``engine_preflight.rst``: rules with engine sources and versions, typed fixes, re-import comparison.
+   * - Export for a game engine with its preset and prove the file by reading it back
+     - Native typed
+     - ``angelo_engine_export`` (tool; deferred); File > Export > Game Engine; chat bar :menuselection:`+ --> Inspect
+       --> Export for a Game Engine`
+     - H ``test_native_engine_export``; N ``test_blender_engine_export``
+     - ``engine_export.rst``: presets with evidence, the read-back's comparison, the native import's bone orientation.
    * - Measure a mesh for games against its LODs and collider (Hausdorff, silhouette, pixel error, UVs, normals,
        skin weights), with meshoptimizer and Decimate reductions made in memory
      - Native typed
@@ -1575,7 +1729,8 @@ The check kinds, all available to programs and to ``angelo_scene_verify``:
 ``smooth_shading_graph``, ``parent``, ``rig``, ``armature_binding``,
 ``animation``, ``camera_settings``, ``light_settings``, ``aim``,
 ``object_exists``, ``collection_membership``, ``keyframes`` (any channel path,
-key type and extrapolation), ``shape_key``, ``nla`` (also the
+key type and extrapolation), ``shape_key``, ``shape_key_audit`` (read-only shape key
+categories, empty/duplicate keys, broken drivers, and sync coverage), ``nla`` (also the
 active Action's name, track names present or absent and one strip's settings),
 ``fcurve_modifier`` (a channel's named F-Curve modifier and its settings, or its
 absence), ``markers`` (the scene's markers by name, frame and bound camera, or
@@ -1631,19 +1786,19 @@ estimates.
      - Current
    * - Claude plan schema (core plus deferred names)
      - 39,519 (about 20,480)
-     - 57,332 (about 29,710)
+     - 2,664 (about 1,380)
    * - Claude appended instructions
      - 8,875
-     - 14,805
+     - 37,475
    * - Codex dynamic tools
      - 134,781 (about 69,840)
-     - 109,740 (about 56,860)
+     - 114,857 (about 59,511)
    * - Codex instructions
      - 13,077
-     - 15,774
+     - 15,875
    * - Action kinds: core, deferred
      - 7, 16
-     - 7, 57
+     - 7, 89
 
 **What a deferred kind costs.** A deferred kind or check adds only its name to
 the always-sent schemas (about 15 bytes on each side for one name, for example
@@ -2771,6 +2926,9 @@ Known limitations
   leave the object on suffixed copies (``Cube.001`` data, ``Material.001``, a
   ``.001`` node group, an Action named after the private staged copy;
   ``test_blender_commit_names.py``).
+* A keyed or driven Boolean Operand Type can keep the relations built for its
+  previous value until they are rebuilt: animation writes bypass the update
+  that rebuilds them ("Modifiers").
 * Text bodies are single-line: the shared schema validator refuses control
   characters, including newlines.
 * Only ``operator_run`` transform calls wait for an artist's modal tool. A

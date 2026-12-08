@@ -73,7 +73,7 @@ def record_links():
 def chat_view_state():
     from angelo_agent import chat_view, console
     area = next((a for a in window().screen.areas if console.is_chat(a)), None)
-    return chat_view._views.get(area.as_pointer(), {}) if area else {}
+    return chat_view._views.get(area.session_uid, {}) if area else {}
 
 
 def hit_point(action, value=None):

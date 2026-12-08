@@ -199,12 +199,23 @@ def _call(operation, *args):
         raise Refusal("The OS key store refused (%s %s)" % (type(error).__name__, getattr(error, "kind", ""))) from None
 
 
+def _stored_value(account, secret):
+    """Pack ``secret`` with its mode's bound route, matching ``saved_keys_ui.stored_value``."""
+    from angelo_agent import credential_binding
+    mode = plan.API_KEY_ACCOUNTS[account]
+    try:
+        return credential_binding.pack_stored(credential_binding.provider_route(mode), secret)
+    except ValueError as error:
+        raise Refusal("The key for %s could not be bound to %s (%s)" % (account, mode, type(error).__name__)) from None
+
+
 def load(folder, account, secret, *, fetch=None, backend=None):
     """Save the secret's key in the folder's connection's key-store item; returns the connection id. ``fetch``
     defaults to this module's ``fetch_secret`` as it is when called."""
     identity = connection(folder, account)
     backend = backend or open_backend()
-    if _call(backend.write, _account(folder, identity), (fetch or fetch_secret)(secret), label(account)) is not True:
+    packed = _stored_value(account, (fetch or fetch_secret)(secret))
+    if _call(backend.write, _account(folder, identity), packed, label(account)) is not True:
         raise Refusal("The key was saved but could not be read back in this session")
     return identity
 

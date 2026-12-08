@@ -17,8 +17,9 @@ is of the bytes the child wrote, taken before its replace, and the session reads
 never digesting the asset again: a write to the asset after the replace would otherwise be stamped as Angelo's own.
 A glTF write-back gives the objects ``export_baked.plan`` found current their baked material first (``baked``,
 ``[(object, material)]``), on their own copy of a shared or linked mesh (a linked object stays linked), in the child's
-own copy of the file only, so the file carries what the live export writes and its read-back expects. One write-back runs at a time; the newest
-save during one runs once it ends.
+own copy of the file only, so the file carries what the live export writes and its read-back expects. One write-back runs at a time; several
+files may have one write waiting per file and link, in the order they were first asked for, and a newer save of a file
+by the same link replaces the write that link has waiting for it (the replaced one ends ``REPLACED``).
 The child's arguments go in a private file (``child_spec``), never on its command line: ``baked`` grows with the
 scene, and Windows refuses a command line past 32,767 characters.
 """
@@ -26,7 +27,6 @@ scene, and Windows refuses a command line past 32,767 characters.
 import contextlib
 import json
 import os
-import queue
 import subprocess
 import threading
 
@@ -36,6 +36,7 @@ TIMEOUT_SECONDS = 600
 # The child's refusal when the .blend it read is not the save that asked for it (``saved``): the file was written
 # again (a newer save, or another program) between the save and the child's read. Nothing is written.
 SUPERSEDED = "the working file changed after this save"
+REPLACED = "a newer save of the same file replaced this one before it was written"
 
 CHILD = r"""
 import hashlib, json, os, sys, tempfile
@@ -137,48 +138,99 @@ if stamp:
 
 
 class WriteBack:
-    """Background write-backs of linked assets. ``request`` from the main thread; ``finished`` reports them there."""
+    """Background write-backs of linked assets, one at a time. ``request`` from the main thread; ``finished`` reports
+    them there. Each destination file has at most one write waiting per link (``link``: engine_link's number), in the
+    order they were first asked for: a newer save of the file by the same link replaces its waiting one in place (that
+    one ends ``REPLACED``, never silently); a later link's save of it waits behind it. An older save never overwrites a
+    newer one, and every request ends exactly once (2.3.0 engine link fix)."""
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._running = None      # The caller's key of the write-back running (engine_link: its save).
-        self._again = None        # (key, blend, target, exporter, options, baked, stamp): the newest during one.
-        self._done = queue.Queue()
+        self._running = None      # (key, slot) of the write-back running (engine_link's key: its save).
+        self._waiting = {}        # slot -> request arguments, in arrival order.
+        self._done = []           # (key, error) ended, not yet taken by ``finished``.
 
-    def request(self, key, blend, target, exporter, options, baked=(), stamp=None, saved=None, engine=None):
+    def request(self, key, blend, target, exporter, options, baked=(), stamp=None, saved=None, engine=None, link=None):
         """Write ``target`` from the saved ``blend`` with ``exporter`` ("gltf", "fbx") and its ``options``, glTF with
         the ``baked`` ``[(object, material)]`` assigned first, and ``stamp`` ({"path", "asset"}) after; one write-back
         at a time. ``saved``: the .blend's stat at the save, settled here off the UI thread before the child reads the
         file (``_expected``); the child writes nothing (``SUPERSEDED``) when the file it read is another."""
-        baked = [list(pair) for pair in baked]
+        args = (key, blend, target, exporter, options, [list(pair) for pair in baked], stamp, saved, engine)
+        slot = (_slot(target), link)
         with self._lock:
             if self._running is not None:
-                self._again = (key, blend, target, exporter, options, baked, stamp, saved, engine)
+                replaced = self._waiting.get(slot)
+                self._waiting[slot] = args   # In place: the file keeps its turn.
+                if replaced is not None:
+                    self._done.append((replaced[0], REPLACED))
                 return
-            self._running = key
+            self._running = (key, slot)
+        self._start(args)
+
+    def _start(self, args):
         try:
-            thread_start.start(threading.Thread(target=self._run, args=(key, blend, target, exporter, options, baked,
-                                                                        stamp, saved, engine),
+            thread_start.start(threading.Thread(target=self._drain, args=(args,),
                                                 name="Angelo engine link write-back", daemon=True), self._idle)
         except Exception as failure:   # noqa: BLE001 - this save ends unwritten, said (``finished``); the next starts.
-            self._done.put((key, type(failure).__name__))
+            with self._lock:
+                self._done.append((args[0], type(failure).__name__))
+                following = self._next()
+            if following is not None:
+                self._start(following)
 
-    def _idle(self):
+    def _drain(self, args):
+        """Run ``args`` and every write waiting after it, in turn. Each end is published, and the next taken, under
+        the lock: ``busy``/``pending`` never show a gap between them, nor this write after its end is published."""
+        while args is not None:
+            try:
+                error = self._run(*args)
+            except Exception as failure:   # noqa: BLE001 - never a writer stuck running: it ends, said, the next runs.
+                error = type(failure).__name__
+            with self._lock:
+                self._done.append((args[0], error))
+                args = self._next()
+
+    def _next(self):
+        """(Under the lock.) The first waiting request, now running; None, and idle, when none waits."""
+        if not self._waiting:
+            self._running = None
+            return None
+        slot = next(iter(self._waiting))
+        args = self._waiting.pop(slot)
+        self._running = (args[0], slot)
+        return args
+
+    def _idle(self):   # The thread couldn't start (thread_start): nothing runs.
         with self._lock:
             self._running = None
 
-    def busy(self):
+    def busy(self, target=None):
+        """Whether a write-back runs or waits (for ``target`` only, when given)."""
         with self._lock:
-            return self._running is not None
+            if target is None:
+                return self._running is not None
+            path = _slot(target)
+            return (self._running is not None and self._running[1][0] == path
+                    or any(slot[0] == path for slot in self._waiting))
+
+    def pending(self):
+        """The keys of the write-backs whose end the caller has yet to take: running, waiting, or ended since the
+        last ``finished`` (one view under the lock, so none is ever between two of them)."""
+        with self._lock:
+            running = [self._running[0]] if self._running is not None else []
+            return running + [args[0] for args in self._waiting.values()] + [key for key, _error in self._done]
+
+    def ended(self):
+        """The keys of the write-backs ended and not yet taken by ``finished``."""
+        with self._lock:
+            return [key for key, _error in self._done]
 
     def finished(self):
-        """[(key, error or None)] completed since the last call."""
-        items = []
-        while True:
-            try:
-                items.append(self._done.get_nowait())
-            except queue.Empty:
-                return items
+        """[(key, error or None)] completed since the last call (``REPLACED``: a newer save of its file took its
+        place before it ran)."""
+        with self._lock:
+            items, self._done = self._done, []
+        return items
 
     def _run(self, key, blend, target, exporter, options, baked=(), stamp=None, saved=None, engine=None):
         error = None
@@ -192,7 +244,7 @@ class WriteBack:
                            "--python-expr", CHILD, "--", spec]
                 owned_paths.require_runnable(command[0])
                 completed = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                           timeout=TIMEOUT_SECONDS, env=_child_environment())
+                                           timeout=TIMEOUT_SECONDS, env=_child_environment(command[0]))
             if completed.returncode != 0:
                 text = (completed.stderr or b"").decode("utf-8", "replace")
                 error = text.strip().splitlines()[-1:] or ["failed"]
@@ -201,12 +253,12 @@ class WriteBack:
                     error = SUPERSEDED
         except (OSError, subprocess.SubprocessError) as failure:
             error = type(failure).__name__
-        with self._lock:   # Before its end is reported: ``busy`` then means a newer save, never this one.
-            again, self._again = self._again, None
-            self._running = again[0] if again is not None else None
-        self._done.put((key, error))
-        if again is not None:
-            self._run(*again)
+        return error
+
+
+def _slot(target):
+    """A destination file's queue slot: its path as the file system compares it."""
+    return os.path.normcase(os.path.abspath(target))
 
 
 def _expected(saved):
@@ -251,9 +303,12 @@ def angelo_binary():
     return bpy.app.binary_path
 
 
-def _child_environment():
-    """The child writes nothing of Angelo's own: no engine link, no update checks, no chat."""
+def _child_environment(binary=None):
+    """The child writes nothing of Angelo's own: no engine link, no update checks, no chat. On Linux it also gets the
+    package's library folder and the launcher's preload (app_launch.child_environment), for ``binary``, the program
+    the caller starts (this Angelo's executable when None)."""
+    from . import app_launch
     environ = dict(os.environ)
     environ.update(ANGELO_DISABLE_INTRO="1", ANGELO_AGENT_RUNTIME="off")
     environ.pop("ANGELO_LINK_RECORD", None)
-    return environ
+    return app_launch.child_environment(environ, binary or angelo_binary())

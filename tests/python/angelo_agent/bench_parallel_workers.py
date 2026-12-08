@@ -45,7 +45,9 @@ OUT.mkdir(parents=True, exist_ok=True)
 os.environ.update(ANGELO_DISABLE_DEFAULT_CHAT="1", ANGELO_CONNECTIONS_DIR=str(OUT / "accounts"),
                   ANGELO_STATE_DIR=str(OUT / "state"))
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # eval_addon_source, beside this script.
+import eval_addon_source  # noqa: E402  The add-on this app imports: the checkout's, or on another app its own.
+eval_addon_source.install()
 from angelo_agent import ui, worker_routing  # noqa: E402
 from angelo_agent.blender_tools import BlenderExecutor  # noqa: E402
 from angelo_agent.controller import Controller, pump_controller_tools  # noqa: E402

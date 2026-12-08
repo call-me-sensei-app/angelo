@@ -186,6 +186,135 @@ static PyObject *write_only(PyObject * /*self*/, PyObject *args)
   Py_RETURN_TRUE;
 }
 
+static PyObject *pre_save_post_cb = nullptr;
+
+static void pre_save_post_trampoline(const char *filepath,
+                                     const int save_answer,
+                                     const bool is_copy)
+{
+  if (!Py_IsInitialized() || pre_save_post_cb == nullptr) {
+    return;
+  }
+  PyGILState_STATE gilstate = PyGILState_Ensure();
+  PyObject *callback = Py_XNewRef(pre_save_post_cb);
+  if (callback != nullptr) {
+    PyObject *path = PyUnicode_DecodeFSDefault(filepath ? filepath : "");
+    if (path != nullptr) {
+      PyObject *ret = PyObject_CallFunction(
+          callback, "OiO", path, save_answer, is_copy ? Py_True : Py_False);
+      Py_DECREF(path);
+      if (ret == nullptr) {
+        PyErr_PrintEx(0);
+      }
+      else {
+        Py_DECREF(ret);
+      }
+    }
+    else {
+      PyErr_PrintEx(0);
+    }
+    Py_DECREF(callback);
+  }
+  PyGILState_Release(gilstate);
+}
+
+static PyObject *set_pre_save_post(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *callback = nullptr;
+  if (!PyArg_ParseTuple(args, "O:set_pre_save_post", &callback)) {
+    return nullptr;
+  }
+  if (!BLI_thread_is_main()) {
+    PyErr_SetString(PyExc_RuntimeError, "set_pre_save_post: main thread only");
+    return nullptr;
+  }
+  if (BPY_angelo_guard_thread_confined()) {
+    BPY_angelo_guard_raise("a confined script can't register a save hook",
+                           "_bpy._angelo_saved.set_pre_save_post");
+    return nullptr;
+  }
+  if (callback == Py_None) {
+    WM_angelo_post_write_set(nullptr);
+    Py_CLEAR(pre_save_post_cb);
+    Py_RETURN_NONE;
+  }
+  if (!PyCallable_Check(callback)) {
+    PyErr_SetString(PyExc_TypeError, "set_pre_save_post: expected a callable or None");
+    return nullptr;
+  }
+  PyObject *old = pre_save_post_cb;
+  pre_save_post_cb = Py_NewRef(callback);
+  WM_angelo_post_write_set(pre_save_post_trampoline);
+  Py_XDECREF(old);
+  Py_RETURN_NONE;
+}
+
+static PyObject *write_version_copy(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *path_object = nullptr;
+  if (!PyArg_ParseTuple(args, "O&:write_version_copy", PyUnicode_FSConverter, &path_object)) {
+    return nullptr;
+  }
+  const std::string path(PyBytes_AS_STRING(path_object));
+  Py_DECREF(path_object);
+  if (!BLI_thread_is_main()) {
+    PyErr_SetString(PyExc_RuntimeError,
+                    "write_version_copy: the open document is written on the main thread only");
+    return nullptr;
+  }
+  if (BPY_angelo_guard_thread_confined()) {
+    BPY_angelo_guard_raise("a confined script can't write a version copy of the document",
+                           "_bpy._angelo_saved.write_version_copy");
+    return nullptr;
+  }
+  ReportList reports;
+  BKE_reports_init(&reports, RPT_STORE);
+  const bool written = WM_angelo_write_version_copy(path.c_str(), &reports);
+  std::string message;
+  if (!written) {
+    if (char *text = BKE_reports_string(&reports, RPT_ERROR)) {
+      message = text;
+      MEM_delete(text);
+    }
+  }
+  BKE_reports_free(&reports);
+  if (!written) {
+    PyErr_Format(
+        PyExc_OSError, "write_version_copy: %s", message.empty() ? "the write failed" : message.c_str());
+    return nullptr;
+  }
+  Py_RETURN_TRUE;
+}
+
+static PyObject *save_answer_in_flight(PyObject * /*self*/, PyObject *args)
+{
+  int question = 0;
+  if (!PyArg_ParseTuple(args, "i:save_answer_in_flight", &question)) {
+    return nullptr;
+  }
+  return PyBool_FromLong(WM_angelo_save_answer_in_flight(question));
+}
+
+static PyObject *save_question_open(PyObject * /*self*/, PyObject *args)
+{
+  int question = 0;
+  if (!PyArg_ParseTuple(args, "i:save_question_open", &question)) {
+    return nullptr;
+  }
+  return PyBool_FromLong(WM_angelo_save_question_open(question));
+}
+
+static PyObject *write_depth(PyObject * /*self*/, PyObject * /*args*/)
+{
+  return PyLong_FromLong(WM_angelo_write_depth());
+}
+
+static void saved_module_free(void * /*module*/)
+{
+  WM_angelo_post_write_set(nullptr);
+  Py_CLEAR(pre_save_post_cb);
+}
+
 static PyMethodDef methods[] = {
     {"saved_file",
      saved_file,
@@ -205,6 +334,31 @@ static PyMethodDef methods[] = {
      METH_VARARGS,
      "write_only(path, ids): only these datablocks of the open file written to path, uncompressed, "
      "each as a save writes it, and nothing else of a save done; refused to a confined script."},
+    {"set_pre_save_post",
+     set_pre_save_post,
+     METH_VARARGS,
+     "set_pre_save_post(callback): register or clear the internal hook run immediately after "
+     "BLO_write_file succeeds and before save_post handlers run; refused to a confined script."},
+    {"write_version_copy",
+     write_version_copy,
+     METH_VARARGS,
+     "write_version_copy(path): write a Save Version copy of the open document with relative path "
+     "remapping and matching compression and thumbnail, without save handlers; refused to a "
+     "confined script."},
+    {"save_answer_in_flight",
+     save_answer_in_flight,
+     METH_VARARGS,
+     "save_answer_in_flight(question): whether an outer wm_file_write for question is currently "
+     "in flight on the call stack."},
+    {"save_question_open",
+     save_question_open,
+     METH_VARARGS,
+     "save_question_open(question): whether Save's confirmation question is still open in a live "
+     "popup or dialog."},
+    {"write_depth",
+     write_depth,
+     METH_NOARGS,
+     "write_depth(): current nesting depth of active wm_file_write calls on the main thread."},
     {nullptr, nullptr, 0, nullptr},
 };
 
@@ -217,7 +371,7 @@ static PyModuleDef module = {
     nullptr,
     nullptr,
     nullptr,
-    nullptr,
+    saved_module_free,
 };
 
 PyObject *BPY_angelo_saved_module()

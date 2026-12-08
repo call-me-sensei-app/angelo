@@ -6,10 +6,18 @@
  * \ingroup bke
  */
 
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+
 #include "DNA_meshdata_types.h"
 #include "DNA_pointcloud_types.h"
 
+#include "BLI_array.hh"
 #include "BLI_math_geom_c.hh"
+#include "BLI_math_vector.hh"
+#include "BLI_offset_indices.hh"
+#include "BLI_task.hh"
 
 #include "BKE_attribute.hh"
 #include "BKE_bvhutils.hh"
@@ -503,21 +511,63 @@ static std::unique_ptr<BVHTree, BVHTreeDeleter> create_tree_from_legacy_faces(
   return tree;
 }
 
+static inline bool is_finite_v3(const float3 &p)
+{
+  return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
+}
+
+static inline void tri_aabb_compute(const float3 &p0,
+                                    const float3 &p1,
+                                    const float3 &p2,
+                                    float r_bv[6])
+{
+  /* A triangle with any non-finite coordinate cannot produce valid intersections; emit the
+   * branch-refit empty identity box so it never poisons sibling or parent bounds with NaN/Inf. */
+  if (!is_finite_v3(p0) || !is_finite_v3(p1) || !is_finite_v3(p2)) [[unlikely]] {
+    r_bv[0] = FLT_MAX;
+    r_bv[1] = -FLT_MAX;
+    r_bv[2] = FLT_MAX;
+    r_bv[3] = -FLT_MAX;
+    r_bv[4] = FLT_MAX;
+    r_bv[5] = -FLT_MAX;
+    return;
+  }
+  const float3 min_co = math::min(math::min(p0, p1), p2);
+  const float3 max_co = math::max(math::max(p0, p1), p2);
+  r_bv[0] = min_co.x;
+  r_bv[1] = max_co.x;
+  r_bv[2] = min_co.y;
+  r_bv[3] = max_co.y;
+  r_bv[4] = min_co.z;
+  r_bv[5] = max_co.z;
+}
+
 static std::unique_ptr<BVHTree, BVHTreeDeleter> create_tree_from_tris(const Span<float3> positions,
                                                                       const Span<int> corner_verts,
                                                                       const Span<int3> corner_tris)
 {
-  std::unique_ptr<BVHTree, BVHTreeDeleter> tree = bvhtree_new_common(corner_tris.size());
-  if (!tree) {
+  const int tris_num = corner_tris.size();
+  std::unique_ptr<BVHTree, BVHTreeDeleter> tree = bvhtree_new_common(tris_num);
+  if (!tree || !BLI_bvhtree_prepare_aabb_leafs(tree.get(), tris_num)) {
     return {};
   }
-  for (const int tri : corner_tris.index_range()) {
-    float co[3][3];
-    copy_v3_v3(co[0], positions[corner_verts[corner_tris[tri][0]]]);
-    copy_v3_v3(co[1], positions[corner_verts[corner_tris[tri][1]]]);
-    copy_v3_v3(co[2], positions[corner_verts[corner_tris[tri][2]]]);
-    BLI_bvhtree_insert(tree.get(), tri, co[0], 3);
-  }
+  threading::parallel_for(IndexRange(tris_num), 4096, [&](const IndexRange range) {
+    constexpr int chunk_size = 256;
+    float bvs[chunk_size][6];
+    for (int64_t chunk_start = range.start(); chunk_start < range.one_after_last();
+         chunk_start += chunk_size)
+    {
+      const int count = int(std::min<int64_t>(chunk_size, range.one_after_last() - chunk_start));
+      for (int i = 0; i < count; i++) {
+        const int3 &tri = corner_tris[chunk_start + i];
+        tri_aabb_compute(positions[corner_verts[tri[0]]],
+                         positions[corner_verts[tri[1]]],
+                         positions[corner_verts[tri[2]]],
+                         bvs[i]);
+      }
+      BLI_bvhtree_insert_aabb_range(tree.get(), int(chunk_start), count, nullptr, bvs);
+    }
+  });
   BLI_bvhtree_balance(tree.get());
   return tree;
 }
@@ -528,33 +578,117 @@ static std::unique_ptr<BVHTree, BVHTreeDeleter> create_tree_from_tris(
     const Span<int> corner_verts,
     const Span<int3> corner_tris,
     const IndexMask &faces_mask,
-    const bool map_global_indices)
+    const bool map_global_indices,
+    Array<int3, 0> *r_local_corner_tris = nullptr)
 {
   if (faces_mask.size() == faces.size()) {
     /* Avoid accessing face offsets if the selection is full. */
     return create_tree_from_tris(positions, corner_verts, corner_tris);
   }
 
-  int tris_num = 0;
-  faces_mask.foreach_index_optimized<int>(
-      [&](const int i) { tris_num += mesh::face_triangles_num(faces[i].size()); });
+  Array<int> face_tri_offsets(faces_mask.size() + 1);
+  int mask_idx = 0;
+  faces_mask.foreach_index_optimized<int>([&](const int face) {
+    face_tri_offsets[mask_idx++] = mesh::face_triangles_num(faces[face].size());
+  });
+  const OffsetIndices<int> mask_tris = offset_indices::accumulate_counts_to_offsets(
+      face_tri_offsets);
+  const int tris_num = mask_tris.total_size();
 
   std::unique_ptr<BVHTree, BVHTreeDeleter> tree = bvhtree_new_common(tris_num);
-  if (!tree) {
+  if (!tree || !BLI_bvhtree_prepare_aabb_leafs(tree.get(), tris_num)) {
     return {};
   }
-  int i = 0;
-  faces_mask.foreach_index([&](const int face) {
-    for (const int tri : mesh::face_triangles_range(faces, face)) {
-      float co[3][3];
-      copy_v3_v3(co[0], positions[corner_verts[corner_tris[tri][0]]]);
-      copy_v3_v3(co[1], positions[corner_verts[corner_tris[tri][1]]]);
-      copy_v3_v3(co[2], positions[corner_verts[corner_tris[tri][2]]]);
-      const int index = map_global_indices ? tri : i;
-      BLI_bvhtree_insert(tree.get(), index, co[0], 3);
-      i++;
+
+  MutableSpan<int3> local_tris_span;
+  if (!map_global_indices && r_local_corner_tris != nullptr) {
+    r_local_corner_tris->reinitialize(tris_num);
+    local_tris_span = r_local_corner_tris->as_mutable_span();
+  }
+
+  if (tris_num < 4096) {
+    constexpr int chunk_size = 256;
+    float bvs[chunk_size][6];
+    int indices[chunk_size];
+    int chunk_start = 0;
+    int chunk_count = 0;
+    faces_mask.foreach_index([&](const int face) {
+      for (const int tri : mesh::face_triangles_range(faces, face)) {
+        const int3 &corner_tri = corner_tris[tri];
+        tri_aabb_compute(positions[corner_verts[corner_tri[0]]],
+                         positions[corner_verts[corner_tri[1]]],
+                         positions[corner_verts[corner_tri[2]]],
+                         bvs[chunk_count]);
+        if (map_global_indices) {
+          indices[chunk_count] = tri;
+        }
+        else if (!local_tris_span.is_empty()) {
+          local_tris_span[chunk_start + chunk_count] = corner_tri;
+        }
+        chunk_count++;
+        if (chunk_count == chunk_size) {
+          BLI_bvhtree_insert_aabb_range(tree.get(),
+                                        chunk_start,
+                                        chunk_count,
+                                        map_global_indices ? indices : nullptr,
+                                        bvs);
+          chunk_start += chunk_count;
+          chunk_count = 0;
+        }
+      }
+    });
+    if (chunk_count > 0) {
+      BLI_bvhtree_insert_aabb_range(tree.get(),
+                                    chunk_start,
+                                    chunk_count,
+                                    map_global_indices ? indices : nullptr,
+                                    bvs);
     }
-  });
+  }
+  else {
+    Array<int> face_indices(faces_mask.size());
+    faces_mask.to_indices<int>(face_indices);
+    threading::parallel_for(face_indices.index_range(), 1024, [&](const IndexRange range) {
+      constexpr int chunk_size = 256;
+      float bvs[chunk_size][6];
+      int indices[chunk_size];
+      int chunk_start = mask_tris[range.start()].start();
+      int chunk_count = 0;
+      for (const int mask_i : range) {
+        const int face = face_indices[mask_i];
+        for (const int tri : mesh::face_triangles_range(faces, face)) {
+          const int3 &corner_tri = corner_tris[tri];
+          tri_aabb_compute(positions[corner_verts[corner_tri[0]]],
+                           positions[corner_verts[corner_tri[1]]],
+                           positions[corner_verts[corner_tri[2]]],
+                           bvs[chunk_count]);
+          if (map_global_indices) {
+            indices[chunk_count] = tri;
+          }
+          else if (!local_tris_span.is_empty()) {
+            local_tris_span[chunk_start + chunk_count] = corner_tri;
+          }
+          chunk_count++;
+          if (chunk_count == chunk_size) {
+            BLI_bvhtree_insert_aabb_range(tree.get(),
+                                          chunk_start,
+                                          chunk_count,
+                                          map_global_indices ? indices : nullptr,
+                                          bvs);
+            chunk_start += chunk_count;
+            chunk_count = 0;
+          }
+        }
+      }
+      if (chunk_count > 0) {
+        BLI_bvhtree_insert_aabb_range(tree.get(),
+                                      chunk_start,
+                                      chunk_count,
+                                      map_global_indices ? indices : nullptr,
+                                      bvs);
+      }
+    });
+  }
   BLI_bvhtree_balance(tree.get());
   return tree;
 }
@@ -566,12 +700,21 @@ BVHTreeFromMesh bvhtree_from_mesh_corner_tris_ex(const Span<float3> vert_positio
                                                  const IndexMask &faces_mask,
                                                  const bool map_global_indices)
 {
-  return create_tris_tree_data(
-      create_tree_from_tris(
-          vert_positions, faces, corner_verts, corner_tris, faces_mask, map_global_indices),
-      vert_positions,
-      corner_verts,
-      corner_tris);
+  Array<int3, 0> local_corner_tris;
+  std::unique_ptr<BVHTree, BVHTreeDeleter> tree = create_tree_from_tris(vert_positions,
+                                                                        faces,
+                                                                        corner_verts,
+                                                                        corner_tris,
+                                                                        faces_mask,
+                                                                        map_global_indices,
+                                                                        &local_corner_tris);
+  BVHTreeFromMesh data = create_tris_tree_data(
+      std::move(tree), vert_positions, corner_verts, corner_tris);
+  if (!local_corner_tris.is_empty()) {
+    data.owned_corner_tris = std::move(local_corner_tris);
+    data.corner_tris = data.owned_corner_tris.as_span();
+  }
+  return data;
 }
 
 static BitVector<> loose_verts_no_hidden_mask_get(const Mesh &mesh)

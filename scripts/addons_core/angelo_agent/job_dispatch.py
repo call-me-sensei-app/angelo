@@ -22,9 +22,10 @@ def runner(window, request, workspace, target, resolved):
         return job_bakes.TextureBakeRunner(window, request, workspace, target, **(resolved or {}))
     if kind == "BAKE_MAPS":
         from .job_bake_maps import TextureSetRunner
-        aimed = (resolved or {}).get("targets") or ([target] if target is not None else ())   # One: ``target``.
-        return TextureSetRunner(window, request, workspace, aimed,
-                                (resolved or {}).get("sources", ()), (resolved or {}).get("cage"))
+        resolved = resolved or {}
+        aimed = resolved.get("targets") or ([target] if target is not None else ())   # One: ``target``.
+        return TextureSetRunner(window, request, workspace, aimed, resolved.get("sources", ()), resolved.get("cage"),
+                                pairs=resolved.get("pairs"), approved_outputs=resolved.get("approved_outputs"))
     if kind == "BAKE_PHYSICS":
         return job_bakes.PhysicsBakeRunner(window, request, workspace)
     if kind == "BAKE_SIMULATION":
@@ -38,5 +39,12 @@ def runner(window, request, workspace, target, resolved):
     if kind == "UV_LAYOUT":
         from .job_uv_layout import UvLayoutRunner
         return UvLayoutRunner(window, request, workspace, target)
+    if kind == "MOTION" and "between" in request:   # An in-between (MotionBricks), not motion from words.
+        from .job_motion_between import BetweenRunner
+        return BetweenRunner(window, request, workspace, target)
+    if kind == "MOTION":
+        from .job_motion import MotionRunner
+        return MotionRunner(window, request, workspace, target, (resolved or {}).get("path"),
+                            (resolved or {}).get("reach", ()))
     from .job_runners import ExportRunner
     return ExportRunner(window, request, workspace)

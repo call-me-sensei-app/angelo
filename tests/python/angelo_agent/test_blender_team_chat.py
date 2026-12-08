@@ -66,11 +66,20 @@ def chat():
 
 def view():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def drawn():
     return {item[0]: item for item in view().get("drawn_options", [])}
+
+
+def settled(action, value=None):
+    v = view()
+    rect = next((r for r, a, val in v.get("hits", []) if a == action and (value is None or val == value)), None)
+    if rect is None:
+        return False
+    tracker = v.get("connect_settle")
+    return tracker is None or tracker.lands(rect[0] + rect[2] / 2, rect[1] + rect[3] / 2, action=action)
 
 
 def click(action, value=None):
@@ -194,7 +203,7 @@ def tick():
             state["phase"] = "team_row"
             return .2
         if phase == "team_row":
-            if not wait(phase, lambda: "team" in drawn()):
+            if not wait(phase, lambda: "team" in drawn() and settled("welcome_team")):
                 return .1
             capture("team-1-signed-out.png")
             click("welcome_team")
@@ -238,7 +247,8 @@ def tick():
             state["phase"] = "admin_no_seat"
             return .2
         if phase == "admin_no_seat":
-            if not wait(phase, lambda: row() == ("No seat in Northwind Studio", "Assign yourself a seat in People")):
+            if not wait(phase, lambda: row() == ("No seat in Northwind Studio", "Assign yourself a seat in People")
+                        and settled("welcome_team")):
                 return .1
             capture("team-3-no-seat-admin.png")
             click("welcome_team")

@@ -615,19 +615,20 @@ static void unpack_generate_paths(const char *filepath,
 
 /** Angelo: the RNA type whose `filepath` a packed data-block's file is (BLI_angelo_writers.hh: a writer names the
  * type its input is defined on). */
-static const char *angelo_packed_rna_type(const ID &id)
+static angelo_writers::Property angelo_packed_filepath(const ID &id)
 {
+  using angelo_writers::Property;
   switch (GS(id.name)) {
     case ID_IM:
-      return "Image";
+      return Property::Image_filepath;
     case ID_SO:
-      return "Sound";
+      return Property::Sound_filepath;
     case ID_VF:
-      return "VectorFont";
+      return Property::VectorFont_filepath;
     case ID_VO:
-      return "Volume";
+      return Property::Volume_filepath;
     default:
-      return "ID"; /* No such property: the writers' gate judges every write from it (it fails closed). */
+      return Property::UnknownPath; /* No known RNA property. The writer must still judge the path. */
   }
 }
 
@@ -644,14 +645,15 @@ char *BKE_packedfile_unpack(Main *bmain,
   if (id != nullptr) {
     /* Angelo: the unpacked file's path is built from the data-block's file and, unpacked locally, its name
      * (BLI_angelo_writers.hh). */
-    const char *type = angelo_packed_rna_type(*id);
+    using angelo_writers::InputKind;
+    using angelo_writers::Property;
     Vector<angelo_writers::Input, 3> inputs = {
-        {id, id, type, "filepath"}, {id, nullptr, type, GS(id->name) == ID_IM ? "filepath_raw" : "filepath"}};
+        {InputKind::Location, id, id, angelo_packed_filepath(*id)}};
     /* Both paths are named after the data-block when its packed file's path has no file name (a generated image),
      * whatever `how` (unpack_generate_paths; the re-read of 70600d6438b, MUST-2: a name is an input exactly where
      * the path uses it). */
     if (orig_file_path == nullptr || BLI_path_basename(orig_file_path)[0] == '\0') {
-      inputs.append({id, nullptr, "ID", "name"});
+      inputs.append({InputKind::NamePart, id, id, Property::ID_name});
     }
     const angelo_writers::InputScope scope(inputs);
     unpack_generate_paths(
@@ -810,7 +812,8 @@ int BKE_packedfile_unpack_all_libraries(Main *bmain, ReportList *reports)
   for (lib = bmain->libraries.first(); lib; lib = static_cast<Library *>(lib->id.next)) {
     if (lib->packedfile && lib->filepath[0]) {
       /* Angelo: a library unpacks to the file it names (BLI_angelo_writers.hh). */
-      const angelo_writers::Input inputs[] = {{&lib->id, lib, "Library", "filepath"}};
+      const angelo_writers::Input inputs[] = {
+          {angelo_writers::InputKind::Location, &lib->id, lib, angelo_writers::Property::Library_filepath}};
       const angelo_writers::InputScope scope(inputs);
 
       newname = BKE_packedfile_unpack_to_file(reports,

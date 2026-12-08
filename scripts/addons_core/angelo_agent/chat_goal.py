@@ -10,6 +10,7 @@ chip is one full-width row at the top of the composer's chips (``chip_shown`` re
 """
 
 from . import goal_state as G, ui_kit_controls, ui_tokens
+from . import scissor_rect
 from .ui_text import iface_, n_
 
 WIDTH, PAD, ROW = 360, 14, 46
@@ -146,31 +147,50 @@ def _pill(view, x, y, label, fill, color):
     return width
 
 
-def draw_chip(view, state, controller, x, y, width):
-    """The chip at ``(x, y)``, ``width`` wide and 40 tall; registers its hits."""
+def draw_chip(view, state, controller, x, y, width, height=40):
+    """The chip at ``(x, y)``, ``width`` wide and ``height`` tall (40 full, compact when tight); registers its hits."""
     parts = chip_parts(controller)
     if parts is None:
         return
+    compact = height < 40
     edge = {"teal": ui_tokens.TEAL, "amber": ui_tokens.AMBER, "muted": view.LINE}[parts["tone"]]
-    view.shape(x, y, width, 40, edge, 9)
-    view.shape(x + 1, y + 1, width - 2, 38, ui_tokens.TEAL_TINT, 8)
-    view.shape(x + 10, y + 12, 16, 16, edge, 8)   # A target: the goal's glyph, as in the + menu.
-    view.shape(x + 12, y + 14, 12, 12, ui_tokens.TEAL_TINT, 6)
-    view.shape(x + 15, y + 17, 6, 6, edge, 3)
+    radius = min(9, height / 2)
+    view.shape(x, y, width, height, edge, radius)
+    if width > 2 and height > 2:
+        view.shape(x + 1, y + 1, width - 2, height - 2, ui_tokens.TEAL_TINT, max(0, radius - 1))
+    if not compact:
+        view.shape(x + 10, y + 12, 16, 16, edge, 8)   # A target: the goal's glyph, as in the + menu.
+        view.shape(x + 12, y + 14, 12, 12, ui_tokens.TEAL_TINT, 6)
+        view.shape(x + 15, y + 17, 6, 6, edge, 3)
+    text_x = x + (8 if compact else 34)
     right = x + width - 30
+    pill_h = min(22, height)
+    pill_y = y + (height - pill_h) / 2 if compact else y + 9
     for label, action in reversed(parts["buttons"]):
         pill = view.measure(label, 11) + 16
+        if right - pill - 6 < text_x + 16:   # Narrow chip: keep the card hit usable; + > This chat carries the pill.
+            continue
         right -= pill + 6
-        _pill(view, right, y + 9, label, ui_tokens.TEAL_SOFT, ui_tokens.TEAL)
-        state["hits"].append(((right, y + 9, pill, 22), "goal_action", action))
-    text_width = max(40, right - (x + 34) - 6)
-    view.text(view.elide(parts["title"], text_width, 12), x + 34, y + 23, 12)
-    view.text(view.elide(parts["caption"].upper(), text_width, 10), x + 34, y + 8, 10,
-              edge if parts["tone"] != "muted" else view.MUTED)
-    view.icon("close", x + width - 12, y + 25)
-    state["hits"].append(((x + width - 26, y + 13, 26, 27), "goal_action", parts["close"]))
-    state["goal_anchor"] = (x, y, width, 40)
-    state["hits"].append(((x, y, max(1, right - x), 40), "goal", None))   # The rest opens the card.
+        if compact:
+            view.shape(right, pill_y, pill, pill_h, ui_tokens.TEAL_SOFT, pill_h / 2)
+            view.text(label, right + 8, pill_y + max(2, (pill_h - 11) / 2 + 1), 11, ui_tokens.TEAL)
+        else:
+            _pill(view, right, y + 9, label, ui_tokens.TEAL_SOFT, ui_tokens.TEAL)
+        state["hits"].append(((right, pill_y, pill, pill_h), "goal_action", action))
+    text_width = max(8, right - text_x - 6)
+    if compact:
+        view.text(view.elide(parts["title"], text_width, 12), text_x, y + height / 2 - 4, 12)
+    else:
+        view.text(view.elide(parts["title"], text_width, 12), text_x, y + 23, 12)
+        view.text(view.elide(parts["caption"].upper(), text_width, 10), text_x, y + 8, 10,
+                  edge if parts["tone"] != "muted" else view.MUTED)
+    close_h = min(height, 27)
+    close_y = y + height - close_h
+    view.icon("close", x + width - 12, close_y + close_h / 2 if compact else y + 25)
+    state["hits"].append(((x + width - 26, close_y, 26, close_h), "goal_action", parts["close"]))
+    state["goal_anchor"] = (x, y, width, height)
+    if right > x:
+        state["hits"].append(((x, y, right - x, height), "goal", None))   # The rest opens the card.
 
 
 # The card ----------------------------------------------------------------------------------------------------------
@@ -270,18 +290,12 @@ def draw(view, state, controller, width, height):
     state["popup_rect"] = (x, y, w, h)
     view.shape(x, y, w, h, view.LINE, 15)
     view.shape(x + 1, y + 1, w - 2, h - 2, view.POPOVER, 14)
-    old_scissor = gpu.state.scissor_get()
-    gpu.state.scissor_test_set(True)
-    gpu.state.scissor_set(*view._scissor(x + 1, y + 1, w - 2, h - 2))
-    try:
+    with scissor_rect.clip(*view._scissor(x + 1, y + 1, w - 2, h - 2)):   # The caller's scissor back after.
         top, left = y + h - PAD, x + PAD
         for kind, block_height, data in blocks:
             bottom = top - block_height
             _draw_block(view, state, kind, data, left, inner, top, bottom)
             top = bottom
-    finally:
-        gpu.state.scissor_set(*old_scissor)
-        gpu.state.scissor_test_set(False)
 
 
 def _draw_block(view, state, kind, data, left, inner, top, bottom):

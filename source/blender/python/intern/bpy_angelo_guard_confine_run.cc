@@ -10,15 +10,21 @@
 
 #include <Python.h>
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "bpy_angelo_guard_authority.hh"
+#include "bpy_angelo_guard_confine_chats_code.hh"
 #include "bpy_angelo_guard_confine_intern.hh"
 #include "bpy_angelo_guard_confine_journal.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
+#include "bpy_angelo_guard_confine_pipeline.hh"
+#include "bpy_angelo_guard_confine_writer_restore.hh"
 #include "bpy_angelo_guard_sha256.hh"
 
 namespace blender::angelo_guard {
@@ -161,12 +167,16 @@ PyObject *guard_run_confined(PyObject * /*self*/, PyObject *args, PyObject *kwar
     }
   }
   /* What runs here is the agent's, whatever file name it and its constants were compiled under; if its whole tree
-   * can't be made agent code, nothing runs. */
+   * can't be made agent code, nothing runs. The region runs for the call's chat (`<chat id>/<call id>`, the key the
+   * authority admitted), and its whole tree is that chat's code (frames_belong). A key without a chat id: none. */
   if (!taint(code)) {
     Py_DECREF(code);
     PyErr_NoMemory();
     return nullptr;
   }
+  const char *slash = std::strchr(call, '/');
+  const int chat = chat_handle(slash ? std::string(call, size_t(slash - call)) : std::string());
+  code_chats_record(code, chat);
   armed.store(true);
   journal_watch_loaded(); /* Modules loaded since: their namespaces are journaled too. */
   PyObject *snapshots = run_sweeps_begin(); /* As Angelo, before the script starts. */
@@ -180,8 +190,17 @@ PyObject *guard_run_confined(PyObject * /*self*/, PyObject *args, PyObject *kwar
       return nullptr;
     }
   }
+  /* Its own folder is open to it, and no other chat's (Folders::chat_parents). */
+  const RunChat chat_scope(chat);
+  WriterRestoreScope writer_restore(chat);
   const RegionMark region = region_enter();
-  PyObject *result = PyEval_EvalCode(code, globals, globals);
+  /* A check that couldn't be installed (a colour library callable, a native gate) leaves a way open: no script runs
+   * (fail closed); the refusal names the check. */
+  const std::vector<std::string> &ungated = colour_install_failures();
+  PyObject *result = ungated.empty() ? PyEval_EvalCode(code, globals, globals) :
+                                       (refuse(install_failure_reason(ungated.front()),
+                                               install_failure_detail(ungated.front()).c_str()),
+                                        nullptr);
   Py_DECREF(code);
   /* Still confined: the executor's read-back becomes plain data. The namespace stays (functions the script left
    * keep their globals); what it made, its garbage included, is confined at the region's end. */
@@ -197,6 +216,7 @@ PyObject *guard_run_confined(PyObject * /*self*/, PyObject *args, PyObject *kwar
   PyObject *journaled = PyList_New(0);
   pending = false;
   region_leave(region, journaled, globals);
+  writer_restore.finish();
   PyObject *findings = run_sweeps_end(snapshots); /* As Angelo, after the script has left the stack. */
   if (journaled != nullptr && findings != nullptr) {
     PyList_SetSlice(findings, 0, 0, journaled);

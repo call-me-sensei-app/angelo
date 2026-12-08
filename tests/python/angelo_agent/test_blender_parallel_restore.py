@@ -28,7 +28,6 @@ import sys
 import tempfile
 import traceback
 from pathlib import Path
-from types import SimpleNamespace
 
 import bpy
 
@@ -68,8 +67,7 @@ def run_checks():
     worker_sessions._parts["w1"] = (1, "Seat", part)
     parts = {1: (None, part)}
 
-    def window():   # Read again after a load.
-        return SimpleNamespace(scene=bpy.context.scene, view_layer=bpy.context.view_layer)
+    window = ui.main_window   # Resolve the current native window again after a load.
 
     def refusal():
         try:
@@ -212,7 +210,7 @@ def run_checks():
         check("away_the_merge_is_refused_by_its_admission", admitted is not None and admitted.code == "STALE_CONTEXT"
               and "'Kitchen'" in str(admitted), str(admitted))
         try:
-            worker_merge.merge(lead, SimpleNamespace(scene=kitchen, view_layer=kitchen.view_layers[0]),
+            worker_merge.merge(lead, main,
                                worker_merge.validate({"parts": [{"worker": 2}]}), parts, lambda number: "Leg", {})
             merged = None
         except RefusalError as error:

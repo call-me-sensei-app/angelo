@@ -33,6 +33,7 @@ from angelo_agent.provider_registry import CODING, GENAI, SPECS, HTTP_MODES, EXT
 from angelo_agent.api_connections import ApiConnections
 from angelo_agent.chat_settings import normalize_models
 from angelo_agent.chat_popovers import model_rows
+from angelo_agent import gemini_subscription, remote_features
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # qa_boot, inside the app.
 import qa_boot  # noqa: E402  (Angelo's start-up is over: the shared boot gate)
 
@@ -49,10 +50,17 @@ def probe_url(mode):
 
 def transport(request):
     requests.append(request.full_url)
+    assert request.get_method() == "GET"
+    if request.full_url.endswith("/token_plan/remains"):
+        return {"base_resp": {"status_code": 0, "status_msg": "success"},
+                "model_remains": [{"model_name": "MiniMax-M*", "current_interval_total_count": 1500,
+                                   "current_interval_usage_count": 1400}]}
+    if request.full_url.endswith("/usages"):
+        return {"user": {"membership": {"level": "LEVEL_MODERATO"}}}
     # Several modes can share one probe URL (Gemini Images and the Gemini coding agent both list Google's models):
     # like the real endpoint, the answer lists the models of every mode behind that URL.
     modes = sorted(m for m in HTTP_MODES if SPECS[m]["probe"] and request.full_url == probe_url(m))
-    assert modes and request.get_method() == "GET"
+    assert modes
     mode, models = modes[0], [m for each in modes for m in SPECS[each]["models"]]
     if mode == "tripo_api":
         return {"code": 0, "data": {"balance": 100.25}}
@@ -177,7 +185,7 @@ def tick():
             for mode in sorted(HTTP_MODES):
                 spec = SPECS[mode]
                 result = __import__("angelo_agent.grant_guard").grant_guard.stand_in().new_connection('EXEC_DEFAULT', group=spec["group"], provider=spec["provider"],
-                    method="API_KEY", connection_name=spec["name"], api_key=KEY)
+                    method=spec["method"], connection_name=spec["name"], api_key=spec.get("key_prefix", "") + KEY)
                 assert 'FINISHED' in result, mode
             state["phase"] = "checks"
             save()
@@ -192,7 +200,8 @@ def tick():
             ui.draw_ai_providers(layout, bpy.context)
             state["checks"]["both_groups_draw_in_native_preferences"] = "Coding agents" in layout.labels and "Media generation" in layout.labels   # provider_registry titles
             state["checks"]["no_exclusive_provider_buttons"] = not any(name == "angelo.connection_use" for name,_ in layout.operators)
-            probes = len([m for m in HTTP_MODES if SPECS[m]["probe"]])   # One free check per mode that has one.
+            probes = sum(bool(SPECS[m]["probe"]) + bool(SPECS[m].get("plan_probe")) + bool(SPECS[m].get("usage_probe"))
+                         for m in HTTP_MODES)   # Free non-billable checks per mode.
             state["checks"]["nonbillable_checks_only"] = len(requests) == probes and all("generations" not in u for u in requests)
             state["checks"]["all_genai_service_bindings_created"] = all(ui.generation_binding(r["id"]).model_ids for r in ui.generation_connections())
             seedream = next(r for r in store.records.values() if r["mode"] == "seedream_api")
@@ -214,7 +223,7 @@ def tick():
             state["checks"]["genai_never_enters_chat_model_pool"] = not any(m["provider"] in HTTP_MODES - EXTERNAL_CODEX_MODES for m in choices)
             rows = model_rows(choices, "", controller.selection_connection_id)
             state["checks"]["one_default_not_two_recommended_options"] = sum(r["kind"] == "default" for r in rows) == 1 and not any(r["name"] == "Default (recommended)" for r in rows)
-            state["checks"]["generic_provider_groups"] = sum(r["kind"] == "provider" for r in rows) == CODING_CONNECTIONS
+            state["checks"]["generic_provider_groups"] = sum(r["kind"] == "provider" for r in rows) == len({"OPENAI", "ANTHROPIC"} | {SPECS[m]["provider"] for m in EXTERNAL_CODEX_MODES})
             kimi = next(r for r in store.records.values() if r["mode"] == "kimi_api")
             conversation = controller.state["id"]
             __import__("angelo_agent.grant_guard").grant_guard.stand_in().select_model(connection_id=kimi["id"], model="kimi-k3")
@@ -235,10 +244,15 @@ def tick():
         if state["phase"] == "models":
             capture("five-coding-provider-model-picker.png", window)
             with bpy.context.temp_override(window=window, area=area, region=region):
-                view = chat_view._views[area.as_pointer()]
+                view = chat_view._views[area.session_uid]
                 for character in "MiniMax":
                     chat_view.popover_event(bpy.context, ui.get_controller(), view, event('TEXTINPUT', character), 0, 0)
-                state["checks"]["native_picker_search_filters_provider"] = [r["id"] for r in view["popover"]["rows"] if r["kind"] == "model"] == ["MiniMax-M3"]
+                minimax_ids = {r["id"] for r in ui.connections().records.values() if r["mode"] in {"minimax_api", "minimax_plan"}}
+                minimax_rows = [r for r in view["popover"]["rows"] if r["kind"] == "model"]
+                state["checks"]["native_picker_search_filters_provider"] = (
+                    len(minimax_rows) == 2
+                    and {r["value"] for r in minimax_rows} == {(cid, "MiniMax-M4") for cid in minimax_ids}
+                )
             state["phase"] = "search"
             return .4
         if state["phase"] == "search":
@@ -252,7 +266,7 @@ def tick():
             from angelo_agent import providers_page_host as page
             # The page's input starts from a timer after its first frame; a loaded machine takes longer than 0.4 s.
             state["page_waits"] = state.get("page_waits", 0) + 1
-            if prefs.as_pointer() not in page._modals and state["page_waits"] < 30:
+            if prefs.session_uid not in page._modals and state["page_waits"] < 30:
                 return .2
             capture("coding-and-generative-connections.png", prefs)
             area = next(a for a in prefs.screen.areas if a.type == 'PREFERENCES')
@@ -260,9 +274,19 @@ def tick():
             drawn = page.states_drawn[-1] if page.states_drawn else {}
             plan = page.plan_for(region)
             state["checks"]["canvas_page_draws_both_groups"] = {"Coding agents", "Media generation"} <= set(drawn.get("sections", ()))
+            gemini_visible = remote_features.enabled(gemini_subscription.MODE, ui.state_directory())
+            # Connect Gemini only where the feed shows it and the person can use it (CLI found, individual); else
+            # its notice says why, with no action. Never in the New connection form's methods.
+            gemini_offered = gemini_visible and gemini_subscription.offerable()
+            state["checks"]["gemini_subscription_connects_only_when_offered"] = (
+                (gemini_subscription.NAME in drawn.get("rows", ())) == gemini_visible
+                and (gemini_offered or not gemini_visible or "Unavailable" in drawn.get("chips", ()))
+                and plan is not None
+                and any(value == gemini_subscription.MODE for _, _, value in plan.hits) == gemini_offered
+                and "SUBSCRIPTION" not in provider_registry.methods(CODING, "GOOGLE"))
             state["checks"]["canvas_page_rows_and_chips"] = "ChatGPT" in drawn.get("rows", ()) and "Available in chat" in drawn.get("chips", ())
             state["checks"]["canvas_page_controls_hit_testable"] = plan is not None and {"add", "edit", "menu", "toggle"} <= {h[1] for h in plan.hits}
-            state["checks"]["canvas_page_input_running"] = prefs.as_pointer() in page._modals
+            state["checks"]["canvas_page_input_running"] = prefs.session_uid in page._modals
             # The hero is the raven banner when the art is present (an undownloaded LFS asset: the drawn mark).
             from angelo_agent import providers_page_model
             state["checks"]["canvas_page_hero_art"] = plan is not None and (

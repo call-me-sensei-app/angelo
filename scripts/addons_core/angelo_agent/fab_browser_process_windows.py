@@ -18,13 +18,13 @@ import uuid
 from .child_process import ChildProcess, ChildCleanupUnavailable
 from .fab_browser_pipes_windows import WindowsPipes, PipeCleanupUnavailable
 from .fab_browser_profile_windows import PrivateWindowsProfile, ProfileUnavailable
-from .fab_browser_process import BrowserUnavailable, MAX_MESSAGE, browser_environment
+from .fab_browser_process import BrowserUnavailable, MAX_MESSAGE, SIGN_IN_PAGE, browser_environment
 
 
 class WindowsBrowserCleanupUnavailable(BrowserUnavailable):
     """Retain the exact browser/pipe/profile owners; never erase an unproved live profile."""
     def __init__(self, owner, cleanup_error):
-        super().__init__('DRAIN_UNPROVED')
+        super().__init__('DRAIN_UNPROVED', reason=getattr(cleanup_error, 'code', None))
         self.owner,self.cleanup_error=owner,cleanup_error
 
 
@@ -44,7 +44,7 @@ def chrome_program():
 
 class WindowsBrowserProcess:
     """Same serialized call/close/profile interface; only the native Windows transport differs."""
-    def __init__(self,root=None,*,program=None,profile_lease=None,manual_login=False,
+    def __init__(self,root=None,*,program=None,profile_lease=None,manual_login=False,startup_stop=None,
                  _pipes=None,_profile=None,_child=None,_clock=time.monotonic):
         if type(manual_login) is not bool:
             raise BrowserUnavailable('LOGIN_MODE_INVALID')
@@ -104,9 +104,11 @@ class WindowsBrowserProcess:
             with pipe_scope as (pipe_arguments,spawn_options):
                 managed_arguments=() if manual_login else ('--restore-last-session', '--no-startup-window')
                 arguments=(program,'--user-data-dir='+str(self.profile),*managed_arguments,*pipe_arguments,
-                           '--no-first-run','--no-default-browser-check','--new-window',
-                           'https://www.fab.com/' if manual_login else 'about:blank')
+                           '--no-first-run','--no-default-browser-check','--new-window','--allow-browser-signin=false',
+                           SIGN_IN_PAGE if manual_login else 'about:blank')
                 self._launch_arguments=arguments
+                if startup_stop is not None and startup_stop.is_set():
+                    raise BrowserUnavailable('CANCELLED')
                 try:
                     self._spawn_attempted=True  # A lost native return is never a pre-spawn abort.
                     self._process=child_factory(arguments,retain_job=True,stdin=subprocess.DEVNULL,
@@ -131,6 +133,8 @@ class WindowsBrowserProcess:
                 self.close()
             except BaseException as cleanup:
                 raise WindowsBrowserCleanupUnavailable(self,cleanup) from primary
+            if isinstance(primary,BrowserUnavailable) and primary.code=='CANCELLED':
+                raise
             raise BrowserUnavailable('START_FAILED') from primary
 
     def _verify_profile(self):

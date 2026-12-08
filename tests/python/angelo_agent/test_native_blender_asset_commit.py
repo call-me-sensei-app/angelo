@@ -85,6 +85,37 @@ class AssetCommitTests(unittest.TestCase):
         self.assertTrue(caught.exception.scene_unchanged)
         self.assertEqual([call for call in self.api.calls if call[0] == 'finish'], [('finish', False)])
 
+    def test_one_file_recovery_message_follows_the_native_receipt(self):
+        from angelo_agent import one_file_feedback, team_library_host
+
+        target = SimpleNamespace(require_context=Mock())
+        checkpoint = '31bc9950-7500-46c7-b598-d0f18d71b1a7'
+        transaction = '252f15f1-c1ad-4d02-9915-fdbaa7fd6b4b'
+        cases = ((False, True, None, one_file_feedback.ASSET_RECOVERY),
+                 (None, False, checkpoint, one_file_feedback.PUBLICATION_UNKNOWN),
+                 (True, False, checkpoint, one_file_feedback.PUBLISHED),
+                 (True, False, None, one_file_feedback.CHECKPOINT_UNAVAILABLE))
+        for published, recoverable, bound, expected in cases:
+            with self.subTest(published=published, recoverable=recoverable, bound=bound):
+                target.checkpoint = ('94852008-0e19-4b13-aa17-d1b2dd36f371', bound) if bound else None
+                binding = (*target.checkpoint, transaction) if bound else None
+                final = dict(self.api.state, state='RECOVERY_REQUIRED', published=published,
+                             recovery_required=True, recoverable=recoverable)
+                with patch.object(commit, '_recovery_owner', None), patch.object(commit, 'native_api', return_value=self.api), \
+                     patch.object(self.api, 'asset_begin', return_value=self.api.scope), \
+                     patch.object(self.api, 'asset_checkpoint', return_value=binding, create=True), \
+                     patch.object(self.api, 'asset_finish', return_value=final) as finish:
+                    with self.assertRaises(ImportFailed) as caught:
+                        commit.one_file(None, 'obj', 'Import fixture', lambda: {}, target=target)
+                    finish.assert_called_once_with(self.api.scope, keep=True)
+                result = team_library_host._finish_failure(caught.exception, True)
+                self.assertTrue(result['partial_changes_possible'])
+                facts = dict(final)
+                if bound:
+                    facts.update(request_checkpoint=bound, transaction=transaction)
+                self.assertEqual(result['native_import'], facts)
+                self.assertEqual(one_file_feedback.recovery_message(result), expected)
+
     def test_cancel_before_copy_cannot_recreate_folder_or_enter_native_scope(self):
         self.payload = commit.AssetCommit(self.row, deadline=__import__('time').monotonic()+60,
                                          api=self.api, payload_format='glb')

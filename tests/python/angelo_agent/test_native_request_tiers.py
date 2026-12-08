@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Each model request is priced at its own tier, wherever usage is summed (request_tiers.py).
 
-A model with a price step (GPT above 272K input tokens, Haiku 5.5 above 100K, Grok above 200K, MiniMax above 512K)
+A model with a price step (GPT above 272K input tokens, Haiku 5.5 above 100K, Grok above 200K)
 bills a request above it at higher rates for that whole request. A turn's usage is a sum of its requests, so the
 runtimes' per-request counts are folded into ``above_step``: per known step, the tokens of the requests above it.
 Sums of sums stay exact, so a chat's usage is priced as (total - above) at base rates plus above at the higher
@@ -54,15 +54,17 @@ class FoldTests(unittest.TestCase):
         folded = request_tiers.added(request_tiers.fold(first), request_tiers.fold(second))
         self.assertEqual(folded, request_tiers.fold(first + second))
         self.assertEqual(folded["272000"]["requests"], 2)
-        self.assertEqual(folded["512000"], dict(request(600_000, read=500_000, write=10_000), requests=1))
+        self.assertEqual(folded["200000"]["requests"], 2)
+        self.assertNotIn("512000", folded)
         self.assertNotIn("100000", request_tiers.fold([request(100_000)]))   # At the step: base rates.
         self.assertEqual(request_tiers.fold([request(100_001)])["100000"]["requests"], 1)
 
     def test_a_chat_of_many_requests_is_priced_at_each_requests_own_tier(self):
         requests = [request(250_000, read=240_000), request(300_000, read=280_000, write=5_000),
-                    request(400_000, read=390_000)]
+                    request(600_000, read=550_000)]
         usage = dict(request_tiers.summed(requests), requests=3, turns=1, above_step=request_tiers.fold(requests))
-        for model in (SOL, "gpt-6.2-astra", "claude-haiku-5-5", "grok-4.6", "claude-opus-5-5"):
+        for model in (SOL, "gpt-6.2-astra", "claude-haiku-5-5", "grok-4.7", "grok-4.6", "claude-opus-5-5",
+                      "MiniMax-M4", "MiniMax-M3", "kimi-k3.1-pro", "k3.1-pro", "kimi-k3", "k3"):
             with self.subTest(model=model):
                 expected = round(usd(requests, model), 4)
                 self.assertAlmostEqual(usage_meter.entry({"requested_model": model}, usage)["usd"], expected, places=4)

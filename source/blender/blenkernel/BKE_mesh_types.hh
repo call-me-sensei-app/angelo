@@ -178,6 +178,9 @@ struct MeshTopologySeal {
 };
 
 struct MeshRuntime {
+  /** Lifetime token for an Angelo viewport stand-in. Only the source mesh owns this token. */
+  std::shared_ptr<Mesh *> angelo_preview_reference;
+
   /** See #MeshTopologySeal. Only ever read and written from the main thread. */
   MeshTopologySeal topology_seal;
 

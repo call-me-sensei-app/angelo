@@ -1,0 +1,276 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""The Anime & Stylized card (``card_host``): non-modal corner card over the 3D view.
+
+Provides one-click access to Angelo's Wave 2.5 anime & stylized toolkit: stepped cel shaders
+(EEVEE Cel, NPR Light, Cycles Toon; 2/3/4 bands), inverted-hull ink outlines, ellipsoidal face
+normals (live modifier or baked), GPv3 Line Art, stylized hair strands, and 3-point anime lighting.
+Every action runs an Undoable operator through ``source`` (``anime_ui.Live``); this module imports
+no Blender so its layout and state machine stay host-tested in LTR and RTL.
+"""
+
+from dataclasses import dataclass
+
+from . import card_fold, card_keep_clear as keep, card_kit as kit
+from .ui_text import iface_, is_rtl, join, list_join, language, n_
+
+KIND = "anime_toolkit"
+WIDTH = 400
+SHOWN_NAMES = 3
+
+TITLE = n_("Anime & Stylized")
+NO_MESH = n_("Select a mesh in the 3D view")
+CEL_SECTION = n_("Cel Shader")
+BANDS_LABEL = n_("Bands")
+APPLY_CEL = n_("Apply Cel Shader")
+OUTLINE_SECTION = n_("Outline & Normals")
+OUTLINE_LABEL = n_("Inverted-Hull Outline")
+APPLY_OUTLINE = n_("Apply Outline")
+NORMALS_LABEL = n_("Ellipsoidal Face Normals")
+APPLY_NORMALS = n_("Apply Normals")
+EXTRAS_SECTION = n_("Line Art, Hair & Lighting")
+ADD_LINEART = n_("GPv3 Line Art")
+ADD_HAIR = n_("Stylized Hair Strand")
+ADD_LIGHTING = n_("3-Point Anime Lighting")
+DONE = n_("Done")
+
+CYCLES_WARN = n_("EEVEE Cel and NPR Light use EEVEE-only shader nodes. Switch to Cycles Toon or change the render engine to EEVEE.")
+
+STYLES = (
+    ("EEVEE_CEL", n_("EEVEE Cel")),
+    ("NPR_LIGHT", n_("NPR Light")),
+    ("CYCLES_TOON", n_("Cycles Toon")),
+)
+BANDS = ((2, "2"), (3, "3"), (4, "4"))
+OUTLINE_PRESETS = (
+    ("thin", n_("Thin"), 0.003),
+    ("medium", n_("Medium"), 0.008),
+    ("bold", n_("Bold"), 0.016),
+)
+NORMALS_MODES = (
+    ("modifier", n_("Modifier")),
+    ("bake", n_("Bake Apply")),
+)
+ENGINE_LABELS = {
+    "BLENDER_EEVEE": "EEVEE",
+    "BLENDER_EEVEE_NEXT": "EEVEE",
+    "CYCLES": "Cycles",
+    "BLENDER_WORKBENCH": "Workbench",
+}
+WARN_KIND, ERROR_KIND, SUCCESS_KIND = "warn", "error", "success"   # i18n: ui_kit_status notice kinds, never shown
+
+
+def engine_label(engine_id):
+    return ENGINE_LABELS.get(engine_id, engine_id or "EEVEE")
+
+
+def is_cycles(engine_id):
+    return engine_id == "CYCLES"
+
+
+def outline_thickness(preset):
+    return next((value for key, _label, value in OUTLINE_PRESETS if key == preset), 0.008)
+
+
+def target_summary(names):
+    if not names:
+        return iface_(NO_MESH)
+    shown = list(names[:SHOWN_NAMES]) + (["…"] if len(names) > SHOWN_NAMES else [])
+    return list_join(shown)
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """Live scene state shown by the Anime & Stylized card."""
+
+    names: tuple = ()
+    engine: str = "BLENDER_EEVEE"
+    keep_clear: tuple = keep.NOTHING   # card_keep_clear.view_screen: rects to keep clear, never a bpy Screen
+
+    @property
+    def has_meshes(self):
+        return bool(self.names)
+
+
+class AnimeCard(kit.BaseCard):
+    kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
+    drag_action = "move"
+    scene_actions = frozenset({
+        "apply_cel", "apply_outline", "apply_normals", "add_lineart", "add_hair", "add_lighting",
+    })
+
+    def __init__(self, source):
+        self.source = source
+        self.style = "EEVEE_CEL"
+        self.bands = 3
+        self.outline = "medium"
+        self.normals_mode = "modifier"
+        self.open_choice = None
+        self.status = None   # (notice kind, title, body): the card kit's status contract (endpoint_sheet, the gallery)
+        self.error = ""
+        self._version = 0
+        self.fold = card_fold.Fold()
+        self.anchor = None
+        self.screen = keep.NOTHING
+
+    def version(self):
+        state = self.source.snapshot()
+        self.screen = state.keep_clear
+        return (state.names, state.engine, state.keep_clear, self.style, self.bands, self.outline,
+                self.normals_mode, self.open_choice, self.status, self.error, self.fold.folded,
+                self.anchor, self._version, language())
+
+    def drag(self, x, top):
+        self.anchor = (x, top)
+        self._version += 1
+
+    def undrag(self):
+        self.anchor = None
+        self._version += 1
+
+    def layout(self, view, region_w, region_h, scale, ui):
+        state = self.source.snapshot()
+        self.screen = state.keep_clear
+        anchored = None if self.anchor is None else (
+            lambda b: b.place(self.anchor[0], self.anchor[1], False, (region_w, region_h)))
+        return card_fold.layout(
+            self.fold,
+            lambda size, folded: self._build(view, size, region_w, ui, state, folded),
+            region_w, region_h, scale, self.screen, is_rtl(),
+            anchored=anchored,
+        )
+
+    def _folded(self, b, state):
+        parts = [iface_(TITLE), engine_label(state.engine)]
+        if state.names:
+            parts.append(state.names[0])
+        b.heading(join(parts, card_fold.SEPARATOR), 15, width=b.inner - 2 * 28 * b.s - 16 * b.s)
+        b.title_handle(self.drag_action, b.y + 6 * b.s, click="expand")
+        b.collapse_button("collapse", True)
+        b.close_button("done")
+        return b
+
+    def _build(self, view, scale, region_w, ui, state, folded=False):
+        b = kit.Builder(view, scale, min(WIDTH * scale, region_w - 40 * scale), ui, padding=20)
+        if folded:
+            return self._folded(b, state)
+        top = b.y
+        b.icon("anime_style", b.pad, b.y, 40)
+        text_x = b.pad + 52 * b.s
+        room = b.width - text_x - b.pad - 2 * 28 * b.s
+        b.paragraph(iface_(TITLE), 17, kit.TEXT, x=text_x, width=room, leading=1.3)
+        b.header_bottom = max(b.y, top + 40 * b.s)
+        b.title_handle(self.drag_action, b.header_bottom)
+        subtitle = join([target_summary(state.names), engine_label(state.engine)], card_fold.SEPARATOR)
+        b.paragraph(subtitle, 12.5, kit.MUTED, x=text_x, width=room)
+        b.y = max(b.y, top + 40 * b.s) + 10 * b.s
+        if self.style in ("EEVEE_CEL", "NPR_LIGHT") and is_cycles(state.engine):
+            b.notice(WARN_KIND, iface_(CYCLES_WARN))
+            b.gap(10)
+        if self.error:
+            b.notice(ERROR_KIND, self.error)
+            b.gap(10)
+        elif self.status:
+            kind, title, body = self.status   # Named parts: the translation scanner reads each one.
+            b.notice(kind, title, body)
+            b.gap(10)
+        _section_label(b, CEL_SECTION)
+        b.choice("style", [(key, iface_(lbl)) for key, lbl in STYLES], self.style,
+                 "choice_open", open=lambda: not self.fold.folded and self.open_choice == "style",
+                 close_action="choice_close")
+        b.gap(8)
+        _label(b, BANDS_LABEL)
+        b.segmented("bands", BANDS, self.bands, width=b.inner)
+        b.gap(8)
+        b.buttons([("apply_cel", None, iface_(APPLY_CEL), "primary", state.has_meshes)], align="left")
+        b.gap(12)
+        b.rule()
+        b.gap(10)
+        _section_label(b, OUTLINE_SECTION)
+        _label(b, OUTLINE_LABEL)
+        b.choice("outline", [(key, iface_(lbl)) for key, lbl, _t in OUTLINE_PRESETS], self.outline,
+                 "choice_open", open=lambda: not self.fold.folded and self.open_choice == "outline",
+                 close_action="choice_close")
+        b.gap(8)
+        b.buttons([("apply_outline", None, iface_(APPLY_OUTLINE), "secondary", state.has_meshes)], align="left")
+        b.gap(10)
+        _label(b, NORMALS_LABEL)
+        b.choice("normals_mode", [(key, iface_(lbl)) for key, lbl in NORMALS_MODES], self.normals_mode,
+                 "choice_open", open=lambda: not self.fold.folded and self.open_choice == "normals_mode",
+                 close_action="choice_close")
+        b.gap(8)
+        b.buttons([("apply_normals", None, iface_(APPLY_NORMALS), "secondary", state.has_meshes)], align="left")
+        b.gap(12)
+        b.rule()
+        b.gap(10)
+        _section_label(b, EXTRAS_SECTION)
+        b.buttons([
+            ("add_lineart", None, iface_(ADD_LINEART), "secondary", True),
+            ("add_hair", None, iface_(ADD_HAIR), "secondary", True),
+            ("add_lighting", None, iface_(ADD_LIGHTING), "secondary", True),
+        ], align="left")
+        b.gap(14)
+        b.buttons([("done", None, iface_(DONE), "primary", True)])
+        b.collapse_button("collapse", False)
+        b.close_button("done")
+        return b
+
+    def act(self, action, value, host):
+        if action in ("collapse", "expand"):
+            self.open_choice = None
+            self.fold.toggle()
+            self._version += 1
+            host.redraw()
+            return
+        if action == "choice_open":
+            self.open_choice = None if self.open_choice == value else value
+            self._version += 1
+            host.redraw()
+            return
+        if action == "choice_close":
+            if value is None or self.open_choice == value:
+                self.open_choice = None
+            self._version += 1
+            host.redraw()
+            return
+        if self.open_choice is not None and action in ("done", "close", "dismiss"):
+            self.open_choice = None
+            self._version += 1
+            host.redraw()
+            return
+        if action in ("done", "close", "dismiss"):
+            host.close("done")
+            return
+        if action == "style":
+            self.style, self.open_choice = value, None
+        elif action == "bands":
+            self.bands = int(value)
+        elif action == "outline":
+            self.outline, self.open_choice = value, None
+        elif action == "normals_mode":
+            self.normals_mode, self.open_choice = value, None
+        elif action in self.scene_actions:
+            self.open_choice = None
+            self.error = ""
+            options = {
+                "style": self.style, "bands": self.bands,
+                "thickness": outline_thickness(self.outline),
+                "apply_bake": self.normals_mode == "bake",
+            }
+            ok, message = self.source.apply(action, options, host)
+            if ok:
+                self.status, self.error = ((SUCCESS_KIND, message, "") if message else None), ""   # No text: no notice.
+            else:
+                self.error, self.status = message, None
+        self._version += 1
+        host.redraw()
+
+
+def _section_label(b, label):
+    b.paragraph(iface_(label), 13.5, kit.TEXT, x=b.pad)
+    b.gap(6)
+
+
+def _label(b, label):
+    b.paragraph(iface_(label), 12.5, kit.MUTED, x=b.pad + 2 * b.s)
+    b.gap(4)

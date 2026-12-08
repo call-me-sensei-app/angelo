@@ -404,6 +404,7 @@ void install_native_entries()
   install_path_entries();
   install_refused_entries();
   install_pipeline_entries(); /* bpy_angelo_guard_confine_wrap_pipeline.cc */
+  install_cycles_entries();   /* bpy_angelo_guard_confine_wrap_cycles.cc */
 }
 
 }  // namespace blender::angelo_guard

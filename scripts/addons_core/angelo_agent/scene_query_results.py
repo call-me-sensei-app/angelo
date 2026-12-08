@@ -3,8 +3,10 @@
 """Bounded result shaping, literal search filters and immutable snapshot comparisons."""
 
 from itertools import islice
+import time
+from . import field_encodings
 from .object_bounds import instance_fact
-from .scene_read_values import BudgetExceeded, dump
+from .scene_read_values import BudgetExceeded, dump, hash_value
 from .visibility_facts import Pass
 
 
@@ -49,7 +51,8 @@ def detail_sections(obj, sections, state, relationships, output, budget, metadat
         field = section.lower()
         if section == "MESH":
             try:
-                value = geometry.mesh(obj, budget(), details=True, output=output)
+                value = geometry.mesh(obj, budget(), details=True, output=output,
+                                      captured=state["captured"].get("mesh"))
                 if value:
                     value.pop("uv_layers", None)
             except BudgetExceeded:
@@ -59,7 +62,16 @@ def detail_sections(obj, sections, state, relationships, output, budget, metadat
                 output.omitted.append({"field": "mesh", "reason": "work_budget"})
         elif section == "UV":
             try:
-                value = state["captured"]["mesh"]["uv_layers"] if state["captured"].get("mesh") else geometry.uv_metadata(obj, budget())
+                mesh_captured = state["captured"].get("mesh")
+                if isinstance(mesh_captured, dict) and "uv_layers" in mesh_captured:
+                    value = mesh_captured["uv_layers"]
+                elif isinstance(mesh_captured, dict):
+                    try:
+                        value = geometry.uv_details(obj, budget())
+                    except BudgetExceeded:
+                        value = geometry.uv_metadata(obj, budget())
+                else:
+                    value = geometry.uv_metadata(obj, budget())
             except BudgetExceeded:
                 value = {"unavailable": "work_budget"}
                 output.omitted.append({"field": "uv", "reason": "work_budget"})
@@ -131,17 +143,34 @@ def object_matches(obj, args, selected, visible, collections_of):
 
 
 def matching_objects(window, args, snapshot, object_handle, scan_limit, collections_of):
-    """collections_of is the snapshot pass's reader from membership_reader()."""
-    matches = []
+    """``(matches, complete)`` over the snapshot's rows within ``scan_limit`` (a row the pass did not capture is
+    skipped, the rest still filtered). collections_of is the snapshot pass's reader; a collection filter asks it for its
+    index first, and without one (each object's collections walked one by one) checks the reader's read deadline before
+    every such read, the first included, stopping with ``complete`` False so the result says its count is not exact."""
+    matches, complete, unindexed_deadline = [], True, None
+    if "collection" in args and hasattr(collections_of, "ensure_index") and not collections_of.ensure_index():
+        unindexed_deadline = getattr(collections_of, "deadline", None)
     for obj in islice(window.scene.objects, scan_limit):
         row = snapshot["objects"].get(object_handle(obj))
         if row is None:
+            continue
+        if unindexed_deadline is not None and time.monotonic() > unindexed_deadline:
+            complete = False
             break
         summary = row["summary"]
         if object_matches(obj, args, summary["selected"], summary["visible"], collections_of):
             matches.append(summary)
     matches.sort(key=lambda o: int(o["object"].rsplit(":", 1)[1]))
-    return matches
+    return matches, complete
+
+
+def search_matches(window, args, snapshot, object_handle, scan_limit, collections_of):
+    """``(matches, pin, exact)`` for a whole-scene search: its matches (``matching_objects``), what its cursors pin
+    (the snapshot fingerprint and the ordered match handles, so a filter that stops at a different point on the next
+    page of an unchanged scene is refused, never skipping or repeating a match) and whether its count is exact."""
+    matches, complete = matching_objects(window, args, snapshot, object_handle, scan_limit, collections_of)
+    pin = snapshot["fingerprint"] + ":" + hash_value([match["object"] for match in matches])
+    return matches, pin, snapshot["membership_complete"] and complete
 
 
 def hidden_rows(window, rows, object_handle):
@@ -184,14 +213,20 @@ def delta_changes(before, after):
     unchanged = 0
     uncertain = 0
     for key in sorted(new.keys() & old.keys()):
-        fields = sorted(field for field in new[key]["fields"] if field not in old[key]["fields"] or new[key]["fields"][field] != old[key]["fields"][field])
-        exact = old[key]["exact"] and new[key]["exact"]
+        # A field whose two digests come from different readers (an object that moved between the native fast pass
+        # and the Python capture, or into Edit Mode) is not compared: unknown, never an exact change (field_encodings).
+        skipped = field_encodings.uncompared(old[key], new[key])
+        fields = sorted(field for field in new[key]["fields"] if field not in skipped
+                        and (field not in old[key]["fields"] or new[key]["fields"][field] != old[key]["fields"][field]))
+        captured_exact = old[key]["exact"] and new[key]["exact"]
+        exact = captured_exact and not skipped
         if fields:
             changes.append({"change": "MODIFIED", "object": new[key]["summary"], "fields": fields, "exact": exact})
         elif exact:
             unchanged += 1
         else:
-            changes.append({"change": "UNCERTAIN", "object": new[key]["summary"], "reason": "baseline_or_current_work_budget"})
+            reason = "revision_source_changed" if captured_exact else "baseline_or_current_work_budget"
+            changes.append({"change": "UNCERTAIN", "object": new[key]["summary"], "reason": reason})
         uncertain += not exact
     return changes, unchanged, uncertain
 

@@ -1,0 +1,219 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Compact "Angelo" submenu inside the 3D View's View header menu.
+
+Blender's F3 menu search indexes only operators drawn in an active editor's header menus (unless Developer Extras is
+enabled). Adding one compact Angelo submenu under ``VIEW3D_MT_view`` (which is present in every 3D View mode) gives
+Manual users a clean menu path AND makes every documented ``F3 > …`` command searchable without Developer Extras.
+"""
+
+import bpy
+
+from .ui_text import iface_
+
+
+def _draw_ops(layout, operators):
+    layout.operator_context = 'INVOKE_REGION_WIN'
+    for idname in operators:
+        group, name = idname.split(".", 1)
+        if hasattr(bpy.types, f"{group.upper()}_OT_{name}"):
+            layout.operator(idname)
+
+
+MODEL_OPS = (
+    "angelo.scatter",
+    "angelo.shape_cut",
+    "angelo.bevel_edit_tool",
+    "angelo.insert_detail",
+    "angelo.decals",
+    "angelo.pixel_art",
+    "angelo.uv_layout",
+    "angelo.splat_to_mesh",
+    "angelo.export_splat_ply",
+    "angelo.fit_collision",
+    "angelo.retopology",
+)
+
+DETAIL_OPS = (
+    "angelo.detail_card",
+    "angelo.detail_panels",
+    "angelo.detail_cables",
+    "angelo.detail_pieces",
+    "angelo.detail_kit",
+)
+
+HELPER_OPS = (
+    "angelo.helper_wheel",
+    "angelo.set_down",
+    "angelo.place_origin",
+    "angelo.line_up",
+    "angelo.distribute",
+    "angelo.mirror_across",
+    "angelo.tidy_mesh",
+    "angelo.save_version",
+    "angelo.collect",
+    "angelo.solo_collection",
+    "angelo.add_modifier",
+)
+
+RIG_OPS = (
+    "angelo.auto_rig",
+    "angelo.pose_body",
+    "angelo.retarget_animation",
+    "angelo.make_game_rig",
+    "angelo.extract_root_motion",
+    "angelo.export_action_clips",
+    "angelo.add_ik_controls",
+    "angelo.set_ik_fk",
+    "angelo.set_twist_limits",
+    "angelo.ai_motion",
+    "angelo.ai_inbetween",
+    "angelo.hand_grab_card",
+    "angelo.shape_key_card",
+    "angelo.flesh",
+    "angelo.anim_layers_show",
+)
+
+FACE_OPS = (
+    "angelo.face_card",
+    "angelo.face_markers",
+    "angelo.face_expressions",
+    "angelo.face_controls",
+    "angelo.face_capture",
+)
+
+RENDER_OPS = (
+    "angelo.bake_maps",
+    "angelo.camera_look",
+    "angelo.camera_autofocus",
+    "angelo.camera_autofocus_bake",
+    "angelo.sky",
+    "angelo.light_place",
+    "angelo.light_rig",
+    "angelo.light_list",
+    "angelo.anime_card",
+)
+
+INSPECT_OPS = (
+    "angelo.skeleton_check",
+    "angelo.engine_export",
+    "angelo.tension_map",
+)
+
+
+class ANGELO_MT_view3d_detail(bpy.types.Menu):
+    bl_idname = "ANGELO_MT_view3d_detail"
+    bl_label = "Detail Kit"
+
+    def draw(self, _context):
+        _draw_ops(self.layout, DETAIL_OPS)
+
+
+class ANGELO_MT_view3d_helpers(bpy.types.Menu):
+    bl_idname = "ANGELO_MT_view3d_helpers"
+    bl_label = "Quick Helpers"
+
+    def draw(self, _context):
+        _draw_ops(self.layout, HELPER_OPS)
+
+
+class ANGELO_MT_view3d_model(bpy.types.Menu):
+    bl_idname = "ANGELO_MT_view3d_model"
+    bl_label = "Model"
+
+    def draw(self, _context):
+        layout = self.layout
+        _draw_ops(layout, MODEL_OPS)
+        layout.separator()
+        layout.menu(ANGELO_MT_view3d_detail.bl_idname)
+        layout.menu(ANGELO_MT_view3d_helpers.bl_idname)
+
+
+class ANGELO_MT_view3d_face(bpy.types.Menu):
+    bl_idname = "ANGELO_MT_view3d_face"
+    bl_label = "Face Expressions"
+
+    def draw(self, _context):
+        layout = self.layout
+        _draw_ops(layout, FACE_OPS)
+        # Guarded face grants (confirming markers, opening the live UDP port) route through the Face Expressions card
+        # so F3 search (whose callback carries no button ticket) opens the card's guarded controls cleanly.
+        if hasattr(bpy.types, "ANGELO_OT_face_card"):
+            layout.operator("angelo.face_card", text=iface_("Markers Look Right"), translate=False)
+            layout.operator("angelo.face_card", text=iface_("Live Face Capture"), translate=False)
+        if hasattr(bpy.types, "ANGELO_OT_face_live_record"):
+            from . import face_rig_live
+            receiver = face_rig_live.receiver()
+            recording = receiver is not None and receiver.status().get("recording", False)
+            label = iface_("Stop and Key") if recording else iface_("Record Live Face")
+            op = layout.operator("angelo.face_live_record", text=label, translate=False)
+            op.action = "STOP" if recording else "START"
+
+
+class ANGELO_MT_view3d_rig(bpy.types.Menu):
+    bl_idname = "ANGELO_MT_view3d_rig"
+    bl_label = "Rig"
+
+    def draw(self, _context):
+        layout = self.layout
+        _draw_ops(layout, RIG_OPS)
+        layout.separator()
+        layout.menu(ANGELO_MT_view3d_face.bl_idname)
+
+
+class ANGELO_MT_view3d_render(bpy.types.Menu):
+    bl_idname = "ANGELO_MT_view3d_render"
+    bl_label = "Render"
+
+    def draw(self, _context):
+        _draw_ops(self.layout, RENDER_OPS)
+
+
+class ANGELO_MT_view3d_inspect(bpy.types.Menu):
+    bl_idname = "ANGELO_MT_view3d_inspect"
+    bl_label = "Inspect"
+
+    def draw(self, _context):
+        _draw_ops(self.layout, INSPECT_OPS)
+
+
+class ANGELO_MT_view3d_tools(bpy.types.Menu):
+    bl_idname = "ANGELO_MT_view3d_tools"
+    bl_label = "Angelo"
+
+    def draw(self, _context):
+        layout = self.layout
+        layout.menu(ANGELO_MT_view3d_model.bl_idname)
+        layout.menu(ANGELO_MT_view3d_rig.bl_idname)
+        layout.menu(ANGELO_MT_view3d_render.bl_idname)
+        layout.menu(ANGELO_MT_view3d_inspect.bl_idname)
+
+
+CLASSES = (
+    ANGELO_MT_view3d_detail,
+    ANGELO_MT_view3d_helpers,
+    ANGELO_MT_view3d_face,
+    ANGELO_MT_view3d_model,
+    ANGELO_MT_view3d_rig,
+    ANGELO_MT_view3d_render,
+    ANGELO_MT_view3d_inspect,
+    ANGELO_MT_view3d_tools,
+)
+
+
+def _draw_view_menu(self, _context):
+    layout = self.layout
+    layout.separator()
+    layout.menu(ANGELO_MT_view3d_tools.bl_idname)
+
+
+def register():
+    for cls in CLASSES:
+        bpy.utils.register_class(cls)
+    bpy.types.VIEW3D_MT_view.append(_draw_view_menu)
+
+
+def unregister():
+    bpy.types.VIEW3D_MT_view.remove(_draw_view_menu)
+    for cls in reversed([c for c in CLASSES if getattr(c, "is_registered", False)]):
+        bpy.utils.unregister_class(cls)

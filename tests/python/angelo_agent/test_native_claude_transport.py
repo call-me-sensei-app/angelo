@@ -47,8 +47,10 @@ class ClaudeTransportTests(ClaudeAdapterFixture, unittest.TestCase):
         self.assertLess(windows_command_units(command), 1024)
         self.assertEqual(self.process.initialized_schema, expected)
         self.assertEqual(expected, before)
+        from angelo_agent import claude_plan_guidance
         self.assertEqual(self.process.system_prompt,
-                         CLAUDE_INSTRUCTIONS + self.host.instructions + CLAUDE_PLAN_INSTRUCTIONS + claude_tail(None))
+                         CLAUDE_INSTRUCTIONS + self.host.instructions + claude_plan_guidance.for_tools(None)
+                         + claude_tail(None) + claude_plan_guidance.lean_tail(None))
         self.assertFalse(self.process.prompt_snapshot)
         self.assertIn("--resume=fixture-resume", command)
         self.assertEqual(command[command.index("--tools") + 1], "WebSearch,WebFetch")
@@ -66,8 +68,13 @@ class ClaudeTransportTests(ClaudeAdapterFixture, unittest.TestCase):
             {"FIXTURE": "only"}, **SESSION_CONTEXT, **SESSION_TOOLS), capture_output=True, text=True, timeout=10)
 
     def test_wrapped_schema_projection_keeps_every_tool_exact_or_named(self):
+        # Default v2.3.0 lean envelope names every tool and moves exact signatures to instructions.
         self.start(None)
-        root = expand_generated(self.process.initialized_schema)
+        lean_items = self.process.initialized_schema["properties"]["operations"]["items"]
+        self.assertEqual(lean_items["properties"]["tool"]["enum"], [tool["name"] for tool in TOOLS])
+        # Legacy ANGELO_LEAN_PLAN_SCHEMA=0 keeps the discriminated if/then JSON Schema projection.
+        with unittest.mock.patch.dict("os.environ", {"ANGELO_LEAN_PLAN_SCHEMA": "0"}):
+            root = expand_generated(native_plan_schema())
         _tag, variants, deferred = members(root["properties"]["operations"]["items"])
         core = [tool for tool in TOOLS if tool["name"] not in DEFERRED_TOOLS]
         self.assertEqual(list(variants), [tool["name"] for tool in core])
@@ -87,29 +94,54 @@ class ClaudeTransportTests(ClaudeAdapterFixture, unittest.TestCase):
         self.assertEqual(root["properties"]["operations"]["maxItems"], 64)
         self.assertFalse(root["additionalProperties"])
 
-    @unittest.skipIf(Draft202012Validator is None, required_skip("Optional standards validator not installed"))
-    def test_transport_schema_validates_plans_and_rejects_expansion_bypasses(self):
-        self.start(None)
-        schema = self.process.initialized_schema
-        Draft202012Validator.check_schema(schema)
-        validate = Draft202012Validator(schema).is_valid
+    def test_lean_plan_argument_vectors_rejected_by_screen_plan(self):
+        """Runs even without optional jsonschema: lean envelope delegates argument checks to screen_plan()."""
+        from angelo_agent.plan_validation import screen_plan
         plan = {"reply": "Create and verify", "verify": False, "operations": [
             {"tool": "angelo_create_cube", "arguments": {"name": "Cube", "size": 1, "location": [0, 0, 0]}},
             {"tool": "angelo_scene_verify", "arguments": {"read_set": [], "checks": [
                 {"kind": "object_count", "minimum": 1, "maximum": 4}]}}]}
-        self.assertTrue(validate(plan))
-        # Since toolset 20 the host infers a verify's read set from its latest observation
-        # (exact revision checks unchanged), so leaving it out is valid.
+        self.assertEqual(screen_plan(plan["operations"], None).problems, [])
+        wrong = copy.deepcopy(plan); wrong["operations"][0]["arguments"]["size"] = -1
+        missing = copy.deepcopy(plan); del missing["operations"][1]["arguments"]["checks"]
+        unknown = copy.deepcopy(plan); unknown["operations"][1]["arguments"]["checks"][0]["kind"] = "python"
+        unhashable = [{"tool": "angelo_set_workspace_mode", "arguments": {"mode": []}}]
+        bad_batch = [{"tool": "angelo_apply_batch", "arguments": {"operations": [{"tool": [], "arguments": {}}]}}]
+        for ops in (wrong["operations"], missing["operations"], unknown["operations"], unhashable, bad_batch):
+            self.assertTrue(screen_plan(ops, None).problems, ops)
+
+    @unittest.skipIf(Draft202012Validator is None, required_skip("Optional standards validator not installed"))
+    def test_transport_schema_validates_plans_and_rejects_expansion_bypasses(self):
+        from angelo_agent.plan_validation import screen_plan
+        self.start(None)
+        lean_schema = self.process.initialized_schema
+        Draft202012Validator.check_schema(lean_schema)
+        lean_validate = Draft202012Validator(lean_schema).is_valid
+        plan = {"reply": "Create and verify", "verify": False, "operations": [
+            {"tool": "angelo_create_cube", "arguments": {"name": "Cube", "size": 1, "location": [0, 0, 0]}},
+            {"tool": "angelo_scene_verify", "arguments": {"read_set": [], "checks": [
+                {"kind": "object_count", "minimum": 1, "maximum": 4}]}}]}
+        self.assertTrue(lean_validate(plan))
         inferred = copy.deepcopy(plan); del inferred["operations"][1]["arguments"]["read_set"]
-        self.assertTrue(validate(inferred))
-        invalid = []
-        extra = copy.deepcopy(plan); extra["extra"] = True; invalid.append(extra)
-        wrong = copy.deepcopy(plan); wrong["operations"][0]["arguments"]["size"] = -1; invalid.append(wrong)
-        missing = copy.deepcopy(plan); del missing["operations"][1]["arguments"]["checks"]; invalid.append(missing)
-        unknown = copy.deepcopy(plan); unknown["operations"][1]["arguments"]["checks"][0]["kind"] = "python"; invalid.append(unknown)
-        oversized = dict(plan, operations=plan["operations"] * 33); invalid.append(oversized)
-        for value in invalid:
-            self.assertFalse(validate(value))
+        self.assertTrue(lean_validate(inferred))
+        extra = copy.deepcopy(plan); extra["extra"] = True
+        oversized = dict(plan, operations=plan["operations"] * 33)
+        unknown_tool = copy.deepcopy(plan); unknown_tool["operations"][0]["tool"] = "angelo_python_shell"
+        for value in (extra, oversized, unknown_tool):
+            self.assertFalse(lean_validate(value))
+        wrong = copy.deepcopy(plan); wrong["operations"][0]["arguments"]["size"] = -1
+        missing = copy.deepcopy(plan); del missing["operations"][1]["arguments"]["checks"]
+        unknown = copy.deepcopy(plan); unknown["operations"][1]["arguments"]["checks"][0]["kind"] = "python"
+        for value in (wrong, missing, unknown):
+            self.assertTrue(screen_plan(value["operations"], None).problems)
+        # Full legacy JSON Schema (ANGELO_LEAN_PLAN_SCHEMA=0) also enforces argument shapes directly.
+        full_schema = native_plan_schema(lean=False)
+        Draft202012Validator.check_schema(full_schema)
+        full_validate = Draft202012Validator(full_schema).is_valid
+        self.assertTrue(full_validate(plan))
+        self.assertTrue(full_validate(inferred))
+        for value in (extra, wrong, missing, unknown, oversized):
+            self.assertFalse(full_validate(value))
         assert_standards_vectors(self, Draft202012Validator)
 
     def test_allowed_subset_and_empty_operations_schema_are_not_broadened(self):

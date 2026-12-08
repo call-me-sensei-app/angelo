@@ -18,6 +18,8 @@ struct VKCopyBufferData {
   VKResourceWithHandle<VkBuffer> src_buffer;
   VKResourceWithHandle<VkBuffer> dst_buffer;
   VkBufferCopy region;
+  /** Emit a TRANSFER_WRITE -> HOST_READ barrier on `dst_buffer` after the copy. */
+  bool host_read_barrier = false;
 };
 
 class VKCopyBufferNode : public VKNodeInfo<VKNodeType::COPY_BUFFER,
@@ -63,6 +65,28 @@ class VKCopyBufferNode : public VKNodeInfo<VKNodeType::COPY_BUFFER,
   {
     command_buffer.copy_buffer(
         data.src_buffer.vk_handle, data.dst_buffer.vk_handle, 1, &data.region);
+    if (data.host_read_barrier) {
+      VkBufferMemoryBarrier barrier = {
+          VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+          nullptr,
+          VK_ACCESS_TRANSFER_WRITE_BIT,
+          VK_ACCESS_HOST_READ_BIT,
+          VK_QUEUE_FAMILY_IGNORED,
+          VK_QUEUE_FAMILY_IGNORED,
+          data.dst_buffer.vk_handle,
+          data.region.dstOffset,
+          data.region.size,
+      };
+      command_buffer.pipeline_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                      VK_PIPELINE_STAGE_HOST_BIT,
+                                      0,
+                                      0,
+                                      nullptr,
+                                      1,
+                                      &barrier,
+                                      0,
+                                      nullptr);
+    }
   }
 };
 }  // namespace blender::gpu::render_graph

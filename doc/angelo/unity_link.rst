@@ -64,10 +64,10 @@ The person
   **Angelo Link** overlay (a toolbar dropdown: Edit, Stop Live Link and the link's state; ``ToolbarOverlay`` with an
   ``EditorToolbarDropdown`` [XML]_). Notices go to the Console and the Scene view's notification.
 * **Answering in Angelo**: the same card as Godot's, which names the engine ("Unity wants to edit crate.fbx").
-  **Add Angelo Link to a Unity project…** (the chat bar's + menu > Game engine live link, or File > Export) copies
-  the package into ``Packages/com.hyperbond.angelo-link`` (``unity_link_assets.PLUGIN_FOLDER``, an embedded package)
-  and turns the link on; Unity loads it when its editor next has focus. Angelo also suggests the link once when the
-  Unity Editor runs (``engine_link.rst``, "Engine detection and the suggestion").
+  :menuselection:`+ --> Share --> Game engine live link --> Add Angelo Link to a Unity project…` in the chat bar (or
+  File > Export) copies the package into ``Packages/com.hyperbond.angelo-link`` (``unity_link_assets.PLUGIN_FOLDER``, an
+  embedded package) and turns the link on; Unity loads it when its editor next has focus. Angelo also suggests the link
+  once when the Unity Editor runs (``engine_link.rst``, "Engine detection and the suggestion").
 
 Assets
 ======
@@ -238,7 +238,11 @@ library only; runs nothing of Unity but its compiler and .NET runtime, so no lic
   instance's root override holds the object's own transform; when an edit adds a second object, the new empty root
   took that override and the whole model turned (the added cube landed at y=0). The package now takes each
   instance's placement before Unity rebuilds it and sets the rebuilt root to placement x new root, one Undo step;
-  the scene then waits for the person's save (the package says so).
+  the scene then waits for the person's save (the package says so). Each model's root is kept per asset, so an
+  asset's last import after its link ended (Stop Live Link here, or a switch) repairs that asset only. Known limit,
+  as before 2.3.0: two saves of one asset whose re-imports Unity runs in the same editor update, both changing the
+  model's root, take the second placement from the first rebuild, which can undo the first repair; save once more
+  to place them again.
 * **Not yet run**: the live preview with glTFast (installing it is a download, the maintainer's call), a .glb model
   (it needs glTFast too), the menus and Scene view overlay in a windowed editor, and the axis/scale parity check.
 

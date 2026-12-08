@@ -346,6 +346,32 @@ def program_aliases(operation, state):
     return aliases(operation, state["batches"])
 
 
+def is_copy_batch(operation):
+    """Whether canonical ``operation`` allocates a copy-batch ordinal (``batch`` or copying ``object_arrange``)."""
+    kind = operation.get("kind")
+    if kind == "batch":
+        return True
+    if kind == "object_arrange":
+        params = operation.get("parameters")
+        if isinstance(params, dict) and isinstance(params.get("mode"), str):
+            from .action_placement_spec import arrange_instance_count
+            return arrange_instance_count(params) > 1
+    return False
+
+
+def operation_created_aliases(operation, state):
+    """All aliases created by canonical ``operation``, sharing ``state``'s batch ordinal and copy budget."""
+    kind = operation.get("kind")
+    params = operation.get("parameters") if isinstance(operation.get("parameters"), dict) else {}
+    if kind == "batch":
+        return program_aliases(operation, state)
+    if kind == "object_arrange" and isinstance(params.get("mode"), str):
+        from .action_placement_spec import arrange_program_aliases
+        return arrange_program_aliases(operation, state)
+    alias = params.get("alias") or (params.get("camera_alias") if kind == "scene_studio_setup" else None)
+    return [alias] if alias else []
+
+
 # Later kinds that leave a copies check true: none of them removes, renames or converts objects.
 COPIES_BREAKERS = frozenset({"object_rename", "object_delete", "object_join", "object_convert", "mesh_separate",
                              "operator_run"})
@@ -356,7 +382,9 @@ def checks(operations, index, kinds):
     operation = operations[index]
     if operation["kind"] != "batch":
         return []
-    ordinal = sum(1 for item in operations[:index + 1] if item["kind"] == "batch")
+    # The copy ordinal the program's aliases use (program_spec.operation_aliases): a copying object_arrange takes one
+    # too, so a batch after it names its copies $copy2_..., as its program defined them.
+    ordinal = sum(1 for item in operations[:index + 1] if is_copy_batch(item))
     params = operation["parameters"]
     total = instance_count(params)
     result = []

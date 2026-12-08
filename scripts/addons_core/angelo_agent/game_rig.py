@@ -18,8 +18,9 @@
 import bpy
 from mathutils import Vector
 
-from . import game_rig_names, rig_pose_write, skeleton_facts, skeleton_profiles
-from .rig_edit import RigError, edit_bones, frames, new_bone, nla_off, played_actions, use_action
+from . import game_rig_names, keyed_snapshot, rig_pose_write, skeleton_facts, skeleton_profiles
+from .rig_edit import (RigError, check_sources, edit_bones, frames, new_bone, nla_off, played_actions, scene_time,
+                       set_time, use_action)
 from .skeleton_roles import map_roles
 
 MARK, ENGINE = "angelo_game_rig_of", "angelo_game_rig_engine"
@@ -85,6 +86,7 @@ def make_game_rig(control, engine):
     deform = {b.name for b in control.data.bones if b.use_deform}
     if not deform:
         raise RigError("no_deform")
+    check_sources(played_actions(control))   # Before the game rig is made: never a slot in library data (W-10).
     plan = game_rig_names.plan(bones, parents, deform, roles, profile, _template(profile), _follows(control, deform))
     height = max(control.dimensions.z, 0.1)
     collection = _collection(control, engine)
@@ -121,9 +123,15 @@ def make_game_rig(control, engine):
 def _bake(control, game, plan):
     sources = {e["name"]: e["source"] for e in plan["bones"] if e["source"]}
     scene = bpy.context.scene
-    current = scene.frame_current
+    time = scene_time(scene)
     ad = control.animation_data
-    held = (ad.action, ad.action_slot) if ad else (None, None)
+    held = (ad.action, ad.action_slot, ad.last_slot_identifier) if ad else (None, None, "")
+    # Sampling writes every value the played actions key back to the control rig (bones, switches such as IK/FK,
+    # object and delta transforms, constraint modes); each is put back after, as the raw value it had (never a matrix
+    # decomposed again: 270 degrees stays 270), and last, after the final frame evaluation, so an edit not keyed
+    # yet survives as it does in Blender (keyed_snapshot).
+    keyed = keyed_snapshot.take(control, keyed_snapshot.unique(played_actions(control)
+                                                              + keyed_snapshot.all_actions(control)))
     to_game = game.matrix_world.inverted() @ control.matrix_world
     baked = []
     try:
@@ -139,13 +147,19 @@ def _bake(control, game, plan):
                     desired = {name: to_game @ control.pose.bones[src].matrix for name, src in sources.items()}
                     rig_pose_write.write(game, desired, frame, keys=keys)
                 keys.flush()
+                out.use_fake_user = True   # A finished bake is kept in the file, not only the one the game rig plays.
                 baked.append(out.name)
     finally:
-        if ad:
+        if ad:   # The control rig's action and slot as they were (as Extract Root Motion restores them).
             ad.action = held[0]
-            if held[0] is not None and held[1] is not None:
+            if held[0] is not None:   # An unassigned slot too: assigning the action may pick one.
                 ad.action_slot = held[1]
-        scene.frame_set(current)
+            try:   # The remembered slot name, which assigning the actions above rewrote.
+                ad.last_slot_identifier = held[2]
+            except (AttributeError, TypeError):
+                pass
+        set_time(scene, time)
+        keyed_snapshot.restore(control, keyed)
     if baked:
         use_action(game, bpy.data.actions[baked[0]])
     return baked

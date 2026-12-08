@@ -22,6 +22,7 @@ from unittest import mock
 import test_native_work_guard as guard_tests
 
 ROOT = Path(__file__).resolve().parents[3]
+DOCUMENT_JOBS = ROOT / "source/blender/windowmanager/intern/wm_jobs_document.cc"
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 from angelo_agent import parallel_sessions, program_context, scene_jobs  # noqa: E402
 
@@ -35,9 +36,10 @@ LEAVE_THE_SCENE = {"ANY", "LOAD_PREVIEW", "FILESEL_READDIR", "ASSET_LIBRARY_LOAD
 
 
 def switch():
-    """``{enumerator: True/False}`` read from ``evaluates_document``: each case's group ends in its ``return``."""
-    text = guard_tests.WORK.read_text(encoding="utf-8")
-    start = text.index("bool evaluates_document(const eWM_JobType type)")
+    """``{enumerator: True/False}`` read from ``WM_jobs_type_evaluates_document`` (wm_jobs_document.cc, shared by
+    ``_angelo_jobs.running_scene_jobs`` and the scene preview's set-up): each case's group ends in its ``return``."""
+    text = DOCUMENT_JOBS.read_text(encoding="utf-8")
+    start = text.index("bool WM_jobs_type_evaluates_document(const eWM_JobType type)")
     body = text[start:text.index("  /* Not an enumerator (no job is created with one): fail closed. */\n  return true;",
                                  start)]
     found, waiting = {}, []
@@ -60,11 +62,19 @@ class ClassificationTests(unittest.TestCase):
         self.assertNotIn("default:", body)
 
     def test_a_missing_case_is_a_compile_error_and_unsure_is_true(self):
-        text = guard_tests.WORK.read_text(encoding="utf-8")
-        start = text.index("bool evaluates_document(")
+        text = DOCUMENT_JOBS.read_text(encoding="utf-8")
+        start = text.index("bool WM_jobs_type_evaluates_document(")
         self.assertLess(text.index("diagnostic error"), start)
         self.assertLess(start, text.index("diagnostic pop"), "inside the region where -Wswitch is an error")
-        self.assertIn("if (!evaluates_document(type) || !WM_jobs_has_running(wm, nullptr, type))", text)
+        # The running check asks every type up to the enum's last.
+        self.assertIn("constexpr int LAST_JOB_TYPE = WM_JOB_TYPE_%s;" % guard_tests.enumerators()[-1], text)
+        self.assertIn("WM_jobs_type_evaluates_document(type) && WM_jobs_has_running(wm, nullptr, type)", text)
+        work = guard_tests.WORK.read_text(encoding="utf-8")
+        self.assertIn("if (!WM_jobs_type_evaluates_document(type) || !WM_jobs_has_running(wm, nullptr, type))",
+                      work)
+        self.assertNotIn("bool evaluates_document(", work, "one switch, in the window manager")
+        cmake = (ROOT / "source/blender/windowmanager/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("intern/wm_jobs_document.cc", cmake)
 
     def test_only_jobs_that_leave_the_scene_alone_hold_nothing(self):
         _body, found = switch()

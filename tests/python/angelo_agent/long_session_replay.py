@@ -51,7 +51,11 @@ import bpy
 assert "--factory-startup" in sys.argv and not bpy.app.background, "Use a disposable GUI process"
 assert bpy.app.use_event_simulate, "Pass --enable-event-simulate: outside input (Space starts playback) would stall the run"
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parents[2] / "scripts/addons_core"), str(HERE)]
+sys.path.insert(0, str(HERE))
+import eval_addon_source as addon_source  # noqa: E402  Which add-on this process imports (the checkout's or the app's).
+sys.path.remove(str(HERE))
+sys.path[:0] = addon_source.session_paths(HERE, os.environ.get(addon_source.ENV, addon_source.CHECKOUT))
+addon_source.install()
 OUT = Path(os.environ["ANGELO_QA_DIR"])
 for name in ("ANGELO_STATE_DIR", "ANGELO_CONNECTIONS_DIR", "BLENDER_USER_CONFIG"):
     assert Path(os.environ[name]).resolve().is_relative_to(OUT.resolve()), name + " must be inside ANGELO_QA_DIR"
@@ -65,6 +69,7 @@ assert MATERIAL in {"append", "replace"}, "ANGELO_REPLAY_MATERIAL is append or r
 import eval_live_agent  # noqa: E402
 import eval_live_tasks as live  # noqa: E402
 from angelo_agent.connections import ConnectionStore  # noqa: E402
+addon_source.verify()   # The add-on just imported is the one the launcher named.
 
 live.MAX_LONG_SESSION_TASKS = max(TASKS, live.MAX_LONG_SESSION_TASKS)  # This unbilled process only.
 NUMBER = re.compile(r"-?\d+(?:\.\d+)?")

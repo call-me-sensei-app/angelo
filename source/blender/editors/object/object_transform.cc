@@ -6,7 +6,11 @@
  * \ingroup edobj
  */
 
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
 #include <cstdlib>
+#include <optional>
 #include <cstring>
 #include <numeric>
 
@@ -24,10 +28,13 @@
 
 #include "BLI_array.hh"
 #include "BLI_listbase.hh"
+#include "BLI_map.hh"
 #include "BLI_math_geom_c.hh"
 #include "BLI_math_matrix.hh"
 #include "BLI_math_matrix_c.hh"
 #include "BLI_math_rotation_c.hh"
+#include "BLI_memory_utils.hh"
+#include "BLI_set.hh"
 #include "BLI_task.hh"
 #include "BLI_utildefines.hh"
 #include "BLI_vector.hh"
@@ -48,6 +55,7 @@
 #include "BKE_mesh.hh"
 #include "BKE_multires.hh"
 #include "BKE_object.hh"
+#include "BKE_object_angelo_frame.hh"
 #include "BKE_report.hh"
 #include "BKE_scene.hh"
 #include "BKE_tracking.hh"
@@ -652,6 +660,59 @@ static bool apply_objects_internal_need_single_user(bContext *C)
   return (ID_REAL_USERS(ob->data) > CTX_DATA_COUNT(C, selected_editable_objects));
 }
 
+/**
+ * The matrix Apply moves into \a ob's data, and its rotation/scale part; false when only the rotation is applied
+ * and the scale cannot be inverted. Angelo: shared by the loop below and the panels frame plan before it.
+ */
+static bool apply_objects_matrix(const Object *ob,
+                                 const bool apply_loc,
+                                 const bool apply_rot,
+                                 const bool apply_scale,
+                                 float rsmat[3][3],
+                                 float mat[4][4])
+{
+  if (apply_scale && apply_rot) {
+    BKE_object_to_mat3(ob, rsmat);
+  }
+  else if (apply_scale) {
+    BKE_object_scale_to_mat3(ob, rsmat);
+  }
+  else if (apply_rot) {
+    float tmat[3][3], timat[3][3];
+
+    /* simple rotation matrix */
+    BKE_object_rot_to_mat3(ob, rsmat, true);
+
+    /* correct for scale, note mul_m3_m3m3 has swapped args! */
+    BKE_object_scale_to_mat3(ob, tmat);
+    if (!invert_m3_m3(timat, tmat)) {
+      return false;
+    }
+    mul_m3_m3m3(rsmat, timat, rsmat);
+    mul_m3_m3m3(rsmat, rsmat, tmat);
+  }
+  else {
+    unit_m3(rsmat);
+  }
+
+  copy_m4_m3(mat, rsmat);
+
+  /* calculate translation */
+  if (apply_loc) {
+    add_v3_v3v3(mat[3], ob->loc, ob->dloc);
+
+    if (!(apply_scale && apply_rot)) {
+      float tmat[3][3], obmat[3][3], iobmat[3][3];
+      /* correct for scale and rotation that is still applied */
+      BKE_object_to_mat3(ob, obmat);
+      invert_m3_m3(iobmat, obmat);
+      mul_m3_m3m3(tmat, rsmat, iobmat);
+      mul_m3_v3(tmat, mat[3]);
+    }
+  }
+  return true;
+}
+
 static wmOperatorStatus apply_objects_internal(bContext *C,
                                                ReportList *reports,
                                                bool apply_loc,
@@ -664,7 +725,7 @@ static wmOperatorStatus apply_objects_internal(bContext *C,
   Main *bmain = CTX_data_main(C);
   Scene *scene = CTX_data_scene(C);
   Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
-  float rsmat[3][3], obmat[3][3], iobmat[3][3], mat[4][4], scale;
+  float rsmat[3][3], mat[4][4], scale;
   bool changed = true;
   bool const do_multi_user = apply_objects_internal_can_multiuser(C);
   float obact_invmat[4][4], obact_parent[4][4], obact_parentinv[4][4];
@@ -787,6 +848,87 @@ static wmOperatorStatus apply_objects_internal(bContext *C,
     return OPERATOR_CANCELLED;
   }
 
+  /* Angelo: Native frame. Every panels frame a bake moves is planned before that bake changes anything, from the
+   * matrix that bake uses: a single-user bake at its own branch below (after any selected parent was applied), the
+   * multi-user bake here, since its users take the shared mesh and their compensation before the active one bakes
+   * it. That shared bake is refused as a whole unless every user of the mesh completes it with the active object's
+   * matrix: each one selected, with an invertible matrix of its own, and none a parent of another. */
+  Map<Object *, AngeloFrameBake *> angelo_bakes;
+  BLI_SCOPED_DEFER([&]() {
+    for (AngeloFrameBake *bake : angelo_bakes.values()) {
+      BKE_object_angelo_frame_bake_free(bake);
+    }
+  });
+  const auto angelo_report = [&](Object *ob, const AngeloFrameRefusal refusal) {
+    if (refusal == AngeloFrameRefusal::NotLocal) {
+      BKE_reportf(reports,
+                  RPT_ERROR,
+                  R"(Cannot apply to library or override data: Object "%s", %s "%s", aborting)",
+                  ob->id.name + 2,
+                  BKE_idtype_idcode_to_name(GS(static_cast<ID *>(ob->data)->name)),
+                  static_cast<ID *>(ob->data)->name + 2);
+    }
+    else {
+      BKE_reportf(
+          reports,
+          RPT_WARNING,
+          "Object \"%s\" has a non-invertible transformation matrix, not applying transform",
+          ob->id.name + 2);
+    }
+  };
+  if (do_multi_user && obact->type == OB_MESH) {
+    Vector<Object *> users;
+    bool any_panels = false;
+    CTX_DATA_BEGIN (C, Object *, ob, selected_editable_objects) {
+      if (ob->data == obact->data) {
+        users.append(ob);
+        any_panels |= BKE_object_angelo_frame_holds_panels(*ob);
+      }
+    }
+    CTX_DATA_END;
+    if (!make_single_user) {
+      for (Object &other : bmain->objects) { /* Unselected users of the mesh see the bake too. */
+        any_panels |= other.data == obact->data && BKE_object_angelo_frame_holds_panels(other);
+      }
+    }
+    if (any_panels) {
+      float plan_rsmat[3][3], plan_mat[4][4], active_rsmat[3][3], active_mat[4][4];
+      bool whole = apply_objects_matrix(obact, apply_loc, apply_rot, apply_scale, active_rsmat, active_mat);
+      for (Object *ob : users) {
+        whole &= apply_objects_matrix(ob, apply_loc, apply_rot, apply_scale, plan_rsmat, plan_mat);
+        for (Object *parent = ob->parent; parent; parent = parent->parent) {
+          whole &= !users.contains(parent);
+        }
+        if (!whole || ob == obact) {
+          continue;
+        }
+        /* Blender gives each other user the channels it decomposes from its own matrix times the inverse of the
+         * active user's, then bakes the active user's applied part into the shared mesh: the user keeps its shape
+         * and place only if that holds in real arithmetic (decided in double from the channels: float rounding
+         * of this computation never decides it). A user turned or scaled so the channels cannot hold the result
+         * would move. */
+        whole &= BKE_object_angelo_frame_shared_apply_keeps(*ob, *obact, apply_loc, apply_rot, apply_scale);
+      }
+      copy_m4_m4(plan_mat, active_mat);
+      if (!whole) {
+        BKE_reportf(reports,
+                    RPT_ERROR,
+                    R"(Cannot apply to a multi user: Object "%s", %s "%s", aborting)",
+                    obact->id.name + 2,
+                    BKE_idtype_idcode_to_name(GS(static_cast<ID *>(obact->data)->name)),
+                    static_cast<ID *>(obact->data)->name + 2);
+        return OPERATOR_CANCELLED;
+      }
+      AngeloFrameRefusal refusal;
+      AngeloFrameBake *bake = BKE_object_angelo_frame_bake_plan(users, float4x4(plan_mat), refusal);
+      if (refusal != AngeloFrameRefusal::None) {
+        angelo_report(obact, refusal);
+        return OPERATOR_CANCELLED;
+      }
+      angelo_bakes.add(obact, bake);
+    }
+  }
+
   changed = false;
 
   /* now execute */
@@ -805,53 +947,20 @@ static wmOperatorStatus apply_objects_internal(bContext *C,
   }
 
   bool has_non_invertable_matrix = false;
+  /* Angelo: planned bakes whose baking object completed, and every object that completed (only those take frames). */
+  Vector<AngeloFrameBake *> angelo_completed;
+  Vector<Object *> angelo_done;
 
   for (Object *ob : objects) {
     /* calculate rotation/scale matrix */
-    if (apply_scale && apply_rot) {
-      BKE_object_to_mat3(ob, rsmat);
-    }
-    else if (apply_scale) {
-      BKE_object_scale_to_mat3(ob, rsmat);
-    }
-    else if (apply_rot) {
-      float tmat[3][3], timat[3][3];
-
-      /* simple rotation matrix */
-      BKE_object_rot_to_mat3(ob, rsmat, true);
-
-      /* correct for scale, note mul_m3_m3m3 has swapped args! */
-      BKE_object_scale_to_mat3(ob, tmat);
-      if (!invert_m3_m3(timat, tmat)) {
-        BKE_reportf(
-            reports,
-            RPT_WARNING,
-            "Object \"%s\" has a non-invertible transformation matrix, not applying transform",
-            ob->id.name + 2);
-        has_non_invertable_matrix = true;
-        continue;
-      }
-      mul_m3_m3m3(rsmat, timat, rsmat);
-      mul_m3_m3m3(rsmat, rsmat, tmat);
-    }
-    else {
-      unit_m3(rsmat);
-    }
-
-    copy_m4_m3(mat, rsmat);
-
-    /* calculate translation */
-    if (apply_loc) {
-      add_v3_v3v3(mat[3], ob->loc, ob->dloc);
-
-      if (!(apply_scale && apply_rot)) {
-        float tmat[3][3];
-        /* correct for scale and rotation that is still applied */
-        BKE_object_to_mat3(ob, obmat);
-        invert_m3_m3(iobmat, obmat);
-        mul_m3_m3m3(tmat, rsmat, iobmat);
-        mul_m3_v3(tmat, mat[3]);
-      }
+    if (!apply_objects_matrix(ob, apply_loc, apply_rot, apply_scale, rsmat, mat)) {
+      BKE_reportf(
+          reports,
+          RPT_WARNING,
+          "Object \"%s\" has a non-invertible transformation matrix, not applying transform",
+          ob->id.name + 2);
+      has_non_invertable_matrix = true;
+      continue;
     }
 
     /* apply to object data */
@@ -864,6 +973,18 @@ static wmOperatorStatus apply_objects_internal(bContext *C,
     }
     else if (ob->type == OB_MESH) {
       Mesh *mesh = id_cast<Mesh *>(ob->data);
+
+      if (!do_multi_user) {
+        /* Angelo: Native frame. Planned with the matrix this bake uses, before it moves the mesh. */
+        AngeloFrameRefusal refusal;
+        AngeloFrameBake *bake = BKE_object_angelo_frame_bake_plan({ob}, float4x4(mat), refusal);
+        if (refusal != AngeloFrameRefusal::None) {
+          angelo_report(ob, refusal);
+          has_non_invertable_matrix |= refusal == AngeloFrameRefusal::Inadmissible;
+          continue;
+        }
+        angelo_bakes.add(ob, bake);
+      }
 
       if (apply_scale) {
         multiresModifier_scale_disp(depsgraph, scene, ob);
@@ -1094,7 +1215,21 @@ static wmOperatorStatus apply_objects_internal(bContext *C,
 
     DEG_id_tag_update(&ob->id, ID_RECALC_TRANSFORM | ID_RECALC_GEOMETRY);
 
+    /* Angelo: Native frame, for a mesh object that completed its branch (never one skipped above). */
+    if (ob->type == OB_MESH) {
+      angelo_done.append(ob);
+      if (!do_multi_user || ob == obact) {
+        if (std::optional<AngeloFrameBake *> bake = angelo_bakes.pop_try(ob)) {
+          angelo_completed.append(*bake);
+        }
+      }
+    }
+
     changed = true;
+  }
+  /* The planned frames and records are written once every user's own matrix is set. */
+  for (AngeloFrameBake *bake : angelo_completed) {
+    BKE_object_angelo_frame_bake_commit(bake, angelo_done);
   }
 
   if (!changed) {

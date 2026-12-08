@@ -28,6 +28,10 @@ class Pointer:
     def as_pointer(self):
         return id(self)
 
+    @property
+    def session_uid(self):   # IDs (a camera, a locked object) are read by their session number.
+        return id(self) + 1
+
 
 class View(Pointer):
     """A RegionView3D: its settings, and the perspective matrix its last frame computed."""
@@ -66,7 +70,7 @@ def frame(view, space, region, scene):
 
 
 def current(view, space, region, scene):
-    return drawn_view.current(space, view, region.width, region.height, scene)
+    return drawn_view.current(space, view, region.width, region.height, scene, region)
 
 
 class Thing(Pointer):
@@ -89,6 +93,16 @@ class DrawnViewTests(unittest.TestCase):
         self.assertFalse(current(view, space, region, scene))
         frame(view, space, region, scene)
         self.assertTrue(current(view, space, region, scene))
+
+    def test_a_region_that_has_not_drawn_is_not_current_whatever_view_struct_it_holds(self):
+        """Keyed by the drawing region's session number: a new region holding a view with copied settings and
+        matrices (or one at a freed view's address) waits for its own first frame."""
+        view, space, region, _header, _area, scene = setup()
+        frame(view, space, region, scene)
+        replacement = Region(view)   # Another region, the same settings and matrices.
+        self.assertFalse(current(view, space, replacement, scene))
+        frame(view, space, replacement, scene)
+        self.assertTrue(current(view, space, replacement, scene))
 
     def test_every_setting_the_matrices_come_from_counts(self):
         changes = [lambda v, s, r, c: setattr(v, "view_location", (1.0, 0.0, 0.0)),
@@ -138,7 +152,7 @@ class DrawnViewTests(unittest.TestCase):
 
     def test_ready_waits_for_the_frame_tagging_its_view_never_longer_than_wait(self):
         view, space, region, header, area, scene = setup()
-        found = (view, region.width, region.height)
+        found = (view, region.width, region.height, region)
         self.assertTrue(drawn_view.ready("lead", area, None, scene, 0.0))   # No view: nothing to wait for.
         self.assertFalse(drawn_view.ready("lead", area, found, scene, 10.0))
         self.assertEqual((region.tags, header.tags), (1, 0))   # Its frame is asked for; its header is not.
@@ -157,7 +171,7 @@ class DrawnViewTests(unittest.TestCase):
         """The native start-up cover does not render the views it hides (1.0.10): a picture asked for under it waits
         for the view's frame after the lift, never deciding through stale matrices after ``WAIT`` of covered time."""
         view, space, region, _header, area, scene = setup()
-        found = (view, region.width, region.height)
+        found = (view, region.width, region.height, region)
         given_up = drawn_view.gave_up[0]
         self.assertFalse(drawn_view.ready("lead", area, found, scene, 30.0, covered=True))
         for tick in range(1, 17):   # Twice WAIT under the cover, asked about every poll.
@@ -171,7 +185,7 @@ class DrawnViewTests(unittest.TestCase):
     def test_a_wait_left_off_under_the_cover_starts_afresh_never_later(self):
         """Third review N3: a covered ask after a wait left off moved its start past now by the whole gap."""
         view, space, region, _header, area, scene = setup()
-        found = (view, region.width, region.height)
+        found = (view, region.width, region.height, region)
         self.assertFalse(drawn_view.ready("lead", area, found, scene, 40.0, covered=True))
         resumed = 40.0 + drawn_view.RESUMED + 5.0   # Left off, then asked again, still covered.
         self.assertFalse(drawn_view.ready("lead", area, found, scene, resumed, covered=True))
@@ -183,7 +197,7 @@ class DrawnViewTests(unittest.TestCase):
         """Break-it review: a wait left off (a hold, hidden panels) kept its old clock, so the next change, long
         after, was decided at once through the previous frame's matrices."""
         view, space, region, _header, area, scene = setup()
-        found = (view, region.width, region.height)
+        found = (view, region.width, region.height, region)
         self.assertFalse(drawn_view.ready("lead", area, found, scene, 10.0))   # Waits; then nobody asks for a while.
         frame(view, space, region, scene)
         view.view_rotation = (0.0, 0.0, 1.0, 0.0)   # Much later a script sets the view: still before its frame.

@@ -63,12 +63,22 @@ def world_bounds(mesh, matrix):
 def world_volume(mesh, matrix, signed=False):
     """The enclosed volume in world space (``matrix`` None: in the mesh's own space, where its sign is its winding)."""
     import bmesh
+    from . import mesh_transform
     bm = bmesh.new()
-    bm.from_mesh(mesh)
-    if matrix is not None:
-        bm.transform(matrix)
-    volume = bm.calc_volume(signed=True)
-    bm.free()
+    try:
+        bm.from_mesh(mesh)
+        if matrix is not None:
+            # Normals updated: calc_volume splits each non-triangle along its stored normal, so a turned or mirrored
+            # warped face could be split on the other diagonal. The faces are not reversed (that would split a warped
+            # face on the other diagonal too): the sign is turned instead, so it keeps the mesh's own winding
+            # (positive for a solid, negative for a room's inside). A flat matrix encloses about nothing.
+            bm.transform(matrix)
+            bm.normal_update()
+        volume = bm.calc_volume(signed=True)
+        if matrix is not None and mesh_transform.mirrors(matrix):
+            volume = -volume
+    finally:
+        bm.free()
     return volume if signed else abs(volume)
 
 

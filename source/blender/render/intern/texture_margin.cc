@@ -27,6 +27,7 @@
 #include "RE_texture_margin.h"
 
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 
 namespace blender {
@@ -227,7 +228,7 @@ class TextureMarginMap {
    * bits back to the face.
    * Then look up the pixel from the next face.
    */
-  void lookup_pixels(ImBuf *ibuf, char *mask, int maxPolygonSteps)
+  void lookup_pixels(ImBuf *ibuf, char *mask, int maxPolygonSteps, TextureMarginReplay *record = nullptr)
   {
     float4 *ibuf_ptr_fl = reinterpret_cast<float4 *>(ibuf->float_data_for_write());
     uchar4 *ibuf_ptr_ch = reinterpret_cast<uchar4 *>(ibuf->byte_data_for_write());
@@ -281,6 +282,10 @@ class TextureMarginMap {
             }
 
             if (found_pixel_in_polygon) {
+              if (record) { /* Angelo: where this margin pixel reads, for a replay. */
+                record->pixels.append(int(pixel_index));
+                record->sources.append(float2(destX, destY));
+              }
               if (ibuf_ptr_fl) {
                 ibuf_ptr_fl[pixel_index] = imbuf::interpolate_bilinear_border_fl(
                     ibuf, destX, destY);
@@ -513,7 +518,8 @@ static void generate_margin(ImBuf *ibuf,
                             const Span<int> corner_verts,
                             const Span<float2> uv_map,
                             const float uv_offset[2],
-                            const bool conservative)
+                            const bool conservative,
+                            TextureMarginReplay *record = nullptr)
 {
   Array<int3> corner_tris(poly_to_tri_count(faces.size(), corner_edges.size()));
   bke::mesh::corner_tris_calc(vert_positions, faces, corner_verts, corner_tris);
@@ -553,6 +559,11 @@ static void generate_margin(ImBuf *ibuf,
     }
   }
 
+  const size_t pixels_num = size_t(ibuf->x) * size_t(ibuf->y);
+  if (record) {
+    record->raster_mask = Array<char>(Span<char>(mask, pixels_num));
+  }
+
   char *tmpmask = MEM_dupalloc(mask);
   /* Extend (with averaging) by 2 pixels. Those will be overwritten, but it
    * helps linear interpolations on the edges of polygons. */
@@ -563,7 +574,10 @@ static void generate_margin(ImBuf *ibuf,
 
   /* Looking further than 3 polygons away leads to so much cumulative rounding
    * that it isn't worth it. So hard-code it to 3. */
-  map.lookup_pixels(ibuf, mask, 3);
+  map.lookup_pixels(ibuf, mask, 3, record);
+  if (record) {
+    record->final_mask = Array<char>(Span<char>(mask, pixels_num));
+  }
 
   /* Use the extend filter to fill in the missing pixels at the corners, not strictly correct, but
    * the visual difference seems very minimal. This also catches pixels we missed because of very
@@ -572,6 +586,28 @@ static void generate_margin(ImBuf *ibuf,
   IMB_filter_extend(ibuf, mask, margin);
 
   MEM_delete(mask);
+}
+
+/** Angelo: the margin `replay` recorded, on another image's pixels: the same steps as #generate_margin, in the same
+ * order, without finding the margin again. */
+static void replay_margin(ImBuf *ibuf, const TextureMarginReplay &replay)
+{
+  Array<char> tmpmask = replay.raster_mask;
+  IMB_filter_extend(ibuf, tmpmask.data(), 2);
+  float4 *ibuf_ptr_fl = reinterpret_cast<float4 *>(ibuf->float_data_for_write());
+  uchar4 *ibuf_ptr_ch = reinterpret_cast<uchar4 *>(ibuf->byte_data_for_write());
+  for (const int i : replay.pixels.index_range()) {
+    const int pixel_index = replay.pixels[i];
+    const float2 source = replay.sources[i];
+    if (ibuf_ptr_fl) {
+      ibuf_ptr_fl[pixel_index] = imbuf::interpolate_bilinear_border_fl(ibuf, source.x, source.y);
+    }
+    if (ibuf_ptr_ch) {
+      ibuf_ptr_ch[pixel_index] = imbuf::interpolate_bilinear_border_byte(ibuf, source.x, source.y);
+    }
+  }
+  Array<char> mask = replay.final_mask;
+  IMB_filter_extend(ibuf, mask.data(), replay.margin);
 }
 
 }  // namespace render::texturemargin
@@ -599,6 +635,57 @@ void RE_generate_texturemargin_adjacentfaces(ImBuf *ibuf,
                                          uv_map,
                                          uv_offset,
                                          conservative);
+}
+
+void RE_generate_texturemargin_adjacentfaces_replayed(ImBuf *ibuf,
+                                                      char *mask,
+                                                      const int margin,
+                                                      const Mesh *mesh,
+                                                      StringRef uv_layer,
+                                                      const float uv_offset[2],
+                                                      const bool conservative,
+                                                      TextureMarginReplay &replay)
+{
+  const size_t pixels_num = size_t(ibuf->x) * size_t(ibuf->y);
+  /* A recording fits only the image it was found for: its size, margin and the bake's own mask. */
+  const bool fits = replay.width == ibuf->x && replay.height == ibuf->y && replay.margin == margin &&
+                    replay.mesh == mesh && StringRef(replay.uv_layer) == uv_layer && replay.conservative == conservative &&
+                    replay.uv_offset == float2(uv_offset[0], uv_offset[1]) && mask != nullptr &&
+                    replay.mask_in.size() == int64_t(pixels_num) &&
+                    memcmp(replay.mask_in.data(), mask, pixels_num) == 0;
+  if (fits) {
+    render::texturemargin::replay_margin(ibuf, replay);
+    return;
+  }
+  replay = TextureMarginReplay();
+  replay.width = ibuf->x;
+  replay.height = ibuf->y;
+  replay.margin = margin;
+  replay.mesh = mesh;
+  replay.uv_layer = std::string(uv_layer);
+  replay.uv_offset = float2(uv_offset[0], uv_offset[1]);
+  replay.conservative = conservative;
+  if (mask) {
+    replay.mask_in = Array<char>(Span<char>(mask, pixels_num));
+  }
+  const StringRef name = uv_layer.is_empty() ? mesh->active_uv_map_name() : uv_layer;
+  const bke::AttributeAccessor attributes = mesh->attributes();
+  const VArraySpan<float2> uv_map = *attributes.lookup<float2>(name, bke::AttrDomain::Corner);
+  render::texturemargin::generate_margin(ibuf,
+                                         mask,
+                                         margin,
+                                         mesh->vert_positions(),
+                                         mesh->edges_num,
+                                         mesh->faces(),
+                                         mesh->corner_edges(),
+                                         mesh->corner_verts(),
+                                         uv_map,
+                                         uv_offset,
+                                         conservative,
+                                         mask ? &replay : nullptr);
+  if (!mask) {
+    replay = TextureMarginReplay();   /* Without the bake's mask there is nothing to match a replay by. */
+  }
 }
 
 }  // namespace blender

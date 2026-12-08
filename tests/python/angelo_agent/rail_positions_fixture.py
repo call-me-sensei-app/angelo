@@ -64,24 +64,25 @@ class Probe:
         """1 for a draw in the probed window and not a capture's (a capture draws the rail too, before a change the
         next real frame shows: its tiles must not count as that frame's), else 0."""
         window = bpy.context.window
-        return int(not self.capturing and window is not None and window.as_pointer() == self.window.as_pointer())
+        return int(not self.capturing and window is not None and window.session_uid == self.window.session_uid)
 
     def _draw(self):
-        from angelo_agent import session_rail_draw
+        from angelo_agent import session_rail_draw, session_rail_place
         context = bpy.context
-        if self.capturing or context.window is None or context.window.as_pointer() != self.window.as_pointer():
+        if self.capturing or context.window is None or context.window.session_uid != self.window.session_uid:
             return
         area, region = window_region(self.window)
         if area is None or context.area != area or context.region != region:
             return
-        placed = session_rail_draw.last.get(self.window.as_pointer())
-        plan = placed[1] if placed and placed[0] == area.as_pointer() else None
+        placed = session_rail_draw.last.get(self.window.session_uid)
+        plan = placed[1] if placed and placed[0] == area.session_uid else None
+        mirror = placed[2] if plan is not None else None   # Right to left: the frame keeps where it was drawn.
         # A panel laid out in this draw: a new plan with tiles (minimized, the rail records an empty Layout).
         laid_out = plan is not None and plan is not self._plan and bool(plan.tiles)
         self._plan = plan if plan is not None else self._plan   # Held: a freed plan's address could come back.
         args = self._circle_args
         self._count += 1   # Monotonic: the list keeps its newest 2000 only, so its length stops counting.
-        self.frames.append(SimpleNamespace(n=self._count, at=time.monotonic(), plan=plan if laid_out else None,
+        self.frames.append(SimpleNamespace(n=self._count, at=time.monotonic(), plan=session_rail_place.on_screen(plan, mirror) if laid_out else None,
                                            tiles=self._tiles, circle=args if self._circles else None,
                                            size=(region.width, region.height)))
         self._tiles, self._circles, self._circle_args = 0, 0, None
@@ -224,11 +225,11 @@ def obstacles(window, live=None):
     gizmo = product if error is None else own   # The product's, checked against Blender's own (``gizmo_rules``).
     if gizmo is not None:
         found.append(('navigation_gizmo', gizmo))
-    pills = asset_shelf_add.places.get(area.as_pointer())
-    for action, rect in (pills[1] if pills and pills[0] == window.as_pointer() else ()):
+    pills = asset_shelf_add.places.get(area.session_uid)
+    for action, rect in (pills[1] if pills and pills[0] == window.session_uid else ()):
         found.append(('shelf_pill_' + action, qa_hit.from_window_rect(qa_hit.RAW, region, rect)))
-    corner = chat_launcher._places.get(window.as_pointer())
-    if corner and corner[0] == area.as_pointer() and window.as_pointer() in chat_launcher._shown:
+    corner = chat_launcher._places.get(window.session_uid)
+    if corner and corner[0] == area.session_uid and window.session_uid in chat_launcher._shown:
         _area, cx, cy, radius = corner
         found.append(('angelo_in_the_corner',
                       qa_hit.from_window_rect(qa_hit.RAW, region, (cx - radius, cy - radius, 2 * radius, 2 * radius))))
@@ -253,14 +254,14 @@ def find_circle(window):
     coarse, step = max(2, int(round(5 * scale))), max(1, int(scale // 2))   # A fine step well inside the size rule.
     for frame, (ox, oy) in (('window', (region.x, region.y)), ('region', (0, 0))):
         points = [(x, y) for x in range(0, region.width, coarse) for y in range(0, region.height, coarse)
-                  if rail_minimized.hit(window.as_pointer(), ox + x, oy + y)]
+                  if rail_minimized.hit(window.session_uid, ox + x, oy + y)]
         if not points:
             continue
         x0, x1 = min(p[0] for p in points) - coarse, max(p[0] for p in points) + coarse
         y0, y1 = min(p[1] for p in points) - coarse, max(p[1] for p in points) + coarse
         fine = [(x, y) for x in range(max(0, x0), min(region.width, x1 + 1), step)
                 for y in range(max(0, y0), min(region.height, y1 + 1), step)
-                if rail_minimized.hit(window.as_pointer(), ox + x, oy + y)]
+                if rail_minimized.hit(window.session_uid, ox + x, oy + y)]
         return geometry.circle_from_hits(fine), frame
     return None, None
 
@@ -290,17 +291,17 @@ def split_view(window, share=0.45):
     (closed again by ``join_view``) or an error."""
     from angelo_agent import live_windows
     area, region = window_region(window)
-    before = {a.as_pointer() for a in live_windows.areas(window)}
+    before = {a.session_uid for a in live_windows.areas(window)}
     with bpy.context.temp_override(window=window, area=area, region=region):
         result = bpy.ops.screen.area_split(direction='HORIZONTAL', factor=share)
-    made = [a.as_pointer() for a in live_windows.areas(window) if a.as_pointer() not in before]
+    made = [a.session_uid for a in live_windows.areas(window) if a.session_uid not in before]
     return (made[0], None) if result == {'FINISHED'} and made else (None, repr(result))
 
 
 def join_view(window, pointer):
     """Close the area ``split_view`` made: the view is as tall as before."""
     from angelo_agent import live_windows
-    area = next((a for a in live_windows.areas(window) if a.as_pointer() == pointer), None)
+    area = next((a for a in live_windows.areas(window) if a.session_uid == pointer), None)
     if area is None:
         return False
     with bpy.context.temp_override(window=window, area=area):

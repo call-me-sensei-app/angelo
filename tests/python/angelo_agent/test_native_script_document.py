@@ -23,8 +23,8 @@ from angelo_agent import plan_recovery, script_document, script_errors  # noqa: 
 
 
 class FakeManager:
-    def __init__(self, pointer):
-        self.pointer = pointer
+    def __init__(self, uid, pointer=None):
+        self.session_uid, self.pointer = uid, uid if pointer is None else pointer
 
     def as_pointer(self):
         return self.pointer
@@ -41,7 +41,8 @@ class FakeBpy:
     def load(self, succeeded=True, new_manager=False):
         """What Blender does on a file load: load_post only when it succeeded."""
         if new_manager:
-            self.context.window_manager = FakeManager(self.context.window_manager.pointer + 1)
+            old = self.context.window_manager   # The new one at the freed one's address: only its number differs.
+            self.context.window_manager = FakeManager(old.session_uid + 1, pointer=old.pointer)
         if succeeded:
             for handler in list(self.app.handlers.load_post):
                 handler(None)
@@ -84,6 +85,13 @@ class WatchTests(unittest.TestCase):
         watch2.bpy.context.window_manager = FakeManager(99)
         self.assertTrue(watch2.stop(), "a background load replaces the window manager")
         watch.stop()
+
+    def test_a_new_window_manager_at_the_freed_ones_address_is_a_replacement(self):
+        """Seen by its session number alone: no load_post fired and the handler is still there."""
+        watch = self.watch()
+        self.bpy.load(succeeded=False, new_manager=True)
+        self.assertEqual(self.bpy.context.window_manager.as_pointer(), self.bpy.manager.as_pointer())
+        self.assertTrue(watch.stop())
 
     def test_stop_is_idempotent(self):
         watch = self.watch()

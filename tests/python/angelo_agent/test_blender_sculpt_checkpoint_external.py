@@ -16,6 +16,7 @@ import ctypes
 import hashlib
 import io
 import json
+import operator
 import math
 import os
 from pathlib import Path
@@ -616,10 +617,12 @@ def exercise():
     check('ordinary_save_flushed_new_displacements', displacement_payload(before_save) != displacement_payload(after_save))
     check('ordinary_save_retains_relative_external_storage', resident_external(after_save) and
           after_save['external']['filepath'] == before_save['external']['filepath'])
+    saved_surface = surface_for(after_save, 'A')
+    missing_field = object()
     REPORT['comparisons']['ordinary-save'] = {
         'semantics': 'Ordinary Save flushes Sculpt and writes external data; no no-change promise',
-        'surface_changed_fields': [key for key in surface_for(before_save, 'A')
-                                   if surface_for(before_save, 'A')[key] != surface_for(after_save, 'A')[key]],
+        'surface_changed_fields': [field for field, value in surface_for(before_save, 'A').items()
+                                   if operator.ne(value, saved_surface.get(field, missing_field))],
         'external_sha256_before_after': [digest(value['external']['disk']) for value in (before_save, after_save)]}
 
     before_stroke = observe('checkpoint-stroke-before')

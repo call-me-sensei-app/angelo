@@ -10,14 +10,18 @@ leaves it at the end. A cancelled or failed layout puts the UVs back as they wer
 back (its own undo step, pushed once the layout is done and the target is back in Object Mode).
 """
 
+import logging
+
 import bpy
 
 from . import job_uv_layout_spec as spec
-from . import uv_layout_job, uv_layout_ops
+from . import live_target, uv_layout, uv_layout_job, uv_layout_ops, uv_layout_snapshot
 from .job_manager import JobStartError
 from .job_runners import Runner
 from .job_spec import JobRequestError
 from .ui_text import n_
+
+LOG = logging.getLogger(__name__)
 
 PUT_BACK = n_("The UVs were put back as they were.")
 REMOVED = n_("The object was removed during the layout.")
@@ -33,8 +37,11 @@ class UvLayoutRunner(Runner):
         super().__init__(window, request, workspace)
         self.target = target
         self.layout = self.selection = None
+        self.opened_sessions = {}
+        self.scene_ref = self.view_layer_ref = None
         self.outcome = None   # The layout's last state once it ended: DONE, STOPPED, FAILED or REMOVED.
-        self.faulted = self.unrestored = False
+        self.faulted = self.unrestored = self.packed_without_exit = False
+        self.cleanup_error = None
         self.admit()
 
     def admit(self):
@@ -53,7 +60,14 @@ class UvLayoutRunner(Runner):
         if target.mode != 'OBJECT':
             raise JobRequestError("%s is in %s mode; UV Layout starts in Object Mode" % (name, target.mode.lower()),
                                   code="VALIDATION")
+        if self.window is not None:
+            try:
+                uv_layout.require_clean_edit_context([target], self.window.view_layer)
+            except ValueError as error:
+                raise JobRequestError(str(error), code="VALIDATION") from None
         mesh = target.data
+        if mesh.is_editmode:
+            raise JobRequestError("%s is already in Edit Mode through another object" % name, code="VALIDATION")
         if not mesh.polygons:
             raise JobRequestError("%s has no faces to lay out" % name, code="VALIDATION")
         if self.request["layout"]["unwrap"] == "KEEP" and not mesh.uv_layers:
@@ -76,6 +90,13 @@ class UvLayoutRunner(Runner):
 
     def _start(self):
         layer = self.window.view_layer
+        try:
+            uv_layout.require_clean_edit_context([self.target], layer)
+        except ValueError as error:
+            raise JobStartError("Angelo refused the layout: %s" % str(error)[:300]) from None
+        self.scene_ref = live_target.scene_ref(self.scene)
+        self.view_layer_ref = live_target.view_layer_ref(layer)
+        before_mode, before_life = self.target.mode, uv_layout_snapshot.edit_lifetime(self.target)
         # Entering Edit Mode takes every selected mesh with it: the target goes alone, the selection comes back.
         self.selection = (layer.objects.active, [o for o in layer.objects if o.select_get(view_layer=layer)])
         for obj in self.selection[1]:
@@ -88,6 +109,9 @@ class UvLayoutRunner(Runner):
             except RuntimeError as error:   # Blender's own refusal: its report says what to change.
                 reason = " ".join(str(error).split()).removeprefix("Error: ")
                 raise JobStartError("Angelo could not edit %s: %s" % (self.name, reason[:300])) from None
+            after_life = uv_layout_snapshot.edit_lifetime(self.target)
+            if before_mode != 'EDIT' and before_life is None and self.target.mode == 'EDIT' and after_life is not None:
+                self.opened_sessions = {self.target.session_uid: after_life}
             try:
                 self.layout = uv_layout_job.Layout([self.target], uv_layout_ops.to_layout(self.request["layout"]))
             except ValueError as error:
@@ -116,11 +140,9 @@ class UvLayoutRunner(Runner):
             return None
         try:
             with self._context():
-                # While a job locks the interface (its own pack's included) nothing touches the mesh, its mode
-                # included: advance then only reads the running pack's progress.
+                # While a job locks the interface (its own pack's included) nothing touches the mesh: advance then
+                # only reads the running pack's progress. Never re-enter Edit Mode if our original session ended.
                 locked = bpy.context.window_manager.is_interface_locked
-                if self.target.mode != 'EDIT' and not locked:   # Left Edit Mode between packs: the layout reads its
-                    bpy.ops.object.mode_set(mode='EDIT')        # mesh there.
                 state, fraction = self.layout.advance(self.scene, locked)
         except Exception as error:   # Never left half laid out: the layout puts the UVs back once no pack runs.
             reason = str(error) or type(error).__name__
@@ -141,10 +163,17 @@ class UvLayoutRunner(Runner):
             return {"progress": fraction}
         self.outcome = state
         self.unrestored = self.unrestored or bool(self.layout.unrestored)   # Changed meanwhile: named in the error.
-        self._leave()
+        cleanup_error = self._leave()
         if state == "DONE":   # A timer's change pushes no undo step: one, in Object Mode, takes the layout back.
+            if cleanup_error:
+                self.outcome = "FAILED"
+                self.packed_without_exit = True
+                self.layout.error = uv_layout_snapshot.late_exit_report(cleanup_error)
+                return None
             with bpy.context.temp_override(window=self.window):
                 bpy.ops.ed.undo_push(message=UNDO_STEP)
+        elif state == "STOPPED" and cleanup_error:
+            self.cleanup_error = cleanup_error
         return None
 
     def stop(self):
@@ -152,17 +181,18 @@ class UvLayoutRunner(Runner):
             self.layout.stop(self.scene)
 
     def _leave(self):
-        """Back to Object Mode with the person's selection, once."""
+        """Back to Object Mode (this layout's opened session only) with the person's selection, once."""
+        opened, self.opened_sessions = self.opened_sessions, {}
+        cleanup_error = None
+        if opened:
+            scene = self.scene_ref() if self.scene_ref is not None else self.scene
+            cleanup_error = uv_layout_snapshot.leave_edit_sessions(opened, scene, self.view_layer_ref, LOG)
         if self.selection is None:
-            return
+            return cleanup_error
         active, selected = self.selection
         self.selection = None
-        try:
-            if self.target.mode == 'EDIT':
-                with self._context():
-                    bpy.ops.object.mode_set(mode='OBJECT')
-        except ReferenceError:
-            pass
+        if self.window is None:
+            return cleanup_error
         layer = self.window.view_layer
         for obj in layer.objects:
             obj.select_set(obj in selected, view_layer=layer)
@@ -171,6 +201,7 @@ class UvLayoutRunner(Runner):
                 layer.objects.active = active
         except ReferenceError:
             pass   # The person's active object was removed meanwhile.
+        return cleanup_error
 
     def _finish(self, stopped):
         if self.outcome == "DONE":
@@ -178,6 +209,9 @@ class UvLayoutRunner(Runner):
         if self.outcome == "REMOVED":
             return "failed", REMOVED, {"note": REMOVED}
         if self.outcome == "STOPPED":
-            return "cancelled", "", {"note": PUT_BACK}
+            note = "%s (%s)" % (PUT_BACK, self.cleanup_error) if self.cleanup_error else PUT_BACK
+            return "cancelled", "", {"note": note}
         reason = self.layout.error if self.layout is not None and self.layout.error else NOT_FINISHED
+        if self.packed_without_exit:
+            return "failed", reason, {"note": reason}
         return "failed", reason, {"note": PARTIAL if self.unrestored else PUT_BACK}

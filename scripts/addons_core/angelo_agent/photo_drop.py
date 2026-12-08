@@ -4,23 +4,20 @@
 
 Contract: doc/angelo/photo_drop.rst. Blender's file drop (``WM_OT_drop_import_file``) runs the one file handler whose
 ``poll_drop`` takes the 3D view: ``ANGELO_FH_photo_drop`` for every image Blender reads, in a perspective or
-orthographic view (a camera view keeps Blender's camera background drop). Blender's own handler for images there
-(``VIEW3D_FH_empty_image``) would make the drop a stock two-item menu, so it is set aside while Angelo is enabled and
-its job is the card's **Add as a picture**; movies keep it through ``ANGELO_FH_movie_empty`` (movies only). Disabling
-Angelo gives the stock handler back.
+orthographic view (a camera view keeps Blender's camera background drop). Blender's own image handler there
+(``VIEW3D_FH_empty_image``, a stock two-item menu) is set aside while Angelo is enabled: its job is the card's **Add as
+a picture**, movies keep it (``ANGELO_FH_movie_empty``), and disabling Angelo gives it back.
 
-The card (``photo_drop_card``) stands at the drop point. Its choices reuse what Media Studio's drops already do:
-
-* **Make a 3D model**: Media Studio's image-to-3D (Meshy or Tripo, the person's key or the team's) through
-  ``studio_ops.start_job`` with Studio's 3D defaults; the record lands in Media Studio like any generation and
-  ``photo_drop_jobs`` places the model at the drop point when it is ready.
-* **Use as a reference**: the chat's next message, as a drop on the chat attaches it (``ReferenceStore``).
-* **Use as a material** on the object it landed on, and **Add as a picture** (a reference image standing at the
-  drop point): ``media_place``'s picture material and reference image, one Undo step each, the picture packed once.
+The card (``photo_drop_card``) stands at the drop point. Its choices (Make a 3D model through ``studio_ops`` and
+``photo_drop_jobs``; Use as a reference; Use as a material and Add as a picture through ``media_place``; Use as decals
+through ``decal_picture_ops.place_dropped``) reuse what Media Studio's drops already do, each one Undo step; the
+contract lists what each does.
 
 The chat bar's + menu offers the same card for a picked file (**Photo to 3D model…**), standing at the 3D cursor.
 """
 
+import contextlib
+import functools
 import hashlib
 from pathlib import Path
 
@@ -28,7 +25,7 @@ import bpy
 from bpy.props import CollectionProperty, StringProperty
 from bpy.types import FileHandler, Operator, OperatorFileListElement
 
-from . import photo_drop_choices as choices
+from . import connection_access, photo_drop_choices as choices
 from .studio_state import error_text
 from .ui_text import n_
 
@@ -119,9 +116,15 @@ def open_card(context, paths, event):
     """The card for ``paths`` over the 3D view dropped on (``event``), or for a picked file over the window's
     largest 3D view at the 3D cursor."""
     from bpy_extras import view3d_utils
-    from . import card_host, live_windows, media_place as place
+    from . import card_host, card_scene, launch_view, live_windows, media_place as place
     from .photo_drop_card import PhotoDropCard
     window = context.window
+    scope = card_scene.resolve(context)   # The scene its 3D view draws; a drop's point is picked from what that view
+    layer = scope.view_layer()            # shows, so it must show this layer too (Refused: a ValueError, reported).
+    if event is not None:
+        launch_view.require(window, layer)
+    else:   # A picked file stands at the 3D cursor: no ray cast, its scene's window is enough.
+        scope.shown_in(window)
     area = context.area
     if event is None or area is None or area.type != 'VIEW_3D':
         areas = [a for a in live_windows.areas(window) if a.type == 'VIEW_3D']
@@ -134,24 +137,27 @@ def open_card(context, paths, event):
         raise ValueError(n_("Drop a photo file, not a folder"))
     rv3d = region.data
     shown_in = next(r for r in area.regions if r.type == 'WINDOW')   # The one region card_host draws and hit-tests.
-    with context.temp_override(window=window, area=area, region=region):
+    with context.temp_override(window=window, area=area, region=region), \
+            context.temp_override(scene=scope.scene, view_layer=layer):
         if event is not None:
             point, across, rotation, hit = place.view3d_hit(bpy.context, event)
             spot = (event.mouse_x - region.x, event.mouse_y - region.y)
         else:   # A picked file: at the 3D cursor, on the active object when it is selected.
             point, across, rotation, _hit = place.view3d_hit(bpy.context, None)
-            active = bpy.context.active_object
-            hit = active if active is not None and active.select_get() else None
+            active = scope.active()   # The resolved scene's, never a window override's own view layer's.
+            hit = active if active is not None and active.select_get(view_layer=scope.view_layer()) else None
             spot = view3d_utils.location_3d_to_region_2d(region, rv3d, point) or (region.width / 2, region.height / 2)
     if rotation is None:
         rotation = rv3d.view_rotation.to_euler()
-    if region.as_pointer() != shown_in.as_pointer():   # Quad View: the card stands in the first quadrant, unmarked.
+    if region.session_uid != shown_in.session_uid:   # Quad View: the card stands in the first quadrant, unmarked.
         spot = None
-    drop = Drop(path, window, area, region, context.scene, point, across, rotation, hit)
+    scope.take([hit])
+    drop = Drop(path, window, area, region, scope.scene, point, across, rotation, hit, paths, layer=layer)
     preview = Preview(path)
-    card = PhotoDropCard(facts(path, hit), tuple(spot) if spot is not None else None, drop.run, len(paths),
-                         area.as_pointer(), preview.painter, preview.release, busy=_chat_busy)
-    card_host.request(card)
+    card = PhotoDropCard(facts(path, hit, paths), tuple(spot) if spot is not None else None, drop.run, len(paths),
+                         area.session_uid, preview.painter, preview.release, busy=_chat_busy,
+                         scope_of=connection_access.scope_of)   # The key its model row shows (start_job checks it).
+    card_host.request(card, scope=scope)
     card_host.pump(lambda: True)
     if card_host.active_card() is not card:   # Behind a dialog that must be answered first: never later, elsewhere.
         card_host.withdraw(card.kind)
@@ -192,7 +198,19 @@ def photo_type(path):
         return ""
 
 
-def facts(path, obj):
+def _decal_target(obj):
+    """The mesh a decal dropped on ``obj`` sits on (a decal's host), or ""."""
+    if obj is not None and getattr(obj, "angelo_decal", None) is not None and obj.angelo_decal.is_decal:
+        obj = obj.angelo_decal.host
+    return obj.name if obj is not None and obj.type == 'MESH' else ""
+
+
+def _decal_pictures(paths):
+    from .decal_sources import EXTENSIONS
+    return bool(paths) and all(Path(p).suffix.lower() in EXTENSIONS for p in paths)
+
+
+def facts(path, obj, paths=()):
     from . import studio, ui
     from .studio_generation import MODEL_REFERENCE_MIMES
     from .studio_state import model_options
@@ -201,7 +219,8 @@ def facts(path, obj):
     mime = photo_type(path)
     return choices.Facts(name=Path(path).name, model_photo=mime in MODEL_REFERENCE_MIMES, chat_photo=bool(mime),
                          models=models, model=choices.choose(models, [k for k in preferred if k]),
-                         chat_busy=_chat_busy(), target=_target(obj))
+                         chat_busy=_chat_busy(), target=_target(obj), decal_target=_decal_target(obj),
+                         decal_photo=_decal_pictures(paths or [path]), several=len(paths) > 1)
 
 
 def _studio_choice(studio):
@@ -226,11 +245,20 @@ def photo_id(path):
 class Drop:
     """Where one photo landed, and the card's choices for it (``run``)."""
 
-    def __init__(self, path, window, area, region, scene, point, across, rotation, hit):
+    def __init__(self, path, window, area, region, scene, point, across, rotation, hit, paths=(), layer=None):
+        self.paths = [Path(p) for p in paths] or [path]
+        self.decal_target = _decal_target(hit)
+        host = hit.angelo_decal.host if hit is not None and getattr(hit, "angelo_decal", None) is not None \
+            and hit.angelo_decal.is_decal else hit
+        # The mesh itself, taken from the hit (never by name: a linked mesh may share a local one's name).
+        self.decal_host = host.session_uid if self.decal_target and host is not None else 0
         self.path, self.point, self.across, self.rotation = path, point.copy(), across.copy(), rotation.copy()
-        self.window, self.area, self.region = window.as_pointer(), area.as_pointer(), region.as_pointer()
-        self.scene_name, self.scene = scene.name, scene.as_pointer()
+        self.window, self.area, self.region = window.session_uid, area.session_uid, region.session_uid
+        self.scene_name, self.scene_uid = scene.name, int(scene.session_uid)
         self.target = _target(hit)
+        from . import live_target
+        self.target_held = live_target.object_ref(hit) if self.target else (lambda: None)   # By identity (W-20).
+        self.layer_held = live_target.view_layer_ref(layer or window.view_layer)   # Every choice acts there (W-20).
 
     def run(self, action, card):
         """Do ``action`` for the card; an error text for the card, or None."""
@@ -239,28 +267,105 @@ class Drop:
             if action == choices.CONNECT:
                 bpy.ops.angelo.flow_connect()
             elif action == choices.MAKE_3D:
-                self.make_model(card.facts.model)
+                self.make_model(card.facts.model, card.scope)
             elif action == choices.REFERENCE:
                 self.attach()
+            elif action == choices.DECAL:
+                self.decals(card)
             else:
                 self.in_scene(action)
         except (OSError, ValueError, RuntimeError, KeyError, GenerationError) as error:
             return error_text(error)
         return None
 
-    def make_model(self, model):
+    def decals(self, card):
+        """Use as decals: every dropped picture on the mesh it landed on, in the view it landed in. Edit Mode is left
+        only once the pictures are read (a refused one leaves everything as it was); some placed and some not is
+        said on the card, which keeps that row done."""
+        from . import decal_picture_ops
+        window, area, region = self._drop_view()
+        layer = self._layer(window)
+        host = next((o for o in layer.objects if o.session_uid == self.decal_host), None)
+        if host is None or host.type != 'MESH':
+            raise ValueError(n_("Drop it on a mesh to stick it there as a decal"))
+        status, text = decal_picture_ops.place_dropped(window, [str(p) for p in self.paths], host, tuple(self.point),
+                                                       area, region, self._leave_edit_mode, layer)
+        if status == decal_picture_ops.PARTLY_PLACED:
+            card.warning = text   # The placed ones stay (one Undo step): the card says how many, the row is done.
+
+    def _drop_view(self):
+        """The window, 3D view and region the photo was dropped in, found again by identity, still showing the scene
+        it was dropped in; else RuntimeError saying which of those changed."""
+        from . import card_scene, live_windows
+        from .ui_text import iface_
+        window = live_windows.find(bpy.context.window_manager, live_windows.session(self.window))
+        area = next((a for a in live_windows.areas(window) if a.session_uid == self.area), None) if window else None
+        region = next((r for r in area.regions if r.session_uid == self.region), None) if area else None
+        if region is None:
+            raise RuntimeError(n_("The 3D view the photo was dropped on has closed"))
+        if window.scene.session_uid != self.scene_uid:   # Already translated, with the scene named (card_scene).
+            gone = not any(scene.session_uid == self.scene_uid for scene in bpy.data.scenes)
+            raise RuntimeError(iface_(card_scene.SCENE_GONE) if gone else
+                               iface_(card_scene.SCENE_CHANGED, scene=self.scene_name))
+        return window, area, region
+
+    def _layer(self, window):
+        """The drop's view layer, or RuntimeError once it is gone (never the window's other one; W-20 r2 MUST-3)."""
+        layer = self.layer_held()
+        from . import card_scene, launch_view, ui_text
+        if layer is None:
+            raise RuntimeError(ui_text.iface_(launch_view.LAYER_GONE))
+        if getattr(layer, "id_data", None) != window.scene:   # Live, but this window shows another scene.
+            raise RuntimeError(ui_text.iface_(card_scene.NOT_SHOWN, scene=layer.id_data.name))
+        return layer
+
+    @contextlib.contextmanager
+    def _in_drop(self, window, area, region):
+        """The drop's window, view and region outside; its scene, layer and that layer's active and edit object inside."""
+        layer = self._layer(window)
+        active = layer.objects.active
+        with bpy.context.temp_override(window=window, area=area, region=region), bpy.context.temp_override(
+                scene=window.scene, view_layer=layer, active_object=active, object=active,
+                edit_object=active if active is not None and active.mode == 'EDIT' else None):
+            yield
+
+    def _leave_edit_mode(self):
+        """Object Mode in the drop's view, as Blender's own Add leaves Edit Mode (called once the pictures are read);
+        returns what puts the earlier mode back should the placement be refused, or None."""
+        window, area, region = self._drop_view()
+        with self._in_drop(window, area, region):
+            active = bpy.context.active_object
+            if bpy.context.mode == 'OBJECT' or active is None:
+                return None
+            mode = active.mode
+            bpy.ops.object.mode_set(mode='OBJECT')
+        return functools.partial(self._back_to_mode, active.session_uid, mode)
+
+    def _back_to_mode(self, active_uid, mode):
+        window, area, region = self._drop_view()
+        layer = self._layer(window)
+        active = next((o for o in layer.objects if o.session_uid == active_uid), None)
+        if active is None or layer.objects.active != active:
+            return
+        with self._in_drop(window, area, region):
+            bpy.ops.object.mode_set(mode=mode)
+
+    def make_model(self, model, scope):
         from . import photo_drop_jobs, studio, studio_ops
         from .studio_agent import generation_options
         from .studio_generation import validate_generation
         if model is None:
             raise ValueError(n_("Connect Meshy or Tripo in AI Providers first"))
+        self._drop_view()   # The drop's view still shows its scene, or nothing is billed or started.
         studio.library()
         references = studio._references.import_images([str(self.path)], [])
         options = generation_options(model["mode"], model["id"], {})   # Media Studio's 3D defaults.
         validate_generation(model["mode"], model["id"], "", options, references)
-        asset = studio_ops.start_job("3D", "", model, "", options, references)
+        from .flow_prices import estimate   # The price the card showed, kept on the record as Studio's are.
+        asset = studio_ops.start_job("3D", "", model, "", options, references, scope=scope,
+                                     price=estimate(model["mode"], model["id"], options, len(references)))
         _last_model[:] = [choices.key(model)]
-        photo_drop_jobs.track(photo_drop_jobs.Placement(asset["id"], self.scene_name, self.scene, tuple(self.point),
+        photo_drop_jobs.track(photo_drop_jobs.Placement(asset["id"], self.scene_name, self.scene_uid, tuple(self.point),
                                                         tuple(self.across), self.path.name))
 
     def attach(self):
@@ -277,24 +382,24 @@ class Drop:
                     window, live_windows.every_window(bpy.context.window_manager))[0] == "hidden":
                 chat_toggle.show(window)
             return None
-        step = live_windows.deferred(lambda: bpy.context.window_manager, self.window, show, settle=True)
+        step = live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(self.window), show, settle=True)
         bpy.app.timers.register(step, first_interval=0.1)
 
     def in_scene(self, action):
-        from . import live_windows, media_place as place
-        window = live_windows.find(bpy.context.window_manager, self.window)
-        area = next((a for a in live_windows.areas(window) if a.as_pointer() == self.area), None) if window else None
-        region = next((r for r in area.regions if r.as_pointer() == self.region), None) if area else None
-        if region is None or window.scene.as_pointer() != self.scene:
-            raise RuntimeError(n_("The 3D view the photo was dropped on has closed"))
+        from . import media_place as place
+        window, area, region = self._drop_view()
         item = place.Item("IMAGE", photo_id(self.path), "", name=self.path.stem, picture=str(self.path))
-        with bpy.context.temp_override(window=window, area=area, region=region):
+        obj = None
+        if action == choices.MATERIAL:   # Checked before anything changes, the mode included (W-20 r1).
+            obj = self.target_held() if self.target else None   # Its own object, in this drop's scene only:
+            if obj is None or not any(o == obj for o in window.scene.objects):   # never a namesake or another's.
+                raise ValueError(n_("Drop it on an object to make it that object's material"))
+        with self._in_drop(window, area, region):
             if bpy.context.mode != 'OBJECT' and bpy.context.active_object is not None:
                 # As Blender's own Add leaves Edit Mode: an edit-mode Undo step would not hold the new data.
                 bpy.ops.object.mode_set(mode='OBJECT')
             if action == choices.MATERIAL:
-                obj = bpy.data.objects.get(self.target) if self.target else None
-                if obj is None or not place.apply_picture_materials([obj], [item]):
+                if not place.apply_picture_materials([obj], [item]):
                     raise ValueError(n_("Drop it on an object to make it that object's material"))
                 message = UNDO_MATERIAL
             else:
@@ -377,8 +482,8 @@ def register():
         bpy.utils.register_class(cls)
     photo_drop_jobs.register()
     chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
-        "photo_to_3d", MENU_LABEL, MENU_WHY, glyph="studio", order=12, section=chat_destinations.CREATE,
-        operator="angelo.photo_drop", owner="photo_drop"))
+        "photo_to_3d", MENU_LABEL, MENU_WHY, glyph="photo_3d", order=12, section=chat_destinations.CREATE,
+        operator="angelo.photo_drop", owner="photo_drop", opens="files"))
 
 
 def unregister():

@@ -36,33 +36,50 @@ static constexpr int BIND_SPACE_IMAGE_OFFSET = 512;
 /** Bind space for a uniform buffers. */
 class BindSpaceUniformBuffers {
  public:
-  Vector<VKUniformBuffer *> bound_resources;
+  struct Elem {
+    VKUniformBuffer *resource = nullptr;
+    VkBuffer vk_handle = VK_NULL_HANDLE;
+  };
+  Vector<Elem> bound_resources;
 
-  void bind(VKUniformBuffer *resource, int binding)
+  bool bind(VKUniformBuffer *resource, VkBuffer vk_handle, int binding)
   {
     if (bound_resources.size() <= binding) {
-      bound_resources.resize(binding + 1);
+      bound_resources.resize(binding + 1, {});
     }
-    bound_resources[binding] = resource;
+    Elem &slot = bound_resources[binding];
+    if (vk_handle != VK_NULL_HANDLE && slot.resource == resource && slot.vk_handle == vk_handle) {
+      return false;
+    }
+    slot.resource = resource;
+    slot.vk_handle = vk_handle;
+    return true;
   }
 
   VKUniformBuffer *get(int binding) const
   {
-    return bound_resources[binding];
+    return bound_resources[binding].resource;
   }
 
-  void unbind(void *resource)
+  bool unbind(void *resource)
   {
+    bool changed = false;
     for (int index : IndexRange(bound_resources.size())) {
-      if (bound_resources[index] == resource) {
-        bound_resources[index] = nullptr;
+      if (bound_resources[index].resource == resource) {
+        bound_resources[index] = {};
+        changed = true;
       }
     }
+    return changed;
   }
 
-  void unbind_all()
+  bool unbind_all()
   {
+    if (bound_resources.is_empty()) {
+      return false;
+    }
     bound_resources.clear();
+    return true;
   }
 };
 
@@ -73,7 +90,7 @@ template<int Offset> class BindSpaceImages {
  public:
   Vector<VKTexture *> bound_resources;
 
-  void bind(VKTexture *resource,
+  bool bind(VKTexture *resource,
             int binding,
             TextureWriteFormat format,
             StateManager *state_manager)
@@ -81,11 +98,16 @@ template<int Offset> class BindSpaceImages {
     if (binding >= Offset) {
       binding -= Offset;
     }
+    BLI_assert(binding >= 0 && binding < GPU_MAX_IMAGE);
+    if (binding < 0 || binding >= GPU_MAX_IMAGE) {
+      return false;
+    }
     if (bound_resources.size() <= binding) {
-      bound_resources.resize(binding + 1);
+      bound_resources.resize(binding + 1, nullptr);
     }
     bound_resources[binding] = resource;
     state_manager->image_formats[binding] = format;
+    return true;
   }
 
   VKTexture *get(int binding) const
@@ -93,22 +115,32 @@ template<int Offset> class BindSpaceImages {
     if (binding >= Offset) {
       binding -= Offset;
     }
+    if (binding < 0 || binding >= bound_resources.size()) {
+      return nullptr;
+    }
     return bound_resources[binding];
   }
 
-  void unbind(void *resource, StateManager *state_manager)
+  bool unbind(void *resource, StateManager *state_manager)
   {
+    bool changed = false;
     for (int index : IndexRange(bound_resources.size())) {
       if (bound_resources[index] == resource) {
         bound_resources[index] = nullptr;
         state_manager->image_formats[index] = TextureWriteFormat::Invalid;
+        changed = true;
       }
     }
+    return changed;
   }
 
-  void unbind_all()
+  bool unbind_all()
   {
+    if (bound_resources.is_empty()) {
+      return false;
+    }
     bound_resources.clear();
+    return true;
   }
 };
 
@@ -124,20 +156,37 @@ class BindSpaceStorageBuffers {
     Buffer,
   };
   struct Elem {
-    Type resource_type;
-    void *resource;
-    VkDeviceSize offset;
+    Type resource_type = Type::Unused;
+    void *resource = nullptr;
+    VkDeviceSize offset = 0;
+    VkDeviceSize size = 0;
+    VkBuffer vk_handle = VK_NULL_HANDLE;
   };
   Vector<Elem> bound_resources;
 
-  void bind(Type resource_type, void *resource, int binding, VkDeviceSize offset)
+  bool bind(Type resource_type,
+            void *resource,
+            VkBuffer vk_handle,
+            int binding,
+            VkDeviceSize offset,
+            VkDeviceSize size)
   {
     if (bound_resources.size() <= binding) {
-      bound_resources.resize(binding + 1);
+      bound_resources.resize(binding + 1, {});
     }
-    bound_resources[binding].resource_type = resource_type;
-    bound_resources[binding].resource = resource;
-    bound_resources[binding].offset = offset;
+    Elem &slot = bound_resources[binding];
+    if (vk_handle != VK_NULL_HANDLE && slot.resource_type == resource_type &&
+        slot.resource == resource && slot.offset == offset && slot.size == size &&
+        slot.vk_handle == vk_handle)
+    {
+      return false;
+    }
+    slot.resource_type = resource_type;
+    slot.resource = resource;
+    slot.offset = offset;
+    slot.size = size;
+    slot.vk_handle = vk_handle;
+    return true;
   }
 
   const Elem &get(int binding) const
@@ -145,20 +194,25 @@ class BindSpaceStorageBuffers {
     return bound_resources[binding];
   }
 
-  void unbind(void *resource)
+  bool unbind(void *resource)
   {
+    bool changed = false;
     for (int index : IndexRange(bound_resources.size())) {
       if (bound_resources[index].resource == resource) {
-        bound_resources[index].resource = nullptr;
-        bound_resources[index].resource_type = Type::Unused;
-        bound_resources[index].offset = 0u;
+        bound_resources[index] = {};
+        changed = true;
       }
     }
+    return changed;
   }
 
-  void unbind_all()
+  bool unbind_all()
   {
+    if (bound_resources.is_empty()) {
+      return false;
+    }
     bound_resources.clear();
+    return true;
   }
 };
 
@@ -198,20 +252,27 @@ class BindSpaceTextures {
     return &bound_resources[binding];
   }
 
-  void unbind(void *resource)
+  bool unbind(void *resource)
   {
+    bool changed = false;
     for (int index : IndexRange(bound_resources.size())) {
       if (bound_resources[index].resource == resource) {
         bound_resources[index].resource = nullptr;
         bound_resources[index].resource_type = Type::Unused;
         bound_resources[index].sampler = GPUSamplerState::default_sampler();
+        changed = true;
       }
     }
+    return changed;
   }
 
-  void unbind_all()
+  bool unbind_all()
   {
+    if (bound_resources.is_empty()) {
+      return false;
+    }
     bound_resources.clear();
+    return true;
   }
 };
 
@@ -232,18 +293,25 @@ class BindSpaceTopLevelAS {
     return bound_resources[binding];
   }
 
-  void unbind(void *resource)
+  bool unbind(void *resource)
   {
+    bool changed = false;
     for (int index : IndexRange(bound_resources.size())) {
       if (bound_resources[index] == resource) {
         bound_resources[index] = nullptr;
+        changed = true;
       }
     }
+    return changed;
   }
 
-  void unbind_all()
+  bool unbind_all()
   {
+    if (bound_resources.is_empty()) {
+      return false;
+    }
     bound_resources.clear();
+    return true;
   }
 };
 

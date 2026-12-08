@@ -42,11 +42,13 @@ from array import array
 from contextlib import contextmanager
 
 from .view_looks import drawn_with
+from .rna_fields import property_declarations
 
 SESSION_MODES = ("SCULPT", "VERTEX_PAINT", "WEIGHT_PAINT")  # Modes with a sculpt session (paint_vertex.cc).
 PREVIEW_TYPES = frozenset({"MATERIAL", "RENDERED"})
 
 _current = None  # The view being made by ``shown`` (view_finished): its mode and the Python it let run.
+_sculpt_bits_cache = (None, 0)  # (Object.bl_rna, bitmask of SESSION_MODES): Object.mode enum never changes per RNA.
 
 
 class ViewPython:
@@ -77,11 +79,16 @@ def mode_of(controller):
 
 def _sculpt_sessions():
     """Whether an object is in a mode that keeps a sculpt session (read natively, all objects at once)."""
+    global _sculpt_bits_cache
     import bpy
-    items = bpy.types.Object.bl_rna.properties["mode"].enum_items
-    bits = 0
-    for name in SESSION_MODES:
-        bits |= items[name].value
+    rna = bpy.types.Object.bl_rna
+    cached_rna, bits = _sculpt_bits_cache
+    if cached_rna is not rna:
+        items = property_declarations(rna)["mode"].enum_items
+        bits = 0
+        for name in SESSION_MODES:
+            bits |= items[name].value
+        _sculpt_bits_cache = (rna, bits)
     objects = bpy.data.objects
     modes = array("i", bytes(4 * len(objects)))
     objects.foreach_get("mode", modes)

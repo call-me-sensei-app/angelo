@@ -40,6 +40,10 @@ void frag([[resource_table]] const Outlines &srt,
                              texture(srt.object_id_buffer, uv - offset.xz).r);
 
   float outline_opacity = 1.0f - dot(float4(equal(uint4(center_id), adjacent_ids)), float4(0.25f));
+  if (outline_opacity == 0.0f) {
+    gpu_discard_fragment();
+    return;
+  }
 
   frag_out.color = srt.world_data.object_outline_color * outline_opacity;
 }

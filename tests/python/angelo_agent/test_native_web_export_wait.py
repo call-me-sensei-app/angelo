@@ -165,13 +165,16 @@ class PendingExportTests(unittest.TestCase):
 
 
 class Publication:
-    published = "/workspace/web/scene.glb"
+    path = "/workspace/web/scene.glb"
+    published = None
 
     def __init__(self):
         self.calls = []
 
     def publish_file(self, name):
         self.calls.append(("publish", name))
+        self.published = self.path
+        return self.published
 
     def relative_output(self):
         return "web/scene.glb"
@@ -181,6 +184,7 @@ class Publication:
 
     def close(self):
         self.calls.append(("close",))
+        self.published = None
 
 
 class AgentPendingTests(unittest.TestCase):
@@ -247,7 +251,7 @@ class AgentPendingTests(unittest.TestCase):
         job.done.set()
         with mock.patch("angelo_agent.web_readback.start", return_value=("running", 7)) as start:
             result = call.poll()
-        start.assert_called_once_with(controller, Publication.published, "web/scene.glb", {"objects": 1}, False)
+        start.assert_called_once_with(controller, Publication.path, "web/scene.glb", {"objects": 1}, False)
         self.assertEqual((result["preflight"]["readback"], result["preflight"]["readback_revision"]), ("running", 7))
         self.assertNotIn("_readback", result)
         job.release.set()
@@ -283,7 +287,7 @@ class AgentPendingTests(unittest.TestCase):
                 mock.patch("angelo_agent.web_readback.start", return_value=("running", 3)):
             result, publication = self.published(object())
         self.assertEqual(result["output"], "web/scene.glb")
-        self.assertEqual(result["preflight"], {"status": "unavailable", "error": "KeyError"})
+        self.assertEqual(result["preflight"], {"status": "unavailable", "error_code": "CHECK_FAILED"})
         self.assertNotIn("_readback", result)
         self.assertEqual(publication.calls, [("publish", "scene.glb"), ("close",)])
 

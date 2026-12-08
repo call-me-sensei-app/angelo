@@ -5,54 +5,57 @@
 The file has already passed ``team_library_files.inspect`` in a private
 temporary folder that holds nothing else. Here, on Blender's main thread:
 
-* **USD** layers are opened with ``pxr`` first (``check_usd``): every asset path
-  must be relative and stay inside the file (a USDZ's own entries); a plain
-  USD file may not compose other layers.
+* **USD** admission reads one standalone Sdf layer before Blender opens a stage.
+  Layer dependencies, clips, time samples, and volumes are refused. USDZ awaits
+  a native package-only resolver and reader boundary.
 * **Import** with Blender's own importers into a new collection under the
   scene's active one, with the options that keep the file self-contained: GLB
-  packs its images and never writes scene extras, FBX never searches folders for
-  textures, USD packs textures and never sets the frame range, scene units or
+  packs its images and never writes scene extras, FBX uses embedded
+  textures only, OBJ skips material libraries, USD never sets the frame range, scene units or
   world. The scene's frame rate, frame range, units and world are restored
   afterwards regardless (the FBX importer sets the frame rate from the file).
 * **Scrub** what the import created: images that aren't packed (a path to a
-  file outside the download, or a missing placeholder) are removed, Text
+  file outside the download, or a missing placeholder) are removed, a packed
+  image's stored paths (its own and its packed entries') become bare names
+  beside the document (``beside_document``), Text
   datablocks are removed, and scripted drivers are removed from every new
   datablock. Blender's script auto-run setting is never touched; nothing here
   executes code from the file.
-* **Undo and read-back.** One Undo step ("Import … from team library"), new
-  objects tagged ``angelo_team_item`` (their library item, for provenance when
-  they are saved back), and a read-back of what was added. A failed import
-  removes everything it created, then checks that nothing it created remains
-  and that the scene reads as before; only then does it report that nothing
-  was kept (``ImportFailed.scene_unchanged``).
+* **Undo and read-back.** The native asset owner captures the live document before
+  any writes, then publishes the imported state only after read-back and encoding.
+  A failed import uses the owner’s checked restore. New objects carry their team
+  item tag when the import comes from the library.
 
 bpy is imported by this module; it runs only on the main thread.
 """
 
+import hashlib
 import math
 import posixpath
 import re
-import zipfile
+import sys
 from pathlib import Path
 
 import bpy
 
-from . import live_windows
+from . import live_windows, one_file_feedback
 from .gltf_morph import import_options
 from .object_bounds import InstanceFacts, states_own_box
-from .team_library_files import ImportFailed, NotImported, Refused
+from .team_library_files import IMAGE_FORMATS, ImportFailed, NotImported, Refused, extension, sniff
 from .team_library_spec import ITEM_PROPERTY
 
 MAX_LISTED = 50
 _COLLECTIONS = ("objects", "meshes", "materials", "images", "textures", "node_groups", "actions", "armatures",
                 "cameras", "lights", "curves", "shape_keys", "worlds", "collections", "texts", "grease_pencils",
-                "lattices", "metaballs", "volumes", "pointclouds", "hair_curves", "speakers", "lightprobes")
+                "lattices", "metaballs", "volumes", "pointclouds", "hair_curves", "speakers", "lightprobes", "cache_files")
 _SCENE_SETTINGS = (("render", "fps"), ("render", "fps_base"), ("unit_settings", "system"),
                    ("unit_settings", "scale_length"), ("unit_settings", "length_unit"))
+_USD_FORMATS = frozenset({"usdc", "usda"})
+_USD_ASSET_METADATA = frozenset({"clips", "clipSets", "assetInfo", "colorConfiguration"})
 
 
 def _ids():
-    return {name: {item.as_pointer(): item for item in getattr(bpy.data, name, ())} for name in _COLLECTIONS}
+    return {name: {int(item.session_uid): item for item in getattr(bpy.data, name, ())} for name in _COLLECTIONS}
 
 
 def _new_ids(before):
@@ -60,62 +63,69 @@ def _new_ids(before):
     return {name: [item for pointer, item in after[name].items() if pointer not in before[name]] for name in _COLLECTIONS}
 
 
-def _asset_problem(asset, package):
-    """Why a USD asset path is refused, or ""."""
-    parts = re.split(r"[\\/]", asset)
-    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", asset) or asset.startswith(("/", "\\")) or ".." in parts:
-        return "points outside the file (%s)" % asset[:80]
-    if package is None and asset.lower().endswith((".usd", ".usda", ".usdc", ".usdz")):
-        return "composes other USD files (%s)" % asset[:80]
+def _usd_spec_problem(spec, sdf):
+    if _USD_ASSET_METADATA.intersection(spec.ListInfoKeys()):
+        return "authors asset or value-clip metadata"
+    if isinstance(spec, sdf.PrimSpec) and spec.typeName == "Volume":
+        return "contains a volume with external backing"
+    if isinstance(spec, sdf.AttributeSpec) and spec.typeName in (sdf.ValueTypeNames.Asset, sdf.ValueTypeNames.AssetArray):
+        return "authors an asset-typed attribute"
     return ""
 
 
 def check_usd(path, facts):
-    """Refuse a USD file whose layers reference anything outside it (needs Blender's bundled ``pxr``)."""
+    """Admit a static, standalone layer without opening a stage or resolving any dependency."""
+    fmt = facts["format"]
+    if fmt == "usdz":
+        raise one_file_feedback.refuse(Refused, one_file_feedback.USDZ)
+    # Sdf selects the file format by extension. Inspect and import the same plain layer.
+    if Path(path).suffix.lower() not in {".usd", "." + fmt}:
+        raise Refused("The USD filename doesn't match its contents; use .usd or the matching layer extension.")
     try:
-        from pxr import UsdUtils
+        from pxr import Sdf
     except ImportError:
         raise Refused("USD import isn't available in this build; ask for a GLB instead.") from None
-    package = None
-    if facts["format"] == "usdz":
-        with zipfile.ZipFile(path) as archive:  # Entry names were checked by team_library_files.
-            package = {entry.filename for entry in archive.infolist()}
-    pending, seen = [(str(path), "")], set()
-    while pending:
-        identifier, folder = pending.pop()
-        if identifier in seen:
-            continue
-        seen.add(identifier)
-        if len(seen) > 64:
-            raise Refused("This USD file has too many layers to check; it wasn't imported.")
-        try:
-            sublayers, references, payloads = UsdUtils.ExtractExternalReferences(identifier)
-        except Exception:  # noqa: BLE001 - pxr raises Tf errors for malformed layers.
-            raise Refused("This USD file couldn't be read; it wasn't imported.") from None
-        for asset in [*sublayers, *references, *payloads]:
-            asset = str(asset).strip()
-            if not asset:
-                continue
-            problem = _asset_problem(asset, package)
-            if problem:
-                raise Refused("This USD file %s; only self-contained USD files are imported." % problem)
-            if package is not None:
-                inner = posixpath.normpath(posixpath.join(folder, asset.replace("\\", "/")))
-                if inner not in package:
-                    raise Refused("This USDZ file refers to %s, which isn't inside it; it wasn't imported." % asset[:80])
-                if inner.lower().endswith((".usd", ".usda", ".usdc")):
-                    pending.append(("%s[%s]" % (path, inner), posixpath.dirname(inner)))
+    try:
+        sdf_layer = Sdf.Layer.FindOrOpen(str(path))
+        if sdf_layer is None:
+            raise ValueError("missing layer")
+        problems = []
+
+        def visit(spec_path):
+            if not problems:
+                spec = sdf_layer.GetObjectAtPath(spec_path)
+                if spec is not None:
+                    problem = _usd_spec_problem(spec, Sdf)
+                    if problem:
+                        problems.append(problem)
+
+        problem = _usd_spec_problem(sdf_layer.pseudoRoot, Sdf)
+        if problem:
+            problems.append(problem)
+        elif sdf_layer.GetCompositionAssetDependencies():
+            problems.append("names a separate composition layer")
+        elif sdf_layer.ListAllTimeSamples():
+            problems.append("contains time samples that can need the source after import")
+        else:
+            # Sdf visits authored specs, including inactive prims and unselected variants.
+            sdf_layer.Traverse(Sdf.Path.absoluteRootPath, visit)
+    except Exception:  # noqa: BLE001 - pxr errors can include local paths.
+        raise Refused("This USD layer couldn't be checked; it wasn't imported.") from None
+    if problems:
+        raise Refused("This USD file %s; only static, self-contained USD files are imported." % problems[0])
 
 
 def _view3d(window):
     area = next((a for a in live_windows.areas(window) if a.type == 'VIEW_3D'), None)
-    if area is None:
+    region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
+    if region is None:
         raise NotImported("Keep a 3D Viewport (or the Director preview) open to import into the scene.")
-    return area, next(r for r in area.regions if r.type == 'WINDOW')
+    return area, region
 
 
 _OPERATORS = {"glb": ("import_scene", "gltf"), "fbx": ("import_scene", "fbx"), "obj": ("wm", "obj_import"),
-              "usdc": ("wm", "usd_import"), "usda": ("wm", "usd_import"), "usdz": ("wm", "usd_import")}
+              "usdc": ("wm", "usd_import"), "usda": ("wm", "usd_import"), "usdz": ("wm", "usd_import"),
+              "stl": ("wm", "stl_import"), "ply": ("wm", "ply_import")}   # STL, PLY: attachments (attachment_import).
 
 
 def importer_available(fmt):
@@ -131,24 +141,69 @@ def importer_available(fmt):
 def _run_importer(fmt, path):
     path = str(path)
     if fmt == "glb":
-        return bpy.ops.import_scene.gltf(filepath=path, import_pack_images=True, import_scene_extras=False,
+        return bpy.ops.import_scene.gltf(filepath=path, import_pack_images=True, angelo_one_file=True,
                                          **import_options(path))
     if fmt == "fbx":
-        return bpy.ops.import_scene.fbx(filepath=path, use_image_search=False)
+        from .fbx_import import import_fbx
+        return import_fbx(path, textures="EMBEDDED")
     if fmt == "obj":
-        return bpy.ops.wm.obj_import(filepath=path)
-    options = bpy.ops.wm.usd_import.get_rna_type().properties.keys()
-    wanted = {"import_textures_mode": "IMPORT_PACK", "set_frame_range": False, "create_world_material": False,
-              "convert_scene_units": "NONE"}
-    return bpy.ops.wm.usd_import(filepath=path, **{k: v for k, v in wanted.items() if k in options})
+        return bpy.ops.wm.obj_import(filepath=path, angelo_single_file=True)
+    if fmt == "stl":
+        return bpy.ops.wm.stl_import(filepath=path)
+    if fmt == "ply":
+        return bpy.ops.wm.ply_import(filepath=path)
+    if fmt == "usdz":
+        raise one_file_feedback.refuse(Refused, one_file_feedback.USDZ)
+    return bpy.ops.wm.usd_import(filepath=path, angelo_static_layer=True, set_frame_range=False)
+
+
+def beside_document(image, name=None, *, digest=None):
+    """Give each packed image a content-based Unpack destination beside the document."""
+    entries = list(image.packed_files)
+    if len(entries) == 1:
+        digest = digest or hashlib.sha256(entries[0].packed_file.data).hexdigest()
+    else:
+        combined = hashlib.sha256()
+        for entry in entries:
+            combined.update(hashlib.sha256(entry.packed_file.data).digest())
+        digest = combined.hexdigest()
+
+    def bare(path):
+        base = name or posixpath.basename(str(path).replace("\\", "/"))
+        if not base:
+            # Pathless FBX images can have Blender's numeric ID suffix after their extension.
+            base = re.sub(r"\.\d{3,}$", "", image.name)
+            if not posixpath.splitext(base)[1] and entries:
+                try:
+                    fmt = sniff(entries[0].packed_file.data[:16])
+                except Refused:
+                    fmt = None
+                if fmt in IMAGE_FORMATS:
+                    base += extension(fmt)
+        stem, ext = posixpath.splitext(base)
+        invalid = r"[\\/:*?\"<>|\x00-\x1f]"
+        if getattr(image, "source", None) == 'TILED' and path == image.filepath_raw:
+            # Blender expands these tokens to the packed entries' concrete tile names.
+            stem = re.sub(r"<(?:UDIM|UVTILE)>|[\\/:*?\"<>|\x00-\x1f]",
+                          lambda match: match[0] if len(match[0]) > 1 else "_", stem)
+        else:
+            stem = re.sub(invalid, "_", stem)
+        return "//%s-%s%s" % (digest[:16], stem[:100] or "image", re.sub(invalid, "_", ext))
+
+    raw = bare(image.filepath_raw)
+    for entry in entries:
+        entry.filepath = bare(entry.filepath)
+    image.filepath_raw = raw
 
 
 def _scrub(created, keep=()):
     """Remove what an untrusted import must not leave behind; returns the counts."""
     removed = {"unpacked_images": 0, "texts": 0, "scripted_drivers": 0}
-    keep = {item.as_pointer() for item in keep}
+    keep = {int(item.session_uid) for item in keep}
     for image in list(created["images"]):
-        if image.as_pointer() not in keep and image.packed_file is None and image.source in {'FILE', 'SEQUENCE', 'MOVIE', 'TILED'}:
+        if image.packed_file is not None:
+            beside_document(image)
+        elif int(image.session_uid) not in keep and image.source in {'FILE', 'SEQUENCE', 'MOVIE', 'TILED'}:
             bpy.data.images.remove(image)
             removed["unpacked_images"] += 1
     for text in list(created["texts"]):
@@ -197,26 +252,31 @@ def _restore_scene(scene, state):
     return changed
 
 
-def _rolled_back(scene, before, signature, state):
-    """Whether a rollback is verified: nothing the import created remains and the scene reads as before."""
-    from .blender_tools import scene_signature
+def require_import_undo():
+    from . import blender_assets, edit_tool_hold
+    from .refusal_codes import RefusalError
+
+    if edit_tool_hold.running() or bpy.context.window_manager.is_interface_locked:
+        raise NotImported("Finish the active operation before importing.")
+    if bpy.context.mode != 'OBJECT':
+        raise NotImported("Leave the active editing or sculpt mode before importing.")
     try:
-        return (not any(_new_ids(before).values()) and _scene_state(scene) == state
-                and not signature["truncated"] and scene_signature(scene) == signature)
-    except (ReferenceError, RuntimeError):
-        return False
-
-
-def _failure_text(error, unchanged):
-    reason = str(error)[:300] if isinstance(error, (RuntimeError, ValueError)) and str(error) else ""
-    reason = reason or "Blender couldn't import this file."
-    return reason + (" Nothing from it was kept." if unchanged else
-                     " Removing what it added could not be confirmed; check the scene before continuing.")
+        blender_assets.require_undo()
+    except RefusalError as refusal:
+        raise NotImported(str(refusal)) from None
+    if bpy.context.preferences.edit.undo_memory_limit:
+        raise one_file_feedback.refuse(NotImported, one_file_feedback.MEMORY)
+    stack = getattr(bpy.context.window_manager, "undo_stack", None)
+    step = stack.active if stack is not None and bpy.ops.ed.undo_history.poll() else None
+    if step is None or step.is_substep:
+        raise NotImported("Blender's Undo history isn't ready for an import.")
 
 
 def _reference_image(path, title, collection, scene):
     image = bpy.data.images.load(str(path), check_existing=False)
     image.pack()
+    if image.packed_file is None:
+        raise RuntimeError("Blender didn't pack the reference image.")
     image.name = title[:60]
     empty = bpy.data.objects.new(title[:60], None)
     empty.empty_display_type = 'IMAGE'
@@ -228,74 +288,102 @@ def _reference_image(path, title, collection, scene):
     return image
 
 
-def import_into_scene(window, path, facts, item):
-    """Import a checked file; returns the read-back, or raises with nothing kept."""
-    from .blender_tools import scene_diff, scene_signature
-    from .scene_queries import object_handle
+def import_into_scene(target, path, facts, item, *, prefix="Team · ", undo="Import “%s” from team library",
+                      tag=ITEM_PROPERTY, handoff=None):
+    """Import into the authorized window and return the read-back after native Undo publication."""
+    from .attachment_refusal import without_paths
+    from .blender_asset_commit import one_file
+    from .scene_signature import scene_signature
+
+    window = target.require_window()
     area, region = _view3d(window)
     title = (item.get("title") or "Team item").strip()[:60] or "Team item"
-    if facts["kind"] == "model" and not importer_available(facts["format"]):
+    fmt = facts["format"]
+    is_model = facts["kind"] == "model"
+    if fmt == "usdz":
+        raise one_file_feedback.refuse(Refused, one_file_feedback.USDZ)
+    if is_model and not importer_available(fmt):
         raise Refused("This build of Angelo can't import %s files; ask for the model as GLB or FBX."
-                      % facts["format"].upper().replace("USDC", "USD").replace("USDA", "USD"))
-    if facts["format"] in {"usdc", "usda", "usdz"}:
+                      % fmt.upper().replace("USDC", "USD").replace("USDA", "USD"))
+    if fmt in _USD_FORMATS:
         check_usd(path, facts)
-    scene, layer = window.scene, window.view_layer
+    if fmt == "glb" and any(hasattr(sys.modules.get(name), "glTF2ImportUserExtension")
+                            for name in bpy.context.preferences.addons.keys()):
+        raise one_file_feedback.refuse(Refused, one_file_feedback.EXTENSIONS)
+
     with bpy.context.temp_override(window=window, area=area, region=region):
-        if bpy.context.mode != 'OBJECT':
-            raise NotImported("Leave the active editing or sculpt mode before importing.")
-        layer.update()  # Evaluated matrices: the rollback check and read-back then compare like with like.
-        before_signature, before, state = scene_signature(scene), _ids(), _scene_state(scene)
-        from . import material_display_sync as display
-        materials = display.known()
-        parent = layer.active_layer_collection
-        collection = bpy.data.collections.new("Team · " + title)
-        parent.collection.children.link(collection)
-        previous_active = layer.active_layer_collection
-        layer.active_layer_collection = next(c for c in parent.children if c.collection == collection)
-        keep = ()
-        try:
-            if facts["kind"] == "image":
-                keep = (_reference_image(path, title, collection, scene),)
-            else:
-                result = _run_importer(facts["format"], path)
-                if result != {'FINISHED'}:
-                    raise RuntimeError("Blender didn't finish importing this %s." % facts["format"].upper())
+        require_import_undo()
+        target.require_context(bpy.context)
+        bpy.context.view_layer.update()
+        target.require_context(bpy.context)
+        scene = bpy.context.scene
+        signature, before, state = scene_signature(scene), _ids(), _scene_state(scene)
+
+        def apply():
+            from . import material_display_sync as display
+
+            # The native transaction has opened since the preimage read. Resolve
+            # the approved target again before touching its collections.
+            target.require_context(bpy.context)
+            scene, layer = bpy.context.scene, bpy.context.view_layer
+            previous_collection = layer.active_layer_collection
+            parent = previous_collection
+            if parent != layer.layer_collection and any(
+                    scene != other and parent.collection in other.collection.children_recursive
+                    for other in bpy.data.scenes):
+                parent = layer.layer_collection  # Adding to a shared collection would change other scenes too.
+            materials = display.known()
+            collection = bpy.data.collections.new(prefix + title)
+            parent.collection.children.link(collection)
+            layer.active_layer_collection = next(c for c in parent.children if c.collection == collection)
+            if not is_model:
+                _reference_image(path, title, collection, scene)
+            elif _run_importer(fmt, path) != {'FINISHED'}:
+                raise RuntimeError("Blender didn't finish importing this %s." % fmt.upper())
+            target.require_context(bpy.context)
+            scene, layer = bpy.context.scene, bpy.context.view_layer
             created = _new_ids(before)
-            removed = _scrub(created, keep)
+            if fmt in _USD_FORMATS and (created["cache_files"] or created["volumes"]):
+                raise RuntimeError("Blender produced USD data that needs its source.")
+            removed = _scrub(created)
             restored = _restore_scene(scene, state)
-            display.sync_added(materials)   # Solid view shows what each imported material's graph shows.
-        except Exception as error:
-            layer.active_layer_collection = previous_active
-            _rollback(_new_ids(before))
-            _restore_scene(scene, state)
-            unchanged = _rolled_back(scene, before, before_signature, state)
-            raise ImportFailed(_failure_text(error, unchanged), scene_unchanged=unchanged) from error
-        layer.active_layer_collection = previous_active
-        objects = [o for o in collection.all_objects]
-        if not objects:
-            _rollback(_new_ids(before))
-            if _rolled_back(scene, before, before_signature, state):
-                return {"success": False, "scene_changed": False, "objects": [], "object_count": 0,
-                        "error_code": "UNSUPPORTED", "error": "The file contained no scene objects; nothing was imported."}
-            return {"success": False, "partial_changes_possible": True, "objects": [], "object_count": 0,
-                    "error": "The file contained no scene objects; removing what the import added could not be "
-                             "confirmed. Check the scene before continuing."}
-        for obj in objects:
-            obj[ITEM_PROPERTY] = item["id"]
-        layer.update()
-        bpy.ops.ed.undo_push(message="Import “%s” from team library" % title)
+            layer.active_layer_collection = previous_collection
+            objects = list(collection.all_objects)
+            if not objects:
+                raise RuntimeError("The file contained no scene objects.")
+            for obj in objects if tag else ():
+                obj[tag] = item["id"]
+            display.sync_added(materials)
+            layer.update()
+            target.require_context(bpy.context)
+            return _scene_result(bpy.context.scene, bpy.context.view_layer, before, signature,
+                                 collection, objects, item, tag, removed, restored)
+
+        reader = "usd" if fmt in _USD_FORMATS else fmt if is_model else "image"
+        try:
+            return one_file(bpy.context, reader, undo % title, apply, target=target, handoff=handoff)
+        except ImportFailed as error:
+            message = without_paths(str(error), [(path, title or "the file"), (Path(path).parent, "the download folder")])
+            raise ImportFailed(message[:500], scene_unchanged=error.scene_unchanged,
+                               native_import=error.native_import) from error
+
+
+def _scene_result(scene, layer, before, signature, collection, objects, item, tag, removed, restored):
+    from .scene_signature import scene_diff, scene_signature
+
     counts = {}
     for obj in objects:
         counts[obj.type] = counts.get(obj.type, 0) + 1
     created = _new_ids(before)
     instances = InstanceFacts(layer.depsgraph)
-    result = {"success": True, "item_id": item["id"], "collection": collection.name, "object_count": len(objects),
-              "types": counts, "objects": [_object_row(o, instances) for o in objects[:MAX_LISTED]],
+    result = {"success": True, "scene_changed": True, **({"item_id": item["id"]} if tag else {}),
+              "collection": collection.name, "object_count": len(objects), "types": counts,
+              "objects": [_object_row(o, instances) for o in objects[:MAX_LISTED]],
               "materials": len(created["materials"]), "packed_images": len(created["images"]),
               "removed_for_safety": {k: v for k, v in removed.items() if v}, "blender_undoable": True,
-              "changes": scene_diff(before_signature, scene_signature(scene))}
+              "changes": scene_diff(signature, scene_signature(scene))}
     if restored:
-        result["scene_settings_kept"] = restored  # The file asked to change these; the scene's own values stay.
+        result["scene_settings_kept"] = restored
     if len(objects) > MAX_LISTED:
         result["objects_truncated"] = True
     return result

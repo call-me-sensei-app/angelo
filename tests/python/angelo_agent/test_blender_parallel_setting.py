@@ -172,7 +172,7 @@ def tick():
             return .5
         target, area, region = prefs_window()
         if phase == 'page':
-            if not wait(lambda: plan() is not None and target.as_pointer() in page._modals):
+            if not wait(lambda: plan() is not None and target.session_uid in page._modals):
                 return .2
             if not parallel_access.enabled():   # Below the bar: the section says what it needs, with no choice.
                 check('below_the_bar_offers_no_choice', not choices() and 'Parallel edit needs' in texts())

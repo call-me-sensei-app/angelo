@@ -9,6 +9,8 @@
 #include "BLI_fileops.hh"
 #include "BLI_serialize.hh"
 
+#include <limits>
+
 #include "json.hpp"
 
 namespace blender::io::serialize {
@@ -184,9 +186,17 @@ static std::unique_ptr<Value> convert_from_json(const nlohmann::ordered_json &j)
     case nlohmann::json::value_t::boolean: {
       return std::make_unique<BooleanValue>(j);
     }
-    case nlohmann::json::value_t::number_integer:
-    case nlohmann::json::value_t::number_unsigned: {
+    case nlohmann::json::value_t::number_integer: {
       return std::make_unique<IntValue>(j);
+    }
+    case nlohmann::json::value_t::number_unsigned: {
+      /* Angelo: an unsigned value past int64's range is kept as its (rounded) number, as Python's json reads it,
+       * never narrowed into a negative int (18446744073709551615 read as -1). */
+      const uint64_t value = j.get<uint64_t>();
+      if (value > uint64_t(std::numeric_limits<int64_t>::max())) {
+        return std::make_unique<DoubleValue>(double(value));
+      }
+      return std::make_unique<IntValue>(int64_t(value));
     }
 
     case nlohmann::json::value_t::number_float: {

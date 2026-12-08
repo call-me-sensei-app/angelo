@@ -186,9 +186,6 @@ void PathTrace::render_pipeline(RenderWork render_work)
   /* NOTE: Only check for "instant" cancel here. The user-requested cancel via progress is
    * checked in Session and the work in the event of cancel is to be finished here. */
 
-  render_scheduler_.set_need_schedule_cryptomatte(device_scene_->data.film.cryptomatte_passes !=
-                                                  0);
-
   render_init_kernel_execution();
   SCOPED_DEFER(render_deinit_kernel_execution());
 
@@ -645,7 +642,9 @@ void PathTrace::set_adaptive_sampling(const AdaptiveSampling &adaptive_sampling)
 
 void PathTrace::cryptomatte_postprocess(const RenderWork &render_work)
 {
-  if (!render_work.cryptomatte.postprocess) {
+  /* The work is scheduled before it runs: never sort at the offset of a pass the scene no longer
+   * has (it would reorder the floats of another pass). */
+  if (!render_work.cryptomatte.postprocess || device_scene_->data.film.cryptomatte_passes == 0) {
     return;
   }
   LOG_DEBUG << "Perform cryptomatte work.";
@@ -698,15 +697,17 @@ void PathTrace::denoise(const RenderWork &render_work)
     buffer_to_denoise = path_trace_works_.front()->get_render_buffers();
   }
 
-  if (denoiser_->denoise_buffer(render_state_.effective_big_tile_params,
-                                render_state_.effective_denoised_big_tile_params,
-                                buffer_to_denoise,
-                                get_num_samples_in_buffer(),
-                                allow_inplace_modification,
-                                device_scene_->data.integrator.pixel_jitter))
-  {
-    render_state_.has_denoised_result = true;
-  }
+  /* Angelo: the result is the denoiser's own. A failed denoise (out of memory, a device error)
+   * leaves no current denoised pass, so the display and the tiles show the noisy one: keeping an
+   * earlier success flagged would show a denoised pass of samples that are no longer in the buffer
+   * (deferred-items audit #136; pinned by test_native_cycles_render_parity). */
+  render_state_.has_denoised_result = denoiser_->denoise_buffer(
+      render_state_.effective_big_tile_params,
+      render_state_.effective_denoised_big_tile_params,
+      buffer_to_denoise,
+      get_num_samples_in_buffer(),
+      allow_inplace_modification,
+      device_scene_->data.integrator.pixel_jitter);
 
   render_scheduler_.report_denoise_time(render_work, time_dt() - start_time);
 }
@@ -1179,10 +1180,10 @@ void PathTrace::process_full_buffer_from_disk(string_view filename)
     set_denoiser_params(denoise_params);
 
     /* Number of samples doesn't matter too much, since the samples count pass will be used. */
-    denoiser_->denoise_buffer(
+    /* Angelo: only a denoise that succeeded makes the written tiles read the denoised pass; after
+     * a failure they read the noisy pass instead of the unwritten denoised one (#136). */
+    render_state_.has_denoised_result = denoiser_->denoise_buffer(
         full_frame_buffers.params, full_frame_buffers.params, &full_frame_buffers, 0, false);
-
-    render_state_.has_denoised_result = true;
   }
 
   full_frame_state_.render_buffers = &full_frame_buffers;

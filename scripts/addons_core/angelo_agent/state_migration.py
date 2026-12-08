@@ -170,6 +170,8 @@ def migrate_state_folder(config_directory, environ=None):
             f"Both {legacy} and {current} contain agent state ({describe(found)}). Angelo uses {current} "
             f"and moved nothing. Quit every Angelo and pre-rename build, then merge the remaining items "
             f"from {legacy} into {current} yourself (or rename {legacy}) and restart Angelo."))
+    from . import session_lease
+    session_lease.release_for_migration()
     try:
         current.mkdir(parents=True, exist_ok=True, mode=0o700)
         if pending is None:

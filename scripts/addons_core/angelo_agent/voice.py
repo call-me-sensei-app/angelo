@@ -15,7 +15,6 @@ import sys
 import threading
 
 from . import child_process, managed_policy, owned_paths
-from .display_text import Text
 from .ui_text import n_, notice
 
 
@@ -24,8 +23,9 @@ def audio_executable(name):
 
 
 def availability():
-    if not managed_policy.current().allow_voice:
-        return Text(managed_policy.VOICE_OFF)  # AllowVoice (doc/angelo/enterprise_policy.rst).
+    policy = managed_policy.current()
+    if not policy.allow_voice:   # AllowVoice (doc/angelo/enterprise_policy.rst); before a team sign-in: sign in.
+        return managed_policy.off_reason(policy, "allow_voice", managed_policy.VOICE_OFF)
     if sys.platform != "darwin":
         return "Native microphone capture is currently implemented for macOS only"
     for name in ("ffmpeg", "ffplay"):

@@ -8,13 +8,19 @@ the result, and layouts that fit with no overlapping controls. Contract: doc/ang
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
+import importlib
 import sys
+import types
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[2] / "scripts/addons_core"))
+import angelo_agent  # noqa: E402
 from angelo_agent import card_kit as kit, look_card, look_spec  # noqa: E402
+from notices_fakes import Notices  # noqa: E402
 
 
 class FakeView:
@@ -171,6 +177,294 @@ class RequestTests(unittest.TestCase):
     def test_every_preset_and_stage_has_a_label(self):
         self.assertEqual(set(look_card.PRESET_LABELS), set(look_spec.PRESETS))
         self.assertEqual(set(look_card.STAGE_LABELS), set(look_spec.ORDER))
+
+
+def _event(kind, value='NOTHING', x=0, y=0):
+    return SimpleNamespace(type=kind, value=value, mouse_x=x, mouse_y=y, mouse_prev_y=y, shift=False)
+
+
+class _ScanDropped(RuntimeError):
+    """Stand-in for ``_bpy._angelo_driver_scan.ScanDropped`` on the host."""
+
+
+class _WaitingCard(kit.BaseCard):
+    kind, priority, modal, cancel_action, default_action, outside_dismisses = "update", 10, False, "close", None, False
+
+    def layout(self, view, region_w, region_h, scale, ui):
+        return kit.Plan(card=(100, 100, 200, 100))
+
+    def act(self, action, value, host):
+        if action == "close":
+            host.close("closed")
+
+
+class CardClickTests(unittest.TestCase):
+    """Real card clicks through ``card_host.ANGELO_OT_card_host.modal`` into ``look_card`` and ``look_scan.one_scan``."""
+
+    def setUp(self):
+        had_scan = hasattr(angelo_agent, "look_scan")
+        prior_scan = getattr(angelo_agent, "look_scan", None)
+        self.notices = Notices(chat_view=SimpleNamespace(_views={}))
+        self.n = self.notices.__enter__()
+        self.addCleanup(self._restore_scan, had_scan, prior_scan)
+        self.addCleanup(self.notices.__exit__, None, None, None)
+        self.host = self.n.card_host
+        self.wm = self.n.bpy.context.window_manager
+        self.window = self.wm.windows[0]
+        self.camera = SimpleNamespace(name="Camera", type='CAMERA', session_uid=42)
+        self.scene = SimpleNamespace(name="Scene", objects=[self.camera])
+        self.window.scene = self.scene
+        self.n.bpy.context.scene = self.scene
+        self.n.bpy.data.objects = [self.camera]
+        self.undo_pushes = []
+        self.n.bpy.ops.ed = SimpleNamespace(
+            undo_push=lambda message="": self.undo_pushes.append(message) or {'FINISHED'})
+        self.context = SimpleNamespace(window=self.window, window_manager=self.wm)
+        self.host._queue.clear()
+        self.host.history.clear()
+        self.n.bpy.ops.angelo.card_host = self._invoke
+
+        sys.modules.pop("angelo_agent.look_scan", None)
+        self.scan = importlib.import_module("angelo_agent.look_scan")
+        self.scan._DROPPED = _ScanDropped
+        self.scan._SCOPE.clear()
+
+        self.applied = []
+        stub_system = types.ModuleType("angelo_agent.look_system")
+        stub_system.LookError = look_spec.LookError
+
+        @self.scan.one_scan
+        def _apply(scene, camera, preset="CLEAN", **kwargs):
+            self.applied.append((scene.name, camera.name, preset, kwargs))
+            if preset == "CLEAN":
+                return {"cleared": True, "camera": camera.name, "group": None}
+            return {"preset": preset, "camera": camera.name, "group": "Angelo Look", "stages": ["lens", "vignette"]}
+
+        stub_system.apply = _apply
+        sys.modules["angelo_agent.look_system"] = stub_system
+        had_system = hasattr(angelo_agent, "look_system")
+        prior_system = getattr(angelo_agent, "look_system", None)
+        angelo_agent.look_system = stub_system
+        self.addCleanup(self._restore_attr, "look_system", had_system, prior_system)
+        self.look_system = stub_system
+
+    @staticmethod
+    def _restore_attr(name, had, prior):
+        if had:
+            setattr(angelo_agent, name, prior)
+        elif hasattr(angelo_agent, name):
+            delattr(angelo_agent, name)
+
+    def _restore_scan(self, had, prior):
+        self.scan._SCOPE.clear()
+        self._restore_attr("look_scan", had, prior)
+
+    def _invoke(self, mode):
+        self.operator = self.host.ANGELO_OT_card_host()
+        return self.operator.invoke(self.context, _event('NONE'))
+
+    def _relayout(self):
+        if self.host._active is not None:
+            card = self.host._active.card
+            self.host._active.plan = card.layout(VIEW, 1200, 800, 1.0, self.host._active.ui)
+
+    def show(self, card):
+        self.host.request(card)
+        self.assertTrue(self.host.pump(lambda: True))
+        self._relayout()
+        return card
+
+    def click(self, action, value=None):
+        plan = self.host._active.plan
+        rect = next((r for r, name, val in reversed(plan.hits)
+                     if name == action and (value is None or val == value)), None)
+        self.assertIsNotNone(rect, f"no hit rect for {action!r} {value!r}")
+        x, y = rect[0] + rect[2] / 2, rect[1] + rect[3] / 2
+        press = self.operator.modal(self.context, _event('LEFTMOUSE', 'PRESS', x, y))
+        release = self.operator.modal(self.context, _event('LEFTMOUSE', 'RELEASE', x, y))
+        self._relayout()
+        return press, release
+
+    def test_apply_click_keeps_card_interactive_and_retryable_when_scan_raises(self):
+        calls = []
+
+        class FailingOnce:
+            @staticmethod
+            def scan():
+                calls.append(1)
+                if len(calls) == 1:
+                    raise RuntimeError("the add-on's own error")
+                return []
+
+        self.scan._native = FailingOnce
+        card = self.show(look_card.LookCard("Camera", 2.8, camera_uid=42))
+        self.assertEqual(self.click("apply"), ({'RUNNING_MODAL'}, {'RUNNING_MODAL'}))
+        self.assertIs(self.host.active_card(), card)
+        self.assertEqual(card.phase, "compose")
+        self.assertTrue(card.modal)
+        self.assertIn("RuntimeError", card.error)
+        self.assertIn("the add-on's own error", card.error)
+        self.assertIn("the add-on's own error", texts(self.host._active.plan))
+        self.assertEqual(self.applied, [])
+        self.assertEqual(self.scan._SCOPE, [])
+
+        # Retry succeeds on the same card once the scan succeeds.
+        self.assertEqual(self.click("apply"), ({'RUNNING_MODAL'}, {'RUNNING_MODAL'}))
+        self.assertEqual(card.phase, "done")
+        self.assertEqual(card.error, "")
+        self.assertEqual(len(self.applied), 1)
+        self.assertEqual(self.undo_pushes, ["Camera Look"])
+
+    def test_apply_click_error_stays_dismissible_and_unblocks_the_queue(self):
+        class Failing:
+            @staticmethod
+            def scan():
+                raise RuntimeError("the add-on's own error")
+
+        self.scan._native = Failing
+        card = self.show(look_card.LookCard("Camera", 2.8, camera_uid=42))
+        waiting = _WaitingCard()
+        self.host.request(waiting)
+        self.assertEqual(self.click("apply"), ({'RUNNING_MODAL'}, {'RUNNING_MODAL'}))
+        self.assertIs(self.host.active_card(), card)
+        self.assertIn("the add-on's own error", card.error)
+
+        # Clicking Cancel/Close dismisses the card and lets the queued card show.
+        self.assertEqual(self.click("close"), ({'RUNNING_MODAL'}, {'RUNNING_MODAL'}))
+        self.assertIsNone(self.host.active_card())
+        self.assertTrue(self.host.pump(lambda: True))
+        self.assertIs(self.host.active_card(), waiting)
+        self.host.close("closed")
+
+        # Escape dismisses after a scan error too, and unblocks the queue.
+        card = self.show(look_card.LookCard("Camera", 2.8, camera_uid=42))
+        queued = _WaitingCard()
+        self.host.request(queued)
+        self.assertEqual(self.click("apply"), ({'RUNNING_MODAL'}, {'RUNNING_MODAL'}))
+        self.assertIn("the add-on's own error", card.error)
+        self.assertEqual(self.operator.modal(self.context, _event('ESC', 'PRESS', 600, 400)), {'RUNNING_MODAL'})
+        self.assertIsNone(self.host.active_card())
+        self.assertTrue(self.host.pump(lambda: True))
+        self.assertIs(self.host.active_card(), queued)
+
+    def test_take_off_click_keeps_card_interactive_dismissible_and_retryable_when_scan_raises(self):
+        calls = []
+
+        class FailingOnce:
+            @staticmethod
+            def scan():
+                calls.append(1)
+                if len(calls) == 1:
+                    raise RuntimeError("take off ctor error")
+                return []
+
+        self.scan._native = FailingOnce
+        card = self.show(look_card.LookCard("Camera", 2.8, applied="VINTAGE", camera_uid=42))
+        self.assertEqual(self.click("take_off"), ({'RUNNING_MODAL'}, {'RUNNING_MODAL'}))
+        self.assertIs(self.host.active_card(), card)
+        self.assertEqual(card.phase, "compose")
+        self.assertIn("RuntimeError", card.error)
+        self.assertIn("take off ctor error", card.error)
+        self.assertIn("take off ctor error", texts(self.host._active.plan))
+        self.assertEqual(self.applied, [])
+        self.assertEqual(self.scan._SCOPE, [])
+
+        # Retry Take Off succeeds on the same card.
+        self.assertEqual(self.click("take_off"), ({'RUNNING_MODAL'}, {'RUNNING_MODAL'}))
+        self.assertEqual(card.phase, "done")
+        self.assertEqual(card.error, "")
+        self.assertEqual(card.receipt.get("cleared"), True)
+        self.assertEqual(self.click("close"), ({'RUNNING_MODAL'}, {'RUNNING_MODAL'}))
+        self.assertIsNone(self.host.active_card())
+
+    def test_empty_exception_message_still_renders_an_error_notice(self):
+        class SilentError:
+            @staticmethod
+            def scan():
+                raise RuntimeError()
+
+        self.scan._native = SilentError
+        card = self.show(look_card.LookCard("Camera", 2.8, camera_uid=42))
+        self.assertEqual(self.click("apply"), ({'RUNNING_MODAL'}, {'RUNNING_MODAL'}))
+        self.assertEqual(card.phase, "compose")
+        self.assertEqual(card.error, "RuntimeError")
+        self.assertIn("RuntimeError", texts(self.host._active.plan))
+
+    def test_scan_dropped_still_reports_stale_context_refusal_on_click(self):
+        class Refusing:
+            @staticmethod
+            def scan():
+                raise _ScanDropped("the file changed while it was read")
+
+        self.scan._native = Refusing
+        card = self.show(look_card.LookCard("Camera", 2.8, camera_uid=42))
+        self.assertEqual(self.click("apply"), ({'RUNNING_MODAL'}, {'RUNNING_MODAL'}))
+        self.assertEqual(card.phase, "compose")
+        self.assertIn("Camera Look could not read this file's drivers", card.error)
+        self.assertIn("the file changed while it was read", card.error)
+        self.assertFalse(card.error.startswith("_ScanDropped:"))
+        self.assertEqual(self.click("close"), ({'RUNNING_MODAL'}, {'RUNNING_MODAL'}))
+        self.assertIsNone(self.host.active_card())
+
+    def test_interrupted_marker_installation_clears_scope_and_next_apply_scans(self):
+        scans = []
+
+        class Counting:
+            @staticmethod
+            def scan():
+                scans.append(1)
+                return []
+
+        self.scan._native = Counting
+        fired, previous = [], sys.getprofile()
+
+        def interrupt(frame, event, arg):
+            if (event == "c_return" and getattr(arg, "__self__", None) is self.scan._SCOPE
+                    and getattr(arg, "__name__", "") == "append"):
+                sys.setprofile(previous)
+                fired.append(len(self.scan._SCOPE))
+                raise RuntimeError("interrupted after append")
+
+        sys.setprofile(interrupt)
+        try:
+            with self.assertRaisesRegex(RuntimeError, "interrupted after append"):
+                self.look_system.apply(self.scene, self.camera, "VINTAGE")
+        finally:
+            sys.setprofile(previous)
+        self.assertEqual(fired, [1])
+        self.assertEqual(scans, [])
+        self.assertEqual(self.scan._SCOPE, [])
+        receipt = self.look_system.apply(self.scene, self.camera, "VINTAGE")
+        self.assertEqual(receipt["preset"], "VINTAGE")
+        self.assertEqual(scans, [1])
+
+    def test_reentry_guard_refuses_nested_apply_and_enters_scan_once(self):
+        inner, entries, attempted = [], 0, False
+
+        class Reentering:
+            @staticmethod
+            def scan():
+                nonlocal entries, attempted
+                entries += 1
+                if not attempted:
+                    attempted = True
+                    try:
+                        self.look_system.apply(self.scene, self.camera, "NOIR")
+                        inner.append("applied")
+                    except look_spec.LookError as error:
+                        inner.append(error.code)
+                    try:
+                        self.scan.driver_reads()
+                        inner.append("read")
+                    except look_spec.LookError as error:
+                        inner.append(error.code)
+                return []
+
+        self.scan._native = Reentering
+        receipt = self.look_system.apply(self.scene, self.camera, "VINTAGE")
+        self.assertEqual(entries, 1)
+        self.assertEqual(inner, ["STALE_CONTEXT", "STALE_CONTEXT"])
+        self.assertEqual(receipt["preset"], "VINTAGE")
 
 
 if __name__ == "__main__":

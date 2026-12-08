@@ -18,15 +18,16 @@ import hashlib
 import json
 import math
 
-from .action_properties import PROPERTY_PATHS, SCENE, holder_and_name, plain, value_kind
-from .rna_rules import PROVEN_RUNTIME
+from .action_properties import PROPERTY_PATHS, SCENE, plain, setting_value, settings_holder
+from .rna_rules import PROVEN_RUNTIME, PropertyPathError, resolve
 from .scene_read_values import label
 from .refusal_codes import coded
+from .rna_fields import property_declarations
 
 SCENE_PATHS = tuple(path for path, spec in PROPERTY_PATHS.items() if spec[0] == SCENE)
 # 3: view-layer collection visibility joined the digest; 4: timeline markers; 5: every admitted Cycles setting;
-# 6: every other scene setting property_set admits (generic_values).
-REVISION_VERSION = 6
+# 6: other admitted scene settings. 7: saved Scene storage, including implicit effects.
+REVISION_VERSION = 7
 # The World's complete exact RNA (and its node tree) joins the revision, bounded.
 MAX_WORLD_ITEMS = 100000
 MAX_LISTED_IMAGES = 64
@@ -39,10 +40,15 @@ def scene_handle(scene):
 
 def _available(scene, path):
     try:
-        holder, name = holder_and_name(scene, path)
-    except (AttributeError, ValueError):
+        return resolve(scene, path, allocate=False)
+    except (AttributeError, PropertyPathError):
         return None
-    return (holder, name) if holder.bl_rna.properties.get(name) is not None else None
+
+
+def _revision_value(value):
+    if hasattr(value, "session_uid"):
+        return int(value.session_uid)
+    return _finite(plain(value))
 
 
 def raw_values(scene):
@@ -52,8 +58,7 @@ def raw_values(scene):
         found = _available(scene, path)
         if found is None:
             continue
-        value = getattr(*found)
-        values[path] = (int(value.session_uid) if value is not None else None) if value_kind(path) == "object" else plain(value)
+        values[path] = _revision_value(setting_value(*found))
     return values
 
 
@@ -67,7 +72,7 @@ def proven_values(scene):
     for path in sorted(PROVEN_RUNTIME):
         found = None if path in PROPERTY_PATHS else _available(scene, path)
         if found is not None:
-            values[path] = plain(getattr(*found))
+            values[path] = _revision_value(setting_value(*found))
     return values
 
 
@@ -96,39 +101,28 @@ def generic_values(scene):
     ``rna_rules`` admits any writable setting under ``SCENE_ROOTS``
     (``render.border_min_x``, ``eevee.gi_diffuse_bounces``, ``sync_mode``), so
     the revision must cover them all or a stale binding would overwrite a
-    manual change. One getattr per setting along a
+    manual change. One read per setting along a
     precomputed plan (about 280 settings); an object pointer is its session
     UID. A settings struct the scene does not have reads as None; one whose
-    instance type differs from the plan is digested whole, so nothing it
-    holds can change unseen.
+    instance type differs from the plan is digested whole. An unset owned
+    runtime group contributes its declared defaults without allocation.
     """
     values = {}
     for segments, struct, leaves in _generic_groups():
-        holder = scene
-        for segment in segments:
-            holder = getattr(holder, segment, None)
-            if holder is None:
-                break
-        if holder is None or holder.bl_rna.identifier != struct:
-            key = ".".join(segments)
-            if holder is None:
-                values[key] = None
-            else:
-                values[key] = {"struct": holder.bl_rna.identifier, "rna": _whole(holder)}
+        key = ".".join(segments)
+        prefix = key + "." if segments else ""
+        try:
+            holder, rna = settings_holder(scene, prefix + leaves[0])
+        except (AttributeError, PropertyPathError):
+            values[key] = None
             continue
-        prefix = ".".join(segments) + "." if segments else ""
+        if holder is not None and rna.identifier != struct:
+            values[key] = {"struct": rna.identifier, "rna": _whole(holder)}
+            continue
+        declarations = property_declarations(rna)
         for name in leaves:
-            value = getattr(holder, name)
-            if not (value is None or type(value) in _SCALARS):
-                # An object pointer reads as its session UID; arrays and flag sets as lists.
-                value = int(value.session_uid) if hasattr(value, "session_uid") else _finite(plain(value))
-            elif type(value) is float and not math.isfinite(value):
-                value = repr(value)  # The digest refuses NaN and infinity; their text still changes it.
-            values[prefix + name] = value
+            values[prefix + name] = _revision_value(setting_value(holder, declarations[name]))
     return values
-
-
-_SCALARS = (bool, int, float, str)
 
 
 def _whole(holder):
@@ -169,9 +163,11 @@ def settings_revision(scene):
     """Exact digest of the allow-listed settings and the World (64 hex characters, like object revisions)."""
     from .action_visibility import layer_rows
     from .anim_markers import revision_rows
+    from .native_fingerprint import settings_storage
     values, world, layers, markers = raw_values(scene), world_state(scene.world), layer_rows(scene), revision_rows(scene)
     proven, generic = proven_values(scene), generic_values(scene)
-    payload = json.dumps([REVISION_VERSION, int(scene.session_uid), values, world, layers, markers, proven, generic],
+    stored = settings_storage(scene, [MAX_WORLD_ITEMS * 8], include_frame=False, required=False)
+    payload = json.dumps([REVISION_VERSION, int(scene.session_uid), values, world, layers, markers, proven, generic, stored],
                          sort_keys=True, allow_nan=False, separators=(",", ":"))
     revision = hashlib.blake2b(payload.encode(), digest_size=32).hexdigest()
     from .recovery_evidence import scene_capture
@@ -269,23 +265,3 @@ def execute(window, args):
     validate_scene("angelo_scene_settings", args)
     scene_queries._main_thread()
     return dict(observe(window), document_epoch=scene_queries._epoch, read_only=True)
-
-
-def copy_settings(source, target, staged_objects):
-    """Copy the allow-listed settings of the live ``source`` scene into the private stage scene.
-
-    ``staged_objects`` maps live object pointers to their staged copies; an
-    active camera that the program did not declare stays unset on the stage.
-    Raises ValueError if a value cannot be represented on the stage scene.
-    """
-    for path in SCENE_PATHS:
-        found, destination = _available(source, path), _available(target, path)
-        if found is None or destination is None:
-            continue
-        value = getattr(*found)
-        if value_kind(path) == "object":
-            value = staged_objects.get(value.as_pointer()) if value is not None else None
-        setattr(*destination, value)
-        copied = getattr(*destination)
-        if value_kind(path) != "object" and plain(copied) != plain(value):
-            raise ValueError("The scene setting %s could not be staged exactly" % path)

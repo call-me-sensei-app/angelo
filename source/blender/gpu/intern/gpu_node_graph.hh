@@ -167,7 +167,11 @@ struct GPUInput {
     /* GPU_SOURCE_LAYER_ATTR */
     GPULayerAttr *layer_attr;
     /* GPU_SOURCE_FUNCTION_CALL */
-    char function_call[64];
+    struct {
+      char call[64];
+      char func_name[16];
+      float filter_width;
+    } function_call;
   };
 
   /* True for Zone Items. */

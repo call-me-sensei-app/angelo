@@ -43,10 +43,15 @@ class FabBrowserConnectionTests(unittest.TestCase):
 
     def test_initial_target_is_attached_before_explicit_fab_navigation(self):
         connection, browser = self.connection()
-        self.assertEqual([call[0] for call in browser.calls[:4]],
-                         ['Browser.setDownloadBehavior', 'Target.createTarget', 'Target.attachToTarget', 'Page.navigate'])
+        self.assertEqual([call[0] for call in browser.calls[:5]],
+                         ['Browser.setDownloadBehavior', 'Target.createTarget', 'Target.attachToTarget',
+                          'Emulation.setDeviceMetricsOverride', 'Page.navigate'])
         self.assertEqual(browser.calls[1][1], {'url': 'about:blank'})
-        self.assertEqual(browser.calls[3], ('Page.navigate', {'url': 'https://www.fab.com/'}, {'session': 'session'}))
+        # Fab's desktop layout on Angelo's own page, whatever the window's width (QA 12-01: 958 px hid the account).
+        self.assertEqual((browser.calls[3][1], browser.calls[3][2]['session']),
+                         ({'width': 1440, 'height': 900, 'deviceScaleFactor': 0, 'mobile': False}, 'session'))
+        method, params, options = browser.calls[4]   # Plus the attempt's share of its deadline (fab_browser_navigation).
+        self.assertEqual((method, params, options['session']), ('Page.navigate', {'url': 'https://www.fab.com/'}, 'session'))
 
     def test_initial_navigation_failure_closes_and_refuses(self):
         browser = Browser(None)

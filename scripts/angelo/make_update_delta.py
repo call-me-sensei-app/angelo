@@ -160,9 +160,13 @@ def make(platform, from_version, from_source, to_version, to_source, out_dir, ve
         entries, members = plan(old_app, new_app)
         Path(out_dir).mkdir(parents=True, exist_ok=True)
         partial = out.with_name(out.name + ".part")
-        write(partial, from_version, to_version, entries, members)
-        if verify:
-            check(partial, old_app, from_version, to_version, entries)
+        try:
+            write(partial, from_version, to_version, entries, members)
+            if verify:
+                check(partial, old_app, from_version, to_version, entries)
+        except BaseException:
+            Path(partial).unlink(missing_ok=True)   # a delta that failed its check is never left behind
+            raise
         os.replace(partial, out)
         new_size = sum(e["size"] for e in entries.values() if e["type"] == "file")
     kinds = {}

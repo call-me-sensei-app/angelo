@@ -23,6 +23,7 @@
 #include "BLI_string_utils.hh"
 #include "BLI_utildefines.hh"
 
+#include "BKE_angelo_struct_lifetime.hh"
 #include "BKE_context.hh"
 #include "BKE_global.hh"
 #include "BKE_screen.hh"
@@ -541,6 +542,8 @@ void ED_region_do_draw(bContext *C, ARegion *region)
     return;
   }
   /* optional header info instead? */
+  /* Angelo: renew or close a script control's tooltip this region asked for (wm_tooltip.cc). */
+  WM_tooltip_script_region_draw_begin(win, region);
   if (region->runtime->headerstr) {
     region_draw_status_text(area, region);
   }
@@ -582,6 +585,8 @@ void ED_region_do_draw(bContext *C, ARegion *region)
 #endif
 
   ED_region_draw_cb_draw(C, region, REGION_DRAW_POST_PIXEL);
+  /* Angelo: after the region's own draw and its POST_PIXEL handlers (where a script's canvas asks). */
+  WM_tooltip_script_region_drawn(C, win, region);
 
   region_draw_azones(area, region);
 
@@ -2171,10 +2176,7 @@ static void area_calc_totrct(const bScreen *screen, ScrArea *area, const rcti *w
   area->winy = BLI_rcti_size_y(&area->totrct) + 1;
 }
 
-/**
- * Update the `ARegion::visible` flag.
- */
-static void region_evaluate_visibility(ARegion *region)
+static bool region_is_evaluated_hidden(const ARegion *region)
 {
   bool hidden = (region->flag & (RGN_FLAG_POLL_FAILED | RGN_FLAG_HIDDEN | RGN_FLAG_TOO_SMALL)) !=
                 0;
@@ -2186,8 +2188,33 @@ static void region_evaluate_visibility(ARegion *region)
     hidden = hidden ||
              (!prev_collapsed && (region->prev->flag & (RGN_FLAG_HIDDEN | RGN_FLAG_TOO_SMALL)));
   }
+  return hidden;
+}
 
+bool ED_region_is_visible(const ARegion *region)
+{
+  return region != nullptr && region->runtime != nullptr && region->runtime->visible != 0 &&
+         !region_is_evaluated_hidden(region);
+}
+
+/**
+ * Update the `ARegion::visible` flag.
+ */
+static void region_evaluate_visibility(ARegion *region,
+                                       wmWindowManager *wm = nullptr,
+                                       const wmWindow *win = nullptr)
+{
+  const bool hidden = region_is_evaluated_hidden(region);
+
+  if (hidden && region->runtime->visible && win != nullptr) {
+    WM_tooltip_script_region_hidden(wm, const_cast<wmWindow *>(win), region);
+  }
   region->runtime->visible = !hidden;
+}
+
+void area_region_evaluate_visibility_for_test(ARegion *region)
+{
+  region_evaluate_visibility(region);
 }
 
 /** \} */
@@ -2333,7 +2360,7 @@ void ED_area_update_region_sizes(wmWindowManager *wm, wmWindow *win, ScrArea *ar
     if (region.flag & RGN_FLAG_POLL_FAILED) {
       continue;
     }
-    region_evaluate_visibility(&region);
+    region_evaluate_visibility(&region, wm, win);
 
     /* region size may have changed, init does necessary adjustments */
     if (region.runtime->type->init) {
@@ -2444,7 +2471,7 @@ void ED_area_init(bContext *C, const wmWindow *win, ScrArea *area)
 
   /* region windows, default and own handlers */
   for (ARegion &region : area->regionbase) {
-    region_evaluate_visibility(&region);
+    region_evaluate_visibility(&region, wm, win);
 
     if (region.runtime->visible) {
       /* default region handlers */
@@ -3019,6 +3046,7 @@ void ED_area_newspace(bContext *C, ScrArea *area, int type, const bool skip_regi
     /* old spacedata... happened during work on 2.50, remove */
     if (sl && sl->regionbase.is_empty()) {
       st->free(sl);
+      bke::struct_lifetime_forget(sl); /* Angelo: BKE_angelo_struct_lifetime.hh. */
       BLI_freelinkN(&area->spacedata, sl);
       if (slold == sl) {
         slold = nullptr;
@@ -4144,6 +4172,10 @@ static void side_region_search_all_categories(const bContext *C, ARegion *region
    * against changing any of the space / region data while running the search. */
   ScrArea *area_original = CTX_wm_area(C);
   ScrArea area_copy = dna::shallow_copy(*area_original);
+  const bke::ScopedStructLifetime area_lifetime(area_copy);
+  /* Angelo: a temporary copy is not the area: no session number of its own until read (BKE_angelo_ui_session_uid.hh). */
+  area_copy.runtime.session_uid = 0;
+  area_copy.runtime.session_uid_owner[0] = area_copy.runtime.session_uid_owner[1] = 0;
   ARegion *region_copy = BKE_area_region_copy(area_copy.type, region_original);
   BLI_duplicatelist(&region_copy->panels_category_active,
                     &region_original->panels_category_active);

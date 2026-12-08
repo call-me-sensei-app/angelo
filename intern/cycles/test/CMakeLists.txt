@@ -9,6 +9,7 @@ endif()
 
 set(INC
   ..
+  ../../sky/include
 )
 
 set(LIB
@@ -22,6 +23,11 @@ set(LIB
   cycles_device
   cycles_util
 )
+if(CYCLES_STANDALONE_REPOSITORY)
+  list(APPEND LIB extern_sky)
+else()
+  list(APPEND LIB bf_intern_sky)
+endif()
 cycles_external_libraries_append(LIB)
 
 include_directories(${INC})
@@ -29,10 +35,14 @@ include_directories(${INC})
 set(SRC
   device_optix_driver_test.cpp
   integrator_adaptive_sampling_test.cpp
+  integrator_denoise_early_stop_test.cpp
   integrator_render_scheduler_test.cpp
   integrator_tile_test.cpp
   kernel_camera_projection_test.cpp
+  kernel_sample_branched_index_test.cpp
   render_graph_finalize_test.cpp
+  scene_sky_disc_energy_test.cpp
+  scene_sky_limb_test.cpp
   util_aligned_malloc_test.cpp
   util_boundbox_test.cpp
   util_cache_limiter_test.cpp

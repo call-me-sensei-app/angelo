@@ -22,9 +22,10 @@ import stat
 import struct
 import sys
 from types import SimpleNamespace
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 
-from . import anchored_windows, checkpoint_filesystem as cf, exclusive_rename
+from . import anchored_windows, checkpoint_filesystem as cf, exclusive_rename, job_output_claim
+from .job_output_claim import ClaimLeft  # noqa: F401  Raised by _move; callers and tests name it here.
 
 # A hard link this volume can't make (and that is no taken name or other failure).
 NO_LINKS = {errno.EPERM, errno.ENOSYS, getattr(errno, "ENOTSUP", 45), getattr(errno, "EOPNOTSUPP", 95)}
@@ -211,6 +212,40 @@ def remove_entry(folder, name, owned_metadata=None):
         cf.remove_entry(folder, _partner_name(name))
 
 
+def remove_staged_entry(folder, name, budget, depth=0):
+    """Remove one staged entry, walking only real directories and never following links."""
+    from . import job_outputs as jo
+    budget.spend()
+    info = cf.entry_info(folder, name)
+    if stat.S_ISDIR(info.st_mode) and depth <= jo.MAX_DEPTH:
+        with cf._private_child(folder, name) as inner:
+            for child in names(inner):
+                remove_staged_entry(inner, child, budget, depth + 1)
+    remove_entry(folder, name)
+
+
+@contextmanager
+def private_sibling(parent, name):
+    """Hold a new owner-only work directory on the same volume. Leave it when it still contains entries."""
+    _destination_free(parent, name)
+    cf.make_directory(parent, name)
+    owned = {_key(made)} if (made := partner(parent, name)) is not None else set()   # Its own ._ (FAT/exFAT).
+    with cf._private_child(parent, name) as folder:
+        identity = cf.directory_info(folder)
+        if next(cf.iter_names(folder), None) is not None:
+            raise ValueError("The new working directory is occupied")
+        try:
+            yield folder
+        finally:
+            try:
+                if isinstance(parent, anchored_windows.WindowsDirectory):
+                    parent.remove_entry(name, expected=identity)
+                elif os.path.samestat(cf.entry_info(parent, name), identity):
+                    remove_entry(parent, name, owned)   # With its own companion only.
+            except (OSError, ValueError):
+                pass  # A nonempty or changed sibling, or one with another companion, is left in place.
+
+
 def publish_entry(source, name, target, new_name, moved=None, relative=(), place=None, before_move=None):
     """The staged regular file ``name`` of ``source`` as the new entry ``new_name`` of ``target``, never over an
     existing name (``FileExistsError``); returns the (device, file ID) of the entry made: a link is the staging file,
@@ -236,7 +271,11 @@ def publish_entry(source, name, target, new_name, moved=None, relative=(), place
         raise OSError(errno.EXDEV, OTHER_VOLUME, new_name)   # Never a copy: the outputs stay in staging, kept.
     record = [tuple(place or (new_name,)), (*relative, name), None, {"observed": False}]
     before_move and before_move()
-    info = _move(source, name, target, new_name, lambda: moved is not None and moved.append(record))
+    try:
+        info = _move(source, name, target, new_name, lambda: moved is not None and moved.append(record))
+    except ClaimLeft as error:   # Where the claim stays, from the publication's target: the rollback names it there.
+        error.place = tuple(place) if place else (new_name,)
+        raise
     if info is None:
         raise OSError(errno.ESTALE, "The published file or metadata pair could not be identified", new_name)
     record[2] = identity = (info.st_dev, info.st_ino) if info is not None else None
@@ -252,6 +291,11 @@ def _device(folder):
     return cf.directory_info(folder).st_dev
 
 
+def replace_in_held_folder(source, name, target, new_name):
+    """Move onto a caller-owned slot in a held POSIX directory."""
+    os.replace(name, new_name, src_dir_fd=source, dst_dir_fd=target)
+
+
 def _move(source, name, target, new_name, done=None):
     """Rename the file ``name`` of the held folder ``source`` to ``new_name`` in the held folder ``target``, never
     over an existing entry (``FileExistsError``; the module docstring's residual where no exclusive rename exists);
@@ -265,9 +309,13 @@ def _move(source, name, target, new_name, done=None):
     metadata = partner(source, name)
     metadata_fd = (os.open(_partner_name(name), os.O_RDONLY | os.O_NOFOLLOW, dir_fd=source)
                    if metadata is not None else None)
-    if metadata_fd is not None and _key(os.fstat(metadata_fd)) != _key(metadata):
-        os.close(metadata_fd)
-        raise ValueError("Source metadata changed before publication")
+    try:   # Closed on every failure, fstat's own included (2.2.0 audit: a raising fstat leaked it).
+        if metadata_fd is not None and _key(os.fstat(metadata_fd)) != _key(metadata):
+            raise ValueError("Source metadata changed before publication")
+    except BaseException:
+        if metadata_fd is not None:
+            os.close(metadata_fd)
+        raise
     try:
         held = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), dir_fd=source)
     except PermissionError:   # A staged file this user can't read (a rename needs no read access): see below.
@@ -280,20 +328,24 @@ def _move(source, name, target, new_name, done=None):
         try:
             exclusive_rename.rename(source, name, target, new_name)
         except exclusive_rename.Unsupported:
+            # Free of companions right before the claim (audit P1-7: one arriving after the top check was taken for
+            # the claim's own); one after it is possibly the claim's (macOS provenance on exFAT): kept, unchanged.
+            _destination_free(target, new_name)
             claim = cf._open_file(target, new_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL)   # Taken: FileExistsError.
-            try:
-                claimed = os.fstat(claim)
-            finally:
-                os.close(claim)
-            claimed_metadata = partner(target, new_name)
-            try:
+            claimed = None
+            try:   # From the moment the claim exists: a failure anywhere removes it, only while it is still ours.
+                try:
+                    claimed = os.fstat(claim)
+                finally:
+                    os.close(claim)
+                claimed_metadata = partner(target, new_name)
                 now = partner(target, new_name)
-                if ((_key(now) if now is not None else None) !=
-                        (_key(claimed_metadata) if claimed_metadata is not None else None)):
+                if (_key(now) if now is not None else None) != (_key(claimed_metadata) if claimed_metadata else None):
                     raise ValueError("Output metadata claim changed")
-                os.replace(name, new_name, src_dir_fd=source, dst_dir_fd=target)
-            except BaseException:
-                _remove_claim(target, new_name, claimed, claimed_metadata)
+                replace_in_held_folder(source, name, target, new_name)
+            except BaseException as error:
+                if not job_output_claim.remove(target, new_name, claimed, remove_entry):   # Unconfirmed: named.
+                    raise ClaimLeft(errno.EIO, "A failed publication's empty claim may remain", new_name) from error
                 raise
         done and done()
         # Through the handle held across the move; for a file it couldn't open, its entry in the held target folder
@@ -308,20 +360,12 @@ def _move(source, name, target, new_name, done=None):
         return SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino,
                                companion=_key(after) if after is not None else None)
     finally:
-        if held is not None:
-            os.close(held)
-        if metadata_fd is not None:
-            os.close(metadata_fd)
-
-
-def _remove_claim(target, name, claimed, metadata=None):   # The empty file ``_move`` created, while it is still that one.
-    try:
-        info = cf.entry_info(target, name)
-        if (info.st_dev, info.st_ino) == (claimed.st_dev, claimed.st_ino) and info.st_size == 0:
-            allowed = {_key(metadata)} if metadata is not None else set()
-            remove_entry(target, name, allowed)
-    except (ValueError, OSError):
-        pass
+        try:
+            if held is not None:
+                os.close(held)
+        finally:   # Even when closing ``held`` raised.
+            if metadata_fd is not None:
+                os.close(metadata_fd)
 
 
 class NotRestored(OSError):
@@ -373,7 +417,8 @@ def remove_made(staging, target, name, ours=None):
     """Remove the entry ``name`` of ``target`` that an unpublish takes back: a file only while it is one of the
     staging folder's own (a link to a staged file has its identity), a folder only once nothing else is left in it:
     a file another program put into a folder this publication made stays, with the folders down to it. ``ours``:
-    those identities, when the caller has them (``staged_identities``); else read here."""
+    those identities, when the caller has them (``staged_identities``); else read here. Returns whether all of it went
+    (what stays is the caller's to name, never "removed")."""
     from . import job_outputs as jo
     budget = jo._Budget(jo.REMOVE_ALL)
     if ours is None:
@@ -384,16 +429,18 @@ def remove_made(staging, target, name, ours=None):
         info = cf.entry_info(folder, entry)
         if stat.S_ISDIR(info.st_mode):
             if depth > jo.MAX_DEPTH:
-                return
+                return False
             with cf._private_child(folder, entry) as inner:
                 for child in names(inner, budget):
-                    remove(inner, child, depth + 1)
+                    with suppress(FileNotFoundError):   # Gone meanwhile: the folder's own check below decides.
+                        remove(inner, child, depth + 1)
                 if cf.list_names(inner):
-                    return   # Something not ours is in it: kept.
+                    return False   # Something not ours is in it: kept.
         elif (info.st_dev, info.st_ino) not in ours:
-            return
+            return False
         remove_entry(folder, entry, ours)
-    remove(target, name, 0)
+        return True
+    return remove(target, name, 0)
 
 
 def staged_identities(staging):

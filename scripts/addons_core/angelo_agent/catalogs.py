@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from pathlib import Path
 
 from . import owned_paths
-from .providers import CodexProvider, ClaudeProvider
+from .providers import CodexProvider, ClaudeProvider, provider_type
 from .chat_settings import clean_options
 from .routing import TOOLSET_VERSION
 from .provider_registry import billing_label, is_coding, runtime_kind, PROVIDER_NAMES
@@ -54,8 +54,8 @@ class ModelCatalogs:
         def load():
             provider = None
             try:
-                provider_type = CodexProvider if runtime_kind(record["mode"]) == "codex" else ClaudeProvider
-                provider = provider_type(probe, probe.settings)
+                provider_class = provider_type(record["mode"], CodexProvider, ClaudeProvider)
+                provider = provider_class(probe, probe.settings)
                 with self._lock:
                     if self.closed:
                         return

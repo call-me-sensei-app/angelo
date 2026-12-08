@@ -79,7 +79,8 @@ import time
 import uuid
 import zlib
 
-from . import owned_paths, shared_replace
+from . import nofollow, owned_paths, shared_replace
+from .session_group_commit import GroupCommitWriter, flush_all, flush_path, tail_has_mutation_uncertainty as _tail_has_mutation_uncertainty  # noqa: F401
 
 try:
     import fcntl
@@ -89,10 +90,9 @@ except ImportError:  # Windows: another app on the same profile is unsupported t
 ENCODER = json.JSONEncoder(ensure_ascii=False, allow_nan=False)
 STRUCTURED = frozenset({"messages", "results", "invocations"})
 BINARY = getattr(os, "O_BINARY", 0)  # Windows: never translate the record separator.
-_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _WINDOWS = os.name == "nt"
 # CreateFileW: read access, share read, write and delete, open an existing file.
-_GENERIC_READ, _SHARE_ALL, _OPEN_EXISTING, _ATTRIBUTE_NORMAL = 0x80000000, 0x7, 3, 0x80
+_GENERIC_READ, _SHARE_ALL, _OPEN_EXISTING, _ATTRIBUTE_NORMAL, _OPEN_REPARSE_POINT = 0x80000000, 0x7, 3, 0x80, 0x200000
 FILE_SHARE_DELETE = 0x4
 _CHUNK = 1 << 20
 # A store's load asks this thread's next ``read`` of its file what it read (``session_guard.GuardedWriter.loading``).
@@ -127,6 +127,7 @@ def read(path, settle=None):
     (every earlier build's, or a compacted one) is parsed exactly as before, whatever its formatting. ``settle``: what
     waits for the clock (``change_clock.settle``); a reader that never writes on its identity passes one that does not.
     """
+    flush_path(path)
     from . import change_clock
     with open(open_shared(path), "rb") as handle:
         try:   # A write during the read then changes the identity, in the tick of the last stamp too.
@@ -148,9 +149,9 @@ def _parse(data):
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as error:
-        # Only the last line may be torn: every earlier record was synced before the next one was written.
         start = data.rfind(b"\n", 0, error.start) + 1
-        if start == 0 or data.find(b"\n", error.start) not in (-1, len(data) - 1):
+        next_nl = data.find(b"\n", error.start)
+        if start == 0 or (next_nl not in (-1, len(data) - 1) and _tail_has_mutation_uncertainty(data[next_nl + 1:].split(b"\n"))):
             raise ValueError("The conversation journal is not valid UTF-8") from error
         text, torn = data[:start].decode("utf-8"), True
     decoder = json.JSONDecoder()
@@ -172,8 +173,8 @@ def _parse(data):
         try:
             record = json.loads(line)
         except ValueError:
-            if index == last - 1 and not lines[last]:
-                torn = True  # The file's last record, garbage up to its newline: a torn write too.
+            if (index == last - 1 and not lines[last]) or not _tail_has_mutation_uncertainty(lines[index + 1:]):
+                torn = True  # Torn last record or torn non-barrier group-commit tail.
                 break
             raise
         records += 1
@@ -382,31 +383,33 @@ def crc_of(fd):
         crc = zlib.crc32(chunk, crc)
 
 
-def open_shared(path, follow=True):
-    """A read-only descriptor for ``path`` that never stops a writer replacing it.
-
-    POSIX: ``O_RDONLY``, following a link only when ``follow`` (a writer's check never does). Windows: ``CreateFileW``
-    sharing read, write and delete, then a C runtime descriptor for that handle (``msvcrt.open_osfhandle``).
-    It never fails a writer's replace (``win32_replace``), except where POSIX semantics are unsupported and
-    ``MoveFileExW`` refuses a name while it is open (module docstring): a writer closes it before its replace.
-    """
+def open_shared(path, follow=True, reparse_point=False):
+    """Read-only delete-sharing descriptor (POSIX: ``os.open``/``nofollow``; Windows: native guard or ``CreateFileW``,
+    ``nofollow.guarded`` when ``not follow``). ``reparse_point`` opens a reparse point; native guard rejects surrogates."""
     if not _WINDOWS:
-        return os.open(path, os.O_RDONLY | BINARY | (0 if follow else _NOFOLLOW))
-    win32 = _win32()
-    handle = win32.create(str(path), _GENERIC_READ, _SHARE_ALL, None, _OPEN_EXISTING, _ATTRIBUTE_NORMAL, None)
-    if handle is None or handle == win32.invalid:
-        code = win32.last_error()
-        number = errno.ENOENT if code in (2, 3) else errno.EACCES if code in (5, 32) else errno.EIO
-        raise OSError(number, "%s (Windows error %d)" % (os.strerror(number), code), str(path))
-    try:
-        return win32.descriptor(handle, os.O_RDONLY | BINARY)
-    except BaseException:
-        win32.close(handle)
-        raise
+        return os.open(path, os.O_RDONLY | BINARY) if follow else nofollow.open(path, os.O_RDONLY | BINARY)
+    def _open():
+        guard = shared_replace._native_guard()
+        if guard is not None:
+            return guard.open_shared_read(path, bool(reparse_point))
+        win32 = _win32()
+        handle = win32.create(str(path), _GENERIC_READ, _SHARE_ALL, None, _OPEN_EXISTING,
+                              _ATTRIBUTE_NORMAL | (_OPEN_REPARSE_POINT if reparse_point else 0), None)
+        if handle is None or handle == win32.invalid:
+            code = win32.last_error()
+            number = errno.ENOENT if code in (2, 3) else errno.EACCES if code in (5, 32) else errno.EIO
+            raise OSError(number, "%s (Windows error %d)" % (os.strerror(number), code), str(path))
+        try:
+            return win32.descriptor(handle, os.O_RDONLY | BINARY)
+        except BaseException:
+            win32.close(handle)
+            raise
+    return _open() if follow else nofollow.guarded(path, _open, flag=0)
 
 
 def read_bytes(path):
     """The whole file at ``path``, read through ``open_shared`` (every reader of a chat's file does)."""
+    flush_path(path)
     with open(open_shared(path), "rb") as handle:
         return handle.read()
 
@@ -443,7 +446,7 @@ def append(path, identity, data):
     """
     owned_paths.require_writable(path)
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | BINARY | _NOFOLLOW)
+        fd = nofollow.open(path, os.O_WRONLY | os.O_APPEND | BINARY)
     except OSError as error:  # Gone, a link, or not writable: a rewrite replaces it or reports why it cannot.
         raise FileChanged("The conversation journal cannot be appended to: %s" % error) from error
     try:
@@ -488,10 +491,8 @@ def _write_all(fd, data):
 class FileChanged(OSError):
     """The file on disk is not the one this writer last wrote: rewrite, never append."""
 
-
 class JournalHosted(OSError):
     """Another process is this chat's single writer (``worker_journal_owner``): nothing is written here."""
-
 
 class JournalTaken(OSError):
     """Another writer changed this chat's file: its store writes nothing over it (``session_guard``)."""

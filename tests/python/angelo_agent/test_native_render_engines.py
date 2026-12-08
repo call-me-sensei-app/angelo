@@ -14,6 +14,8 @@ proof is ``test_blender_render_engines``.
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+from package_isolation import stubbed_modules  # noqa: E402  The package left as it was (no stand-in modules).
+from addon_registration import registration  # noqa: E402  At once or in a deferred stage.
 
 import ast
 import json
@@ -56,9 +58,10 @@ def fake_bpy():
 
 
 BPY, MODULES = fake_bpy()
-with mock.patch.dict(sys.modules, MODULES):
+with stubbed_modules(MODULES):
     from angelo_agent import (ai_render, ai_render_card, engine_status, flow_menu, flow_templates, flow_tree,
-                              render_engines, render_glyphs)
+                              render_device, render_engines, render_glyphs)   # noqa: F401  (render_device: in LOADED,
+    # so ``loaded()`` puts the same one on the package each time a test patches it and calls what imports it)
     from angelo_agent.flow_spec import FlowError
     LOADED = {name: module for name, module in sys.modules.items() if name.split(".")[0] == "angelo_agent"}
 
@@ -78,7 +81,7 @@ class loaded:
     def start(self):
         import contextlib
         self.stack = contextlib.ExitStack()
-        self.stack.enter_context(mock.patch.dict(sys.modules, dict(MODULES, **LOADED, **self.extra)))
+        self.stack.enter_context(stubbed_modules(dict(MODULES, **LOADED, **self.extra)))
         package = sys.modules["angelo_agent"]
         for name, module in LOADED.items():
             if name.startswith("angelo_agent.") and name.count(".") == 1:
@@ -121,7 +124,7 @@ def scene(engine="BLENDER_EEVEE", device="CPU", **cycles):
     values.update(cycles)
     return SimpleNamespace(render=SimpleNamespace(engine=engine, resolution_x=1920, resolution_y=1080,
                                                   pixel_aspect_x=1.0, pixel_aspect_y=1.0),
-                           cycles=SimpleNamespace(**values), camera=SimpleNamespace(name="Camera"))
+                           cycles=SimpleNamespace(**values), camera=SimpleNamespace(name="Camera", session_uid=7))
 
 
 def source(name):
@@ -230,7 +233,7 @@ class EngineTests(unittest.TestCase):
                       director)
 
     def test_the_dropdown_is_flow_menus_engines_kind_and_buttons_press_for_their_own(self):
-        window = SimpleNamespace(scene=scene(), as_pointer=lambda: 7)
+        window = SimpleNamespace(scene=scene(), as_pointer=lambda: 7, session_uid=7)
         with loaded(), mock.patch.object(render_engines, "device_line", return_value=None):
             self.assertEqual(flow_menu.rows(flow_menu.ENGINES, window)[0]["value"], "engines:header")
         with mock.patch.object(flow_menu, "_open", {"window": 7, "menu": flow_menu.ENGINES}):
@@ -256,9 +259,7 @@ class EngineTests(unittest.TestCase):
         body = source("render_engines.py")
         self.assertIn("bpy.types.TOPBAR_MT_render.prepend(render_menu)", body)
         self.assertIn("bpy.types.TOPBAR_MT_render.remove(render_menu)", body)
-        init = source("__init__.py")
-        self.assertIn("render_engines.register()", init)
-        self.assertIn("render_engines.unregister()", init)
+        self.assertEqual(registration(source("__init__.py"), "render_engines"), (True, True))
 
 
 GEMINI, SEEDREAM, OPENAI = ("00000000-0000-4000-8000-00000000000%d" % index for index in (1, 2, 3))
@@ -443,10 +444,32 @@ class StartTests(unittest.TestCase):
             return {"nodes": [], "links": []}, {"lines": queue.pop(0)}
         return plan
 
-    def start(self, plan, shown=0.09, camera=True):
+    def start(self, plan, shown=0.09, camera=True, approved=7, now=None, catalog=(DREAM,)):
         window = SimpleNamespace(scene=scene() if camera else SimpleNamespace(camera=None))
-        return ai_render.start(window, "ink", DREAM, shown, plan=plan, active_runs=lambda name: self.active,
-                               start_run=lambda tree, selection: self.started.append(selection) or "run")
+        if now is not None:
+            window.scene.camera = now
+        return ai_render.start(window, "ink", DREAM, shown, camera=approved, plan=plan,
+                               active_runs=lambda name: self.active,
+                               start_run=lambda tree, selection: self.started.append(selection) or "run",
+                               catalog=lambda kind: list(catalog))
+
+    def test_another_camera_than_the_approved_one_is_refused_before_capture_or_billing(self):
+        """The card showed camera 7; the scene switched to another (doc/angelo/ui_kit.rst, cards hold user data
+        by identity): refused before any plan (the capture) or run (the billing), and the flow is untouched."""
+        other = SimpleNamespace(name="Camera", session_uid=8)   # Even one that took the approved one's name.
+        with self.assertRaises(ai_render.Refusal) as raised:
+            self.start(self.plan([line()]), now=other)
+        self.assertEqual(raised.exception.template, ai_render.CAMERA_CHANGED)
+        self.assertEqual((self.plans, self.started, self.written), ([], [], []))
+
+    def test_the_approved_camera_renamed_is_still_the_camera_rendered(self):
+        """Negative control: the same camera under a new name is what was approved."""
+        self.assertEqual(self.start(self.plan([line()]), now=SimpleNamespace(name="Hero cam", session_uid=7)), "run")
+        self.assertEqual(len(self.started), 1)
+
+    def test_start_requires_the_approved_camera(self):
+        with self.assertRaises(TypeError):   # No caller can start without saying which camera it showed.
+            ai_render.start(SimpleNamespace(scene=scene()), "ink", DREAM, 0.09, plan=self.plan([line()]))
 
     def test_the_click_starts_exactly_the_shown_generation(self):
         self.assertEqual(self.start(self.plan([line()])), "run")
@@ -492,6 +515,42 @@ class StartTests(unittest.TestCase):
         self.assertEqual(str(raised.exception), ai_render.NO_CAMERA)
         self.assertEqual(self.plans, [])
 
+    def test_an_account_renamed_since_the_card_opened_is_refused(self):
+        """The click approves the account the card shows: renamed (and perhaps re-keyed) since, nothing starts and the
+        card shows the account as it is now before the next click (ai_render_card). One no longer offered is refused
+        by the plan, whose step can't run (test_blender_render_engines: an unconnected account)."""
+        with self.assertRaises(FlowError) as raised:
+            self.start(self.plan([line()]), catalog=(dict(DREAM, account="Renamed account"),))
+        self.assertEqual(str(raised.exception), ai_render.ACCOUNT_CHANGED)
+        self.assertEqual((self.plans, self.started), ([], []))
+
+    def test_a_run_that_refused_at_once_changes_nothing(self):
+        """The run stopped itself before anything started (another key than shown): the click is a refusal, so the
+        flow and its take go back as they were (nothing remembered, no Undo step for a start that never was)."""
+        refused = SimpleNamespace(refusal="refused", result=lambda: {"generations_started": 0})
+        window = SimpleNamespace(scene=scene())
+        with self.assertRaises(FlowError):
+            ai_render.start(window, "ink", DREAM, 0.09, camera=7, plan=self.plan([line(action="REUSE")], [line()]),
+                            active_runs=lambda name: self.active, start_run=lambda tree, selection: refused,
+                            catalog=lambda kind: [DREAM])
+        self.assertEqual(self.tree.nodes["AI render"].take, 0, "the take is as it was")
+        self.assertEqual(self.written, ["the flow before"], "the steps are as they were")
+
+    def test_a_key_replaced_under_the_same_name_since_the_card_showed_it_is_refused(self):
+        """The card shows an account and its key (``scope``, taken when shown): the same name and price with another
+        key behind it is another approval, so the click is refused and the card shows the account again."""
+        window = SimpleNamespace(scene=scene())
+        with self.assertRaises(FlowError) as raised:
+            ai_render.start(window, "ink", DREAM, 0.09, camera=7, plan=self.plan([line()]), active_runs=lambda name: self.active,
+                            start_run=lambda tree, selection: self.started.append(selection) or "run",
+                            catalog=lambda kind: [DREAM], scope="key-shown", scope_now=lambda entry: "key-now")
+        self.assertEqual(str(raised.exception), ai_render.ACCOUNT_CHANGED)
+        self.assertEqual(self.started, [])
+        ai_render.start(window, "ink", DREAM, 0.09, camera=7, plan=self.plan([line()]), active_runs=lambda name: self.active,
+                        start_run=lambda tree, selection: self.started.append(selection) or "run",
+                        catalog=lambda kind: [DREAM], scope="key-shown", scope_now=lambda entry: "key-shown")
+        self.assertEqual(len(self.started), 1)
+
     def test_unknown_prices_match_only_unknown(self):
         self.assertTrue(ai_render._same_price(None, None))
         self.assertFalse(ai_render._same_price(None, 0.1))
@@ -499,8 +558,12 @@ class StartTests(unittest.TestCase):
 
     def test_result_reads_the_run(self):
         running = SimpleNamespace(finished=False, steps={"AI render": {"assets": []}})
-        done = SimpleNamespace(finished=True, steps={"AI render": {"assets": ["a1"], "chosen": None}})
+        done = SimpleNamespace(finished=True, steps={"AI render": {"state": "DONE", "assets": ["a1"], "chosen": None}})
         failed = SimpleNamespace(finished=True, steps={"AI render": {"assets": [], "error": "quota"}})
+        # A job that started and failed (refused on its way, say) has an asset: the step's outcome decides.
+        failed_job = SimpleNamespace(finished=True, steps={"AI render": {"state": "FAILED", "assets": ["a2"],
+                                                                         "error": "refused"}})
+        self.assertEqual(ai_render.result(failed_job), ("failed", None, "refused"))
         self.assertEqual(ai_render.result(running)[0], "running")
         self.assertEqual(ai_render.result(done), ("done", "a1", None))
         self.assertEqual(ai_render.result(failed), ("failed", None, "quota"))
@@ -529,11 +592,33 @@ class Event(SimpleNamespace):
         super().__init__(type=kind, value='PRESS', unicode=unicode, ctrl=False, oskey=False, shift=False, alt=False)
 
 
+class _FakeView:
+    """chat_view's measuring surface for a card's layout: half an em per character, wrapped greedily at spaces."""
+    _font = _mono = 0
+
+    def measure(self, text, size, font=None):
+        return len(text) * size * 0.5
+
+    def wrap(self, value, width, size, font):
+        rows, line = [], ""
+        for word in value.split():
+            candidate = (line + " " + word).strip()
+            if line and self.measure(candidate, size) > width:
+                rows.append((line, None))
+                line = word
+            else:
+                line = candidate
+        return rows + [(line, None)]
+
+
 class CardTests(unittest.TestCase):
     def setUp(self):
         patcher = loaded()
         patcher.start()
         self.addCleanup(patcher.stop)
+        scope = mock.patch.object(ai_render, "shown_scope", lambda entry: "key-shown")   # AI Providers' lookup.
+        scope.start()
+        self.addCleanup(scope.stop)
         self.card = ai_render_card.AiRenderCard(scene(), [DREAM], {"style": "ink", "connection": "", "model": ""})
         self.host = SimpleNamespace(redraw=lambda: None, close=lambda how="": None, after=lambda *a: None,
                                     window=lambda: None)
@@ -545,6 +630,36 @@ class CardTests(unittest.TestCase):
         start.assert_not_called()
         self.assertEqual((self.card.style.text, self.card.style.editing), ("inkx", False))
 
+    def test_the_card_follows_its_scenes_camera_and_render_carries_the_one_drawn(self):
+        """Composing, the card shows its scene's camera now (switched or renamed); Render passes the camera the
+        clicked card was drawn for, which ``ai_render.start`` checks (above), never the card's later state."""
+        own = scene()
+        stand_in = SimpleNamespace(scene_of=lambda card: own)
+        package = sys.modules["angelo_agent"]
+        with stubbed_modules({"angelo_agent.card_scene": stand_in}), \
+                mock.patch.object(package, "card_scene", stand_in, create=True):
+            self.assertEqual((self.card.camera, self.card.camera_uid), ("Camera", 7))
+            before = self.card.version()
+            own.camera = SimpleNamespace(name="Camera B", session_uid=8)
+            after = self.card.version()
+            self.assertEqual((self.card.camera, self.card.camera_uid), ("Camera B", 8))
+            self.assertNotEqual(before, after, "a switched camera redraws the card")
+            own.camera = SimpleNamespace(name="Renamed B", session_uid=8)
+            self.card.version()
+            self.assertEqual(self.card.camera, "Renamed B")
+            own.camera = None
+            self.card.version()
+            self.assertEqual((self.card.camera, self.card.camera_uid), ("", None))   # Render off: no camera.
+        fake = SimpleNamespace(ops=SimpleNamespace(ed=SimpleNamespace(undo_push=mock.Mock())),
+                               app=SimpleNamespace(timers=SimpleNamespace(is_registered=lambda f: True)))
+        self.card.camera = "Camera"
+        from angelo_agent import card_kit
+        self.card.layout(_FakeView(), 1400, 900, 1.0, card_kit.UiState())   # Drawn with its bill in view (the gate).
+        with mock.patch.object(ai_render, "start", return_value=SimpleNamespace(id="r")) as start, \
+                mock.patch.object(ai_render_card, "bpy", fake):
+            self.card.act("render", 7, self.host)   # The click drawn for camera 7.
+        self.assertEqual(start.call_args.kwargs["camera"], 7)
+
     def test_render_starts_once_and_a_repeat_never_starts_another(self):
         run = SimpleNamespace(id="r1")
         timers = SimpleNamespace(is_registered=lambda f: False, register=mock.Mock())
@@ -552,12 +667,44 @@ class CardTests(unittest.TestCase):
                                app=SimpleNamespace(timers=timers))
         with mock.patch.object(ai_render, "start", return_value=run) as start, \
                 mock.patch.object(ai_render_card, "bpy", fake):
+            self.card.act("render", None, self.host)   # Never drawn: its billing line was never shown.
+            start.assert_not_called()
+            from angelo_agent import card_kit
+            self.card.layout(_FakeView(), 1400, 900, 1.0, card_kit.UiState())   # Drawn with the line in view.
             self.card.act("render", None, self.host)
             self.card.act("render", None, self.host)
         self.assertEqual(start.call_count, 1)
         self.assertEqual(self.card.phase, "running")
         timers.register.assert_called_once()   # The closed card's watcher starts with the run, not with the card.
         fake.ops.ed.undo_push.assert_called_once()
+
+    def test_a_run_that_ends_after_its_card_closed_shows_for_its_own_scene(self):
+        """The watcher is a timer: Blender's context there is its first window, showing another scene. The result
+        card is made for, and bound to, the scene the run renders; with that scene gone, no card (2.2.0 audit)."""
+        rendered, elsewhere = scene(), scene()
+        requested = []
+        card_host = SimpleNamespace(is_active=lambda kind: False, pump=lambda ready: None,
+                                    request=lambda card, scene=None: requested.append((card, scene)))
+        flow_host = SimpleNamespace(run_for=lambda run_id: run_id)
+        fake = SimpleNamespace(context=SimpleNamespace(scene=elsewhere))
+        modules = {"angelo_agent.card_host": card_host, "angelo_agent.flow_host": flow_host}
+        with stubbed_modules(modules), mock.patch.object(ai_render_card, "bpy", fake), \
+                mock.patch.object(ai_render, "result", return_value=("done", None, None)), \
+                mock.patch.object(ai_render, "remembered", return_value={"style": "", "connection": "", "model": ""}):
+            import angelo_agent
+            with mock.patch.object(angelo_agent, "card_host", card_host, create=True), \
+                    mock.patch.object(angelo_agent, "flow_host", flow_host, create=True):
+                ai_render_card._watch.update(run="r1", card=None, scene=lambda: rendered)
+                self.assertIsNone(ai_render_card._watch_run())
+                self.assertEqual(len(requested), 1)
+                card, bound = requested[0]
+                self.assertIs(bound, rendered)
+                self.assertEqual((card.phase, card.run_id), ("done", "r1"))
+                requested.clear()
+                ai_render_card._watch.update(run="r2", card=None, scene=lambda: None)   # Its scene was deleted.
+                self.assertIsNone(ai_render_card._watch_run())
+                self.assertEqual(requested, [])
+        ai_render_card._watch.update(run=None, card=None, scene=None)
 
 
 class CardSourceTests(unittest.TestCase):
@@ -568,7 +715,7 @@ class CardSourceTests(unittest.TestCase):
                  and isinstance(node.func, ast.Attribute)}
         self.assertIn("start", calls)
         self.assertIn('"ai_render", TITLE', body)
-        self.assertIn("ai_render_card.register()", source("__init__.py"))
+        self.assertEqual(registration(source("__init__.py"), "ai_render_card"), (True, True))
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 import machine_clock
 
 HERE = Path(__file__).resolve().parent
@@ -30,10 +31,12 @@ SCRIPTS = HERE.parents[2] / "scripts/angelo"
 for folder in (HERE, SCRIPTS):
     if str(folder) not in sys.path:
         sys.path.insert(0, str(folder))
+import final_runs_freeze  # noqa: E402
 import msi_commit  # noqa: E402
 from host_test_policy import environment_skip  # noqa: E402
 from ps_stderr_lint import stderr_hazards  # noqa: E402
 from test_native_sign_windows import ps_structure_problems  # noqa: E402
+from test_native_windows_bench_stage import fake_launcher  # noqa: E402
 
 COMMIT = "5d1e0c3a9b7f4e2d8c6a1b0f9e8d7c6b5a4f3e2d"
 OTHER = "b026c7e1f2a3b4c5d6e7f8091a2b3c4d5e6f7a8b"
@@ -58,6 +61,81 @@ def build(folder, commit, payload, name="Angelo-1.0.1-windows-x64.msi", manifest
     # PowerShell writes it; a BOM must not hide it.
     (folder / manifest).write_bytes(b"\xef\xbb\xbf" + json.dumps(record, indent=4).encode())
     return msi
+
+
+class MsiFreezeTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        self.source = root / "Angelo"
+        self.source.mkdir()
+        (self.source / "angelo.exe").write_bytes(b"fixture executable")
+        self.msi = "a" * 64
+        self.candidate = root / f"candidate-msi-{self.msi[:12]}"
+
+    def freeze(self):
+        def fake_run(arguments, **kwargs):
+            if arguments[0] == "/bin/cp":
+                shutil.copytree(arguments[-2], arguments[-1])
+            return subprocess.CompletedProcess(arguments, 0, stdout="Angelo fixture\n")
+
+        with mock.patch.object(final_runs_freeze.subprocess, "run", side_effect=fake_run):
+            final_runs_freeze.freeze_msi(self.source, self.candidate, self.msi)
+
+    def test_interruption_before_publish_leaves_the_same_msi_retryable(self):
+        with mock.patch.object(final_runs_freeze.os, "rename", side_effect=OSError("interrupted before publish")):
+            with self.assertRaisesRegex(OSError, "interrupted before publish"):
+                self.freeze()
+        self.assertFalse(self.candidate.exists())
+        self.freeze()
+        self.assertFalse((self.candidate / "MSI.json").exists())
+        final_runs_freeze.verify_msi(self.source, self.candidate, self.msi)
+
+    def test_same_prefix_and_out_of_scope_or_changed_bytes_are_rejected(self):
+        self.freeze()
+        with self.assertRaisesRegex(ValueError, "does not confirm MSI SHA-256"):
+            final_runs_freeze.verify_msi(self.source, self.candidate, self.msi[:12] + "b" * 52)
+        receipt_path = self.candidate / final_runs_freeze.RECEIPT
+        receipt = json.loads(receipt_path.read_text())
+        receipt_path.write_text(json.dumps({**receipt, "executable": str(self.source / "angelo.exe")}))
+        with self.assertRaisesRegex(ValueError, "outside the expected install scope"):
+            final_runs_freeze.verify_msi(self.source, self.candidate, self.msi)
+        receipt_path.write_text(json.dumps(receipt))
+        (self.candidate / self.source.name / "added.py").write_bytes(b"changed inventory")
+        with self.assertRaisesRegex(RuntimeError, "files changed"):
+            final_runs_freeze.verify_msi(self.source, self.candidate, self.msi)
+
+    def test_legacy_receipt_requires_the_full_msi_record(self):
+        self.freeze()
+        receipt_path = self.candidate / final_runs_freeze.RECEIPT
+        receipt = json.loads(receipt_path.read_text())
+        del receipt["msi_sha256"]
+        receipt_path.write_text(json.dumps(receipt))
+        with self.assertRaises(FileNotFoundError):
+            final_runs_freeze.verify_msi(self.source, self.candidate, self.msi)
+        (self.candidate / "MSI.json").write_text(json.dumps({"msi_sha256": self.msi}))
+        final_runs_freeze.verify_msi(self.source, self.candidate, self.msi)
+
+    def test_windows_transient_access_denied_on_publish_is_retried(self):
+        real_rename = os.rename
+        calls = []
+
+        def flaky_rename(src, dst):
+            calls.append((src, dst))
+            if len(calls) < 3:
+                err = PermissionError(13, "Access is denied")
+                err.winerror = 5
+                raise err
+            return real_rename(src, dst)
+
+        with (mock.patch.object(final_runs_freeze, "_WINDOWS", True),
+              mock.patch.object(final_runs_freeze.os, "rename", side_effect=flaky_rename),
+              mock.patch.object(final_runs_freeze.time, "sleep") as slept):
+            self.freeze()
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(slept.call_count, 2)
+        final_runs_freeze.verify_msi(self.source, self.candidate, self.msi)
 
 
 class MsiCommitTests(unittest.TestCase):
@@ -155,35 +233,15 @@ class MsiCommitTests(unittest.TestCase):
 @unittest.skipUnless(shutil.which("bash") and shutil.which("python3"),
                      environment_skip("the launcher is bash, run from the workstation"))
 class ReleaseFailureWaitTests(unittest.TestCase):
-    FAKE = r"""#!/usr/bin/env bash
-step="$(cat "$FAKE/step")"
-case "$*" in
-  *"compute instances describe"*) if [[ -f "$FAKE/stopped" ]]; then echo TERMINATED; else echo RUNNING; fi ;;
-  *"storage ls"*) echo "gs://bucket/result/release/"; echo $((step + 1)) > "$FAKE/step" ;;
-  *"storage cat"*/result/release/release-results.json*) [[ "$step" -ge 2 && -f "$FAKE/results.json" ]] || exit 1
-     cat "$FAKE/results.json" ;;
-  *"compute instances stop"*) touch "$FAKE/stopped" ;;
-  *) echo "unexpected gcloud $*" >&2; exit 1 ;;
-esac
-"""
-
     def wait_off(self, results, grace="15"):
         with tempfile.TemporaryDirectory() as folder:
             fake = Path(folder)
-            (fake / "bin").mkdir()
-            (fake / "bin/gcloud").write_text(self.FAKE)
-            (fake / "bin/gcloud").chmod(0o755)
-            (fake / "step").write_text("0")
+            (fake / "steps.json").write_text(json.dumps([("RUNNING", "release/")]))
             if results is not None:
-                (fake / "results.json").write_bytes(b"\xef\xbb\xbf" + json.dumps(results, indent=4).encode())
-            env = dict(os.environ, PATH="%s%s%s" % (fake / "bin", os.pathsep, os.environ["PATH"]), FAKE=str(fake),
-                       ANGELO_GCP_PROJECT="example-project", ANGELO_GCP_ZONE="example-zone-a",
-                       ANGELO_GCP_NAME="example-vm", ANGELO_GCP_POLL_SECONDS="0", ANGELO_GCP_WAIT_HOURS="1",
-                       ANGELO_GCP_OFF_GRACE_MINUTES=grace)
+                (fake / "release-results.json").write_bytes(b"\xef\xbb\xbf" + json.dumps(results, indent=4).encode())
             started = time.monotonic()
-            done = subprocess.run(["bash", str(SCRIPTS / "gcp_windows_validate.sh"), "wait-off"], env=env,
-                                  capture_output=True, text=True, timeout=120)
-            return done, time.monotonic() - started, (fake / "stopped").exists()
+            done, calls = fake_launcher(fake, "wait-off", ANGELO_GCP_WAIT_HOURS="1", ANGELO_GCP_OFF_GRACE_MINUTES=grace)
+            return done, time.monotonic() - started, "compute instances stop" in calls
 
     def test_a_release_fail_ends_the_wait_and_stops_the_machine_during_a_hold(self):
         failed = [{"Check": "release: the source tree is exactly the sent commit (nothing untracked)", "Status": "FAIL",
@@ -270,7 +328,7 @@ class ScriptContractTests(unittest.TestCase):
 
     def test_every_touched_file_stays_within_500_lines(self):
         for name in TOUCHED + ("source_tree.py", "source_extract.py", "source_send.py", "shipped_sources.py", "msi_commit.py",
-                               "gcp_windows_validate.sh", "gcp_windows_source.sh", "gcp_windows_wait.sh",
+                               "gcp_windows_validate.sh", "gcp_windows_source.sh", "gcp_windows_wait.sh", "gcp_vm_lock.sh",
                                "gcp_windows_bench_inputs.sh"):
             with self.subTest(name):
                 self.assertLessEqual(len(text(name).splitlines()), 500)

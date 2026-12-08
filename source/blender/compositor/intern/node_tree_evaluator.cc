@@ -33,6 +33,7 @@
 #include "COM_scheduler.hh"
 #include "COM_shader_operation.hh"
 #include "COM_single_value_node_input_operation.hh"
+#include "COM_static_cache_manager.hh"
 #include "COM_undefined_node_operation.hh"
 #include "COM_utilities.hh"
 #include "COM_zone_tree_operation.hh"
@@ -52,6 +53,9 @@ NodeTreeEvaluator::NodeTreeEvaluator(Context &context,
 
 void NodeTreeEvaluator::evaluate()
 {
+  if (!this->schedule().nodes.is_empty()) {
+    this->context().cache_manager().mark_evaluation_active();
+  }
   this->compute_zone_external_input_reference_counts();
 
   for (const bNode *node : this->schedule().nodes) {
@@ -709,6 +713,7 @@ bool NodeTreeEvaluator::pixel_compile_unit_has_too_many_inputs()
 
 void NodeTreeEvaluator::cancel_evaluation()
 {
+  this->context().cache_manager().clear_evaluation_active();
   for (const std::unique_ptr<Operation> &operation : operations_stream_) {
     operation->free_results();
   }

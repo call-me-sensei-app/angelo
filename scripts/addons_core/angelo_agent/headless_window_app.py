@@ -4,10 +4,11 @@
 started by an app's launcher on a working copy, with its window kept off screen.
 
 * ``register()``: take the state folder's GUI lock or end at once (``headless_window_lock``), hide the app
-  (``headless_window_appkit``), read the launcher's pipe on a thread (its first line must name this session), and
-  step on a timer.
-* ``step()``: the pipe's messages (``close``, ``show``, ``decline``), its end, the person's own launch (SIGUSR2:
-  reveal) or bringing it up (a Finder or Dock launch, a file opened), SIGTERM, idle, the caps. **Every end** stops
+  (``display()``: ``headless_window_appkit`` on macOS, ``headless_window_win32`` on Windows), take the hand-over
+  requests (``headless_window_signal``), read the launcher's pipe on a thread (its first line must name this
+  session), and step on a timer.
+* ``step()``: the pipe's messages (``close``, ``show``, ``decline``), its end, the person's own launch (REVEAL) or
+  bringing it up (a Finder or Dock launch, a file opened), END, idle, the caps. **Every end** stops
   the turn, withdraws its cards, saves the working copy in place (never the source) and quits (``_finish``);
   changes are also saved as they happen. ``show``: the window comes up; from then on it is the person's window.
 
@@ -21,14 +22,15 @@ import threading
 import time
 from pathlib import Path
 
-from .headless_window import ENV_CAPS, ENV_CLIENT, ENV_FLAG, ENV_PIPE, ENV_SESSION, ENV_SOURCE
+from .headless_window import ENV_CAPS, ENV_CLIENT, ENV_FLAG, ENV_PIPE, ENV_SESSION, ENV_SOURCE, display, hidden_start
+from .headless_window import pipe_descriptor
+from . import headless_window_handover, headless_window_pipe
 
 IDLE_EXIT = 600.0   # Ten minutes without a call from the app, as the background child (external_mcp.rst).
 STEP = 1.0
 STOP_WAIT = 15.0    # An end waits this long for a stopped turn to settle, then saves what is committed and quits.
 SAVE_IDLE = 2.0     # Changes saved this soon once the agent is idle,
 SAVE_BUSY = 20.0    # and at least this often while it works: a crash or a kill keeps the edits up to then.
-SHOW_TRIES, SHOW_RETRY = 20, 0.25   # The switch back to a regular app, until it takes.
 HIDE_TICKS = 40     # Blender's own window setup runs after the add-on registers: keep it hidden through it,
 HIDE_STEP = 0.05    # on ticks this short (the macOS proof saw a window flash at one-second ticks).
 SESSION_NAMES = (ENV_FLAG, ENV_PIPE, ENV_SESSION, ENV_SOURCE, ENV_CAPS, ENV_CLIENT)
@@ -51,8 +53,7 @@ def client():   # The app this session serves (its launcher's label), or None.
 
 
 def active(environ=None):
-    environ = facts(environ)
-    return environ.get(ENV_FLAG) == "1" and bool(environ.get(ENV_SESSION))
+    return hidden_start(facts(environ))   # GHOST's rule too (break-it MUST-1).
 
 
 def session(environ=None):
@@ -86,28 +87,6 @@ def arm():
 
 
 # The launcher's pipe ------------------------------------------------------------------------------------------------
-
-def _read_pipe(fd, expected):
-    """Queue the launcher's messages; its first line must name this session, else nothing from it counts."""
-    try:
-        with os.fdopen(fd, "r", encoding="utf-8") as pipe:
-            first = True
-            for line in pipe:
-                try:
-                    message = json.loads(line)
-                except ValueError:
-                    message = None
-                if first:
-                    first = False
-                    if not isinstance(message, dict) or message.get("session") != expected:
-                        break   # Not the launcher that started this session: the session ends.
-                    continue
-                if isinstance(message, dict):
-                    _inbox.put(message)
-    except OSError:
-        pass
-    _inbox.put({"pipe_end": True})
-
 
 def handle(message):
     """What one message from the launcher asks: ``("shown"|"closed"|"decline"|None, value)``."""
@@ -254,14 +233,9 @@ def withdraw(controller):
 def decline(controllers, card):
     """The app's decline of the card it read (``headless_window_relay.card_id``); the only answer an app gives."""
     from . import headless_window_relay
-    from .approval_wait import awaiting
-    for controller in controllers:
-        call = awaiting(controller)
-        if call is not None and headless_window_relay.card_id(call) == card:
-            controller.decline_tool(call.id)
-            headless_window_relay.record(controller, call, client() or "the app")
-            return True
-    return False
+    from .external_app_names import display_name   # As its conversation names it (Codex 5c943aa4dd4 NIT).
+    return headless_window_relay.decline(controllers, card, display_name(client(), _state.get("kind")) or "the app",
+                                         _state.get("state_directory"), session())
 
 
 def _finish(bpy, controllers, now, show=None):
@@ -288,46 +262,28 @@ def _become_window(show, why):
     """The person's window from now on. In this order (review 4, S-1): the lock's record names no session first (so
     nothing treats it as a hidden session again), then a second SIGUSR2 is ignored and SIGTERM is Blender's own, the
     session's change handler and App Nap activity go, the cards' shields restart, and the window comes up."""
-    import signal
+    was = session()   # The session it was, for the shown fact the launcher reads (headless_window_reveal).
     _state["shown"], _state["shown_by"] = True, why
-    from . import approval_arming, headless_window_appkit, headless_window_lock
+    from . import approval_arming, headless_window_lock, headless_window_relay, headless_window_reveal
+    from . import headless_window_signal
     try:
         headless_window_lock.mark(None)   # Holding the state folder as the person's window does, with no session.
         marked = True
     except OSError as error:
-        marked = False   # The record still names the session: SIGTERM keeps its saving handler (review 5, NIT).
+        marked = False   # The record still names the session: END keeps its saving handler (review 5, NIT).
         print("Angelo: could not mark the state folder's lock as a window's:", error)
-    handlers = tuple((getattr(signal, n), signal.SIG_IGN) for n in ("SIGUSR2", "SIGUSR1") if hasattr(signal, n))
-    for number, handler in handlers + (((signal.SIGTERM, signal.SIG_DFL),) if marked else ()):
-        try:
-            signal.signal(number, handler)
-        except (ValueError, OSError):
-            pass
+    try:
+        headless_window_signal.stop(keep_end=not marked)   # A second reveal is ignored; END is the app's own again.
+    except Exception as error:   # noqa: BLE001 - the window comes up either way.
+        print("Angelo: could not stop the hidden session's requests:", error)
     _unhook()
     try:
-        headless_window_appkit.end_activity()
+        display().end_activity()
     except Exception:   # noqa: BLE001 - App Nap applies again at the latest when the app quits.
         pass
     approval_arming.restart()   # Cards drawn while hidden spent their shield: they start again in view.
-    _bring_up(show or _show)
-
-
-def _bring_up(show, tries=SHOW_TRIES):
-    """Bring the window up; while the switch back to a regular app doesn't take, try again on a short tick
-    (review 5, 2)."""
-    try:
-        done = show() is not False
-    except Exception as error:   # noqa: BLE001 - the session is the person's either way: tried again below.
-        print("Angelo: could not bring the window up:", error)
-        done = False
-    if done or tries <= 1:
-        return done
-    try:
-        import bpy
-        bpy.app.timers.register(lambda: _bring_up(show, tries - 1) and None, first_interval=SHOW_RETRY)
-    except (ImportError, AttributeError):
-        pass
-    return False
+    headless_window_relay.show_chat()   # The app's conversation as it left it, not the person's last chat.
+    headless_window_reveal.bring_up(was, show)
 
 
 def _loaded(_scene=None, _data=None):
@@ -366,36 +322,53 @@ def step(bpy, controllers=(), clock=time.monotonic, show=None, visible=False):
     messages = []
     while True:
         try:
-            messages.append(handle(_inbox.get_nowait()))
+            message = _inbox.get_nowait()
         except queue.Empty:
             break
-    cancel = max((index for index, (what, _value) in enumerate(messages) if what == "cancel_show"), default=-1)
-    if cancel >= 0:   # The person chose Quit after their launch asked for a reveal: that reveal is withdrawn.
-        messages = [(what, value) for what, value in messages[:cancel] if what != "shown"] + messages[cancel + 1:]
-    return step_messages(bpy, controllers, clock, show, visible, messages, now)
+        messages.extend(handle(one) for one in message.get("requests") or (message,))   # A batch of requests.
+    return step_messages(bpy, controllers, clock, show, visible, person_last(messages), now)
+
+
+def person_last(messages):
+    """The person's answer on their launch's card speaks last for the reveal that launch asked for: Quit This Launch
+    (``cancel_show``) withdraws it and End That Work (an END, ``closed`` by ``terminated``) supersedes it, wherever the
+    reveal waits in the batch. Only a person's reveal (``shown`` by ``person``): an app's angelo_show is the app's
+    hand-over and stays, so its pipe's end can't close the session the app gave the person (Codex b54b5e18e7b MUST 3)."""
+    for index, (what, value) in enumerate(messages):
+        if what == "cancel_show" or (what == "closed" and value == "terminated"):
+            messages = [(None, None) if (earlier == ("shown", "person")) else earlier for earlier in messages[:index]] \
+                + messages[index:]
+    return messages
 
 
 def step_messages(bpy, controllers, clock, show, visible, messages, now):
+    def person_may():   # A person's reveal holds only over no forced end (Codex 9b6d1312725 MUST 4).
+        return headless_window_handover.for_person(_state, _state.get("state_directory"), session())
+    if _state.get("handover") == headless_window_handover.ACCEPTED and not _state["shown"]:
+        _become_window(show, "app")   # The app's show, accepted on the pipe's thread: no end begins after it.
+        return None
     for what, value in messages:
         if _state["ending"] is not None:
             break
         if what == "shown":
+            if value == "person" and not person_may():
+                continue   # A forced end claimed the session first: it ends as the person chose (End That Work).
             _become_window(show, value or "app")
             return None
         if what == "closed":
-            _state["ending"] = "handed_over" if value == "person" else value or "closed"
+            headless_window_handover.end_as(_state, "handed_over" if value == "person" else value or "closed")
         elif what == "decline":
             touch(clock)
             decline(controllers, value)
-    if _state["ending"] is None and visible:   # The person brought it up themselves (the Dock, a switcher).
-        _become_window(show, "person")
+    if _state["ending"] is None and visible and person_may():   # The person brought it up themselves (the Dock, a
+        _become_window(show, "person")                          # switcher).
         return None
     if _state["ending"] is None and _state["last_call"] is not None and now - _state["last_call"] >= IDLE_EXIT:
-        _state["ending"] = "idle"
+        headless_window_handover.end_as(_state, "idle")
     if _state["ending"] is None:
         reached = cap_reached(caps(), used(controllers, clock))
         if reached:
-            _state["ending"] = "cap_" + reached
+            headless_window_handover.end_as(_state, "cap_" + reached)
     if _state["ending"] is not None:
         return _finish(bpy, controllers, now, show)
     if _busy(controllers):
@@ -415,9 +388,14 @@ def _access_on(ui):   # Whether the person allowed apps to reach Angelo (Prefere
     return bool(prefs is not None and getattr(prefs, "allow_local_cli", False))
 
 
-def _show():
-    from . import headless_window_appkit
-    headless_window_appkit.show_app()
+
+def _kind(ui):
+    """The connection's registry app, so the person's launch names it as its conversation does (unknown: None)."""
+    try:
+        from .external_clients import AppRegistry
+        return (AppRegistry(ui.state_directory()).load().get(client()) or {}).get("app")
+    except Exception:   # noqa: BLE001 - the label alone still names it.
+        return None
 
 
 def register(environ=None):
@@ -430,37 +408,56 @@ def register(environ=None):
     for name in SESSION_NAMES:
         environ.pop(name, None)
     _state["started"] = _state["last_call"] = time.monotonic()
-    import signal
+    # Before the claim: the pipe's reader, so the launcher's end is watched from the moment GHOST's watchdog stands
+    # down; registry or lock reads that stall after the claim can no longer leave an unwatched start (Codex b54b5e18e7b
+    # MUST 5). A claim that then fails is ``abandon``ed, which marks the session shown: this reader never ends it.
+    fd = pipe_descriptor(_state["facts"].get(ENV_PIPE))
+    from . import ui
+    state_directory = _state["state_directory"] = ui.state_directory()
+    # The hand-over decision stays on disk for this process's life: every forced end reads it (live_session), and the
+    # launcher reads it whenever it polls (Codex 08a6c51b8bd MUST 3, 5). It goes when this process ends (a file only).
+    import atexit
+    atexit.register(headless_window_handover.forget, state_directory, session())
+    if fd is not None:
+        try:
+            os.set_inheritable(fd, False)   # Nothing this app starts holds the launcher's pipe.
+        except OSError:
+            pass
+        sid = session()   # Read once: shown, session() is None, and a claim for no session would hold (r10 MUST 1).
+        threading.Thread(target=headless_window_pipe.read, args=(fd, sid, _inbox, lambda: bool(_state["shown"])),
+                         kwargs=headless_window_handover.pipe_hooks(_state, state_directory, sid),
+                         daemon=True, name="AngeloHiddenPipe").start()   # Its end, never taken in, ends it.
+    else:
+        _inbox.put({"pipe_end": True})   # No launcher to answer to: nothing keeps the session.
+    # Then: this Python runs the start, so GHOST's watchdog never ends it (Windows; break-it delta2 S1). A claim
+    # that fails is a failed registration (abandon: the person's window), never a session the watchdog ends at 180 s
+    # mid-call (break-it delta3 SHOULD-2).
+    if not display().claim(session()):
+        raise OSError("this hidden start could not be claimed from Angelo's Python")
     # The person's own launch reveals this session (headless_window_lock.hand_over): it becomes their window; their
-    # Quit in its dialog withdraws that reveal (SIGUSR1).
-    signal.signal(signal.SIGUSR2, lambda *_args: _inbox.put({"show": True, "by": "person"}))
-    signal.signal(signal.SIGUSR1, lambda *_args: _inbox.put({"cancel_show": True}))
-    signal.signal(signal.SIGTERM, lambda *_args: _inbox.put({"close": True, "by": "terminated"}))
-    from . import headless_window_appkit, headless_window_lock, ui
+    # Quit in its dialog withdraws that reveal (CANCEL); END stops, saves and quits.
+    from . import headless_window_lock, headless_window_signal, ui
+    window_display = display()
     try:
-        held = headless_window_lock.take(ui.state_directory(), session(), wait=0, app=client())
+        headless_window_signal.listen(session(), _inbox.put)
+    except (OSError, ValueError) as error:   # Still hidden and closable through its pipe: only a reveal is lost.
+        print("Angelo: the hidden-window session can't take the person's launch's requests:", error)
+    try:
+        _state["kind"] = _kind(ui)
+        held = headless_window_lock.take(ui.state_directory(), session(), wait=0, app=client(), kind=_state["kind"])
     except OSError as error:
         held = False
         print("Angelo: the hidden-window session could not take its state folder's lock:", error)
     if not held:   # Another Angelo holds the state folder: end before doing anything (fails closed).
-        _state["ending"] = "window_running"
+        headless_window_handover.end_as(_state, "window_running")
     try:
-        headless_window_appkit.hide_app()
+        window_display.hide_app()
     except Exception as error:   # noqa: BLE001 - shown is worse than hidden, never fatal: the session still works.
         print("Angelo: the hidden-window session could not hide the app:", error)
     try:   # A Finder or Dock launch reopens this running app (no second process): the same reveal (review 5, 1).
-        headless_window_appkit.on_reopen(lambda: _inbox.put({"show": True, "by": "person"}))
+        window_display.on_reopen(lambda: _inbox.put({"show": True, "by": "person"}))
     except Exception as error:   # noqa: BLE001 - the person's own launch from a terminal still reveals it (SIGUSR2).
         print("Angelo: the hidden-window session could not take reopen events:", error)
-    fd = _state["facts"].get(ENV_PIPE)
-    if fd and fd.isdigit():
-        try:
-            os.set_inheritable(int(fd), False)   # Nothing this app starts holds the launcher's pipe.
-        except OSError:
-            pass
-        threading.Thread(target=_read_pipe, args=(int(fd), session()), daemon=True, name="AngeloHiddenPipe").start()
-    else:
-        _inbox.put({"pipe_end": True})   # No launcher to answer to: nothing keeps the session.
     import bpy
     from . import edit_tool_hold, headless_window_relay
 
@@ -473,17 +470,17 @@ def register(environ=None):
         if not _state.get("access_checked"):   # Angelo's preferences exist only once the add-on finished registering.
             _state["access_checked"] = True
             if _state["ending"] is None and not _access_on(ui):   # The person's own switch: off ends at once.
-                _state["ending"] = "access_off"
+                headless_window_handover.end_as(_state, "access_off")
         visible = False
         if _state.setdefault("hides", 0) < HIDE_TICKS:
             _state["hides"] += 1
             try:
-                headless_window_appkit.hide_app(keep_awake=False)
+                window_display.hide_app(keep_awake=False)
             except Exception:   # noqa: BLE001 - reported once at register.
                 pass
         else:
             try:   # After start-up, only the person brings it up (the Dock, a switcher): theirs from then on.
-                visible = not headless_window_appkit.hidden_state()["hidden"]
+                visible = not window_display.hidden_state()["hidden"]
             except Exception:   # noqa: BLE001 - unknown counts as still hidden.
                 visible = False
         current = headless_window_relay.app_controller(ui)

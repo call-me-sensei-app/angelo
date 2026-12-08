@@ -189,9 +189,29 @@ bool oneapi_kernel_is_required_for_features(const std::string &kernel_name,
     return false;
   }
 
-  if ((kernel_features & KERNEL_FEATURE_VOLUME) == 0 &&
-      kernel_name.find(device_kernel_as_string(DEVICE_KERNEL_INTEGRATOR_INTERSECT_VOLUME_STACK)) !=
+  if ((kernel_features & KERNEL_FEATURE_SUBSURFACE) == 0 &&
+      kernel_name.find(device_kernel_as_string(DEVICE_KERNEL_INTEGRATOR_INTERSECT_SUBSURFACE)) !=
           std::string::npos)
+  {
+    return false;
+  }
+
+  if ((kernel_features & KERNEL_FEATURE_VOLUME) == 0 &&
+      ((kernel_name.find(device_kernel_as_string(DEVICE_KERNEL_INTEGRATOR_INTERSECT_VOLUME_STACK)) !=
+        std::string::npos) ||
+       (kernel_name.find(device_kernel_as_string(DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME)) !=
+        std::string::npos) ||
+       (kernel_name.find(device_kernel_as_string(
+            DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME_RAY_MARCHING)) != std::string::npos)))
+  {
+    return false;
+  }
+
+  if ((kernel_features & KERNEL_FEATURE_SHADOW_LINKING) == 0 &&
+      ((kernel_name.find(device_kernel_as_string(
+            DEVICE_KERNEL_INTEGRATOR_INTERSECT_DEDICATED_LIGHT)) != std::string::npos) ||
+       (kernel_name.find(device_kernel_as_string(DEVICE_KERNEL_INTEGRATOR_SHADE_DEDICATED_LIGHT)) !=
+        std::string::npos)))
   {
     return false;
   }

@@ -474,13 +474,19 @@ def case_attribute_iterator_future_item_removed():
 
 
 def case_modifier_iterator_current_removed():
+    """The iterator advanced past the item it returned, so removing that item leaves it valid (as in stock; the
+    removed item's own wrapper raises). Removing the item under the cursor, the next to return, raises."""
     obj = _mesh_object()
-    for index in range(3):
+    for index in range(4):
         obj.modifiers.new("M%d" % index, 'ARRAY')
     iterator = iter(obj.modifiers)
     current = next(iterator)
     obj.modifiers.remove(current)
-    return {"iterator": _raises(lambda: next(iterator))}
+    following = next(iterator)
+    obj.modifiers.remove(obj.modifiers["M2"])
+    return {"returned_item_removed": "ok" if following.name == "M1" else repr(following.name),
+            "removed_wrapper": _raises(lambda: current.name),
+            "cursor_item_removed": _raises(lambda: next(iterator))}
 
 
 def case_vertex_iterator_across_add():
@@ -731,6 +737,8 @@ def _attribute_mode_transition(start_edit, iterator):
     bpy.context.view_layer.objects.active = obj
     obj.select_set(True)
     obj.data.attributes.new("Mode attribute", 'FLOAT', 'POINT')
+    # A second attribute keeps an iterator's cursor on an item in both modes: what its next step reads.
+    obj.data.attributes.new("Mode attribute 2", 'FLOAT', 'POINT')
     collection = obj.data.attributes
     if start_edit:
         bpy.ops.object.mode_set(mode='EDIT')
@@ -761,6 +769,31 @@ def case_attribute_iterator_enter_edit_mode():
 
 def case_attribute_iterator_leave_edit_mode():
     return _attribute_mode_transition(True, True)
+
+
+def case_attribute_iterator_finished_across_leave_edit_mode():
+    """The returned attribute's layout retires while the cursor is at the end: nothing left to read, so the
+    iteration simply ends (StopIteration), as in stock."""
+    obj = _mesh_object()
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+    obj.data.attributes.new("Only attribute", 'FLOAT', 'POINT')
+    bpy.ops.object.mode_set(mode='EDIT')
+    try:
+        walk = iter(obj.data.attributes)
+        names = [next(walk).name]
+        bpy.ops.object.mode_set(mode='OBJECT')
+        try:
+            next(walk)
+            ended = "no StopIteration"
+        except StopIteration:
+            ended = "ok"
+        except Exception as error:  # A ReferenceError here would be the old returned-item rule.
+            ended = "%s: %s" % (type(error).__name__, error)
+        return {"first": "ok" if names == ["Only attribute"] else repr(names), "ended": ended}
+    finally:
+        if obj.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
 
 
 def _constructor_retires_input(before_init=False, read_self=False):

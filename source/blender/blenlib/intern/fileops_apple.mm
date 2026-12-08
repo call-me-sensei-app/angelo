@@ -17,6 +17,12 @@ namespace blender {
 
 int BLI_delete_soft(const char *filepath, const char **r_error_message)
 {
+  /* Angelo: the trash is a move, past Blender's own file operations: asked of the confinement's gate as every other
+   * platform's is (BLI_fileops_gate_refuses_trash). */
+  if (BLI_fileops_gate_refuses_trash(filepath)) {
+    *r_error_message = "Refused by Angelo's script confinement";
+    return -1;
+  }
   BLI_assert(!BLI_path_is_rel(filepath));
 
   @autoreleasepool {

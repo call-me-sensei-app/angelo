@@ -23,6 +23,8 @@ from angelo_agent import view_cache  # Shared with view_capture; import before p
 from angelo_agent.references import ReferenceStore
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rendered_view_fakes import Collection, msgbus_listing  # noqa: E402
+import itertools  # noqa: E402
+_WINDOW_UIDS = itertools.count(1)   # Window stand-ins' session numbers (input_policy keys by them).
 
 MODES = {"OBJECT": 0, "EDIT": 1, "VERTEX_PAINT": 4, "SCULPT": 8, "WEIGHT_PAINT": 16}  # Blender's mode flags.
 
@@ -150,11 +152,11 @@ def environment():
                             region_quadviews=[], show_object_viewport_mesh=True,
                             bl_rna=SimpleNamespace(properties=[SimpleNamespace(identifier="show_object_viewport_mesh")]))
     area = SimpleNamespace(type="VIEW_3D", spaces=SimpleNamespace(active=space), regions=[SimpleNamespace(type="WINDOW")])
-    layer = SimpleNamespace(update=lambda: None, as_pointer=lambda: 99,
+    layer = SimpleNamespace(update=lambda: None, as_pointer=lambda: 99, angelo_lifetime="layer-99",
                             depsgraph=SimpleNamespace(object_instances=[instance]))
     scene = SimpleNamespace(session_uid=7, name="Scene", frame_current=1, camera=None,
                             render=SimpleNamespace(engine="CYCLES", film_transparent=False))
-    window = SimpleNamespace(screen=SimpleNamespace(areas=[area]), scene=scene, view_layer=layer, modal_operators=[])
+    window = SimpleNamespace(session_uid=next(_WINDOW_UIDS), screen=SimpleNamespace(areas=[area]), scene=scene, view_layer=layer, modal_operators=[])
     queries = SimpleNamespace(SceneQueryError=FakeQueryError, document_epoch=lambda: state["epoch"],
                               resolve_object=lambda _window, handle: target)
 

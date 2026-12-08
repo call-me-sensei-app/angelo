@@ -136,6 +136,7 @@ GlyphCacheBLF *blf_glyph_cache_acquire(FontBLF *font)
   GlyphCacheBLF *gc = blf_glyph_cache_find(font);
 
   if (!gc) {
+    std::scoped_lock lock(ft_lib_mutex);
     gc = blf_glyph_cache_new(font);
   }
 
@@ -808,7 +809,9 @@ FT_UInt blf_glyph_index_from_charcode(FontBLF **font, const uint charcode)
   int coverage_bit = blf_charcode_to_coverage_bit(charcode);
   for (int i = 0; i < BLF_MAX_FONT; i++) {
     FontBLF *f = global_font[i];
-    if (!f || f == *font || !(f->flags & BLF_DEFAULT) ||
+    /* Angelo: only the fallback stack's own fonts (FontBLF::fallback_stack), which no thread draws
+     * with as its primary font. */
+    if (!f || f == *font || !f->fallback_stack || !(f->flags & BLF_DEFAULT) ||
         (!((*font)->flags & BLF_MONOSPACED) && (f->flags & BLF_MONOSPACED)) ||
         f->flags & BLF_LAST_RESORT)
     {
@@ -826,7 +829,7 @@ FT_UInt blf_glyph_index_from_charcode(FontBLF **font, const uint charcode)
   /* Next look in the rest. */
   for (int i = 0; i < BLF_MAX_FONT; i++) {
     FontBLF *f = global_font[i];
-    if (!f || f == *font || !(f->flags & BLF_DEFAULT)) {
+    if (!f || f == *font || !f->fallback_stack || !(f->flags & BLF_DEFAULT)) {
       continue;
     }
     if (coverage_bit >= 0 && !blf_font_has_coverage_bit(f, coverage_bit)) {
@@ -1382,6 +1385,9 @@ GlyphBLF *blf_glyph_ensure(FontBLF *font, GlyphCacheBLF *gc, const uint charcode
   if (g) {
     return g;
   }
+
+  /* Rendering may use and change the state of fallback fonts. */
+  std::scoped_lock lock(ft_lib_mutex);
 
   /* Glyph might not come from the initial font. */
   FontBLF *font_with_glyph = font;

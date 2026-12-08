@@ -11,8 +11,8 @@ entry itself extends it (macOS Shift+Home). The actions are
 ``composer_edit.apply``'s.
 
 These keys reach the composer only while it is editing: the chat's input handler (``chat_view``) reads them while
-the composer holds keyboard focus or the pointer rests on the chat, after Escape they are Blender's again. The
-handler is a window modal handler, not a keymap item, so a keyconfig preset reload never removes them.
+the composer holds keyboard focus or the pointer rests on the chat. The primary edit chords also have Console
+add-on keymap entries to start the same handler if needed.
 
 1.0.9 (maintainer report): the composer took only the Console's single-line keys, so select line, top and bottom,
 word moves and draft Undo did nothing, and Cmd+Z undid the scene while typing.
@@ -21,6 +21,28 @@ word moves and draft Undo did nothing, and Cmd+Z undid the scene while typing.
 import sys
 
 MAC, PC = "mac", "pc"
+
+PRIMARY_EDITS = (('A', "select_all"), ('C', "copy"), ('X', "cut"), ('V', "paste"))
+CLIPBOARD_ACTIONS = frozenset(action for _, action in PRIMARY_EDITS)
+_EVENT_FLAG = {"cmd": "oskey", "ctrl": "ctrl", "alt": "alt", "shift": "shift"}
+
+
+def primary_modifier(platform=None):
+    """Modifier name shared by the text-field table, canvas events and add-on keymaps."""
+    return "cmd" if (platform or sys.platform) in {MAC, "darwin"} else "ctrl"
+
+
+def primary_flag(platform=None):
+    return _EVENT_FLAG[primary_modifier(platform)]
+
+
+def primary_only(event, platform=None):
+    return _held(event) == {primary_modifier(platform)}
+
+
+def _primary_edits(platform):
+    return tuple((key, primary_modifier(platform), action, False) for key, action in PRIMARY_EDITS)
+
 
 # Caret moves: the selection extends with Shift.
 _MOVES_SHARED = (
@@ -37,7 +59,7 @@ _EDITS_SHARED = (
 
 TABLE = {
     # NSTextView's standard key bindings (AppKit StandardKeyBinding.dict) and the Emacs keys it honours.
-    MAC: _MOVES_SHARED + _EDITS_SHARED + (
+    MAC: _MOVES_SHARED + _EDITS_SHARED + _primary_edits(MAC) + (
         ('LEFT_ARROW', "cmd", "line_start", True),           # moveToLeftEndOfLine (the visual row)
         ('RIGHT_ARROW', "cmd", "line_end", True),            # moveToRightEndOfLine
         ('UP_ARROW', "cmd", "doc_start", True),              # moveToBeginningOfDocument
@@ -60,10 +82,6 @@ TABLE = {
         ('BACK_SPACE', "cmd", "delete_line_start", False),   # deleteToBeginningOfLine
         ('DEL', "alt", "delete_word_forward_end", False),    # Fn+Option+Delete: deleteWordForward
         ('DEL', "cmd", "delete_line_end", False),            # Fn+Cmd+Delete: deleteToEndOfLine
-        ('A', "cmd", "select_all", False),
-        ('C', "cmd", "copy", False),
-        ('X', "cmd", "cut", False),
-        ('V', "cmd", "paste", False),
         ('Z', "cmd", "undo", False),
         ('Z', "cmd shift", "redo", False),
         # Emacs keys every Cocoa text field honours (Control, never Command).
@@ -88,7 +106,7 @@ TABLE = {
     ),
     # A Windows multi-line edit control. Linux takes it too: GTK's text view has the same keys, except that its
     # Ctrl+Right stops at a word's end, where the Windows control (and this table) goes on to the next word's start.
-    PC: _MOVES_SHARED + _EDITS_SHARED + (
+    PC: _MOVES_SHARED + _EDITS_SHARED + _primary_edits(PC) + (
         ('HOME', "", "line_start", True),
         ('END', "", "line_end", True),
         ('HOME', "ctrl", "doc_start", True),
@@ -99,10 +117,6 @@ TABLE = {
         ('PAGE_DOWN', "", "page_down", True),
         ('BACK_SPACE', "ctrl", "delete_word_back", False),
         ('DEL', "ctrl", "delete_word_forward_start", False),
-        ('A', "ctrl", "select_all", False),
-        ('C', "ctrl", "copy", False),
-        ('X', "ctrl", "cut", False),
-        ('V', "ctrl", "paste", False),
         ('INSERT', "ctrl", "copy", False),
         ('INSERT', "shift", "paste", False),
         ('DEL', "shift", "cut", False),
@@ -127,7 +141,6 @@ CONDITIONS = {"empty": lambda draft: not draft.value,
 # caret for any modifier), so it never falls through to the Console keymap under the chat, which edits its line.
 FIELD_KEYS = frozenset({'LEFT_ARROW', 'RIGHT_ARROW', 'UP_ARROW', 'DOWN_ARROW', 'HOME', 'END', 'PAGE_UP', 'PAGE_DOWN',
                         'BACK_SPACE', 'DEL'})
-_EVENT_FLAG = {"cmd": "oskey", "ctrl": "ctrl", "alt": "alt", "shift": "shift"}
 
 
 def platform_of(name=None):
@@ -138,6 +151,21 @@ def platform_of(name=None):
 
 def _held(event):
     return frozenset(name for name, flag in _EVENT_FLAG.items() if getattr(event, flag, False))
+
+
+def clipboard_bindings(platform=None):
+    """The platform's exact clipboard and select-all chords, including aliases."""
+    for kind, modifiers, action, _ in TABLE[platform_of(platform)]:
+        if action in CLIPBOARD_ACTIONS:
+            yield kind, tuple(_EVENT_FLAG[name] for name in modifiers.split()), action
+
+
+def clipboard_action(event, platform=None):
+    if event.value != 'PRESS':
+        return None
+    held = {flag for flag in _EVENT_FLAG.values() if getattr(event, flag, False)}
+    return next((action for kind, flags, action in clipboard_bindings(platform)
+                 if kind == event.type and held == set(flags)), None)
 
 
 def _match(kind, held, platform):

@@ -20,7 +20,9 @@ def bench_inputs():
     (split out to keep the launcher within 500 lines; the integrator's batch-3 suite, 2026-11-20)."""
     launcher = text("gcp_windows_validate.sh")
     bench = launcher[launcher.index("\nbench() {"):]
-    assert 'source "$ROOT/scripts/angelo/gcp_windows_bench_inputs.sh"' in bench[:bench.index("\n}\n")]
+    stage = bench[:bench.index("\n}\n")]
+    blob = 'git -C "$ROOT" cat-file blob "$head_sha:scripts/angelo/gcp_windows_bench_inputs.sh" > "$work/bench-inputs.sh"'
+    assert stage.index(blob) < stage.index('source "$work/bench-inputs.sh"')
     return text("gcp_windows_bench_inputs.sh")
 
 
@@ -30,8 +32,15 @@ def text(name):
 
 HOOK = re.compile(r"BenchSessionInput|BenchSessionCommand|\$sessionDir|windows_bench_session_command\.ps1")
 MOVED = ("function Refresh-Path {", "function Add-MachinePath([string]$Folder) {")
-# windows_final_runs.ps1 at 7bc06dcfca9 (the 2.0.1 candidate, before the hook), normalized below.
-BEFORE_THE_HOOK = "32cea1a586b11fc2778ef049cbc80bb28a51964685d730ab4c8c01fc59f56b37"
+# A request's own campaign name (ANGELO_BENCH_CAMPAIGN, test_native_bench_campaign_name): read and checked (empty
+# passes), then added to the folder only when named. Unnamed, as every gate, smoke and bench request is, nothing changes.
+NAMED = ("    $named = \"$(Get-Meta 'angelo-bench-campaign' '')\".Trim(); if ($named -cnotmatch ",
+         "    if ($named) { $facts.campaign += \"-$named\" }")
+# Normalized windows_final_runs.ps1 after the full MSI digest check, request-bound preboot readiness, the bench CLIs'
+# administrators-only folder (its receipt read from there, the CLIs judged before any run: test_native_bench_cli_trust),
+# and passing @select to scoped final_runs.py status/report calls.
+# The hook itself is excluded below so a change to the ordinary bench path still needs review.
+NORMALIZED_STAGE_SHA256 = "8975b09f5307ba6de4aacedadafaf18ff774bbacf38c2a6c7b871c9cf100612d"
 REFRESH_AND_ADD = """function Refresh-Path {
     $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
 }
@@ -46,13 +55,17 @@ function Add-MachinePath([string]$Folder) {
 
 def without_the_hook(text):
     """windows_final_runs.ps1 without the hook's own lines (each acts only when a request names a session command),
-    its if/else wrapper around the campaign, and the two functions moved to windows_bench_tools.ps1; SHA-256."""
+    its if/else wrapper around the campaign, the two functions moved to windows_bench_tools.ps1 and the campaign
+    name's two lines (NAMED); SHA-256."""
     lines, out, wrapped, i = text.replace("\r\n", "\n").split("\n"), [], 0, 0
     while i < len(lines):
         line = lines[i]
         if line in MOVED:
             while lines[i] != "}":
                 i += 1
+            i += 1
+            continue
+        if line.startswith(NAMED):
             i += 1
             continue
         if HOOK.search(line):
@@ -89,7 +102,7 @@ class SessionCommand(unittest.TestCase):
         receive = helper[helper.index("function Receive-BenchSessionCommand"):helper.index("function Invoke-BenchSessionCommand")]
         self.assertIn('"in\\prepare.ps1"', receive)   # the optional SYSTEM preparation, failing the request when it fails
         self.assertIn('throw "the session command\'s prepare.ps1 exited with $LASTEXITCODE"', receive)
-        self.assertIn('if (Test-Path $sessionDir) { & icacls.exe $sessionDir /grant "${benchGroup}:(OI)(CI)M"', runs)
+        self.assertIn('if (Test-Path $sessionDir) { & $BenchIcacls $sessionDir /grant "${benchGroup}:(OI)(CI)M"', runs)
 
     def test_the_session_runs_it_in_place_of_final_runs_and_records_its_exit(self):
         runs = text("windows_final_runs.ps1")
@@ -105,11 +118,10 @@ class SessionCommand(unittest.TestCase):
         self.assertRegex(invoke, re.compile(r"-Connections \$Connections \| Out-Host\s+return \$LASTEXITCODE\s*}"))
         self.assertNotRegex(helper, re.compile(r"New-LocalUser|AutoAdminLogon|Remove-Item|DefaultPassword"))
 
-    def test_without_a_session_command_every_bench_path_is_as_before(self):
-        """Every gate, smoke and bench request names none: the script is the candidate's but for lines that act only
-        when one is named, and the two PATH functions are the very ones it had, now in windows_bench_tools.ps1."""
+    def test_the_bench_path_without_a_session_command_matches_the_reviewed_source(self):
+        """Check the ordinary bench path and the conditions that keep the session hook opt-in."""
         runs = text("windows_final_runs.ps1")
-        self.assertEqual(without_the_hook(runs), BEFORE_THE_HOOK)
+        self.assertEqual(without_the_hook(runs), NORMALIZED_STAGE_SHA256)
         for line in runs.splitlines():
             if HOOK.search(line) and "function" not in line and not line.lstrip().startswith(". (Join-Path"):
                 self.assertRegex(line, r"if \(Get-BenchSessionInput\)|\$sessionDir = Join-Path|if \(Test-Path \$sessionDir\)"
@@ -118,8 +130,9 @@ class SessionCommand(unittest.TestCase):
         self.assertNotIn("function Refresh-Path", runs)
         launcher = bench_inputs()   # unset: the key is written empty, which the machine ignores
         self.assertIn('local session_input="${ANGELO_BENCH_SESSION_INPUT:-}"', launcher)
-        self.assertIn('function Get-BenchSessionInput { "$(Get-Meta \'angelo-bench-session-input\' \'\')".Trim() }',
-                      text("windows_bench_session_command.ps1"))
+        helper = text("windows_bench_session_command.ps1")
+        self.assertIn('$script:benchSessionInput = "$(Get-Meta \'angelo-bench-session-input\' \'\')".Trim()', helper)
+        self.assertIn("if ($null -eq $script:benchSessionInput) {", helper, "one read per process: check and dispatch agree")
 
     def test_only_out_is_uploaded(self):
         helper = text("windows_bench_session_command.ps1")

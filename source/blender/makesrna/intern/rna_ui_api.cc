@@ -757,6 +757,11 @@ static void rna_uiLayoutSeparatorSpacer(Layout *layout)
   layout->separator_spacer();
 }
 
+static void rna_uiLayoutAngeloDialogDisclosure(Layout *layout, bool disclosing, float r_measure[4])
+{
+  UI_angelo_dialog_disclosure(layout->block(), disclosing, r_measure);
+}
+
 static void rna_uiTemplateID(Layout *layout,
                              bContext *C,
                              PointerRNA *ptr,
@@ -1990,6 +1995,29 @@ void RNA_api_ui_layout(StructRNA *srna)
   func = RNA_def_function(srna, "separator_spacer", "rna_uiLayoutSeparatorSpacer");
   RNA_def_function_ui_description(
       func, "Item. Inserts horizontal spacing empty space into the layout between items.");
+
+  func = RNA_def_function(srna, "angelo_dialog_disclosure", "rna_uiLayoutAngeloDialogDisclosure");
+  RNA_def_function_ui_description(
+      func,
+      "Angelo: in a confirmation dialog's draw, read its last measured layout; the dialog's "
+      "confirm then runs only once the build has been painted. With disclosing, mark this draw "
+      "as the one showing every sentence: its size is measured, and a measurement unlike the one "
+      "read rebuilds the dialog at once");
+  RNA_def_boolean(func, "disclosing", false, "Disclosing", "This draw shows every sentence");
+  parm = RNA_def_float_vector(func,
+                              "measure",
+                              4,
+                              nullptr,
+                              -1.0f,
+                              FLT_MAX,
+                              "",
+                              "Width, height, horizontal and vertical window margins in window "
+                              "pixels; zeros before the first measurement (one follows); -1 where "
+                              "none can be had (not the refreshable popup block currently being built)",
+                              -1.0f,
+                              FLT_MAX);
+  RNA_def_parameter_flags(parm, PROP_THICK_WRAP, ParameterFlag(0));
+  RNA_def_function_output(func, parm);
 
   func = RNA_def_function(srna, "progress", "rna_uiItemProgress");
   RNA_def_function_ui_description(func, "Progress indicator");

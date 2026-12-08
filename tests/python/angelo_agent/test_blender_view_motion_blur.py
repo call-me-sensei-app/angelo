@@ -83,7 +83,9 @@ def setup():
     area = next(a for a in window.screen.areas if a.type == "VIEW_3D")
     ctx.update(window=window, area=area)
     report["module"] = scene_queries.__file__
-    check("checkout_modules_loaded", str(ROOT) in scene_queries.__file__)
+    from eval_addon_source import verified_module_origin
+    check("checkout_modules_loaded",
+          bool(verified_module_origin(scene_queries, require_checkout_match=True)))
     scene = window.scene
     scene.render.engine = "BLENDER_EEVEE"
     cube = scene.objects["Cube"]

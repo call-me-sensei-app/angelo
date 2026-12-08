@@ -17,10 +17,10 @@ nothing it made outlives the comparison. doc/angelo/engine_preflight.rst ("Re-im
 import os
 import re
 import time
-
-import bpy
+from collections import defaultdict
 
 from . import color_spaces
+from .engine_export_state import UnsupportedMode, preserve
 
 COLLECTION = "Angelo Re-import Check"
 TOLERANCE = 0.01          # Bounds agree within 1 % of the largest side (and 1 mm).
@@ -94,28 +94,72 @@ def _weights(obj, sample=SKIN_SAMPLE):
     return {"most": most, "over": over, "dropped": dropped, "sampled": step > 1}
 
 
+def _image_bindings(node, outgoing):
+    """Identify each shader input an image reaches through texture-processing nodes."""
+    pending = list(outgoing[node])
+    direct = {link.to_node.bl_idname + "." + link.to_socket.identifier for link in pending}
+    seen, bindings = set(), set()
+    while pending:
+        link = pending.pop()
+        target = link.to_node
+        if target.type in {"GROUP", "OUTPUT_MATERIAL"} or any(out.type == "SHADER" for out in target.outputs):
+            socket = link.to_socket.identifier
+            if target.type == "GROUP" and target.node_tree is not None and link.to_socket.name == "Occlusion":
+                from io_scene_gltf2.blender.com.material_helpers import get_gltf_node_name, get_gltf_node_old_name
+                names = (get_gltf_node_name().lower(), get_gltf_node_old_name().lower())
+                if target.node_tree.name.lower().startswith(names):
+                    socket = "Occlusion"   # The same glTF input may have different interface socket IDs.
+            bindings.add(target.bl_idname + "." + socket)
+        elif target not in seen:
+            seen.add(target)
+            pending.extend(outgoing[target])
+    return sorted(bindings or direct)
+
+
 def _images(material):
     if material is None or material.node_tree is None:
         return []
-    return [{"name": os.path.splitext(node.image.name)[0], "colorspace": node.image.colorspace_settings.name,
-             "colorspace_kind": color_spaces.kind(node.image.colorspace_settings)}
-            for node in material.node_tree.nodes if node.bl_idname == "ShaderNodeTexImage" and node.image]
+    out = []
+    tree = material.node_tree
+    outgoing = defaultdict(list)
+    for link in tree.links:
+        if link.is_valid and not link.is_muted:
+            outgoing[link.from_node].append(link)
+    for node in tree.nodes:
+        if node.bl_idname != "ShaderNodeTexImage" or not node.image:
+            continue
+        image = node.image
+        reference = image.get("angelo_fbx_texture_reference")
+        reference = reference if isinstance(reference, str) else ""
+        file = (reference or image.filepath).replace("\\", "/").rsplit("/", 1)[-1]
+        bindings = _image_bindings(node, outgoing)
+        out.append({"name": os.path.splitext(_stem(image.name))[0], "file": file, "material": material.name,
+                    "bindings": bindings,
+                    "colorspace": image.colorspace_settings.name,
+                    "colorspace_kind": color_spaces.kind(image.colorspace_settings),
+                    "used": bool(bindings),
+                    "payload": not reference and image.packed_file is not None and image.packed_file.size > 0})
+    return out
 
 
 def snapshot(objects, scene, depsgraph, sample=SKIN_SAMPLE):
     """{name: description} of ``objects`` as an export would see them; lengths in metres; ``sample`` skinned vertices
     per mesh."""
     metres = _metres(scene)
-    out = {}
+    out, images = {}, {}
     for obj in objects:
         box = _bounds(obj, depsgraph)
+        materials = dict.fromkeys(slot.material for slot in obj.material_slots)
+        for material in materials.keys() - images.keys():
+            images[material] = _images(material)
         out[obj.name] = {
             "type": obj.type, "parent": obj.parent.name if obj.parent else None,
             "bounds": [[value * metres for value in side] for side in box] if box else None,
             "bones": sorted(bone.name for bone in obj.data.bones) if obj.type == "ARMATURE" else None,
             "materials": [slot.material.name if slot.material else "" for slot in obj.material_slots],
-            "images": [image for slot in obj.material_slots for image in _images(slot.material)],
-            "weights": _weights(obj, sample), "metres": metres, "animated": _moves(obj)}
+            "images": [image for material in materials for image in images[material]],
+            "weights": _weights(obj, sample), "metres": metres, "animated": _moves(obj),
+            "origin": [value * metres for value in obj.matrix_world.translation]}
     return out
 
 
@@ -136,23 +180,28 @@ def _stem(name):
 
 
 def _centre(description):
+    """Where an object is for pairing: its box's centre, or for one without geometry (an empty, a light, an
+    armature) its origin, so same-named empties pair by place, never by name order."""
     box = description["bounds"]
-    return [(low + high) / 2.0 for low, high in zip(*box)] if box else None
+    if box:
+        return [(low + high) / 2.0 for low, high in zip(*box)]
+    return description.get("origin")
 
 
 def _kind(description):
     return "MESH" if description["type"] in {"CURVE", "FONT", "SURFACE", "META"} else description["type"]
 
 
-def match(source, imported):
+def match(source, imported, *, source_name=None):
     """{imported name: source name} pairing what arrived with what was exported. The source objects still exist while
     the file is read, so Blender renames every imported object; within each name stem, objects of the same kind pair
     first, then the rest (an object can arrive as another kind: a mesh without faces as an empty), each with the
-    nearest by its box's centre (in name order where there is none)."""
+    nearest by its box's centre, or its origin when it has no geometry."""
     groups = {}
     for side, descriptions in (("source", source), ("imported", imported)):
         for name, description in descriptions.items():
-            groups.setdefault(_stem(name), {"source": [], "imported": []})[side].append(name)
+            alias = source_name(name) if side == "source" and source_name is not None else name
+            groups.setdefault(_stem(alias), {"source": [], "imported": []})[side].append(name)
     pairs = {}
     for group in groups.values():
         wanted, arrived = sorted(group["source"]), sorted(group["imported"])
@@ -174,12 +223,14 @@ def match(source, imported):
 
 
 def _new_ids(before):
+    import bpy
     return {collection: [block for block in getattr(bpy.data, collection)
-                         if block.as_pointer() not in before[collection]] for collection in DATA_COLLECTIONS}
+                         if int(block.session_uid) not in before[collection]] for collection in DATA_COLLECTIONS}
 
 
 def _remove(created):
     """Remove what the import made, objects first so no data block keeps a user."""
+    import bpy
     for collection in DATA_COLLECTIONS:
         store = getattr(bpy.data, collection)
         for block in created[collection]:
@@ -189,12 +240,14 @@ def _remove(created):
                 pass   # Already freed with its owner.
 
 
-def _import(path, fmt):
+def _import(path, fmt, importer="PYTHON"):
     if fmt == "FBX":
-        import addon_utils
-        if not hasattr(bpy.types, "IMPORT_SCENE_OT_fbx"):
-            addon_utils.enable("io_scene_fbx", default_set=False, persistent=False)
-        return bpy.ops.import_scene.fbx(filepath=path)
+        from .fbx_import import import_fbx
+        if importer == "NATIVE":
+            # Godot uses ufbx and reads the joints as written.
+            return import_fbx(path, textures="REFERENCES", importer="NATIVE", bone_orientation="NODE")
+        return import_fbx(path, textures="REFERENCES", importer="PYTHON")
+    import bpy
     from .gltf_checks import check_file
     from .gltf_morph import import_options
     from .web_export import _addon
@@ -204,98 +257,80 @@ def _import(path, fmt):
     return bpy.ops.import_scene.gltf(filepath=path, disable_bone_shape=True, **import_options(path))
 
 
-class ReadBackSkipped(RuntimeError):
-    """The person is in a mode the importers can't run beside (Sculpt, Paint, Pose...): nothing was read."""
-
-
-def _leave_edit_mode(context):
-    """Edit Mode keeps its changes outside the mesh and the importers switch modes: leave it, as the exporter did
-    (``web_export.run_exporter``), and return what to enter again. Any other mode refuses (ReadBackSkipped)."""
-    if context.mode == "OBJECT":
-        return None
-    editing = [obj for obj in context.objects_in_mode or () if obj.mode == "EDIT"]
-    if not editing or not context.mode.startswith("EDIT"):
-        raise ReadBackSkipped(context.mode)
-    bpy.ops.object.mode_set(mode="OBJECT")
-    return editing
+ReadBackSkipped = UnsupportedMode
 
 
 def _memberships():
-    """{collection pointer: object pointers} of every collection and scene now, to undo links the import adds."""
-    found = {collection.as_pointer(): (collection, {obj.as_pointer() for obj in collection.objects})
-             for collection in bpy.data.collections}
-    for scene in bpy.data.scenes:
-        found[scene.collection.as_pointer()] = (scene.collection, {obj.as_pointer() for obj in
-                                                                   scene.collection.objects})
+    """[(collection, its objects' session numbers)] of every collection and scene now, to undo links the import adds.
+    Numbers, not addresses: an object the import made at a freed one's address would read as linked before."""
+    import bpy
+    found = [(collection, {int(obj.session_uid) for obj in collection.objects}) for collection in bpy.data.collections]
+    found += [(scene.collection, {int(obj.session_uid) for obj in scene.collection.objects})
+              for scene in bpy.data.scenes]
     return found
 
 
 def _unlink_added(memberships, created):
     """Unlink objects that existed before from the collections the import linked them into."""
-    new = {obj.as_pointer() for obj in created["objects"]}
-    for collection, before in memberships.values():
+    new = {int(obj.session_uid) for obj in created["objects"]}
+    for collection, before in memberships:
         try:
-            added = [obj for obj in collection.objects if obj.as_pointer() not in before
-                     and obj.as_pointer() not in new]
+            added = [obj for obj in collection.objects if int(obj.session_uid) not in before
+                     and int(obj.session_uid) not in new]
         except ReferenceError:
             continue
         for obj in added:
             collection.objects.unlink(obj)
 
 
-def read_back(path, fmt, window=None):
+def read_back(path, fmt, window=None, extra=None, importer="PYTHON", *, extra_snapshot=False, protect_animation=True):
     """Import ``path`` into a temporary collection of the window's (or context's) scene and describe it; nothing
-    the import made remains. Returns ({source-like name: description}, extra names without a source match)."""
-    override = {} if window is None else {"window": window}
-    with bpy.context.temp_override(**override):
-        context = bpy.context
+    the import made remains. Returns {imported name: description} (``snapshot``), or with ``extra``, a function
+    ``(imported objects, new actions, scene, depsgraph)`` run while they exist, (that, its result).
+    With ``extra_snapshot``, the callback also receives the snapshot as its fifth argument. ``importer``:
+    ``PYTHON`` (``import_scene.fbx``) or ``NATIVE`` (``wm.fbx_import``) for an FBX. The engine export already
+    holds an animation snapshot over both operators and passes ``protect_animation=False``."""
+    import bpy
+    with preserve(window, object_mode=True, modes={"OBJECT", "EDIT"}, animation=protect_animation) as context:
         scene, view_layer = context.scene, context.view_layer
-        before = {collection: {block.as_pointer() for block in getattr(bpy.data, collection)}
+        before = {collection: {int(block.session_uid) for block in getattr(bpy.data, collection)}
                   for collection in DATA_COLLECTIONS}
-        kept = {"active": view_layer.objects.active, "selected": list(context.selected_objects),
-                "collection": view_layer.active_layer_collection,
-                "frame": (scene.frame_current, scene.frame_start, scene.frame_end, scene.render.fps,
-                          scene.render.fps_base)}
-        editing = _leave_edit_mode(context)
+        current, subframe = scene.frame_current, scene.frame_subframe
+        start, end, fps, fps_base = scene.frame_start, scene.frame_end, scene.render.fps, scene.render.fps_base
+        layer = view_layer.active_layer_collection
         memberships = _memberships()
-        holder = bpy.data.collections.new(COLLECTION)
-        scene.collection.children.link(holder)
         try:
+            holder = bpy.data.collections.new(COLLECTION)
+            scene.collection.children.link(holder)
             view_layer.active_layer_collection = view_layer.layer_collection.children[holder.name]
-            for obj in kept["selected"]:
+            for obj in context.selected_objects:
                 obj.select_set(False)
-            result = _import(path, fmt)   # The glTF importer reads context.object: no override hides it.
+            result = _import(path, fmt, importer)   # The glTF importer reads context.object: no override hides it.
             if "FINISHED" not in result:
                 raise RuntimeError("Blender's importer couldn't read the file back")
             # The glTF importer's bone display shapes live in its own collection: not the file's objects.
             helpers = bpy.data.collections.get("glTF_not_exported")
-            imported = [obj for obj in bpy.data.objects if obj.as_pointer() not in before["objects"]
+            imported = [obj for obj in bpy.data.objects if int(obj.session_uid) not in before["objects"]
                         and not (helpers is not None and obj.name in helpers.objects)]
-            current = kept["frame"][0]
-            scene.frame_set(current)   # The source was described at this frame; an import may move it.
+            scene.frame_set(current, subframe=subframe)
             depsgraph = context.evaluated_depsgraph_get()
-            return snapshot(imported, scene, depsgraph, ARRIVED_SAMPLE)
+            described = snapshot(imported, scene, depsgraph, ARRIVED_SAMPLE)
+            if extra is None:
+                return described
+            actions = [action for action in bpy.data.actions if int(action.session_uid) not in before["actions"]]
+            args = (imported, actions, scene, depsgraph)
+            return described, extra(*args, described) if extra_snapshot else extra(*args)
         finally:
-            created = _new_ids(before)
-            _unlink_added(memberships, created)
-            _remove(created)
-            view_layer.update()   # The view layer's object list is stale until it syncs with the removals.
-            current, start, end, fps, fps_base = kept["frame"]
-            scene.frame_start, scene.frame_end, scene.render.fps, scene.render.fps_base = start, end, fps, fps_base
-            if scene.frame_current != current:
-                scene.frame_set(current)
             try:
-                view_layer.active_layer_collection = kept["collection"]
-            except (ReferenceError, TypeError):
-                pass
-            for obj in kept["selected"]:
-                if obj.name in view_layer.objects:
-                    obj.select_set(True)
-            view_layer.objects.active = kept["active"]
-            if editing and kept["active"] is not None and kept["active"].mode != "EDIT":
-                for obj in editing:
-                    obj.select_set(True)
-                bpy.ops.object.mode_set(mode="EDIT")
+                created = _new_ids(before)
+                try:
+                    _unlink_added(memberships, created)
+                finally:
+                    _remove(created)
+                    view_layer.update()
+            finally:
+                scene.frame_start, scene.frame_end, scene.render.fps, scene.render.fps_base = start, end, fps, fps_base
+                view_layer.active_layer_collection = layer
 
 
 def _finding(code, severity, subject, message, looked_for, found):
@@ -373,12 +408,13 @@ def _union(descriptions):
             [max(box[1][axis] for box in boxes) for axis in range(3)])
 
 
-def compare(source, imported, merged=False):
+def compare(source, imported, merged=False, *, pairs=None):
     """Findings for what the file carries against the scene (``snapshot`` of each). ``merged``: the export joined
     static objects (the web export's draw-call merge), so objects are compared as one whole by their bounds, and
     only the ones that arrived by name (skinned and animated ones are never merged) one by one."""
     out = []
-    pairs = match(source, imported)
+    if pairs is None:
+        pairs = match(source, imported)
     matched = {origin: imported[name] for name, origin in pairs.items()}
     extra = [name for name in imported if name not in pairs]
     missing = [name for name in source if name not in matched and source[name]["type"] in {"MESH", "ARMATURE",
@@ -451,6 +487,7 @@ def check(path, fmt, source, window=None, merged=False, needles=None):
         findings = [_finding("reimport_failed", "warn", "", "The file couldn't be read back (%s)" % name,
                              "a file Blender's importer reads", name)]
     if needles is None:
+        import bpy
         home = os.path.expanduser("~")
         needles = {"home folder": home if home not in {"", "/", "~"} else ""}
         if bpy.data.filepath:

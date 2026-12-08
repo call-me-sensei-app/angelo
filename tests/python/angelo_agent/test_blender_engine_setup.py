@@ -121,8 +121,8 @@ def layout_drawn():
 
 def engine_point():
     from angelo_agent import chat_toggle, top_bar_fit
-    left, _right, bottom = chat_toggle.anchors[window().as_pointer()]
-    fitted = top_bar_fit.widths[window().as_pointer()]
+    left, _right, bottom = chat_toggle.anchors[window().session_uid]
+    fitted = top_bar_fit.widths[window().session_uid]
     x = left
     for each in ("chat", "studio", "flows", "engine"):
         _, units, unit = fitted[each]
@@ -133,7 +133,7 @@ def engine_point():
 
 def menu_row_point(value):
     from angelo_agent import flow_menu
-    area = next(a for a in window().screen.areas if a.as_pointer() == flow_menu._open["area"])
+    area = next(a for a in window().screen.areas if a.session_uid == flow_menu._open["area"])
     region = next(r for r in area.regions if r.type == 'WINDOW')
     index = next(i for i, row in enumerate(flow_menu._open["rows"]) if row.get("value") == value)
     return qa_hit.point(qa_hit.LAYOUT, region, flow_menu._open["layout"]["rows"][index])
@@ -143,7 +143,7 @@ def card_hit(action):
     """Window pixels of the visible card's control ``action`` (card_host's plan, region pixels)."""
     from angelo_agent import card_host
     active = card_host._active
-    area = next(a for a in window().screen.areas if a.as_pointer() == active.area)
+    area = next(a for a in window().screen.areas if a.session_uid == active.area)
     region = next(r for r in area.regions if r.type == 'WINDOW')
     for rect, name, _value in active.plan.hits:
         if name == action:

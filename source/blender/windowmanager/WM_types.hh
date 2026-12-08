@@ -636,6 +636,9 @@ struct wmNotifier {
 /* Subtype layer editing. */
 #define NS_LAYER_COLLECTION (24 << 8)
 
+/* Font file reload, with the usual ND_UI_FONT invalidation and with live tooltips retained. */
+#define NS_UI_FONT_RELOAD (1 << 8)
+
 /* Action classification. */
 #define NOTE_ACTION (0x000000FF)
 #define NA_EDITED 1
@@ -762,6 +765,10 @@ enum eWM_EventFlag {
    * even when the threshold has not been met.
    */
   WM_EVENT_FORCE_DRAG_THRESHOLD = (1 << 3),
+  /** Synthetic cursor refresh. It updates highlights without rearming a tooltip after deactivation. */
+  WM_EVENT_CURSOR_REFRESH = (1 << 4),
+  /** Cursor motion queued while its window was inactive. */
+  WM_EVENT_CURSOR_INACTIVE = (1 << 5),
 };
 ENUM_OPERATORS(eWM_EventFlag);
 
@@ -853,6 +860,11 @@ struct wmEvent {
   wmTabletData tablet;
 
   eWM_EventFlag flag;
+  /**
+   * A keyboard event's physical gesture (#WM_angelo_key_gesture.hh): shared by a press, its
+   * auto-repeats and its key-up; 0 for any other event or a key-up whose press was never seen.
+   */
+  uint press_serial;
 
   /* Custom data. */
 

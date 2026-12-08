@@ -41,6 +41,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import qa_boot  # noqa: E402  (Angelo's start-up is over: the shared boot gate)
 import qa_plus_menu  # noqa: E402  (the + menu's bands and fold, read from the chat's canvas state)
+import qa_text_draws  # noqa: E402
+
+qa_text_draws.track()   # The GPU scissor followed from the first draw (the menu's shapes and glyphs).
 
 product_env.clear("DISABLE_DEFAULT_CHAT")
 OUT = Path(os.environ.get("ANGELO_QA_DIR") or Path(tempfile.gettempdir(), "angelo-plus-menu-audit"))
@@ -71,7 +74,7 @@ def chat():
 def view():
     from angelo_agent import chat_view
     area, _ = chat()
-    return chat_view._views.get(area.as_pointer(), {}) if area else {}
+    return chat_view._views.get(area.session_uid, {}) if area else {}
 
 
 def redraw():
@@ -96,9 +99,14 @@ def audit(name, top_level=False):
     geometry = popup.get("layout") or {}
     box = view().get("popup_rect")
     from angelo_agent import chat_view
+    glyphs = qa_text_draws.Recorder()
+    with glyphs:   # The menu's shapes, strokes and glyphs of one draw, in one space (qa_plus_menu.recorded_shapes).
+        shapes = qa_plus_menu.recorded_shapes(redraw, glyphs)
     findings = {"crossings": qa_plus_menu.crossings(view(), records), "cut": cut_texts(records, popup),
                 "overflow": qa_plus_menu.overflowing(view(), records),
-                "invisible": qa_plus_menu.invisible(qa_plus_menu.recorded_shapes(redraw), chat_view.POPOVER)}
+                "invisible": qa_plus_menu.invisible(shapes, chat_view.POPOVER, explain=True),   # Says why.
+                "blank": qa_plus_menu.blank_hits(qa_plus_menu.hits(view()), shapes, chat_view.POPOVER, glyphs.draws,
+                                                 whole_tiles(geometry))}
     if box and not qa_plus_menu.inside(box, (0, 0, region.width, region.height)):
         findings["outside_the_chat"] = [round(v, 1) for v in box]
     if top_level and geometry.get("columns") == 2 and geometry.get("max_scroll"):
@@ -112,12 +120,22 @@ def audit(name, top_level=False):
     return not findings
 
 
+def whole_tiles(geometry):
+    """The grid's cell rects wholly inside its list (``chat_add_draw._cells``): tiles a person sees whole."""
+    list_rect = geometry.get("list_rect")
+    return [tuple(cell["rect"]) for cell in geometry.get("cells") or ()
+            if list_rect and qa_plus_menu.inside(cell["rect"], list_rect)]
+
+
 def cut_texts(records, popup):
     """Drawn texts that end in "…" where the text they show does not (a title or description cut, never allowed): a
     label's own "…" ("Image or file…") is the end of a full text the menu shows."""
-    from angelo_agent import chat_add_menu as menu, chat_add_nav as nav
+    from angelo_agent import chat_add_menu as menu, chat_add_nav as nav, chat_destinations
     from angelo_agent.ui_text import iface_
     shown = {iface_(nav.HINT)}
+    for page in popup.get("collapsed") or {}:   # A collapsed section's tile and the More link (chat_add_layout.fit).
+        shown.add(menu._label(chat_destinations.page_title(page)))
+        shown.add(iface_(chat_destinations.MORE))
     for row in list(popup.get("rows") or ()) + list(popup.get("entries") or ()):
         shown.update(text for text in (menu._shown(row, "label"), menu._shown(row, "subtitle")) if text)
     return sorted({value for value, _, _ in records

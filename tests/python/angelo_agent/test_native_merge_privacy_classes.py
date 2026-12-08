@@ -52,7 +52,7 @@ from angelo_agent import private_roots, worker_merge_paths, worker_merge_verify
 spec = json.loads(sys.argv[2])
 with mock.patch.object(private_roots, "registered", return_value=[]), \
         mock.patch.object(private_roots, "families", return_value=[]), \
-        mock.patch.object(worker_merge_paths, "_workspace", return_value=Path(spec["workspace"])), \
+        mock.patch.object(worker_merge_paths, "_workspaces", return_value=[Path(spec["workspace"])]), \
         mock.patch.object(worker_merge_paths, "_registry", return_value=[Path(spec["state"])]):
     private = worker_merge_paths.PrivateFolders([Path(spec["part"])])
     found = [list(item) for item in private.finds(spec["line"])]
@@ -72,7 +72,7 @@ class MergePrivacyClassesTest(unittest.TestCase):
         self.part = self.base / "angelo-part-r7c2x5" / "part.blend"
         patches = [mock.patch.object(private_roots, "registered", return_value=[]),
                    mock.patch.object(private_roots, "families", return_value=[]),
-                   mock.patch.object(worker_merge_paths, "_workspace", return_value=self.state / "workspace")]
+                   mock.patch.object(worker_merge_paths, "_workspaces", return_value=[self.state / "workspace"])]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)

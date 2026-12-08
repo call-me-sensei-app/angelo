@@ -19,14 +19,26 @@
 
 namespace blender::workbench {
 
+static int effective_ssao_samples(const SceneState &scene_state)
+{
+  const int base_samples = max_ii(1, scene_state.scene->display.matcap_ssao_samples);
+  /* Under 32-sample TAA (adaptive TAA is disabled whenever Cavity is active, so all 32 samples
+   * run), each AA sample advances the Hammersley sequence, so 1/4 per-sample taps still
+   * accumulates 128 unique taps per pixel. */
+  if (scene_state.samples_len >= 32 && base_samples >= 8) {
+    return max_ii(4, base_samples / 4);
+  }
+  return base_samples;
+}
+
 void CavityEffect::init(const SceneState &scene_state, SceneResources &resources)
 {
   cavity_enabled_ = scene_state.draw_cavity;
   curvature_enabled_ = scene_state.draw_curvature;
 
-  const int ssao_samples = scene_state.scene->display.matcap_ssao_samples;
-  int sample_count = min_ii(scene_state.samples_len * ssao_samples, max_samples_);
-  const int max_iter_count = sample_count / ssao_samples;
+  const int ssao_samples = min_ii(effective_ssao_samples(scene_state), max_samples_);
+  const int sample_count = min_ii(max_ii(1, scene_state.samples_len) * ssao_samples, max_samples_);
+  const int max_iter_count = max_ii(1, sample_count / ssao_samples);
 
   sample_ = scene_state.sample % max_iter_count;
 
@@ -49,11 +61,39 @@ void CavityEffect::init(const SceneState &scene_state, SceneResources &resources
   world_buf.curvature_valley = 0.7f / max_ff(square_f(scene_state.shading.curvature_valley_factor),
                                              1e-4f);
 
-  if (cavity_enabled_ && sample_count_ != sample_count) {
-    sample_count_ = sample_count;
-    load_samples_buf(ssao_samples);
-    resources.load_jitter_tx(sample_count_);
+  if (cavity_enabled_) {
+    const bool sample_count_changed = (sample_count_ != sample_count);
+    const bool ssao_samples_changed = (ssao_samples_ != ssao_samples);
+    if (sample_count_changed || ssao_samples_changed) {
+      sample_count_ = sample_count;
+      ssao_samples_ = ssao_samples;
+      load_samples_buf(ssao_samples_);
+    }
+    if (sample_count_changed) {
+      resources.load_jitter_tx(sample_count_);
+    }
   }
+}
+
+bool CavityEffect::update_sample(const SceneState &scene_state, SceneResources &resources)
+{
+  if (!cavity_enabled_) {
+    return false;
+  }
+
+  const int ssao_samples = min_ii(effective_ssao_samples(scene_state), max_samples_);
+  const int sample_count = min_ii(max_ii(1, scene_state.samples_len) * ssao_samples, max_samples_);
+  const int max_iter_count = max_ii(1, sample_count / ssao_samples);
+  const int new_sample = scene_state.sample % max_iter_count;
+  if (new_sample == sample_) {
+    return false;
+  }
+
+  sample_ = new_sample;
+  UniformBuffer<WorldData> &world_buf = resources.world_buf;
+  world_buf.cavity_sample_start = ssao_samples * sample_;
+  world_buf.cavity_sample_end = ssao_samples * (sample_ + 1);
+  return true;
 }
 
 void CavityEffect::load_samples_buf(int ssao_samples)

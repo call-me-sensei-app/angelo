@@ -9,8 +9,6 @@ Pack Islands with its Search, per tile. It returns a receipt of measured facts. 
 operators and the native packer; this module only decides what goes where.
 """
 
-import array
-import hashlib
 import math
 import time
 
@@ -18,10 +16,15 @@ from types import MappingProxyType
 
 import bmesh
 import bpy
-import numpy as np
 from bpy_extras import bmesh_utils
 
-from . import uv_layout_math as uvm
+from . import live_target, uv_layout_math as uvm
+from .uv_layout_snapshot import (edit_lifetime as _edit_lifetime, edit_mode_meshes as _edit_mode_meshes,
+                                 mesh_topology as _topology, restore as _restore, snapshot as _snapshot,
+                                 verify_sessions as _verify_sessions)
+from .uv_layout_stack import copies as _copies, faces_key as _faces_key, stack as _stack
+from .uv_layout_refusals import (CHANGED, NOTHING_PACKED, NO_FACES, NO_MESH, NOT_EDITING, OTHER_EDITING,
+                                 TOO_MANY_TILES, TOO_WIDE, Refusal)
 
 UNWRAPS = ("KEEP", "SEAMS", "SMART")
 GROUPS = ("NONE", "MATERIAL", "OBJECT")
@@ -30,7 +33,6 @@ GROUPS = ("NONE", "MATERIAL", "OBJECT")
 DEFAULTS = MappingProxyType({"texture_size": 2048, "density": None, "mips": 4, "unwrap": "KEEP", "stack": False,
                              "mirrored": False, "group_by": "NONE", "search": 0, "rotate": True,
                              "packer": uvm.DEFAULT_PACKER})
-STACK_TOLERANCE = 1e-4   # Metres: congruent islands' vertices may differ by this much.
 
 
 def validate(spec):
@@ -70,13 +72,15 @@ def _world_area(face, matrix):
 
 
 class _Island:
-    __slots__ = ("obj", "faces", "uv_area", "world_area", "group", "tile", "stacked_on")
+    __slots__ = ("obj", "faces", "uv_area", "world_area", "group", "tile", "stacked_on", "key")
 
-    def __init__(self, obj, faces, layer, matrix):
+    def __init__(self, obj, faces, layer, matrix, *, uv_area=None, world_area=None):
         self.obj, self.faces = obj, faces
-        self.uv_area = sum(uvm.polygon_area([tuple(l[layer].uv) for l in f.loops]) for f in faces)
-        self.world_area = sum(_world_area(f, matrix) for f in faces)
+        self.uv_area = (sum(uvm.polygon_area([tuple(l[layer].uv) for l in f.loops]) for f in faces)
+                        if uv_area is None else uv_area)
+        self.world_area = sum(_world_area(f, matrix) for f in faces) if world_area is None else world_area
         self.group, self.tile, self.stacked_on = 0, 0, None
+        self.key = None   # _faces_key, read once: an island's faces never change (_rebind makes new ones).
 
 
 def _faces_of(islands):
@@ -85,54 +89,59 @@ def _faces_of(islands):
     return [(island.obj.name, [face.index for face in island.faces]) for island in islands]
 
 
-def _topology(obj):
-    """What a layout's fixed islands and its snapshot assume of a mesh in Edit Mode: its vertex count and every face's
-    corners by vertex, in order (as one hash). Packing never changes them; faces added, removed or rebuilt meanwhile
-    (by the person between two packs, a timer or a script) do, and then neither the islands nor the saved corners fit.
-    Read at C speed, since every re-read pays it: a copy into a scratch mesh, its corners' vertices as one attribute
-    array and its faces' first corners. At 1M corners on the pool VM, under one load, a Python walk took 468 ms and
-    reading the corners per loop (``MeshLoop.vertex_index``) 113 ms of 180; the attribute array takes 0.4 ms."""
-    scratch = bpy.data.meshes.new("Angelo UV Layout topology")
-    try:
-        bmesh.from_edit_mesh(obj.data).to_mesh(scratch)   # Reads the edit mesh; writes only the scratch mesh.
-        corners = np.empty(len(scratch.loops), dtype=np.int32)
-        attribute = scratch.attributes.get(".corner_vert")
-        if attribute is not None:
-            attribute.data.foreach_get("value", corners)
-        else:   # Not stored as that attribute: the same values per loop, slower.
-            scratch.loops.foreach_get("vertex_index", corners)
-        starts = np.empty(len(scratch.polygons), dtype=np.int32)
-        scratch.polygons.foreach_get("loop_start", starts)
-        return len(scratch.vertices), hashlib.blake2b(starts.tobytes() + corners.tobytes(), digest_size=16).digest()
-    finally:
-        bpy.data.meshes.remove(scratch)
-
-
 def _shapes(objects):
-    """Each mesh's topology and active UV map, as ``steps`` fixes its islands."""
-    return [(_topology(obj), bmesh.from_edit_mesh(obj.data).loops.layers.uv.active.name) for obj in objects]
+    """Each mesh's topology, active UV map and edit-mesh lifetime, as ``steps`` fixes its islands."""
+    return [(_topology(obj), bmesh.from_edit_mesh(obj.data).loops.layers.uv.active.name, _edit_lifetime(obj))
+            for obj in objects]
 
 
 def _rebind(objects, fixed, shapes=None):
     """The fixed islands (``_faces_of``) on the meshes' current BMesh faces. With ``shapes`` (``_shapes`` as they were
     fixed), refused when a mesh changed meanwhile: the islands' face numbers would name other faces."""
     if shapes is not None:
-        for obj, (topology, active) in zip(objects, shapes):
-            layer = bmesh.from_edit_mesh(obj.data).loops.layers.uv.active
-            if _topology(obj) != topology or layer is None or layer.name != active:
-                raise ValueError("%s changed while it was laid out (its faces or active UV map): the layout stopped"
-                                 % obj.name)
-    meshes = {}
-    for obj in objects:
-        bm = bmesh.from_edit_mesh(obj.data)
-        bm.faces.ensure_lookup_table()
-        meshes[obj] = (bm, bm.loops.layers.uv.active)
-    by_name = {obj.name: obj for obj in objects}
+        _verify_shapes(objects, shapes)
+    meshes, by_name = _open_meshes(objects)
     out = []
     for name, indices in fixed:
         obj = by_name[name]
         bm, uv_layer = meshes[obj]
         out.append(_Island(obj, [bm.faces[k] for k in indices], uv_layer, obj.matrix_world))
+    return out, meshes
+
+
+def _verify_shapes(objects, shapes):
+    for obj, (topology, active, lifetime) in zip(objects, shapes):
+        if not obj.data.is_editmode or (lifetime is not None and _edit_lifetime(obj) != lifetime):
+            raise Refusal(CHANGED, name=obj.name)
+        layer = bmesh.from_edit_mesh(obj.data).loops.layers.uv.active
+        if _topology(obj) != topology or layer is None or layer.name != active:
+            raise Refusal(CHANGED, name=obj.name)
+
+
+def _open_meshes(objects):
+    meshes = {}
+    for obj in objects:
+        bm = bmesh.from_edit_mesh(obj.data)
+        bm.faces.ensure_lookup_table()
+        meshes[obj] = (bm, bm.loops.layers.uv.active)
+    return meshes, {obj.name: obj for obj in objects}
+
+
+def _rebind_subset(objects, fixed, subset, world_areas, *, uv_areas=None, shapes=None, meshes=None):
+    """Rebind only ``subset`` island indices (active UDIM tile), verifying topology on yield boundaries."""
+    if shapes is not None:
+        _verify_shapes(objects, shapes)
+    if meshes is None:
+        meshes, by_name = _open_meshes(objects)
+    else:
+        by_name = {obj.name: obj for obj in objects}
+    out = []
+    for k in subset:
+        name, indices = fixed[k]
+        obj = by_name[name]
+        bm, uv_layer = meshes[obj]
+        out.append(_Island(obj, [bm.faces[idx] for idx in indices], uv_layer, obj.matrix_world,
+                           uv_area=None if uv_areas is None else uv_areas[k], world_area=world_areas[k]))
     return out, meshes
 
 
@@ -166,90 +175,13 @@ def _move_to(island, layer, tile):
     _scale(island, layer, 1.0, (u + 0.5 - cu, v + 0.5 - cv))
 
 
-def _world(obj, verts):
-    """World positions and unit normals of ``verts`` as (x, y, z) tuples; normals through the inverse transpose, so
-    a scaled or mirrored object's surface still faces the way it shows."""
-    turn = obj.matrix_world.to_3x3().inverted_safe().transposed()
-    return ([tuple(obj.matrix_world @ v.co) for v in verts],
-            [tuple((turn @ v.normal).normalized()) for v in verts])
-
-
-def _parts(bm):
-    """The mesh's connected pieces, as face lists."""
-    seen, parts = set(), []
-    for face in bm.faces:
-        if face in seen:
-            continue
-        seen.add(face)
-        part, todo = [], [face]
-        while todo:
-            current = todo.pop()
-            part.append(current)
-            for edge in current.edges:
-                for other in edge.link_faces:
-                    if other not in seen:
-                        seen.add(other)
-                        todo.append(other)
-        parts.append(part)
-    return parts
-
-
-def _stack(objects, meshes, mirrored):
-    """Give every part congruent to an earlier part that part's UVs, face corner by face corner (seams included),
-    whatever its own unwrap made. Returns {(object name, face index): (object name, face index)} from each copied
-    face to the face it copied."""
-    kinds = {}
-    for obj in objects:
-        bm = meshes[obj][0]
-        bm.verts.index_update()
-        bm.faces.index_update()
-        for faces in _parts(bm):
-            verts = sorted({v for f in faces for v in f.verts}, key=lambda v: v.index)
-            if 3 <= len(verts) <= uvm.MAX_MATCH:
-                points, normals = _world(obj, verts)
-                key = uvm.signature(points, len(faces), STACK_TOLERANCE * 10)
-                kinds.setdefault(key, []).append((obj, faces, verts, points, normals))
-    copied = {}
-    for members in kinds.values():
-        masters = []   # Different parts can share a signature: each part copies the first master it matches.
-        for obj, faces, verts, points, normals in members:
-            for m_obj, m_faces, m_verts, m_points, m_normals in masters:
-                mapping = uvm.match(m_points, m_normals, points, normals, STACK_TOLERANCE, mirrored)
-                sources = None if mapping is None else uvm.corner_sources(
-                    [tuple(v.index for v in f.verts) for f in m_faces], [tuple(v.index for v in f.verts) for f in faces],
-                    {verts[mapping[i]].index: m_verts[i].index for i in range(len(m_verts))})
-                if sources is None:
-                    continue
-                layer_a, layer_b = meshes[m_obj][1], meshes[obj][1]
-                for face, (index, corners) in zip(faces, sources):
-                    source = m_faces[index]
-                    for loop, corner in zip(face.loops, corners):
-                        loop[layer_b].uv = source.loops[corner][layer_a].uv
-                    copied[(obj.name, face.index)] = (m_obj.name, source.index)
-                break
-            else:
-                masters.append((obj, faces, verts, points, normals))
-    return copied
-
-
-def _copies(islands, copied):
-    """{copy island's key: master island's key} for the islands made entirely of copied faces."""
-    island_of = {(i.obj.name, f.index): _faces_key(i) for i in islands for f in i.faces}
-    out = {}
-    for island in islands:
-        sources = [copied.get((island.obj.name, f.index)) for f in island.faces]
-        if all(sources):
-            out[_faces_key(island)] = island_of[sources[0]]
-            island.stacked_on, island.uv_area = True, 0.0
-    return out
-
-
 def _select(objects, meshes, islands):
     chosen = {id(f) for island in islands for f in island.faces}
     for obj in objects:
         bm = meshes[obj][0]
         for face in bm.faces:
             face.select_set(id(face) in chosen)
+        bm.uv_select_sync_valid = False   # UV operators must use our new mesh selection with Sync on.
         bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
 
 
@@ -261,9 +193,11 @@ def pack(spec, step, job=False):
                    margin=uvm.mip_margin(spec["texture_size"], spec["mips"]),
                    shape_method=uvm.PACKERS[spec["packer"]], search=spec["search"])
     if job:   # Invoked without its confirm dialog (confirm=False): the pack starts as a job at once.
-        bpy.ops.uv.pack_islands("INVOKE_DEFAULT", False, confirm=False, **options)
+        result = bpy.ops.uv.pack_islands("INVOKE_DEFAULT", False, confirm=False, **options)
     else:
-        bpy.ops.uv.pack_islands(**options)
+        result = bpy.ops.uv.pack_islands(**options)
+    if "CANCELLED" in result:   # No selected UVs: its context's 3D view skipped the mesh. Refused, the layout rolls
+        raise Refusal(NOTHING_PACKED)   # back, the map it made included (W-20 final review MUST).
 
 
 def _bounds(island, layer):
@@ -272,27 +206,147 @@ def _bounds(island, layer):
     return min(us), min(vs), max(us), max(vs)
 
 
+_UNSET = object()
+
+
+def foreign_edit_meshes(objects, view_layer=None, *, include_hidden=False,
+                        viewport=_UNSET, include_shared_data=False):
+    """Edit-mode meshes in ``view_layer`` outside ``objects`` (synchronized), or another object editing a requested mesh."""
+    ctx = getattr(bpy, "context", None)
+    layer = getattr(ctx, "view_layer", None) if view_layer is None else view_layer
+    if viewport is _UNSET:
+        win = getattr(ctx, "window", None)
+        same_view = (win is None or (getattr(win, "scene", None) in (None, getattr(ctx, "scene", None))
+                                     and getattr(win, "view_layer", None) in (None, layer)))
+        space = getattr(ctx, "space_data", None) if (view_layer is None and same_view) else None
+        viewport = space if getattr(space, "type", None) == "VIEW_3D" else None
+    elif getattr(viewport, "type", None) != "VIEW_3D":
+        viewport = None
+    wanted = {getattr(o, "session_uid", id(o)) for o in objects}
+    wanted_data = {getattr(o.data, "session_uid", id(o.data)) for o in objects if getattr(o, "data", None) is not None}
+    found, seen = [], set()
+    if layer is not None:
+        for obj in _edit_mode_meshes(layer, include_hidden=include_hidden, viewport=viewport,
+                                     include_shared_data=include_shared_data):
+            uid = getattr(obj, "session_uid", id(obj))
+            if uid not in wanted:
+                found.append(obj)
+                seen.add(uid)
+    if any(getattr(o, "mode", None) != "EDIT" and getattr(getattr(o, "data", None), "is_editmode", False)
+           for o in objects):
+        for obj in getattr(getattr(bpy, "data", None), "objects", ()):
+            uid = getattr(obj, "session_uid", id(obj))
+            data_uid = (getattr(obj.data, "session_uid", id(obj.data))
+                        if getattr(obj, "data", None) is not None else None)
+            if (uid not in wanted and uid not in seen and obj.type == "MESH"
+                    and obj.mode == "EDIT" and data_uid in wanted_data):
+                found.append(obj)
+                seen.add(uid)
+    return found
+
+
+def require_clean_edit_context(objects, view_layer=None, *, include_hidden=False,
+                               viewport=_UNSET, include_shared_data=False):
+    """Refuse a mixed edit context before Blender's UV operators (or mode cleanup) can touch an unrequested mesh."""
+    foreign = foreign_edit_meshes(objects, view_layer, include_hidden=include_hidden,
+                                  viewport=viewport, include_shared_data=include_shared_data)
+    if foreign:
+        raise Refusal(OTHER_EDITING, name=", ".join(o.name for o in foreign))
+
+
+def unique_edit_owners(objects):
+    """One requested mesh per datablock, preferring the edit owner (``object_edit.cc`` keeps Alt+D duplicates in OBJECT)."""
+    meshes = [o for o in objects if o is not None and o.type == "MESH" and getattr(o, "data", None) is not None]
+    owner, resolved, seen = {}, [], set()
+    for obj in meshes:
+        key = getattr(obj.data, "session_uid", id(obj.data))
+        if getattr(obj, "mode", None) == "EDIT" and getattr(obj.data, "is_editmode", False):
+            owner.setdefault(key, obj)
+    for obj in meshes:
+        key = getattr(obj.data, "session_uid", id(obj.data))
+        if key not in seen:
+            seen.add(key)
+            resolved.append(owner.get(key, obj))
+    return resolved
+
+
+def require_edit_ready(objects):
+    """Collapse linked duplicates to one requested edit owner per datablock; refuse if any mesh is not ready."""
+    resolved = unique_edit_owners(objects)
+    not_editing = [o.name for o in resolved if getattr(o, "mode", None) != "EDIT"
+                   or not getattr(getattr(o, "data", None), "is_editmode", False)]
+    if not_editing:
+        raise Refusal(NOT_EDITING, name=", ".join(not_editing))
+    return resolved
+
+
+def verify_state(state):
+    """Refuse before the first write if any layout mesh's identity or edit-mesh lifetime changed since ``begin``."""
+    changed = _verify_sessions(state[2])
+    if changed is not None:
+        raise Refusal(CHANGED, name=changed)
+
+
 def begin(objects, spec):
-    """The checked spec and meshes, plus what ``finish`` needs: UV selection follows mesh selection while a layout
-    runs (sync) and the person's setting comes back, and a snapshot puts a refused or stopped layout back."""
+    """The checked spec and meshes, plus what ``finish`` needs: the person's UV sync (on while a layout runs), the
+    unwrap values Blender remembers without RNA (method, margin, iterations, weights, flags), a mesh snapshot."""
+    from _bpy import _angelo_uv_inspect
     spec = validate(spec)
     objects = [o for o in objects if o.type == "MESH"]
     if not objects:
-        raise ValueError("UV Layout needs at least one mesh")
-    settings = bpy.context.scene.tool_settings
-    sync = settings.use_uv_select_sync
-    settings.use_uv_select_sync = True
-    return spec, objects, (sync, _snapshot(objects))
+        raise Refusal(NO_MESH)
+    require_clean_edit_context(objects)
+    objects = require_edit_ready(objects)
+    scene = bpy.context.scene
+    settings = scene.tool_settings
+    sync, native = settings.use_uv_select_sync, _angelo_uv_inspect.unwrap_settings(scene)
+    saved = _snapshot(objects)
+    # Its own scene by identity: ``finish`` may run from a timer whose context shows another scene (a second window).
+    held = live_target.scene_ref(scene)
+    settings.use_uv_select_sync = True   # ED_uvedit_select_sync_multi returns early when Sync is on.
+    return spec, objects, (sync, native, saved, held)
 
 
-def finish(state, restore):
-    """The person's sync setting back; with ``restore``, the meshes as they were before ``begin``. Returns the names
-    of the meshes it could not put back (``_restore``)."""
-    sync, saved = state
+def finish(state, restore, *, meshes_gone=False):
+    """Restore the scene settings and mesh selections. With ``restore``, roll back UVs and return any missed meshes.
+    If cleanup after a successful pack fails, roll back UVs too and raise an error carrying ``unrestored``."""
+    sync, native, saved, held = state
     try:
-        return _restore(saved) if restore else []
+        unrestored = [] if meshes_gone else _restore(saved, restore_uvs=restore)
+    except BaseException as reason:
+        _noted(reason, _settings_back, held(), sync, native)
+        if not restore:
+            _noted(reason, _restore, saved)
+        raise
+    try:
+        _settings_back(held(), sync, native)
+    except Exception as error:
+        error.unrestored = unrestored if restore or meshes_gone else _restore(saved)
+        raise
+    if unrestored and not restore:
+        error = Refusal(CHANGED, name=", ".join(unrestored))
+        error.unrestored = _restore(saved)
+        raise error
+    return unrestored
+
+
+def _settings_back(scene, sync, native):
+    """Restore both settings on the original scene without the RNA selection rebuild (ED_uvedit_select_sync_multi)."""
+    from _bpy import _angelo_uv_inspect
+    if scene is None:
+        return
+    try:
+        _angelo_uv_inspect.set_uv_select_sync(scene, sync)
     finally:
-        bpy.context.scene.tool_settings.use_uv_select_sync = sync
+        _angelo_uv_inspect.set_unwrap_settings(scene, native)
+
+
+def _noted(reason, cleanup, *args):
+    """``cleanup(*args)``; its failure is noted on ``reason``, the error being raised, never raised instead of it."""
+    try:
+        cleanup(*args)
+    except Exception as error:
+        reason.add_note("cleanup failed: %s" % (str(error) or type(error).__name__))
 
 
 def run(objects, spec):
@@ -308,60 +362,9 @@ def run(objects, spec):
     except StopIteration as done:
         finish(state, restore=False)
         return done.value
-    except BaseException:
-        finish(state, restore=True)
+    except BaseException as reason:   # The layout's own refusal is what the caller reads (Pixel Art retries on it).
+        _noted(reason, finish, state, True)
         raise
-
-
-def _snapshot(objects):
-    """What a layout can change on each mesh: its UV layers' names, the active layer's corners (a flat float array)
-    and the face selection, to put back when the layout is refused."""
-    saved = []
-    for obj in objects:
-        bm = bmesh.from_edit_mesh(obj.data)
-        active = bm.loops.layers.uv.active
-        corners = array.array("d")
-        if active is not None:
-            for face in bm.faces:
-                for loop in face.loops:
-                    corners.extend(loop[active].uv)
-        saved.append((obj.name, set(bm.loops.layers.uv.keys()), active.name if active else None, corners,
-                      [face.select for face in bm.faces], _topology(obj)))
-    return saved
-
-
-def _restore(saved):
-    """Each mesh as ``_snapshot`` saw it. Returns the names it could not put back, and changes nothing on those: a
-    mesh removed, renamed or out of Edit Mode meanwhile, or changed so its saved corners no longer fit (faces added or
-    removed, the saved UV map removed). Never raises for them, so a stop or failure always finishes its cleanup."""
-    missed = []
-    for name, uv_names, active_name, corners, selected, topology in saved:
-        obj = bpy.data.objects.get(name)
-        if obj is None or obj.type != "MESH" or not obj.data.is_editmode or _topology(obj) != topology:
-            missed.append(name)
-            continue
-        bm = bmesh.from_edit_mesh(obj.data)
-        if active_name is not None and bm.loops.layers.uv.get(active_name) is None:
-            missed.append(name)
-            continue
-        for uv_layer in [layer for key, layer in bm.loops.layers.uv.items() if key not in uv_names]:
-            bm.loops.layers.uv.remove(uv_layer)
-        if active_name is not None:
-            uv_layer = bm.loops.layers.uv[active_name]
-            index = 0
-            for face in bm.faces:
-                for loop in face.loops:
-                    loop[uv_layer].uv = (corners[index], corners[index + 1])
-                    index += 2
-        for face, was in zip(bm.faces, selected):
-            face.select_set(was)
-        bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
-    return missed
-
-
-def _faces_key(island):
-    """An island's identity across re-reads: its object and lowest face index (packing never changes topology)."""
-    return (island.obj.name, min(f.index for f in island.faces))
 
 
 def steps(objects, spec):
@@ -369,16 +372,19 @@ def steps(objects, spec):
     so far and planned), for the caller to run (``pack``), and returns the receipt. ``spec`` comes from ``begin``."""
     started = time.perf_counter()
     if spec["unwrap"] != "KEEP":
+        require_clean_edit_context(objects)
         for obj in objects:
-            for face in bmesh.from_edit_mesh(obj.data).faces:
+            bm = bmesh.from_edit_mesh(obj.data)
+            for face in bm.faces:
                 face.select_set(True)
+            bm.uv_select_sync_valid = False
         if spec["unwrap"] == "SMART":
             bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.0, scale_to_bounds=False)
         else:
             bpy.ops.uv.unwrap(method="ANGLE_BASED", margin=0.0)
     islands, meshes = _islands(objects)
     if not islands:
-        raise ValueError("the meshes have no faces to lay out")
+        raise Refusal(NO_FACES)
     if spec["density"] is not None:
         for island in islands:
             current = uvm.texel_density(island.uv_area, island.world_area, spec["texture_size"])
@@ -388,9 +394,9 @@ def steps(objects, spec):
         spans = [uvm.tile_span([tuple(l[meshes[i.obj][1]].uv) for f in i.faces for l in f.loops]) for i in islands]
         wide = [s for s in spans if s > 1.0 - 2.0 * margin + 1e-9]
         if wide:   # Pack Islands keeps a fixed density only inside one tile: say so rather than overlap tiles.
-            raise ValueError("%d island(s) are wider than a tile at %g px/m (the widest spans %.2f tiles): lower "
-                             "the density or the texture size" % (len(wide), spec["density"], max(wide)))
+            raise Refusal(TOO_WIDE, count=len(wide), density="%g" % spec["density"], span="%.2f" % max(wide))
     else:
+        require_clean_edit_context(objects)
         _select(objects, meshes, islands)
         bpy.ops.uv.average_islands_scale()   # Even density across every mesh before filling the tiles.
         islands, meshes = _islands(objects)
@@ -415,7 +421,7 @@ def steps(objects, spec):
         members = [i for i in islands if key(i) == group and _faces_key(i) not in copies]
         tiles = uvm.tiles_needed([i.uv_area for i in members]) if spec["density"] is not None else 1
         if next_tile + tiles > uvm.MAX_TILES:
-            raise ValueError("the layout needs more than %d tiles: lower the density" % uvm.MAX_TILES)
+            raise Refusal(TOO_MANY_TILES, tiles=uvm.MAX_TILES)
         for island, tile in zip(members, uvm.assign_tiles([i.uv_area for i in members], tiles)):
             tile_of[_faces_key(island)] = next_tile + tile
         groups.update(dict.fromkeys(range(next_tile, next_tile + tiles), group))
@@ -425,6 +431,10 @@ def steps(objects, spec):
     for island in islands:   # Every island into its tile first, so a tile's neighbours never wander in.
         _move_to(island, meshes[island.obj][1], tile_of[_faces_key(island)])
     used = sorted(set(tile_of.values()))
+    fixed_keys = [_faces_key(i) for i in islands]
+    world_areas = [i.world_area for i in islands]
+    for bm, _layer in meshes.values():
+        bm.faces.ensure_lookup_table()
     index = 0
     def send_on(tile, moving, meshes):
         """Islands leaving ``tile`` go together to its group's next unpacked tile (spill_tile)."""
@@ -432,7 +442,7 @@ def steps(objects, spec):
             return
         target = uvm.spill_tile(used, used.index(tile), groups)
         if target >= uvm.MAX_TILES:
-            raise ValueError("the layout needs more than %d tiles: lower the density" % uvm.MAX_TILES)
+            raise Refusal(TOO_MANY_TILES, tiles=uvm.MAX_TILES)
         for island in moving:
             tile_of[_faces_key(island)] = target
             _move_to(island, meshes[island.obj][1], target)
@@ -443,22 +453,26 @@ def steps(objects, spec):
     while index < len(used):   # Each tile is packed once; at a fixed density, what overflows it moves on together.
         tile = used[index]
         index += 1
-        islands, meshes = _rebind(objects, fixed, shapes)
-        here = [i for i in islands if tile_of[_faces_key(i)] == tile]
+        active_idx = [k for k, fk in enumerate(fixed_keys) if tile_of[fk] == tile]
+        # Remeasure incoming tile's actual corner UVs before spill decision (accounts for float32 rounding or edits).
+        here, meshes = _rebind_subset(objects, fixed, active_idx, world_areas, meshes=meshes)
         if spec["density"] is not None:   # At most the tile's planned fill goes into its pack; the rest moves on.
             early = uvm.over_fill([i.uv_area for i in here],
                                   [_faces_key(i) not in copies and _faces_key(i) not in copies.values() for i in here])
             send_on(tile, [here[k] for k in early], meshes)
-            here = [i for k, i in enumerate(here) if k not in early]
+            early_set = set(early)
+            active_idx = [idx for k, idx in enumerate(active_idx) if k not in early_set]
+            here = [i for k, i in enumerate(here) if k not in early_set]
         # Packed at UDIM 1001, then moved to its tile: Pack Islands' closest-UDIM placement kept islands centred on
         # 1001 inside it, but packed those centred on any other tile outside that tile (pool VM, 2026-11-15). Only
         # the selection moves, so the islands 1001 already holds stay where their own pack put them.
         for island in here:
             _move_to(island, meshes[island.obj][1], 0)
+        require_clean_edit_context(objects)
         _select(objects, meshes, here)
         yield {"scale": spec["density"] is None, "merge": bool(copies), "done": index - 1, "tiles": len(used)}
-        islands, meshes = _rebind(objects, fixed, shapes)
-        here = [i for i in islands if tile_of[_faces_key(i)] == tile]
+        # External/yield boundary: verify full topology and re-measure only the active tile's islands.
+        here, meshes = _rebind_subset(objects, fixed, active_idx, world_areas, shapes=shapes)
         leaving = []
         if spec["density"] is not None:
             leaving = uvm.overflowing([_inside(i, meshes[i.obj][1], 0, 0) for i in here],
@@ -468,8 +482,9 @@ def steps(objects, spec):
         send_on(tile, [here[k] for k in leaving], meshes)   # Those left inside keep the places this pack gave them.
         u, v = uvm.udim_offset(tile)
         if u or v:
+            leaving_set = set(leaving)
             for k, island in enumerate(here):
-                if k not in leaving:
+                if k not in leaving_set:
                     _scale(island, meshes[island.obj][1], 1.0, (u, v))
     islands, meshes = _rebind(objects, fixed, shapes)
     for island in islands:
@@ -477,23 +492,9 @@ def steps(objects, spec):
             island.stacked_on = True
     for obj in objects:
         bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
-    return _receipt(spec, objects, islands, meshes, sorted(set(tile_of.values())), stacked, started, room, lowered)
+    return uvm.receipt(spec, objects, islands, sorted(set(tile_of.values())), stacked, started, room, lowered)
 
 
 def _inside(island, layer, u, v):
     lo_u, lo_v, hi_u, hi_v = _bounds(island, layer)
     return lo_u >= u - 1e-5 and lo_v >= v - 1e-5 and hi_u <= u + 1 + 1e-5 and hi_v <= v + 1 + 1e-5
-
-
-def _receipt(spec, objects, islands, meshes, used, stacked, started, room, lowered):
-    size = spec["texture_size"]
-    densities = [uvm.texel_density(i.uv_area, i.world_area, size) for i in islands if i.stacked_on is None]
-    weights = [i.world_area for i in islands if i.stacked_on is None]
-    low, high, mean = uvm.spread(densities, weights)
-    area = sum(i.uv_area for i in islands if i.stacked_on is None)
-    return {"objects": sorted(o.name for o in objects), "islands": len(islands), "stacked": stacked,
-            "tiles": [1001 + t for t in used], "efficiency": round(uvm.efficiency([area], len(used)), 4),
-            "density_px_per_m": {"low": round(low, 2), "high": round(high, 2), "mean": round(mean, 2)},
-            "margin_px": 2 ** spec["mips"], "gap_px": 2 ** (spec["mips"] + 1), "mips_kept": spec["mips"],
-            "texture_size": size, "search": spec["search"], "packer": spec["packer"], "room": room,
-            "margin_lowered": lowered, "milliseconds": round((time.perf_counter() - started) * 1000.0, 1)}

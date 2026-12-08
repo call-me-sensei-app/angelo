@@ -9,7 +9,8 @@ biome lists its three layers and Scatter stays off until each has objects; Use S
 person's own pebble; Find in Library lists the mirror's model for Grass and for Flowers, and Add imports it through
 the Library's import into a collection hidden in the viewport and renders; Scatter makes one new object whose
 Geometry Nodes group is Angelo's, placing instances for every layer, the surface unchanged; the 3D view shows them;
-one Undo takes the system away and keeps the imports.
+one Undo takes the system away and keeps the imports; a group Angelo 2.1 built is rebuilt by Rebuild Scatter and one
+Undo gives it back.
 
 Run through ``run_native_suites.py --gui --include test_blender_scatter_card``; check ``scatter-card.json`` for
 ``success`` and ``phase == "complete"``. The screenshots are the GUI proof (Director, the default view).
@@ -95,7 +96,7 @@ def chat():
 
 def view():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def at(rect, region=None):
@@ -106,7 +107,7 @@ def at(rect, region=None):
 def card_hit(action, value=None):
     from angelo_agent import card_host
     active = card_host._active
-    area = next(a for a in window().screen.areas if a.as_pointer() == active.area)
+    area = next(a for a in window().screen.areas if a.session_uid == active.area)
     region = next(r for r in area.regions if r.type == 'WINDOW')
     for rect, name, found in reversed(active.plan.hits):
         if name == action and (value is None or found == value):
@@ -297,6 +298,106 @@ def tick():
             checks["one_undo_removes_the_system_and_keeps_the_imports"] = state["system"] not in names and \
                 "Grass Clump" in names and "Wild Flower" in names
             capture("scatter-5-undone.png")
+            state["phase"] = "rebuild"
+            return .5
+        if phase == "rebuild":
+            # A system whose group Angelo 2.1 built (the 2.1 builder, kept as a test fixture), rebuilt by Rebuild
+            # Scatter as the person runs it (the card's own button), then one Ctrl+Z gives the 2.1 group back with
+            # its inputs. Never ``bpy.ops.angelo.scatter_rebuild()`` from here: Blender pushes no Undo step for an
+            # operator a script calls (``WM_operator_call_py``), so that Ctrl+Z would undo this suite's own step.
+            from angelo_agent import scatter_nodes_2_1
+            from angelo_agent import scatter_nodes, scatter_spec, scatter_system
+            terrain, grass = bpy.data.objects["Terrain"], bpy.data.objects["Grass Clump"]
+            layers = scatter_spec.check_layers([{"name": "Old", "assets": [{"object": grass.name}],
+                                                 "density": 0.5, "seed": 4}])
+            old, radii = scatter_system.create(bpy.context, terrain, layers, [[grass]], name="Old Scatter")
+            fresh = scatter_system.modifier(old).node_group
+            old.modifiers.remove(scatter_system.modifier(old))   # As 2.1 made it: inputs from 2.1's own group.
+            mod = old.modifiers.new(scatter_system.MODIFIER, "NODES")
+            mod.node_group = scatter_nodes_2_1.build(layers, [[grass]], radii, name=scatter_nodes.GROUP_NAME)
+            bpy.data.node_groups.remove(fresh)
+            scatter_system.set_inputs(old, {"Surface": terrain, "Seed": 2 ** 31 - 1})
+            state["legacy_group"] = mod.node_group.name
+            bpy.ops.object.select_all(action='DESELECT')
+            old.select_set(True)
+            bpy.context.view_layer.objects.active = old
+            bpy.ops.ed.undo_push(message="A 2.1 scatter")
+            rect = next((r for r, a, v in view().get("hits", []) if a == "attach"), None)
+            if rect is not None:
+                press(*at(rect))
+            state["phase"] = "rebuild_plus"
+            return .6
+        if phase == "rebuild_plus":
+            if not wait(phase, lambda: qa_plus_menu.is_open(view()), limit=6):
+                return .2
+            kind, rect = qa_plus_menu.step(view(), "popup_add_open", "scatter")
+            if kind in ("open", "back", "scroll", "scroll_up", "wait"):
+                wait("rebuild_plus_row", lambda: False, limit=6)   # Raises once the row has not come in 6 s.
+                if kind in ("scroll", "scroll_up"):
+                    wheel = 'WHEELUPMOUSE' if kind == "scroll_up" else 'WHEELDOWNMOUSE'
+                    for value in ('PRESS', 'RELEASE'):
+                        window().event_simulate(type=wheel, value=value, x=at(rect)[0], y=at(rect)[1])
+                elif rect is not None:
+                    press(*at(rect))
+                return .4
+            assert kind == "click", "The + menu offers no Scatter row on the 2.1 system: %s" % kind
+            press(*at(rect))
+            state["phase"] = "rebuild_card"
+            return .8
+        if phase == "rebuild_card":
+            if not wait(phase, lambda: card_host.is_active("scatter") and card_host._active.plan is not None
+                        and card().phase == "system"):
+                return .2
+            offered = any(name == "rebuild" for _rect, name, _value in card_host._active.plan.hits)
+            checks["the_card_offers_rebuild_on_a_2_1_system"] = card().system == "Old Scatter" and \
+                bool((card().info or {}).get("outdated")) and offered
+            capture("scatter-6-rebuild-offered.png")
+            press(*card_hit("rebuild"))
+            state["phase"] = "rebuilt"
+            return .5
+        if phase == "rebuilt":
+            from angelo_agent import scatter_system
+            old = bpy.data.objects["Old Scatter"]
+            if not wait(phase, lambda: not scatter_system.outdated(old)):
+                return .2
+            state["rebuilt_group"] = scatter_system.modifier(old).node_group.name
+            checks["rebuild_scatter_runs"] = not card().error and \
+                state["rebuilt_group"] != state["legacy_group"] and not scatter_system.outdated(old) and \
+                scatter_system.current(old) and scatter_system.get_input(old, "Seed") == 2 ** 31 - 1 and \
+                scatter_system.get_input(old, "Surface") == bpy.data.objects["Terrain"]
+            capture("scatter-7-rebuilt.png")
+            press(*card_hit("close"))
+            state["phase"] = "rebuild_undo"
+            return .5
+        if phase == "rebuild_undo":
+            if not wait(phase, lambda: not card_host.is_active("scatter"), limit=6):   # Closed before Ctrl+Z.
+                return .2
+            area = max((a for a in window().screen.areas if a.type == 'VIEW_3D'), key=lambda a: a.width * a.height)
+            x, y = area.x + area.width // 2, area.y + area.height // 2
+            for value in ('PRESS', 'RELEASE'):
+                window().event_simulate(type='Z', value=value, ctrl=True, x=x, y=y)
+            state["phase"] = "rebuild_undone"
+            return 1.0
+        if phase == "rebuild_undone":
+            from angelo_agent import scatter_system
+            old = bpy.data.objects.get("Old Scatter")
+            group = scatter_system.modifier(old).node_group if old is not None else None
+            state["measured"]["after_undo_group"] = getattr(group, "name", None)
+            checks["one_undo_brings_the_2_1_group_back"] = group is not None and \
+                group.name == state["legacy_group"] and scatter_system.outdated(old) and \
+                scatter_system.get_input(old, "Seed") == 2 ** 31 - 1 and \
+                "Terrain" in bpy.data.objects and \
+                scatter_system.get_input(old, "Surface") == bpy.data.objects["Terrain"]
+            area = max((a for a in window().screen.areas if a.type == 'VIEW_3D'), key=lambda a: a.width * a.height)
+            x, y = area.x + area.width // 2, area.y + area.height // 2
+            for value in ('PRESS', 'RELEASE'):
+                window().event_simulate(type='Z', value=value, ctrl=True, x=x, y=y)
+            state["phase"] = "rebuild_undone_twice"
+            return 1.0
+        if phase == "rebuild_undone_twice":
+            # Rebuild was exactly one step: the next Ctrl+Z goes to the step before the 2.1 system was made.
+            checks["a_second_undo_takes_the_2_1_system_away"] = "Old Scatter" not in bpy.data.objects and \
+                "Terrain" in bpy.data.objects
             state["phase"] = "complete"
             finish()
             return None

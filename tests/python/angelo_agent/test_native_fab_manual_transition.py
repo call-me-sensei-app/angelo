@@ -11,10 +11,11 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts/addons_core'))
 from angelo_agent import fab_browser_connection as connection
 from angelo_agent.fab_browser_manual_connection import ManualConnection
+from angelo_agent import fab_browser_manual_connection as manual_connection
 import host_test_policy  # noqa: E402
-if sys.platform != 'darwin':   # The macOS profile store (fcntl, Chrome's macOS bundle); Windows has its own.
-    raise unittest.SkipTest(host_test_policy.environment_skip(
-        'the macOS Fab profile store; Windows runs test_native_fab_windows_*, Linux has no Fab browser'))
+import fab_posix_facts  # noqa: E402  The POSIX owners: macOS and Linux (fab_posix_facts).
+fab_posix_facts.require_posix()
+setUpModule, tearDownModule = fab_posix_facts.module_fixture()
 from angelo_agent import fab_browser_profile as profile
 import test_native_fab_browser_profile as profile_fixtures
 import test_native_fab_browser_connection as connection_fixtures
@@ -23,6 +24,15 @@ from angelo_agent.fab_browser_process import BrowserProcess, BrowserUnavailable
 
 
 class ManualTransitionTests(unittest.TestCase):
+    def setUp(self):
+        # These stand-in runtimes have no window to read: the hand-off's open-window proof (review 9586101ad4b MUST 1)
+        # is pinned in test_native_fab_sign_in_attempt.py; here the window is proved open.
+        real, self.real_window = ManualConnection._window_state, False
+        patcher = patch.object(ManualConnection, '_window_state', new=lambda connection, seconds: (
+            real(connection, seconds) if self.real_window else 'open'))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def fixture(self):
         lifetime = threading.Event()
         lease = SimpleNamespace(identity=(10, 20), _row={'token': 'private-token'}, validate=Mock())
@@ -109,6 +119,62 @@ class ManualTransitionTests(unittest.TestCase):
         self.assertIs(caught.exception.owner, owner)
         self.assertIs(owner._replacement, new)
 
+    def test_a_reopen_failure_keeps_its_cleanup_detail_through_the_handoff(self):
+        """Review SHOULD: the handoff wrapped a managed reopen failure without its cleanup fields, so the host's
+        report lost why the cleanup after it was unproved."""
+        from angelo_agent.fab_browser_cause import kept_cause
+        owner, old, new, lifetime = self.fixture()
+        owner.acknowledge_user_login(completed=True)
+        cleanup = BrowserUnavailable('PROFILE_DRAIN_UNPROVED', reason='HELPERS_SURVIVED')
+        failure = kept_cause(BrowserUnavailable('TIMEOUT'), cleanup, new)
+        with patch.object(connection, '_resume_managed_expected', side_effect=failure):
+            with self.assertRaises(BrowserUnavailable) as caught:
+                owner.finish_manual_login()
+        self.assertEqual((caught.exception.code, caught.exception.cleanup_code, caught.exception.cleanup_reason),
+                         ('TIMEOUT', 'PROFILE_DRAIN_UNPROVED', 'HELPERS_SURVIVED'))
+        self.assertIs(caught.exception.owner, owner)
+
+    def test_a_browser_closed_during_the_sign_in_wait_is_reported(self):
+        """Review SHOULD: if the browser closed after "Finish signing in" appeared, idle service left it up until
+        another action. Only the leader's kernel facts are read, never the page or a credential."""
+        self.real_window = True   # The idle path's own reading of the window.
+        from angelo_agent import fab_browser_ownership as ownership, fab_browser_platform
+        owner, old, new, lifetime = self.fixture()
+        rows = {41: dict(pid=41, parent=1, group=41, start='1', program='/x', zombie=False)}
+        with patch.object(fab_browser_platform, '_posix', return_value=True), \
+                patch.object(ownership, 'process', side_effect=lambda pid, deadline, **_: rows.get(pid)):
+            self.assertIsNone(owner.service_idle())
+            rows[41] = dict(rows[41], zombie=True)
+            with self.assertRaisesRegex(BrowserUnavailable, 'MANUAL_WINDOW_CLOSED'):
+                owner.service_idle()
+            del rows[41]   # Unreadable now (the leader is Angelo's unreaped child: an exit reads as a zombie).
+            self.assertIsNone(owner.service_idle(), 'unknown is not closed (review 4dcb6bc8026 MUST 4)')
+            with patch.object(ownership, 'process', side_effect=ownership.OwnershipUnavailable('Process inspection denied')):
+                self.assertIsNone(owner.service_idle(), 'unknown is not closed')
+        with patch.object(fab_browser_platform, '_posix', return_value=False):
+            self.assertIsNone(owner.service_idle())
+
+    def test_a_closed_sign_in_window_is_reported_while_chrome_runs_on_linux(self):
+        """Review SHOULD: closing the last window while Chrome stayed alive left Finish signing in up. Linux asks the X
+        server whether the proved window still exists and is the leader's; unknown is not closed."""
+        self.real_window = True   # The idle path's own reading of the window.
+        from angelo_agent import fab_browser_manual_window_linux as window_linux
+        from angelo_agent import fab_browser_ownership as ownership, fab_browser_platform
+        owner, old, new, lifetime = self.fixture()
+        owner._window = 31457283
+        alive = dict(pid=41, parent=1, group=41, start='1', program='/x', zombie=False)
+        with patch.object(fab_browser_platform, '_posix', return_value=True), \
+                patch.object(ownership, '_linux', return_value=True), \
+                patch.object(ownership, 'process', return_value=alive):
+            for present, closed in ((True, False), (None, False), (False, True)):
+                with self.subTest(present=present), patch.object(window_linux, 'window_present', return_value=present), \
+                        patch.object(window_linux, 'browser_windows', return_value=[]):   # No other window of it either.
+                    if closed:
+                        with self.assertRaisesRegex(BrowserUnavailable, 'MANUAL_WINDOW_CLOSED'):
+                            owner.service_idle()
+                    else:
+                        self.assertIsNone(owner.service_idle())
+
     def test_cleanup_ignores_cancel_and_closes_partial_before_old_owner(self):
         owner, old, new, lifetime = self.fixture()
         owner._replacement = new
@@ -130,20 +196,45 @@ class ManualTransitionTests(unittest.TestCase):
         self.assertIs(owner._replacement, new)
         old.close.assert_not_called()
 
-    def test_no_manual_rpc_or_account_authority_and_shutdown_never_retains_from_done(self):
+    def test_no_manual_rpc_or_account_authority_and_windows_shutdown_never_retains(self):
         owner, old, new, lifetime = self.fixture()
         owner.acknowledge_user_login(completed=True)
         for operation in (owner.current_account, owner.public_search, owner.listing, owner.open_selected):
             with self.assertRaisesRegex(BrowserUnavailable, 'AUTH_REQUIRED'):
                 operation()
-        self.assertIsNone(owner.service_idle())
-        owner.close_normal_shutdown()
+        from angelo_agent import fab_browser_ownership as ownership
+        alive = dict(pid=41, parent=1, group=41, start='1', program='/x', zombie=False)
+        with patch.object(ownership, 'process', return_value=alive):   # A leader still running: nothing to report.
+            self.assertIsNone(owner.service_idle())
+        with patch.object(manual_connection.platform_owner, '_posix', return_value=False):
+            owner.close_normal_shutdown()
         old.close.assert_called_once_with()
+
+    def test_a_quit_while_signing_in_erases_it_and_leaves_a_note_for_the_next_launch(self):
+        """Coordinator ruling 12-01: never keep an unconfirmed sign-in, always say so. A quit erases it, and when the
+        person had the window open the next launch says once that it wasn't kept (macOS, Linux)."""
+        owner, old, new, lifetime = self.fixture()
+        notes = []
+        with patch.object(manual_connection.platform_owner, '_posix', return_value=True), \
+                patch('angelo_agent.fab_browser_profile_allocation.note_unfinished', side_effect=notes.append):
+            owner.close_normal_shutdown()
+        old.close.assert_called_once_with()
+        self.assertEqual(notes, [owner._store])
+        for shown, posix in ((False, True), (True, False)):
+            with self.subTest(shown=shown, posix=posix):
+                owner, old, new, lifetime = self.fixture()
+                old._manual_auth_active = shown
+                notes = []
+                with patch.object(manual_connection.platform_owner, '_posix', return_value=posix), \
+                        patch('angelo_agent.fab_browser_profile_allocation.note_unfinished', side_effect=notes.append):
+                    owner.close_normal_shutdown()
+                old.close.assert_called_once_with()
+                self.assertEqual(notes, [], 'never shown, or Windows: nothing to say')
 
     def test_cancelled_post_drain_retained_profile_is_reclaimed_by_exact_store_lease(self):
         owner, old, new, lifetime = self.fixture()
         old._pid = None
-        reclaim = SimpleNamespace(close=Mock())
+        reclaim = SimpleNamespace(purge_retained=Mock())
         retained = dict(version=1, uid=17, path='/private/tmp/fixture-retained-profile',
                         device=10, inode=20, token='a' * 32, state='retained')
         old._profile_lease._row = dict(retained)
@@ -151,7 +242,7 @@ class ManualTransitionTests(unittest.TestCase):
         owner._store.resume_expected = Mock(return_value=reclaim)
         owner.close()
         owner._store.resume_expected.assert_called_once_with(dict(old._profile_lease._row))
-        reclaim.close.assert_called_once_with()
+        reclaim.purge_retained.assert_called_once_with()
         self.assertIsNone(owner._replacement)
 
     def test_different_retained_profile_is_never_reclaimed_or_deleted(self):

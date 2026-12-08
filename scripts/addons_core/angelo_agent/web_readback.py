@@ -71,7 +71,7 @@ class _Runner:
             owned_paths.require_runnable(binary)
             subprocess.run([binary, "--background", "--factory-startup", "--python-exit-code", "1",
                             "--python-expr", CHILD, "--", job["spec"]], stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=TIMEOUT_SECONDS, env=_child_environment())
+                           stderr=subprocess.DEVNULL, timeout=TIMEOUT_SECONDS, env=_child_environment(binary))
             with open(job["result"], encoding="utf-8") as handle:
                 result = json.load(handle)
         except Exception as error:   # noqa: BLE001 - a read-back that couldn't run is reported, never raised.

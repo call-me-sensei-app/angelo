@@ -37,7 +37,8 @@ class ScrollFixtureTests(unittest.TestCase):
         checks, events = [], []
         ids = lambda: [tile.session for tile in layout.tiles]
         run = NS(to_window=lambda rect: (rect[0]+rect[2]/2,rect[1]+rect[3]/2),
-                 geometry_of=lambda *a: None, shot=lambda *a: None, order=lambda: [t.session for t in states], tiles=ids)
+                 geometry_of=lambda *a: None, shot=lambda *a: None, order=lambda: [t.session for t in states],
+                 tiles=ids, right_to_left=lambda: False)
         scope = dict(plan=lambda: layout, tiles=ids, run=run,
                      S=NS(window=NS(event_simulate=lambda **kw: events.append(kw))),
                      check=lambda name, ok, detail=None: checks.append((name, bool(ok))),
@@ -73,8 +74,8 @@ class FrameFixtureTests(unittest.TestCase):
         region = NS(x=0,y=0,width=800,height=605)
         header=NS(type='HEADER',alignment='TOP',x=0,y=529,width=800,height=76)
         shelf=NS(type='ASSET_SHELF_HEADER',alignment='BOTTOM',x=0,y=0,width=800,height=33)
-        area=NS(as_pointer=lambda:11,regions=[region,header,shelf])
-        window=NS(as_pointer=lambda:7)
+        area=NS(as_pointer=lambda:11, session_uid=11,regions=[region,header,shelf])
+        window=NS(as_pointer=lambda:7, session_uid=7)
         tiles=[NS(session=s,kind='idle',status='Idle') for s in ('lead','w1')]
         plan=NS(tiles=tiles,panel=(0,100,300,371),scale=1.5)
         records=[]
@@ -111,7 +112,7 @@ class TinyHitFixtureTests(unittest.TestCase):
         scope['_coarse_find_circle']=function('rail_positions_fixture.py','find_circle',scope)
         with patch.dict(sys.modules,{'angelo_agent.rail_minimized':fake}), \
                 patch.object(angelo_agent,'rail_minimized',fake,create=True):
-            self.assertEqual(function('test_blender_rail_positions.py','find_circle',scope)(NS(as_pointer=lambda:7)),
+            self.assertEqual(function('test_blender_rail_positions.py','find_circle',scope)(NS(as_pointer=lambda:7, session_uid=7)),
                              (None,None))
         self.assertLess(len(calls),5000)
 
@@ -120,7 +121,7 @@ class TinyHitFixtureTests(unittest.TestCase):
         toolbar=NS(type='TOOLS',alignment='LEFT',x=0,y=0,width=169,height=502)
         sidebar=NS(type='UI',alignment='RIGHT',x=171,y=0,width=537,height=502)
         area=NS(regions=[region,toolbar,sidebar])
-        window=NS(as_pointer=lambda:7)
+        window=NS(as_pointer=lambda:7, session_uid=7)
         fake=NS(hit=lambda pointer,x,y:(x-170)**2+(y-17)**2<=1)
         for scale in (3,8):
             scope=dict(window_region=lambda window:(area,region),geometry=geometry,

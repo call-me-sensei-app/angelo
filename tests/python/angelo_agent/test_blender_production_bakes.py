@@ -16,8 +16,8 @@ material that uses the baked map shows the same pyramid; and a bake asked with
 a resolution makes its own image, which a cancel removes again.
 
 A window is required: run through ``run_native_suites.py --gui --include
-test_blender_production_bakes``; check ``production-bakes.json`` for
-``success`` and ``phase == "complete"``.
+test_blender_production_bakes`` (with ``--log angelo.bake.guard --log-level info``);
+check ``production-bakes.json`` for ``success`` and ``phase == "complete"``.
 """
 
 import os, sys  # noqa: E401  The suite's own folder, for its first import:
@@ -43,7 +43,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import long_jobs_fixtures as fx  # noqa: E402
 import production_jobs_fixtures as pfx  # noqa: E402
 from production_jobs_harness import Harness, ended, job_seconds  # noqa: E402
-from angelo_agent import job_settings  # noqa: E402
+from angelo_agent import job_bakes, job_settings  # noqa: E402
 from angelo_agent.action_world import image_id  # noqa: E402
 from angelo_agent.scene_queries import object_handle  # noqa: E402
 
@@ -155,7 +155,9 @@ def step(harness):
     elif phase == "c" and ended(ctx["c"]):
         check("a_cage_above_finds_the_pyramid", ctx["c"]["status"] == "done" and pfx.shows_pyramid(ctx["caged"]))
         check("selection_mode_and_material_unchanged_after_cage", unchanged("cage"))
-        ctx["slow"] = bpy.data.images.new("Slow", 128, 128, is_data=True)
+        # Big enough to still be running when it is cancelled on a fast machine (a 56-core VM finished 128 x 128 at
+        # 4,096 samples between two polls); the cancel ends it on any machine, so a slower one costs no more time.
+        ctx["slow"] = bpy.data.images.new("Slow", 512, 512, is_data=True)
         ctx["slow_pixels"] = fx.pixels(ctx["slow"])
         ctx["d"] = bake(ctx["slow"], sources=[object_handle(ctx["high"])], extrusion=0.5, samples=4096, output="bakes/slow")
         harness.go("d")
@@ -167,8 +169,9 @@ def step(harness):
         harness.stopped("high_to_low_bake")
         record = ctx["d"]
         harness.progress_ok(record, "high_to_low_bake")
-        check("cancel_puts_the_pixels_back", record["status"] == "cancelled" and fx.pixels(ctx["slow"]) == ctx["slow_pixels"]
-              and "put back" in record["receipt"]["note"])
+        check("cancel_preserves_original_pixels", record["status"] == "cancelled"
+              and fx.pixels(ctx["slow"]) == ctx["slow_pixels"]
+              and record["receipt"]["note"] in {job_bakes.PUT_BACK, job_bakes.NOT_PUBLISHED})
         check("cancel_publishes_nothing", not (harness.workspace / "bakes/slow").exists() and harness.hidden_left() == []
               and "outputs" not in record["receipt"])
         check("selection_mode_and_material_unchanged_after_cancel", unchanged("cancel"))
@@ -191,8 +194,10 @@ def step(harness):
         harness.go("e2")
     elif phase == "e2" and ended(ctx["e2"]):
         record = ctx["e2"]
+        # The native write evidence says nothing was written even over unsaved pixels, so the reason is the same as
+        # for a clean image (before it, unsaved pixels hid whether the bake wrote, and the reason hedged).
         check("a_refused_bake_over_unsaved_pixels_is_not_done", record["status"] == "failed"
-              and "changed nothing" in record["reason"] and fx.pixels(ctx["slow"]) == ctx["slow_pixels"])
+              and "without baking" in record["reason"] and fx.pixels(ctx["slow"]) == ctx["slow_pixels"])
         ctx["cage"].modifiers.clear()
         # A second job on the result: the baked map drives the low material, whose own normals are baked next.
         pfx.wire_normal_map(ctx["material"], ctx["normal"])
@@ -236,7 +241,7 @@ def step(harness):
               and fx.is_png(harness.workspace / "bakes/new/LowPlane_Normal.png", 64, 64))
         check("selection_mode_and_material_unchanged_after_new_image", unchanged("new_image"))
         ctx["images_before"] = sorted(image.name for image in bpy.data.images)
-        ctx["i"] = harness.start_job(dict(ctx["new_arguments"], samples=4096, resolution=[128, 128]))[0]
+        ctx["i"] = harness.start_job(dict(ctx["new_arguments"], samples=4096, resolution=[512, 512]))[0]   # As "slow".
         check("a_second_new_image_gets_a_free_name", ctx["facts"][ctx["i"]["id"]]["images"] == ["LowPlane Normal 2"])
         harness.go("i")
     elif phase == "i" and harness.running_with_progress(ctx["i"]):

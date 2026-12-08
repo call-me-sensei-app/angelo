@@ -606,6 +606,21 @@ class AppTests(AgentFixture):
         self.assertEqual(earlier["conversation"], old.state["id"], "the earlier transcript stays readable")
         self.assertTrue(self.call("angelo_read", {"conversation": str(uuid.uuid4())})["isError"] is False)
 
+    def test_a_conversation_waiting_for_its_earlier_file_moves_when_the_app_works_on_another(self):
+        """A relaunch (each hidden-window session) restores the app's conversation waiting for the file it worked on;
+        the app opened another, so its message goes to a fresh conversation instead of being refused (ab-opus,
+        2026-11-26: a second hidden session's every send landed in the first file's conversation)."""
+        self.env.provider = TurnProvider(self.release, script=False)
+        self.call("angelo_send", {"message": "one"})
+        self.release.set()
+        old = self.conversation()
+        self.until(lambda: not old.turn_running())
+        old.awaited_file = {"id": "doc-a", "path": "/scenes/a.blend", "scene": "Scene"}
+        self.release.clear()
+        moved = self.call("angelo_send", {"message": "two"})["structuredContent"]
+        self.assertTrue(moved.get("moved"))
+        self.assertNotEqual(self.conversation().state["id"], old.state["id"])
+
     def test_without_the_window_the_agent_tools_say_how_to_go_on(self):
         self.env.requested = False   # Access off: the next pump keeps the listener closed.
         self.host.stop()

@@ -19,10 +19,12 @@
 
 #include "RNA_access.hh"
 
+#include "bpy_angelo_fingerprint.hh"
 #include "bpy_app_handlers.hh"
 #include "bpy_rna.hh"
 
 #include "BPY_extern.hh"
+#include "bpy_angelo_guard_confine.hh"
 
 namespace blender {
 static uint64_t handler_error_count = 0;
@@ -313,6 +315,66 @@ static PyTypeObject BPyPersistent_Type = {
 
 static PyObject *py_cb_array[BKE_CB_EVT_TOT] = {nullptr};
 
+/* -------------------------------------------------------------------- */
+/** \name What Blender Reads of a Handler
+ *
+ * A confined agent script's handler is held as the confinement's trampoline (doc/angelo/script_confinement.rst):
+ * the list keeps the trampoline, so the handler always runs confined, and what Blender reads of the handler (its
+ * persistence mark, its argument count) is read from the function the trampoline runs, as stock Blender reads it
+ * from the function itself. Reading runs nobody's code.
+ * \{ */
+
+/** `item` itself, or the callable it runs when it is a trampoline (borrowed). */
+static PyObject *handler_runs(PyObject *item)
+{
+  PyObject *inner = BPY_angelo_guard_deferred_function(item);
+  return inner ? inner : item;
+}
+
+/** The function whose persistence mark decides whether `item` survives a file load (borrowed), as stock Blender
+ * decides it for what the trampoline runs: that callable, or a bound method's function. */
+static PyObject *handler_persistence_function(PyObject *item)
+{
+  item = handler_runs(item);
+  if (PyMethod_Check(item)) {
+    if (PyObject *function = PyMethod_GET_FUNCTION(item)) {
+      item = function;
+    }
+  }
+  return item;
+}
+
+/** Whether `function` carries `bpy.app.handlers.persistent`'s mark. The function's dictionary is walked in its
+ * native storage rather than looked up: a lookup compares a colliding key with its own `__eq__`, which would run a
+ * confined script's code outside its confinement during a file load (and a dict subclass's overrides are never
+ * called either). A string key (a subclass too) counts when its characters are the mark's, compared without calling
+ * anything; any other key never counts. */
+static bool handler_marked_persistent(PyObject *function)
+{
+  if (!PyFunction_Check(function)) {
+    return false;
+  }
+  PyObject **dict_ptr = _PyObject_GetDictPtr(function);
+  if (dict_ptr == nullptr || *dict_ptr == nullptr || !PyDict_Check(*dict_ptr)) {
+    return false;
+  }
+  PyObject *key;
+  Py_ssize_t position = 0;
+  while (PyDict_Next(*dict_ptr, &position, &key, nullptr)) {
+    if (PyUnicode_Check(key) && PyUnicode_EqualToUTF8(key, PERMINENT_CB_ID)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool BPY_app_handlers_item_persistent(PyObject *item)
+{
+  return handler_marked_persistent(handler_persistence_function(item));
+}
+
+/** \} */
+
 static PyObject *make_app_cb_info()
 {
   PyObject *app_cb_info;
@@ -392,28 +454,16 @@ void BPY_app_handlers_reset(const bool do_all)
     }
   }
   else {
-    /* save string conversion thrashing */
-    PyObject *perm_id_str = PyUnicode_FromString(PERMINENT_CB_ID);
-
     for (pos = 0; pos < BKE_CB_EVT_TOT; pos++) {
       /* clear only items without PERMINENT_CB_ID */
       PyObject *ls = py_cb_array[pos];
       Py_ssize_t i;
 
       for (i = PyList_GET_SIZE(ls) - 1; i >= 0; i--) {
+        /* The entry stays as it is (a trampoline stays a trampoline); only its mark is read. */
         PyObject *item = PyList_GET_ITEM(ls, i);
 
-        if (PyMethod_Check(item)) {
-          PyObject *item_test = PyMethod_GET_FUNCTION(item);
-          if (item_test) {
-            item = item_test;
-          }
-        }
-
-        PyObject **dict_ptr;
-        if (PyFunction_Check(item) && (dict_ptr = _PyObject_GetDictPtr(item)) && (*dict_ptr) &&
-            (PyDict_GetItem(*dict_ptr, perm_id_str) != nullptr))
-        {
+        if (handler_marked_persistent(handler_persistence_function(item))) {
           /* keep */
         }
         else {
@@ -423,8 +473,6 @@ void BPY_app_handlers_reset(const bool do_all)
         }
       }
     }
-
-    Py_DECREF(perm_id_str);
   }
 
   PyGILState_Release(gilstate);
@@ -432,6 +480,8 @@ void BPY_app_handlers_reset(const bool do_all)
 
 static PyObject *choose_arguments(PyObject *func, PyObject *args_all, PyObject *args_single)
 {
+  /* A trampoline's function decides, as the function itself would; the call still goes through the trampoline. */
+  func = handler_runs(func);
   if (!PyFunction_Check(func)) {
     return args_all;
   }
@@ -454,6 +504,7 @@ void bpy_app_generic_callback(Main *main,
    * acquiring it every time adds overhead. The size is read again once the GIL is held. */
   if (PyList_GET_SIZE(cb_list) != 0) {
     const PyGILState_STATE gilstate = PyGILState_Ensure();
+    const ScopedAngeloProgramReadPause program_reads;
 
     const int num_arguments = 2;
     PyObject *args_all = PyTuple_New(num_arguments); /* save python creating each call */

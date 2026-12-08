@@ -71,22 +71,20 @@ class MetalDeviceQueue : public DeviceQueue {
   id<MTLCommandBuffer> mtlCommandBuffer_ = nil;
   id<MTLComputeCommandEncoder> mtlComputeEncoder_ = nil;
   id<MTLBlitCommandEncoder> mtlBlitEncoder_ = nil;
-  API_AVAILABLE(macos(10.14), ios(14.0))
-  id<MTLSharedEvent> shared_event_ = nil;
-  API_AVAILABLE(macos(10.14), ios(14.0))
-  MTLSharedEventListener *shared_event_listener_ = nil;
+  id<MTLFence> mtlFence_ = nil;
+  bool fence_pending_ = false;
+  int encoder_shared_mem_bytes_ = 0;
   MetalDispatchPipeline active_pipelines_[DEVICE_KERNEL_NUM];
 
-  dispatch_queue_t event_queue_;
-  dispatch_semaphore_t wait_semaphore_;
+  DeviceKernel last_enqueued_kernel_ = DEVICE_KERNEL_NUM;
+  MetalPipelineType last_enqueued_pso_type_ = PSO_GENERIC;
 
-  uint64_t shared_event_id_;
   uint64_t command_buffers_submitted_ = 0;
   uint64_t command_buffers_completed_ = 0;
   Stats &stats_;
 
-  void close_compute_encoder();
-  void close_blit_encoder();
+  void close_compute_encoder(bool signal_fence = false);
+  void close_blit_encoder(bool signal_fence = false);
 
   bool verbose_tracing_ = false;
   bool label_command_encoders_ = false;

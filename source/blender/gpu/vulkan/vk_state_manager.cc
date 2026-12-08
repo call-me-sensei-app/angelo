@@ -12,6 +12,7 @@
 #include "vk_shader.hh"
 #include "vk_storage_buffer.hh"
 #include "vk_texture.hh"
+#include "vk_uniform_buffer.hh"
 #include "vk_vertex_buffer.hh"
 
 #include "GPU_capabilities.hh"
@@ -61,53 +62,62 @@ void VKStateManager::texture_bind(Texture *texture, GPUSamplerState sampler, int
 
 void VKStateManager::texture_unbind(Texture *texture)
 {
-  textures_.unbind(texture);
-  is_dirty = true;
+  if (textures_.unbind(texture)) {
+    is_dirty = true;
+  }
 }
 
 void VKStateManager::texture_unbind_all()
 {
-  textures_.unbind_all();
-  is_dirty = true;
+  if (textures_.unbind_all()) {
+    is_dirty = true;
+  }
 }
 
 void VKStateManager::image_bind(Texture *texture_, int binding)
 {
   VKTexture *texture = unwrap(texture_);
-  images_.bind(texture, binding, TextureWriteFormat(texture->format_get()), this);
-  is_dirty = true;
+  if (images_.bind(texture, binding, TextureWriteFormat(texture->format_get()), this)) {
+    is_dirty = true;
+  }
 }
 
 void VKStateManager::image_unbind(Texture *texture_)
 {
   VKTexture *texture = unwrap(texture_);
-  images_.unbind(texture, this);
-  is_dirty = true;
+  if (images_.unbind(texture, this)) {
+    is_dirty = true;
+  }
 }
 
 void VKStateManager::image_unbind_all()
 {
-  images_.unbind_all();
-  image_formats.fill(TextureWriteFormat::Invalid);
-  is_dirty = true;
+  if (images_.unbind_all()) {
+    image_formats.fill(TextureWriteFormat::Invalid);
+    is_dirty = true;
+  }
 }
 
 void VKStateManager::uniform_buffer_bind(VKUniformBuffer *uniform_buffer, int binding)
 {
-  uniform_buffers_.bind(uniform_buffer, binding);
-  is_dirty = true;
+  const VkBuffer vk_handle = uniform_buffer ? uniform_buffer->vk_handle() : VK_NULL_HANDLE;
+  if (uniform_buffers_.bind(uniform_buffer, vk_handle, binding)) {
+    is_dirty = true;
+  }
 }
 
 void VKStateManager::uniform_buffer_unbind(VKUniformBuffer *uniform_buffer)
 {
-  uniform_buffers_.unbind(uniform_buffer);
-  is_dirty = true;
+  if (uniform_buffers_.unbind(uniform_buffer)) {
+    is_dirty = true;
+  }
 }
 
 void VKStateManager::uniform_buffer_unbind_all()
 {
-  uniform_buffers_.unbind_all();
-  is_dirty = true;
+  if (uniform_buffers_.unbind_all()) {
+    is_dirty = true;
+  }
 }
 
 void VKStateManager::texel_buffer_bind(VKVertexBuffer &vertex_buffer, int binding)
@@ -121,8 +131,9 @@ void VKStateManager::texel_buffer_bind(VKVertexBuffer &vertex_buffer, int bindin
 
 void VKStateManager::texel_buffer_unbind(VKVertexBuffer &vertex_buffer)
 {
-  textures_.unbind(&vertex_buffer);
-  is_dirty = true;
+  if (textures_.unbind(&vertex_buffer)) {
+    is_dirty = true;
+  }
 }
 
 void VKStateManager::storage_buffer_bind(BindSpaceStorageBuffers::Type resource_type,
@@ -130,20 +141,53 @@ void VKStateManager::storage_buffer_bind(BindSpaceStorageBuffers::Type resource_
                                          int binding,
                                          VkDeviceSize offset)
 {
-  storage_buffers_.bind(resource_type, resource, binding, offset);
-  is_dirty = true;
+  VkBuffer vk_handle = VK_NULL_HANDLE;
+  VkDeviceSize size = 0;
+  if (resource != nullptr) {
+    switch (resource_type) {
+      case BindSpaceStorageBuffers::Type::StorageBuffer: {
+        const VKStorageBuffer *storage_buffer = static_cast<const VKStorageBuffer *>(resource);
+        vk_handle = storage_buffer->vk_handle();
+        size = storage_buffer->usage_size_get();
+        break;
+      }
+      case BindSpaceStorageBuffers::Type::UniformBuffer: {
+        const VKUniformBuffer *uniform_buffer = static_cast<const VKUniformBuffer *>(resource);
+        vk_handle = uniform_buffer->vk_handle();
+        const VkDeviceSize ubo_size = uniform_buffer->size_in_bytes();
+        size = (ubo_size > offset) ? (ubo_size - offset) : 0;
+        break;
+      }
+      case BindSpaceStorageBuffers::Type::Buffer: {
+        const VKBuffer *buffer = static_cast<const VKBuffer *>(resource);
+        vk_handle = buffer->vk_handle();
+        const VkDeviceSize buffer_size = VkDeviceSize(buffer->size_in_bytes());
+        size = (buffer_size > offset) ? (buffer_size - offset) : 0;
+        break;
+      }
+      case BindSpaceStorageBuffers::Type::VertexBuffer:
+      case BindSpaceStorageBuffers::Type::IndexBuffer:
+      case BindSpaceStorageBuffers::Type::Unused:
+        break;
+    }
+  }
+  if (storage_buffers_.bind(resource_type, resource, vk_handle, binding, offset, size)) {
+    is_dirty = true;
+  }
 }
 
 void VKStateManager::storage_buffer_unbind(void *resource)
 {
-  storage_buffers_.unbind(resource);
-  is_dirty = true;
+  if (storage_buffers_.unbind(resource)) {
+    is_dirty = true;
+  }
 }
 
 void VKStateManager::storage_buffer_unbind_all()
 {
-  storage_buffers_.unbind_all();
-  is_dirty = true;
+  if (storage_buffers_.unbind_all()) {
+    is_dirty = true;
+  }
 }
 
 void VKStateManager::toplevelas_bind(VKTopLevelAS &tlas, int slot)
@@ -154,8 +198,9 @@ void VKStateManager::toplevelas_bind(VKTopLevelAS &tlas, int slot)
 
 void VKStateManager::toplevelas_unbind(void *resource)
 {
-  acceleration_structures_.unbind(resource);
-  is_dirty = true;
+  if (acceleration_structures_.unbind(resource)) {
+    is_dirty = true;
+  }
 }
 
 }  // namespace blender::gpu

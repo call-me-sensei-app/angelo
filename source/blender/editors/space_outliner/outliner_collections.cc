@@ -778,9 +778,29 @@ static wmOperatorStatus collection_link_exec(bContext *C, wmOperator *op)
                          &data);
 
   /* Effectively link the collections. */
+  int refused = 0;
   for (Collection *collection : data.collections_to_edit) {
     BKE_collection_child_add(bmain, active_collection, collection);
+    /* Angelo: a link refused for a dependency cycle keeps the collection's fake user, so it is not
+     * left with no user at all (lost on save). */
+    if (BKE_collection_child_find(active_collection, collection) == nullptr) {
+      refused++;
+      continue;
+    }
     id_fake_user_clear(&collection->id);
+  }
+  if (refused == 1) {
+    BKE_reportf(op->reports,
+                RPT_WARNING,
+                "1 collection not linked: it shows '%s', a dependency cycle",
+                BKE_collection_ui_name_get(active_collection));
+  }
+  else if (refused > 1) {
+    BKE_reportf(op->reports,
+                RPT_WARNING,
+                "%d collections not linked: each shows '%s', a dependency cycle",
+                refused,
+                BKE_collection_ui_name_get(active_collection));
   }
 
   DEG_id_tag_update(&active_collection->id, ID_RECALC_SYNC_TO_EVAL);
@@ -812,7 +832,7 @@ void OUTLINER_OT_collection_link(wmOperatorType *ot)
 /** \name Instance Collection
  * \{ */
 
-static wmOperatorStatus collection_instance_exec(bContext *C, wmOperator * /*op*/)
+static wmOperatorStatus collection_instance_exec(bContext *C, wmOperator *op)
 {
   Main *bmain = CTX_data_main(C);
   Scene *scene = CTX_data_scene(C);
@@ -838,6 +858,15 @@ static wmOperatorStatus collection_instance_exec(bContext *C, wmOperator * /*op*
 
   for (Collection *collection : data.collections_to_edit) {
     while (BKE_collection_cycle_find(active_lc->collection, collection)) {
+      /* Angelo: the scene collection itself is shown by what is instanced (through a nested
+       * instancer): no collection of this view layer can take the instance. */
+      if (active_lc->collection->flag & COLLECTION_IS_MASTER) {
+        BKE_reportf(op->reports,
+                    RPT_ERROR,
+                    "Cannot instance '%s': it shows the scene's collection, a dependency cycle",
+                    collection->id.name + 2);
+        return OPERATOR_CANCELLED;
+      }
       active_lc = BKE_layer_collection_activate_parent(view_layer, active_lc);
     }
   }
@@ -847,6 +876,7 @@ static wmOperatorStatus collection_instance_exec(bContext *C, wmOperator * /*op*
     Object *ob = object::add_type(
         C, OB_EMPTY, collection->id.name + 2, scene->cursor.location, nullptr, false, 0);
     ob->instance_collection = collection;
+    BKE_collection_object_instancing_changed(bmain, ob); /* Angelo: #CollectionRuntime::shown. */
     ob->empty_drawsize = U.collection_instance_empty_size;
     ob->transflag |= OB_DUPLICOLLECTION;
     id_us_plus(&collection->id);

@@ -2,40 +2,23 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Codex typed plans: a GPT edit ends with one structured final message (toolset 30).
 
-A GPT edit used to take two model rounds after the request: one wrote the
-program in code mode's ``exec``, and after the host committed and verified it,
-another only wrote the closing message (2.5-2.7 s of a 7.8-9.0 s edit in
-recorded runs, doc/angelo/gpt_launch.rst). A Claude typed plan has no such
-round: Claude Code returns the plan as structured output and the host runs it
-and writes the reply (providers.ClaudeProvider).
-
-A Codex chat thread on an OpenAI connection now does the same. Every
-``turn/start`` sends ``outputSchema`` (``output_schema``), a strict variant of the Claude plan
-schema (``plan_schema.plan_document`` -> ``strict_schema``) limited to
-``PLAN_TOOLS``, which Codex passes to the model as a strict ``json_schema``
-response format. The turn's final message is ``{reply, operations}``; tools are
-still called from ``exec`` within the turn (reads, schema lookups, views,
-reviewed Python, an edit whose result a later step reads). After ``turn/completed`` the host
-decodes the plan (``strict_schema.decode``), validates it exactly
-(``plan_validation.plan_problems``), runs it, and ends the request with its
-verified summary (``claude_outcomes.certified_completion``). A rejected plan or
-a program that failed on its stage changes nothing and goes back once or twice
-for a fix, as for Claude.
-
-The schema is byte-identical on every turn of a thread: OpenAI caches
-``text.format`` with the prompt prefix. Voice threads, collaborators, prompt
-enhancement and external (non-OpenAI) connections keep the previous contract.
+Every ``turn/start`` on an OpenAI Codex chat thread sends ``outputSchema`` (``output_schema``),
+a strict variant of ``plan_schema.plan_document`` limited to ``PLAN_TOOLS`` (edits, standalone
+verification, and bounded visual inspection via ``angelo_view``). After ``turn/completed``, the
+host decodes the plan, screens it with ``plan_validation.screen_plan`` (enforcing the same
+bounded view budget as Claude plans), runs it in order, and ends with its verified summary.
+The schema is byte-identical on every turn of a thread so OpenAI caches it with the prompt prefix.
 """
 
 import functools
 import json
-import re
 import threading
 import uuid
 
 from .action_schema_types import stored_forms
-from . import plan_steps, steering_delivery, tool_deadlines
+from . import plan_notice, plan_steps, steering_delivery, tool_deadlines
 from .claude_stream import STATUS_PLAN, STATUS_THINKING, THINKING_SECONDS as PROGRESS_SECONDS
+from .codex_plan_stream import ReplyStream  # (split for size: streamed plan reply)
 from .plan_bindings import OwnCommits
 from .live_throttle import Latest
 from .plan_progress import PlanProgress, status as plan_status
@@ -48,12 +31,12 @@ from .strict_shapes import annotate
 from .tool_specs import READ_ONLY_TOOLS, TOOL_MAP, TOOLS, PART_NAMES, cube_batch, note_reports
 from .ui_text import n_, notice
 
-# Reviewed Python and file effects stay in-turn: their result is what the model needs next.
-IN_TURN_ONLY = frozenset({"angelo_execute_python", "angelo_write_file", "angelo_delete_file", "angelo_context_folder_write"})
-# Edits a plan may end a turn with, and the standalone verification that proves one.
+IN_TURN_ONLY = frozenset({"angelo_execute_python", "angelo_write_file", "angelo_delete_file",   # Reviewed Python and
+                          "angelo_context_folder_write", "angelo_attachment_file"})   # files: the model needs them next.
+# Edits a plan may end a turn with, standalone verification, and bounded visual inspection.
 PLAN_TOOLS = frozenset(tool["name"] for tool in TOOLS
                        if tool["name"] not in READ_ONLY_TOOLS and tool["name"] not in IN_TURN_ONLY
-                       ) | {"angelo_scene_verify"} | (PART_NAMES & frozenset(TOOL_MAP))   # A worker's report (P1-6 M1).
+                       ) | {"angelo_scene_verify", "angelo_view"} | (PART_NAMES & frozenset(TOOL_MAP))   # A worker's report (P1-6 M1).
 MAX_OPERATIONS = 64
 # Fragments shared through $defs from this size; smaller than the Claude plan's
 # 100 bytes because the strict variant repeats its null wrappers.
@@ -82,8 +65,8 @@ that fails on its stage, changes nothing and comes back once for a fix.
 SUPERSEDED = ("Only the operations of your turn's last message run. An earlier message listed operations that the "
               "last one does not repeat, so nothing ran and nothing changed. Submit the whole plan in your final message.")
 SHAPE = "Your final message was not a plan: it needs exactly a reply string and an operations list (at most 64)."
-NOT_CERTIFIED = n_("Native plan completed. Tool read-backs are shown above; scene edits have Undo, "
-                   "external effects do not.")
+NOT_CERTIFIED = n_("Native plan completed. Tool read-backs are shown above; check them for what changed and what "
+                   "Undo covers.")
 
 
 def plan_tools(allowed=None):
@@ -149,87 +132,6 @@ def parse_plan(text, allowed=None):
         return decode(value, ordinary_schema(allowed)), None
     except StrictDecodeError as error:
         return None, "Your plan's %s. Write that object as a JSON string." % error
-
-
-_REPLY_START = re.compile(r'\s*\{\s*"reply"\s*:\s*"')
-_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
-
-
-class ReplyStream:
-    """The text a plan message shows as it streams.
-
-    A JSON message streams only its reply (strict outputs keep the schema's
-    key order, reply first); raw JSON never reaches the chat. A message that
-    does not start with ``{`` is a plain answer and streams as it is.
-    """
-
-    def __init__(self):
-        self.buffer, self.position, self.done, self.plain = "", None, False, False
-
-    def feed(self, delta):
-        if not isinstance(delta, str):
-            return ""
-        if self.plain:
-            return delta
-        if self.done:
-            return ""
-        self.buffer += delta
-        if self.position is None:
-            stripped = self.buffer.lstrip()
-            if stripped and not stripped.startswith("{"):
-                self.plain, self.done = True, True
-                return self.buffer
-            match = _REPLY_START.match(self.buffer)
-            if match is None:
-                compact = re.sub(r"\s+", "", self.buffer)
-                self.done = not '{"reply":"'.startswith(compact)
-                return ""
-            self.position = match.end()
-        text, index, buffer = [], self.position, self.buffer
-        while index < len(buffer):
-            character = buffer[index]
-            if character == '"':
-                self.done = True
-                break
-            if character != "\\":
-                text.append(character)
-                index += 1
-                continue
-            if index + 1 >= len(buffer):
-                break
-            escape = buffer[index + 1]
-            if escape != "u":
-                text.append(_ESCAPES.get(escape, escape))
-                index += 2
-                continue
-            code, used = self._unicode(buffer, index)
-            if used == 0:
-                break
-            text.append(code)
-            index += used
-        self.position = index
-        return "".join(text)
-
-    def _unicode(self, buffer, index):
-        """``(text, characters used)`` for a ``\\uXXXX`` escape (and its low surrogate), or ``("", 0)`` to wait."""
-        if index + 6 > len(buffer):
-            return "", 0
-        try:
-            code = int(buffer[index + 2:index + 6], 16)
-        except ValueError:
-            self.done = True
-            return "", 0
-        if not 0xD800 <= code < 0xDC00:
-            return chr(code), 6
-        if index + 12 > len(buffer):
-            return "", 0
-        try:
-            low = int(buffer[index + 8:index + 12], 16) if buffer[index + 6:index + 8] == "\\u" else -1
-        except ValueError:
-            low = -1
-        if 0xDC00 <= low < 0xE000:
-            return chr(0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)), 12
-        return "�", 6
 
 
 class PlanTurns:
@@ -308,25 +210,19 @@ def _native_call(provider, context, fence, name, arguments):
 
 
 def emit_summary(context, reply, calls, *, emit_uncertified=False, completions=None):
-    """End a turn whose edits ran with the host's account of them.
-
-    ``calls`` are in-turn calls (only when the final ``reply`` is empty, which
-    then would be the closing message) or a plan's operations (``reply`` "").
-    A certified summary when host checks prove every edit
-    (``claude_outcomes.certified_completion``), otherwise, if
-    ``emit_uncertified``, the plain notice a Claude plan ends with.
-    """
+    """End a turn whose edits ran with the host's verified summary (or plain notice if uncertified); True if posted."""
     from .claude_outcomes import certified_completion
     if (reply or "").strip() or not calls or context.cancelled:
-        return
+        return False
     from .program_completion import completions_for
     completions = completions if completions is not None else completions_for(context, [result for _, result in calls])
     summary = certified_completion([call for call, _ in calls], [result for _, result in calls], completions=completions,
                                    read_only=lambda name: name in READ_ONLY_TOOLS)
-    if summary is not None:
-        context.emit("message", {"role": "system", "text": summary, "host_summary": True})
-    elif emit_uncertified:
-        context.emit("message", {"role": "system", **notice(NOT_CERTIFIED)})
+    if summary is None and not emit_uncertified:
+        return False   # Uncertified: what the operations' own results say they did (plan_notice), never "applied" blindly.
+    context.emit("message", {"role": "system", "text": summary, "host_summary": True} if summary is not None else
+                 {"role": "system", **notice(plan_notice.completed(*plan_notice.split(calls)))})
+    return True
 
 
 _BINDINGS = ("read_set", "write_set", "revision")
@@ -355,12 +251,14 @@ def finish(provider, turns, context, fence, native_id, status):
     after earlier items committed. The last gets their receipts and a fresh
     observation (``continuation_prompt``).
     """
+    from .claude_evidence import ClaudeVisualEvidence
     from .claude_outcomes import correctable_failure
     from .plan_schema import PlanRejected, rejection_prompt, staged_rejection_prompt
-    from .plan_validation import plan_problems
+    from .plan_validation import screen_plan
     from .plan_recovery import FAILED_EDIT_CORRECTIONS
     from .providers import CLAUDE_PLAN_REJECTIONS
     rejections = failed_edits = 0   # Rejected plans and failed edits that changed nothing: counted apart (plan_recovery).
+    evidence = ClaudeVisualEvidence(getattr(context, "references", None))
     while True:
         from .program_completion import completions_for
         incoming = provider.turn_calls()
@@ -373,8 +271,10 @@ def finish(provider, turns, context, fence, native_id, status):
         item, plan, problem = turns.final_plan()
         operations, shown = [], problem   # shown: what the person reads, never the prompt's schemas (as Claude's).
         if problem is None:
-            problems, operations = plan_problems(plan["operations"], plan_tools(turns.allowed),
-                                                 getattr(context, "resolve_call", None))
+            screened = screen_plan(plan["operations"], plan_tools(turns.allowed),
+                                   getattr(context, "resolve_call", None), evidence.problem)
+            problems = screened.problems or screened.alone()
+            operations = [] if problems else screened.dispatched()
             if problems:
                 getattr(context, "record_refused_plan", lambda *_: None)(plan["operations"], problems)
                 shown, problem = "\n".join(problems), rejection_prompt(problems, plan["operations"], *REFERENCE)
@@ -390,12 +290,15 @@ def finish(provider, turns, context, fence, native_id, status):
         if not operations:
             if turns.ran:  # A correction with nothing left to do: the host's account of what ran.
                 emit_summary(context, "", turns.ran, emit_uncertified=True, completions=turns.ran_completions)
-            else:
-                emit_summary(context, plan["reply"], turns.calls, completions=turns.call_completions)
+            elif (not emit_summary(context, plan["reply"], turns.calls, completions=turns.call_completions) and not
+                  (plan["reply"] or "").strip() and not context.cancelled):
+                # Repeats only/nothing, blank, uncertified: never silence. The turn's end posts the one closing row once
+                # it knows whether it accounts for a waiting step (turn_end.ending; #101, reviews 42f15d3b352/018b3d5b61c).
+                context.blank_ending = True
             return status
         # Until a later message's handoff carries these results, the thread lacks them (Controller).
         context.emit("message_complete", {"item": item or "codex-plan", "text": plan["reply"], "plan_operations": True})
-        executed, results, failed = _run(provider, context, fence, operations, OwnCommits(turns.calls + turns.ran))
+        executed, results, failed = _run(provider, context, fence, operations, OwnCommits(turns.calls + turns.ran), evidence)
         if failed is None:
             # As after a Claude plan: the reply came first, the host's account of the plan follows.
             turns.ran.extend(zip(executed, results))
@@ -403,6 +306,8 @@ def finish(provider, turns, context, fence, native_id, status):
             emit_summary(context, "", turns.ran, emit_uncertified=True, completions=turns.ran_completions)
             return "completed" if _current(provider, context, fence) else "interrupted"
         problem, failure_status = failed
+        if not results:   # Stopped before the first result was recorded (42f15d3b352: results[-1] raised IndexError).
+            return failure_status
         index = len(results) - 1
         turns.ran.extend(zip(executed[:index], results[:index]))
         turns.ran_completions.extend(completions_for(context, results[:index]))
@@ -423,29 +328,45 @@ def finish(provider, turns, context, fence, native_id, status):
                 prompt = continuation_prompt(context, executed, results, _observation(provider, context, fence))
             status = steering_delivery.plan_turn(provider, native_id, prompt, turns)
             continue
-        context.emit("message", {"role": "system", "text": problem})
+        from .stopped_request import decision_row   # The person's own Decline is said to them, as on Claude's routes.
+        row = decision_row(executed, results, problem, context)
+        context.emit("message", row or {"role": "system", "text": problem})
         return failure_status
 
 
-def _run(provider, context, fence, operations, own):
+def _run(provider, context, fence, operations, own, evidence=None):
     """Run a validated plan in order: ``(executed, results, failure)``.
 
-    ``executed`` are the operations as dispatched (cube/location-only plans as one ``angelo_apply_batch``, as for
-    Claude, a worker's progress reports on its tile once that commits); ``failure`` is ``(problem, status)`` at the
-    first failed result, or None. Each item is bound, just before it runs, past the revisions the request's own
-    commits replaced (``own``, plan_bindings): a plan is resolved before its first item, so a later item editing the
-    same object would otherwise carry the pre-commit revision and be refused as changed.
+    Rebinds revisions past own commits, resolves intra-plan ``$alias`` references from earlier
+    committed programs, and executes optional ``post_views`` inline after an APPLY commit.
     """
     from .claude_outcomes import native_result_problem
+    from .program_run import extract_created_aliases, record_view_budget, resolve_plan_aliases, run_post_views
     if (cubes := cube_batch(planned := operations)) is not None:   # Reports aside (N2), shown once it commits (P5).
         operations = [{"tool": "angelo_apply_batch", "arguments": {"operations": cubes}}]
-    operations, results = list(operations), []
+    operations, results, plan_aliases = list(operations), [], {}
     observe = getattr(context, "observe_result", None)
     for index, operation in enumerate(operations):
         if not _current(provider, context, fence):
             return operations, results, ("Stopped before the rest of the plan ran.", "interrupted")
-        operation = operations[index] = own.rebind(operation)
+        operation = own.rebind(operation)
+        operation, alias_error = resolve_plan_aliases(operation, plan_aliases)
+        operations[index] = operation
+        if alias_error is not None:
+            results.append({"error": alias_error, "error_code": "VALIDATION", "scene_changed": False})
+            return operations, results, (alias_error, "interrupted")
         result = _native_call(provider, context, fence, operation["tool"], operation["arguments"])
+        if operation["tool"] == "angelo_view" and not result.get("error"):
+            record_view_budget(evidence, operation, result)
+        elif operation["tool"] == "angelo_scene_program" and isinstance(result, dict):
+            plan_aliases.update(extract_created_aliases(result))
+            if operation["arguments"].get("post_views"):
+                result = run_post_views(
+                    operation, result,
+                    lambda op: _native_call(provider, context, fence, op["tool"], op["arguments"]),
+                    lambda: _current(provider, context, fence), evidence=evidence, in_place=True)
+                if result is None:
+                    return operations, results, ("Stopped before the rest of the plan ran.", "interrupted")
         results.append(result)
         own.record(operation, result)
         if callable(observe):

@@ -52,6 +52,7 @@ struct Light : public LightData, NonCopyable {
  public:
   bool initialized = false;
   bool used = false;
+  bool custom_attenuation = false;
 
   /** Pointers to source Shadow. Type depends on `LightData::type`. */
   ShadowDirectional *directional = nullptr;
@@ -73,6 +74,7 @@ struct Light : public LightData, NonCopyable {
     *static_cast<LightData *>(this) = other;
     this->initialized = other.initialized;
     this->used = other.used;
+    this->custom_attenuation = other.custom_attenuation;
     this->directional = other.directional;
     this->punctual = other.punctual;
     this->shadow_set_membership = other.shadow_set_membership;
@@ -154,6 +156,8 @@ class LightModule {
   int local_lights_len_ = 0;
   /** Sun plus local lights count for convenience. */
   int lights_len_ = 0;
+  int prev_sun_lights_len_ = -1;
+  int prev_local_lights_len_ = -1;
 
   /**
    * Light Culling
@@ -177,6 +181,8 @@ class LightModule {
   uint total_word_count_ = 0;
   /** Flipped state of the view being processed. True for planar probe views. */
   bool view_is_flipped_ = false;
+  /** True if `culling_zbin_buf_` already holds the empty sentinel (0x0000FFFFu). */
+  bool zbin_cleared_empty_ = false;
 
   /** Update light on the GPU after culling. Ran for each sample. */
   PassSimple update_ps_ = {"LightUpdate"};

@@ -46,7 +46,9 @@ report = {'success': False, 'phase': 'starting', 'checks': {}, 'online': ONLINE,
                                           'product reserved-provenance refusal/restore is exercised below'],
           'binary_hash': bpy.app.build_hash.decode(), 'blender_version': bpy.app.version_string,
           'source': str(ROOT), 'measurements': {}, 'imports': {}, 'downloads': {}}
-assert Path(assets.__file__).is_relative_to(ROOT), 'Fixture did not load the source under test'
+# The source under test: the checkout's files, or the app's startup copy only when it is those files byte for byte.
+from eval_addon_source import verified_module_origin  # noqa: E402
+report['add_on_origin'] = verified_module_origin(assets, require_checkout_match=True)
 assert Path(essentials_dirty_undo.__file__).resolve().parent == Path(__file__).resolve().parent
 report['source_sha256'] = {name: hashlib.sha256((ROOT / 'scripts/addons_core/angelo_agent' / (name + '.py')).read_bytes()).hexdigest()
                          for name in ('blender_assets', 'blender_asset_index', 'blender_asset_import',
@@ -55,7 +57,7 @@ report['source_sha256'] = {name: hashlib.sha256((ROOT / 'scripts/addons_core/ang
                                       'library_spec', 'library_agent', 'library_approvals')}
 for name in report['source_sha256']:
     module = importlib.import_module('angelo_agent.' + name)
-    assert Path(module.__file__).resolve().is_relative_to(ROOT), f'{name} was not loaded from this checkout'
+    verified_module_origin(module, require_checkout_match=True)
 checks = report['checks']
 report['fixture_sha256'] = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
                            for path in (Path(__file__).resolve(), Path(essentials_dirty_undo.__file__).resolve())}

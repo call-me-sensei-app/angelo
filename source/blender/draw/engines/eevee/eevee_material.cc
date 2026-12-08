@@ -372,7 +372,7 @@ MaterialArray &MaterialModule::material_array_get(const ObjectHandle &ob_handle,
   material_array_.materials.clear();
   material_array_.gpu_materials.clear();
 
-  const int materials_len = BKE_object_material_used_with_fallback_eval(*ob);
+  const int materials_len = DRW_object_material_used_for_drawing(*ob);
 
   for (auto i : IndexRange(materials_len)) {
     blender::Material *blender_mat = (material_override) ? material_override :

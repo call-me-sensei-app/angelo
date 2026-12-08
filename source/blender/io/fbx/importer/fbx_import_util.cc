@@ -6,6 +6,9 @@
  * \ingroup fbx
  */
 
+#include <algorithm>
+#include <cmath>
+
 #include "BKE_idprop.hh"
 #include "BKE_object.hh"
 #include "BKE_object_types.hh"
@@ -22,6 +25,11 @@ namespace blender::io::fbx {
 const char *get_fbx_name(const ufbx_string &name, const char *def)
 {
   return name.length > 0 ? name.data : def;
+}
+
+bool matrix_fits_float(const ufbx_matrix &matrix)
+{
+  return std::ranges::all_of(matrix.v, fits_float);
 }
 
 void matrix_to_m44(const ufbx_matrix &src, float dst[4][4])
@@ -46,7 +54,8 @@ void matrix_to_m44(const ufbx_matrix &src, float dst[4][4])
 
 ufbx_matrix calc_bone_pose_matrix(const ufbx_transform &local_xform,
                                   const ufbx_node &node,
-                                  const ufbx_matrix &local_bind_inv_matrix)
+                                  const ufbx_matrix &local_bind_inv_matrix,
+                                  const ufbx_matrix *axis_correction)
 {
   ufbx_transform xform = local_xform;
 
@@ -62,7 +71,53 @@ ufbx_matrix calc_bone_pose_matrix(const ufbx_transform &local_xform,
   /* Transformed to the bind transform in joint-local space. */
   ufbx_matrix matrix = ufbx_transform_to_matrix(&xform);
   matrix = ufbx_matrix_mul(&local_bind_inv_matrix, &matrix);
+  if (axis_correction != nullptr) {
+    /* The bone's frame is the joint's turned by C (rest = bind * C), so its pose basis is
+     * inv(C) * basis * C: the posed bone stays where the joint is, turned the same way. */
+    const ufbx_matrix inverse = ufbx_matrix_invert(axis_correction);
+    matrix = ufbx_matrix_mul(&matrix, axis_correction);
+    matrix = ufbx_matrix_mul(&inverse, &matrix);
+  }
   return matrix;
+}
+
+std::optional<ufbx_matrix> bone_axis_correction_for(const ufbx_vec3 &direction)
+{
+  const ufbx_real length = std::sqrt(direction.x * direction.x + direction.y * direction.y +
+                                      direction.z * direction.z);
+  if (length < 1e-8) {
+    return std::nullopt;
+  }
+  const ufbx_vec3 d = {direction.x / length, direction.y / length, direction.z / length};
+  if (d.y >= 0.7071) {
+    return std::nullopt;
+  }
+  /* Candidate axes with the frame that maps +Y onto them (columns: where X, Y, Z go). */
+  struct Turn {
+    ufbx_real dot;
+    ufbx_vec3 x, y, z;
+  };
+  const Turn turns[5] = {
+      {d.x, {0, -1, 0}, {1, 0, 0}, {0, 0, 1}},   /* +X: -90 degrees about Z. */
+      {-d.x, {0, 1, 0}, {-1, 0, 0}, {0, 0, 1}},  /* -X: +90 degrees about Z. */
+      {d.z, {1, 0, 0}, {0, 0, 1}, {0, -1, 0}},   /* +Z: +90 degrees about X. */
+      {-d.z, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}},  /* -Z: -90 degrees about X. */
+      {-d.y, {-1, 0, 0}, {0, -1, 0}, {0, 0, 1}}, /* -Y: 180 degrees about Z. */
+  };
+  const Turn *best = &turns[0];
+  for (const Turn &turn : turns) {
+    if (turn.dot > best->dot) {
+      best = &turn;
+    }
+  }
+  if (best->dot < 0.8) {
+    return std::nullopt;
+  }
+  ufbx_matrix result = ufbx_identity_matrix;
+  result.cols[0] = best->x;
+  result.cols[1] = best->y;
+  result.cols[2] = best->z;
+  return result;
 }
 
 void ufbx_matrix_to_obj(const ufbx_matrix &mtx, Object *obj)
@@ -91,16 +146,20 @@ void node_matrix_to_obj(const ufbx_node *node, Object *obj, const FbxElementMapp
     Object *arm = mapping.bone_to_armature.lookup_default(parbone, nullptr);
     if (arm != nullptr) {
       ufbx_matrix offset_mtx = ufbx_identity_matrix;
-      offset_mtx.cols[3].y = -mapping.bone_to_length.lookup_default(parbone, 0.0);
       if (mapping.node_is_blender_bone.contains(node)) {
         /* The node itself is a "fake bone", in which case parent it to the matching
          * fake bone, and matrix is just what puts transform at the bone tail. */
         parbone = node;
-        mtx = offset_mtx;
+        mtx = ufbx_identity_matrix;
       }
-      else {
-        mtx = ufbx_matrix_mul(&offset_mtx, &mtx);
+      offset_mtx.cols[3].y = -mapping.bone_to_length.lookup_default(parbone, 0.0);
+      /* A bone turned to point at its children has the joint's frame turned by C: the child's
+       * transform relative to the bone is inv(C) * (relative to the joint). */
+      if (const ufbx_matrix *correction = mapping.bone_to_axis_correction.lookup_ptr(parbone)) {
+        const ufbx_matrix inverse = ufbx_matrix_invert(correction);
+        mtx = ufbx_matrix_mul(&inverse, &mtx);
       }
+      mtx = ufbx_matrix_mul(&offset_mtx, &mtx);
 
       obj->parent = arm;
       obj->partype = PARBONE;

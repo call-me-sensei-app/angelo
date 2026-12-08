@@ -270,6 +270,29 @@ class CheckpointRestoreUITests(unittest.TestCase):
         self.active.checkpoints.restore_since.side_effect = restore_files
         return owner, native
 
+    def test_a_held_document_refuses_before_preparation_or_quiescing(self):
+        from angelo_agent.checkpoint_recovery import CheckpointRecovery
+        owner, native = self.bundle()
+        native.quiesce_jobs = Mock()
+        reason = "Angelo can't replace the open file from code that a running job, timer or scene update runs."
+        gate = Mock(return_value=reason)
+        with (patch.object(CheckpointRecovery, 'prepare') as prepare,
+              patch.dict(sys.modules, {'_bpy': SimpleNamespace(_angelo_checkpoint=native,
+                                                               _angelo_document_replacement_refusal=gate)})):
+            self.assertEqual(flow.execute_restore(self.ui, self.operator), {'CANCELLED'})
+        gate.assert_called_once_with()
+        prepare.assert_not_called()
+        native.quiesce_jobs.assert_not_called()
+        self.ui.capture_checkpoint.assert_not_called()
+        self.assertNotIn(('prepare-native',), self.timeline)
+        self.assertIn(reason, self.operator.report.call_args.args[1])
+
+    def test_the_gate_binding_is_registered_under_the_name_restore_asks(self):
+        # Restore reads the binding with getattr (host fixtures stub _bpy without it); this pins the name in bpy.cc.
+        root = Path(__file__).resolve().parents[3]
+        source = (root / 'source/blender/python/intern/bpy.cc').read_text(encoding='utf-8')
+        self.assertIn('{"_angelo_document_replacement_refusal",', source)
+
     def test_bundle_native_preparation_precedes_real_safety_handoff_and_saved_notice(self):
         from angelo_agent.checkpoint_recovery import CheckpointRecovery
         owner, native = self.bundle()
@@ -521,6 +544,22 @@ class CheckpointRestoreUITests(unittest.TestCase):
         native.capture_release.assert_called_once()
         native.close_restore.assert_called_once()
         owner.close.assert_called_once()
+
+    def test_document_replacement_gate_refuses_before_quiescing_or_capturing(self):
+        native = SimpleNamespace(quiesce_jobs=Mock())
+        refusal = "Another operation is using the scene; try again once that code has finished."
+        gate = SimpleNamespace(_angelo_checkpoint=native, _angelo_document_replacement_refusal=Mock(return_value=refusal))
+        with patch.dict(sys.modules, {'_bpy': gate}):
+            self.assertEqual(flow.execute_restore(self.ui, self.operator), {'CANCELLED'})
+        gate._angelo_document_replacement_refusal.assert_called_once_with()
+        self.operator.report.assert_called_once_with({'ERROR'}, refusal)
+        native.quiesce_jobs.assert_not_called()
+        self.ui.capture_checkpoint.assert_not_called()
+        self.ui.bpy.ops.wm.open_mainfile.assert_not_called()
+        gate._angelo_document_replacement_refusal.return_value = None
+        with patch.dict(sys.modules, {'_bpy': gate}):
+            self.assertEqual(flow.execute_restore(self.ui, self.operator), {'FINISHED'})
+        self.assertEqual(gate._angelo_document_replacement_refusal.call_count, 2)
 
     def test_bundle_preopen_notice_failure_releases_safety_without_replacement(self):
         from angelo_agent.checkpoint_recovery import CheckpointRecovery

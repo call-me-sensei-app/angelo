@@ -102,6 +102,13 @@ void wm_window_ghostwindows_ensure(wmWindowManager *wm);
  */
 void wm_window_ghostwindows_remove_invalid(bContext *C, wmWindowManager *wm);
 void wm_window_events_process(const bContext *C);
+/**
+ * One pass over the window manager's timers (run by #wm_window_events_process): runs the due ones
+ * (a job's step, autosave, notifier and window timers). Angelo: exposed for its GTest
+ * (wm_angelo_document_gate_test.cc): a timer removed during a pass stays listed, tagged, until the
+ * outermost pass ends. Returns whether a window event was added; \a sleep_us_p may be lowered.
+ */
+bool wm_window_timers_process(const bContext *C, int *sleep_us_p);
 
 void wm_window_clear_drawable(wmWindowManager *wm);
 void wm_window_make_drawable(wmWindowManager *wm, wmWindow *win);
@@ -112,7 +119,9 @@ void wm_window_reset_drawable();
 
 void wm_window_raise(wmWindow *win);
 void wm_window_lower(wmWindow *win);
-void wm_window_set_size(wmWindow *win, int width, int height);
+
+/** Set the GHOST client size and return the backend's result. */
+bool wm_window_set_size(wmWindow *win, int width, int height);
 /**
  * \brief Push rendered buffer to the screen.
  */

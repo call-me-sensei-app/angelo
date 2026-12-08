@@ -31,7 +31,7 @@ the person's approval", so they share the ``approval`` kind.
 import ctypes
 from contextlib import contextmanager
 
-from .key_store import COMMENT, SERVICE, KeyStoreError
+from .key_store import COMMENT, MUTATION_CONFIRMED, MUTATION_MAYBE, MUTATION_NONE, SERVICE, KeyStoreError
 
 SECURITY_PATH = "/System/Library/Frameworks/Security.framework/Security"
 CORE_FOUNDATION_PATH = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
@@ -58,12 +58,12 @@ _NEEDS_APPROVAL = frozenset({-25293, -25244})
 class KeychainError(KeyStoreError):
     """A Security call failed. Carries an OSStatus and a fixed, secret-free message."""
 
-    def __init__(self, status, interactive=False):
+    def __init__(self, status, interactive=False, *, mutated=None):
         self.status = int(status)
         kind, message = _ERRORS.get(self.status, ("failed", "Keychain error"))
         if self.status in _NEEDS_APPROVAL and not interactive:
             kind, message = "approval", "This app build needs Keychain approval for this item"
-        super().__init__(kind, message, "OSStatus %d" % self.status)
+        super().__init__(kind, message, "OSStatus %d" % self.status, mutated=mutated)
 
 
 class Const:
@@ -132,21 +132,29 @@ class MacKeychain:
         data = str(secret).encode("utf-8")
         attributes = {Const("kSecValueData"): data, Const("kSecAttrLabel"): label,
                       Const("kSecAttrDescription"): self.service, Const("kSecAttrComment"): self.comment}
-        with self._interaction(interactive):
-            status = self.framework.add({**_query(self.service, account), **attributes})
-            if status == DUPLICATE_ITEM:
-                status = self.framework.update(_query(self.service, account),
-                                               {Const("kSecValueData"): data, Const("kSecAttrLabel"): label})
+        mutated = MUTATION_NONE
+        try:
+            with self._interaction(interactive):
+                status = self.framework.add({**_query(self.service, account), **attributes})
+                if status == DUPLICATE_ITEM:
+                    status = self.framework.update(_query(self.service, account),
+                                                   {Const("kSecValueData"): data, Const("kSecAttrLabel"): label})
+                if status == SUCCESS:
+                    mutated = MUTATION_CONFIRMED
+        except KeychainError as error:
+            error.mutated = mutated
+            raise
         if status != SUCCESS:
-            raise KeychainError(status, interactive)
+            raise KeychainError(status, interactive, mutated=MUTATION_NONE)
         try:
             stored = self.read(account, interactive)
         except KeychainError as error:
             if error.kind == "approval":
                 return False
+            error.mutated = MUTATION_CONFIRMED
             raise
         if stored != str(secret):
-            raise KeychainError(-26275)  # Saved value did not read back; report, never echo it.
+            raise KeychainError(-26275, mutated=MUTATION_MAYBE)  # Saved value did not read back; report, never echo it.
         return True
 
     def delete(self, account, interactive=False):

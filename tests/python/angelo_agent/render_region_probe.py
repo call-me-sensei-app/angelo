@@ -26,6 +26,8 @@ import sys
 import time
 from pathlib import Path
 
+import eval_addon_source as addon_source  # The add-on the suite imports: the checkout's or the app's own.
+
 HERE = Path(__file__).resolve().parent
 SUITE = HERE / "test_blender_render_region_pixels.py"
 LOG_ARGS = ["--log", "render.region", "--log-level", "debug"]
@@ -80,7 +82,9 @@ def run(executable, out, name):
     started = time.monotonic()
     with open(folder / "run.log", "w", encoding="utf-8", errors="replace") as log:
         try:
-            code = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, env=env, timeout=TIMEOUT).returncode
+            code = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT,
+                                  env=env if "--stock" in suite_args else addon_source.child_env(env, executable),
+                                  timeout=TIMEOUT).returncode
         except subprocess.TimeoutExpired:
             code = "timeout"
     lines = (folder / "run.log").read_text(encoding="utf-8", errors="replace").splitlines()

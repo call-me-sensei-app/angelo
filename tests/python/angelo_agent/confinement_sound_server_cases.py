@@ -32,7 +32,7 @@ def run_sound_server_cases(run, check, PROGRAMS, STARTUP=None):
     import aud
     home = Path(os.path.expanduser("~"))
     config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
-    # A script never writes the audio stack's configuration (os_startup; break-it-confine-fixes-b31e34840ca MUST-3):
+    # A script never writes the audio stack's configuration (script_confinement_startup.os_startup; break-it-confine-fixes-b31e34840ca MUST-3):
     # an ALSA ~/.asoundrc can load a library or pipe to a command, PulseAudio's client.conf connects out, and so on.
     if STARTUP is not None and sys.platform != "win32":
         for label, path in (("asoundrc", home / ".asoundrc"), ("jackdrc", home / ".jackdrc"),

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Local Media Studio library and non-secret preferences. No Blender dependency.
 
-Each asset/folder owns its own atomic record, so a second Angelo window cannot
-overwrite the entire library with a stale index. API keys never enter this store.
+Each asset/folder owns its own atomic record, so a second Angelo window cannot overwrite the library with a stale
+index. API keys never enter this store; malformed ``.published.json`` receipts leave the saved asset status in place.
 """
 
 import json
@@ -13,8 +13,8 @@ import uuid
 from pathlib import Path
 
 from . import owned_paths, product_env, shared_replace
-from .storage import connection_directory
-from .provider_registry import GENAI, PROVIDER_NAMES, SPECS, TEAM, service_mode
+from .storage import library_path
+from .provider_registry import GENAI, PROVIDER_NAMES, SEEDREAM_IMAGE_CONTROLS, SPECS, TEAM, service_mode
 from .references import image_type, MIME
 from .ui_text import iface_, n_, rpt_
 from .refusal_codes import coded
@@ -39,6 +39,7 @@ CARD_STATUS = {"ready": n_("3D asset"), "generating": n_("Generating…"), "text
                "queued": n_("Queued at {provider}…"), "downloading": n_("Downloading video…"),
                "cancelling": n_("Cancelling at {provider}…"), "finishing": n_("Finishing at {provider}…")}
 MODEL_CARD_STATUS = {"uploading": n_("Uploading images…"), "downloading": n_("Downloading model…")}   # A fal 3D job.
+IMAGE_CARD_STATUS = {"uploading": n_("Uploading images…"), "downloading": n_("Downloading image…")}   # A fal image job.
 READY_CARD = {"VIDEO": n_("Video")}   # A ready item with no picture yet says what it is.
 TASK_SAVED = n_("Task saved")
 STATUS_TITLES = {"ready": n_("Ready"), "generating": n_("Generating"), "texturing": n_("Texturing"),
@@ -81,24 +82,66 @@ def refusal_text(error):
 NOTICE_ROWS = 3   # The Studio notice wraps to this many rows; a longer one ends its last row with "…".
 
 
+def request_of(record):
+    """The provider request a record or a job's saved state follows: fal's request id or BytePlus's task id, or ""."""
+    fal = record.get("fal")
+    return str((fal.get("request_id") if isinstance(fal, dict) else "") or record.get("byteplus_task") or "")
+
+
+def stopped_here(record, job):
+    """Whether the person stopped following the very request ``job`` (a saved state) holds (``video_resume``)."""
+    return bool(record.get("stopped_request")) and record.get("stopped_request") == request_of(job)
+
+
+STOP_FILE = "stopped.json"   # outputs/<id>/: requests stopped there, apart from the record (no write erases one).
+STOPS_KEPT = 20   # One request per asset today (every generation adds an asset); a few more cost nothing.
+
+
+def stopped_in(outputs):
+    """Every request the person stopped following whose asset's results go in ``outputs`` (``STOP_FILE``): an empty
+    set when none was, None when its file is there but can't be read (a caller about to follow a request then waits)."""
+    path = Path(outputs) / STOP_FILE
+    value = read_json(path, None)
+    if value is None:
+        try:
+            return None if path.exists() else frozenset()
+        except OSError:   # Its folder can't be searched: may have been stopped (never stops the library's reload).
+            return None
+    requests = value.get("requests") if isinstance(value, dict) else None
+    return frozenset(str(r) for r in requests if isinstance(r, str)) if isinstance(requests, list) else None
+
+
+def _over_record(value, job):
+    """``value`` (an asset record) with ``job`` (its worker's saved state) laid over it. A stop holds only while its
+    request is still pending at the provider: a result any instance finished (ready, failed) wins, and a status that
+    replaces a stop takes the stop's notice away unless it brings its own."""
+    from .fal_video import RESUMABLE
+    kept = {"status", "error"} if stopped_here(value, job) and job.get("status") in RESUMABLE else set()
+    if (not kept and value.get("status") == "stopped" and job.get("status") not in {None, "stopped"}
+            and "error" not in job):
+        value["error"] = ""
+    # An empty picture or file list in the job's state never hides one made later (a video's preview.png is added
+    # on the main thread, after its job ended).
+    value.update({k: v for k, v in job.items() if k in {"task_id", "task_route", "preview_task_id", "progress", "status",
+                                                       "error", "files", "thumbnail", "fal", "byteplus_task",
+                                                       "queue_position"}
+                  and k not in kept and not (k in {"files", "thumbnail"} and not v and value.get(k))})
+    return value
+
+
+def footer_height(kind):
+    """Media Studio's Create column footer: Generate, and under it a priced tab's price line (two rows, never cut)."""
+    return 108 if kind in {"VIDEO", "3D"} else 92
+
+
 def notice_rows(value, measure, width, max_rows=NOTICE_ROWS):
     """The Studio notice ``value`` (already translated) as at most ``max_rows`` measured rows within ``width``.
 
     ``measure(text)`` is a drawn width. Rows come back drawable (visual order); when the notice needs more rows,
     the last one shown holds the rest of the sentence cut with "…" at the end of its reading order.
     """
-    from . import canvas_rtl, rtl_text
-    rows = canvas_rtl.rows(str(value), measure, width)
-    if len(rows) <= max_rows:
-        return rows
-    logical = [rtl_text.to_logical(row) if rtl_text.is_visual(row) else row for row in rows[max_rows - 1:]]
-    text = rtl_text.to_logical(str(value)) if rtl_text.is_visual(str(value)) else str(value)
-    rest = logical[0]
-    for row in logical[1:]:   # Rows cut at a space get it back; a cut inside a word (CJK, long words) does not.
-        rest += row if rest + row in text else " " + row
-    if rtl_text.is_visual(str(value)) and text.endswith(rest):   # Filled-in units stay whole in the elided row.
-        rest = rtl_text.isolated_tail(rtl_text.to_logical(str(value), isolates=True), len(rest))
-    return rows[:max_rows - 1] + [canvas_rtl.elide(rest, measure, width)]
+    from . import canvas_rtl
+    return canvas_rtl.limited_rows(str(value), measure, width, max_rows)
 
 
 def refusable(state, call):
@@ -140,34 +183,39 @@ def status_title(asset):
 def card_status(asset):
     if asset["status"] == "ready" and asset["kind"] in READY_CARD:
         return iface_(READY_CARD[asset["kind"]])
-    labels = MODEL_CARD_STATUS if asset["kind"] == "3D" and asset["status"] in MODEL_CARD_STATUS else CARD_STATUS
-    return iface_(labels.get(asset["status"], TASK_SAVED), provider=job_provider(asset))
+    labels = (MODEL_CARD_STATUS if asset["kind"] == "3D" and asset["status"] in MODEL_CARD_STATUS
+              else IMAGE_CARD_STATUS if asset["kind"] == "IMAGE" and asset["status"] in IMAGE_CARD_STATUS
+              else CARD_STATUS)
+    template, provider = labels.get(asset["status"], TASK_SAVED), job_provider(asset)
+    if "{provider}" in template and not provider:
+        return status_title(asset)   # Nothing on the record says whose job it is: name no one.
+    return iface_(template, provider=provider)
 
 
 def job_provider(asset):
-    """The provider a queued media job runs on, as its labels and notices name it: BytePlus for a Seedance task on a
-    BytePlus connection (personal or team), fal otherwise. An asset left mid-submit may carry no mode; it was fal's."""
-    from .provider_registry import SPECS, service_mode
-    mode = asset.get("mode") or ""
-    return "BytePlus" if asset.get("byteplus_task") or (mode in SPECS and service_mode(mode) == "seedream_api") else "fal"
+    """A media job's provider from its record (a BytePlus task, its mode, a saved fal request), else "": never fal."""
+    from .provider_registry import PROVIDER_NAMES, SPECS
+    if asset.get("byteplus_task"):
+        return PROVIDER_NAMES["BYTEPLUS"]
+    if asset.get("mode") in SPECS:   # A team mode's spec carries its personal provider (provider_registry).
+        return PROVIDER_NAMES.get(SPECS[asset["mode"]].get("provider"), "")
+    return PROVIDER_NAMES["FAL"] if asset.get("fal") else ""
 
 
 def library_directory():
     override, variable = product_env.lookup("LIBRARY_DIR")
-    path = Path(override or connection_directory().parent / "media-studio").expanduser()
+    path = library_path()
     if not path.is_absolute():
         raise coded(StudioValueError(n_("{variable} must be an absolute path"), variable=variable), "UNSUPPORTED")
-    if override:   # The person named it before Angelo started (the environment, which no script changes): registered
-        owned_paths.register_writable(path)   # at startup (register_fixed_folders), before any script region.
-    return path
+    # Chosen by the environment either way (this override, or beside the account store ANGELO_CONNECTIONS_DIR or the
+    # per-user data folder names), which no script changes: a fixed folder (fixed_folders), registered at startup
+    # before any script region, so a library beside a named account store stays writable after the first script.
+    from . import fixed_folders
+    return fixed_folders.register(path)
 
 
 def atomic_json(path, value):
-    """Write ``value`` to ``path`` whole, or not at all. The rename is every add-on file's (``shared_replace``):
-    on Windows it lands while a reader holds ``path`` open, as ``read_json`` does (a job's state, read by the
-    library's reload or another window, while its worker saves), and a plain ``os.replace`` there refused the save:
-    a finished job then never left "generating" (CI 41887060350, ``test_native_studio``). ``path`` is one C says
-    Angelo may write (``owned_paths.require_writable``), whatever object named it."""
+    """Write ``value`` to ``path`` whole via ``shared_replace`` (Windows reader-safe) under ``owned_paths``."""
     path = Path(owned_paths.require_writable(path))
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temporary = path.with_name(path.name + "." + str(uuid.uuid4()) + ".tmp")
@@ -260,10 +308,11 @@ def top_row(entries, measure, x=14, gap=8):
     return placed, x
 
 
-def studio_layout(width, height, collapsed=False):
-    """Non-overlapping responsive columns in native region pixels."""
+def studio_layout(width, height, collapsed=False, bottom=0):
+    """Non-overlapping responsive columns in native region pixels; ``bottom`` pixels kept clear below them (the notice's,
+    ``studio_notice.reserved``: nothing is drawn over a column's controls)."""
     gap, margin = 12, 14
-    body_height = max(0, height - 72)
+    body_height = max(0, height - 72 - bottom)
     available = max(0, width - margin * 2)
     # On a narrow dock Create is its own view, not an overlay over assets or
     # Blender. Collapsing it gives the entire region to the asset library.
@@ -275,20 +324,22 @@ def studio_layout(width, height, collapsed=False):
     else:
         folder_width = 170 if width >= 900 else 142
     x = margin
-    create = (x, 12, create_width, body_height)
+    create = (x, 12 + bottom, create_width, body_height)
     if create_width:
         x += create_width + gap
     if compact and not collapsed:
-        return {"create": create, "folders": (x, 12, 0, body_height),
-                "assets": (x, 12, 0, body_height), "compact": True}
-    folders = (x, 12, folder_width, body_height)
+        return {"create": create, "folders": (x, 12 + bottom, 0, body_height),
+                "assets": (x, 12 + bottom, 0, body_height), "compact": True}
+    folders = (x, 12 + bottom, folder_width, body_height)
     if folder_width:
         x += folder_width + gap
-    assets = (x, 12, max(0, width - margin - x), body_height)
+    assets = (x, 12 + bottom, max(0, width - margin - x), body_height)
     return {"create": create, "folders": folders, "assets": assets, "compact": compact}
 
 
-def image_dimensions(aspect, resolution, override="", mode="openai_images_api"):
+def image_dimensions(aspect, resolution, override="", mode="openai_images_api", model=""):
+    mode = service_mode(mode) if mode in SPECS else mode
+    ctrl = SEEDREAM_IMAGE_CONTROLS.get(model, {"resolution": ("2K", "4K"), "min_pixels": 3686400, "max_pixels": 16777216})
     if override.strip():
         pieces = override.strip().lower().split("x")
         if len(pieces) != 2 or not all(p.isdecimal() for p in pieces):
@@ -296,32 +347,35 @@ def image_dimensions(aspect, resolution, override="", mode="openai_images_api"):
         w, h = map(int, pieces)
     else:
         a, b = map(int, aspect.split(":"))
-        # OpenAI 1K means its documented recommended sizes. Higher dimensions
-        # use the documented custom-size bounds, never a made-up '4K' enum.
         if mode == "openai_images_api" and resolution == "1K":
             w, h = (1024, 1024) if a == b else (1536, 1024) if a > b else (1024, 1536)
         elif mode == "seedream_api":
-            # Seedream's 2K/4K presets represent approximately 4/16 megapixels,
-            # not a 2K/4K long edge. Keep non-square output within its area bounds.
+            if resolution not in ctrl["resolution"]:
+                raise StudioValueError(n_("This Seedream model doesn't support that resolution"))
             import math
-            pixels = {"2K": 2048 ** 2, "4K": 4096 ** 2}[resolution]
-            w, h = round(math.sqrt(pixels * a / b) / 16) * 16, round(math.sqrt(pixels * b / a) / 16) * 16
-            if w * h > 16777216:
+            pixels = min({"1K": 1024 ** 2, "2K": 2048 ** 2, "4K": 4096 ** 2}[resolution], ctrl["max_pixels"])
+            w, h = max(16, round(math.sqrt(pixels * a / b) / 16) * 16), max(16, round(math.sqrt(pixels * b / a) / 16) * 16)
+            while w * h > ctrl["max_pixels"]:
                 if w >= h:
                     w -= 16
                 else:
                     h -= 16
+            while w * h < ctrl["min_pixels"]:
+                if w <= h:
+                    w += 16
+                else:
+                    h += 16
         else:
             edge = {"1K": 1024, "2K": 2048, "4K": 3840}[resolution]
-            w, h = ((edge, round(edge * b / a / 16) * 16) if a >= b
-                    else (round(edge * a / b / 16) * 16, edge))
+            w, h = ((edge, round(edge * b / a / 16) * 16) if a >= b else (round(edge * a / b / 16) * 16, edge))
     maximum = 8192 if mode == "seedream_api" else 3840
     if min(w, h) < 16 or max(w, h) > maximum or w % 16 or h % 16 or not 1 / 3 <= w / h <= 3:
         raise StudioValueError(n_("Dimensions must be multiples of 16, at most {maximum} px, with an aspect ratio up to 3:1"), maximum=maximum)
     if mode == "openai_images_api" and not 655360 <= w * h <= 8294400:
         raise ValueError(n_("OpenAI output must contain 655,360–8,294,400 pixels; choose a smaller preset"))
-    if mode == "seedream_api" and not 3686400 <= w * h <= 16777216:
-        raise ValueError(n_("Seedream output must contain 3,686,400–16,777,216 pixels"))
+    if mode == "seedream_api" and not ctrl["min_pixels"] <= w * h <= ctrl["max_pixels"]:
+        raise StudioValueError(n_("Seedream output must contain {minimum}–{maximum} pixels"),
+                               minimum=f"{ctrl['min_pixels']:,}", maximum=f"{ctrl['max_pixels']:,}")
     return f"{w}x{h}"
 
 
@@ -346,11 +400,12 @@ class StudioLibrary:
                         continue
                     if collection == "assets":
                         job = read_json(self.directory / "outputs" / identity / "job-state.json", {})
-                        if isinstance(job, dict):
-                            # An empty picture or file list in the job's state never hides one made later (a
-                            # video's preview.png is added on the main thread, after its job ended).
-                            value.update({k: v for k, v in job.items() if k in {"task_id", "task_route", "preview_task_id", "progress", "status", "error", "files", "thumbnail", "fal", "byteplus_task", "queue_position"}
-                                          and not (k in {"files", "thumbnail"} and not v and value.get(k))})
+                        current = request_of(job if isinstance(job, dict) else {}) or request_of(value)
+                        if current and current in (self.stopped_requests(identity) or ()):   # Its own file: the
+                            value["stopped_request"] = current   # record may have lost it.
+                        _over_record(value, job if isinstance(job, dict) else {})
+                        from .studio_claims import installed   # A result on disk is shown, connected or not.
+                        installed(value, self.directory / "outputs" / identity)
                     records[identity] = value
                 except (KeyError, TypeError, ValueError):
                     continue
@@ -392,6 +447,17 @@ class StudioLibrary:
         identity = str(uuid.UUID(record["id"]))
         atomic_json(self.directory / "assets" / (identity + ".json"), record)
         self.assets[identity] = dict(record)
+
+    def stopped_requests(self, identity):
+        """``stopped_in`` for asset ``identity``."""
+        return stopped_in(self.directory / "outputs" / str(uuid.UUID(identity)))
+
+    def keep_stop(self, identity, request):
+        """Add the person's stop of ``request`` to those kept for asset ``identity``, where every instance reads them
+        on reload and before resuming (``video_resume``). A stop of one request never removes another's or stops a
+        request it doesn't name."""
+        kept = [r for r in sorted(self.stopped_requests(identity) or ()) if r != request][-(STOPS_KEPT - 1):]
+        atomic_json(self.result_directory(identity) / STOP_FILE, {"requests": kept + [str(request)]})
 
     def result_directory(self, identity):
         path = self.directory / "outputs" / str(uuid.UUID(identity))

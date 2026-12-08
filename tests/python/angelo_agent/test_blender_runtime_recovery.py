@@ -9,6 +9,7 @@ Run Angelo --background --factory-startup --disable-autoexec
 import os, sys  # noqa: E401  The suite's own folder, for its first import:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
+from host_waits import CAP_S  # noqa: E402  Bound completion waits on loaded test hosts.
 from qa_person import as_person  # noqa: E402  The person's own action (C's harness scope).
 
 import json
@@ -19,7 +20,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ["ANGELO_DISABLE_DEFAULT_CHAT"] = "1"
 ROOT = Path(__file__).resolve().parents[3]
@@ -33,7 +34,8 @@ from angelo_agent.providers import CodexProvider
 from angelo_agent.task_memory import read_memory, update_memory
 
 assert "--factory-startup" in sys.argv and "--background" in sys.argv
-assert Path(bpy.app.binary_path).name.lower() in {"angelo", "angelo.exe"}, bpy.app.binary_path
+from own_binary import is_angelo  # noqa: E402  Angelo, never the stale Blender beside it (own_binary.py)
+assert is_angelo(bpy.app.binary_path), bpy.app.binary_path
 assert bpy.app.build_options.opensubdiv, "Use an Angelo build with OpenSubdiv enabled"
 expected_binary = os.environ.get("ANGELO_EXPECTED_BINARY")
 if expected_binary:
@@ -185,23 +187,29 @@ for stop_case in (False, True):
     p.bind_request(old)
     p._scope.bind_turn("admission-turn-a")
     c.provider = p
-    old_rpc, old_metrics = p.rpc, c._request_metrics
+    old_rpc, old_metrics, turns = p.rpc, c._request_metrics, p._scope.turns
     if not stop_case:
         old.emit("finished", {"status": "completed"})
         c.pump_events()
     entered, release, new_bound, finish_new = (threading.Event() for _ in range(4))
-    original_check = controller_module.check_invocation
-    failures = []
-    def pause_guard(*args, **kwargs):
+    original_validate = controller_module.validate_call
+    failures, stops = [], []
+    interrupt = ("turn/interrupt", {"threadId": "warm-fixture-thread", "turnId": "admission-turn-a"})
+    def track_stop(*args, **kwargs):
+        thread = threading.Thread(*args, **kwargs)
+        stops.append(thread)
+        return thread
+    def pause_validation(*args, **kwargs):
+        # Validation runs after the request captured its fence and outside Controller.lock.
         entered.set()
-        assert release.wait(5)
-        return original_check(*args, **kwargs)
+        assert release.wait(CAP_S), "Admission fixture release timed out"
+        return original_validate(*args, **kwargs)
     def new_run(*args, **kwargs):
         current_context = c.runtime_context()
         c._connect_runtime(current_context)
         p._scope.bind_turn("admission-turn-b")
         new_bound.set()
-        finish_new.wait(5)
+        finish_new.wait(CAP_S)
     def old_request():
         try:
             p._request("admission-rpc-a", "item/tool/call", {"threadId": "warm-fixture-thread", "turnId": "admission-turn-a",
@@ -211,52 +219,57 @@ for stop_case in (False, True):
             failures.append(str(error))
     before = [(obj.name, tuple(obj.location)) for obj in bpy.context.scene.objects]
     worker = threading.Thread(target=old_request)
-    with patch.object(controller_module, "check_invocation", side_effect=pause_guard), patch.object(c, "_run", side_effect=new_run):
+    with patch.object(controller_module, "validate_call", side_effect=pause_validation), patch.object(c, "_run", side_effect=new_run):
         worker.start()
-        if stop_case:
-            assert entered.wait(5)
-            c.stop()
-            c.busy = False  # Prior host worker retired; no provider inference.
-            c._finish_metrics("interrupted")
-        else:
-            # The finished request closed its delivery owner before "finished" was queued, so
-            # its turn's late call never reaches admission (request_fences.DeliveryOwner). It is
-            # still answered: codex app-server waits for every tool-call reply (codex_delivery).
-            worker.join(5)
-            check("idle_late_call_never_reaches_admission", not entered.is_set() and not worker.is_alive()
-                  and not c.pending)
-            check("idle_late_call_gets_one_stale_refusal", old_rpc.responses == [("admission-rpc-a", {
-                "success": False, "contentItems": [{"type": "inputText", "text": STALE_CALL}]})])
-            # Codex still has that turn open: it is interrupted so the next message cannot join it.
-            p._scope.turns.join()
-            check("idle_stale_turn_is_interrupted", old_rpc.requests.count(
-                ("turn/interrupt", {"threadId": "warm-fixture-thread", "turnId": "admission-turn-a"})) == 1)
-        c.send("New unrelated fixture human request")
-        assert new_bound.wait(5)
-        release.set()
-        worker.join(5)
-        check(label + "_admission_yield_keeps_genuine_warm_transport", c.provider is p and p.rpc is old_rpc and p.has_warm_runtime())
-        if stop_case:
-            # Admitted before Stop closed its owner: no later phase, its reply included. Stop
-            # interrupts that turn, and codex app-server then cancels the waiting call itself.
-            for _ in range(100):
-                if any(method == "turn/interrupt" for method, _params in old_rpc.requests):
-                    break
-                time.sleep(.05)
-            p._scope.turns.join()
-            check("stop_admitted_call_sends_no_stale_reply_and_interrupts_its_turn", not failures
-                  and not worker.is_alive() and old_rpc.responses == [] and old_rpc.requests.count(("turn/interrupt", {
-                      "threadId": "warm-fixture-thread", "turnId": "admission-turn-a"})) == 1)
-        else:
-            check("idle_stale_refusal_is_the_only_reply", not failures and not worker.is_alive()
-                  and len(old_rpc.responses) == 1)
-        pump(c, executor())
-        check(label + "_admission_race_does_not_execute_real_native_edit", not c.pending
-              and before == [(obj.name, tuple(obj.location)) for obj in bpy.context.scene.objects])
-        check(label + "_admission_never_charges_new_request_metrics", old.cancelled and c._request_metrics is not old_metrics
-              and not c._request_metrics.snapshot()["counts"].get("tool_invocations"))
-        finish_new.set()
-        c._worker.join(5)
+        try:
+            if stop_case:
+                assert entered.wait(CAP_S), "Old request never reached validation"
+                with patch.object(controller_module, "threading", Mock(wraps=threading, Thread=track_stop)):
+                    c.stop()
+                assert len(stops) == 1, "Stop did not start exactly one provider worker"
+                stops[0].join(CAP_S)
+                assert not stops[0].is_alive() and old_rpc.requests == [interrupt], "Stop did not finish targeting the old turn"
+                c.busy = False  # Prior host worker retired; no provider inference.
+                c._finish_metrics("interrupted")
+            else:
+                # Completion closed the delivery owner before the late call reached validation.
+                worker.join(CAP_S)
+                check("idle_late_call_never_reaches_admission", not entered.is_set() and not worker.is_alive()
+                      and not c.pending)
+            c.send("New unrelated fixture human request")
+            assert new_bound.wait(CAP_S), "New request never bound the warm provider"
+            release.set()
+            worker.join(CAP_S)
+            check(label + "_admission_yield_keeps_genuine_warm_transport", c.provider is p and p.rpc is old_rpc
+                  and p._scope.turns is turns and p.has_warm_runtime())
+            pump(c, executor())
+            check(label + "_admission_race_does_not_execute_real_native_edit", not c.pending
+                  and before == [(obj.name, tuple(obj.location)) for obj in bpy.context.scene.objects])
+            check(label + "_admission_never_charges_new_request_metrics", old.cancelled and c._request_metrics is not old_metrics
+                  and not c._request_metrics.snapshot()["counts"].get("tool_invocations"))
+        finally:
+            release.set()
+            finish_new.set()
+            threads = [worker, *stops]
+            if c._worker is not None:
+                threads.append(c._worker)
+            for thread in threads:
+                if thread.ident is not None:
+                    thread.join(CAP_S)
+            # The request worker can enqueue an orphan interrupt before it exits.
+            turns.join(CAP_S)
+            with turns._lock:
+                threads.extend(turns._workers)
+            alive = [thread.name for thread in threads if thread.is_alive()]
+            assert not alive, f"Recovery fixture left live threads: {alive}"
+    if stop_case:
+        check("stop_admitted_call_sends_no_stale_reply_and_interrupts_its_turn", not failures
+              and old_rpc.responses == [] and old_rpc.requests.count(interrupt) == 1)
+    else:
+        check("idle_late_call_gets_one_stale_refusal", old_rpc.responses == [("admission-rpc-a", {
+            "success": False, "contentItems": [{"type": "inputText", "text": STALE_CALL}]})])
+        check("idle_stale_turn_is_interrupted", old_rpc.requests.count(interrupt) == 1)
+        check("idle_stale_refusal_is_the_only_reply", not failures and len(old_rpc.responses) == 1)
 
 # An admitted call whose request ends without Stop or an overdue interrupt: its reply is
 # withheld (never a "nothing was run" refusal), its turn is interrupted and the durable

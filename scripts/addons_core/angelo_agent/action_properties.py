@@ -17,10 +17,12 @@ build or on other settings; RNA decides by assignment.
 """
 
 import re
+from types import SimpleNamespace
 
 from .action_schema_types import NULLABLE_POINTER, OBJECT_REFERENCE, number, integer, enum, text, array, obj
 from .rna_rules import (PATH_PATTERN, PropertyPathError, SCENE, OBJECT, owner_of, family, screen_path,  # noqa: F401
                         json_value, object_reference, plain, tolerance, same as same_value)
+from .rna_fields import group_pointer_type, property_declarations, read_walk_field, require_callback_free
 
 MAX_VALUES = 32
 # Owner families: one program operation writes settings of exactly one owner.
@@ -98,6 +100,8 @@ PROPERTY_PATHS = {
     # Camera depth of field and lens shift (the rest is camera_configure).
     "data.dof.use_dof": (OBJECT, ("CAMERA",), "bool"),
     "data.dof.focus_distance": (OBJECT, ("CAMERA",), "float", 0, 100000),
+    "data.dof.use_autofocus": (OBJECT, ("CAMERA",), "bool"),   # Autofocus (doc/angelo/camera_look.rst).
+    "data.dof.autofocus_rack_time": (OBJECT, ("CAMERA",), "float", 0, 60),
     "data.dof.aperture_fstop": (OBJECT, ("CAMERA",), "float", .1, 1000),
     "data.dof.aperture_blades": (OBJECT, ("CAMERA",), "int", 0, 16),
     "data.shift_x": (OBJECT, ("CAMERA",), "float", -10, 10),
@@ -347,24 +351,84 @@ def value_schema(path):
     return NULLABLE_POINTER
 
 
-def holder_and_name(owner, path):
-    """Walk ``path`` to (holder struct, final property name) on a staged or live owner.
+def holder_and_name(owner, path, *, allow_runtime=False):
+    """Locate a setting for a read, including the defaults of an unset group."""
+    from .rna_rules import ADMITTED_RUNTIME
 
-    Plain attribute access along the path, so the same walk serves the kernel,
-    commit transfer, verification and observation; the RNA rules are applied by
-    ``rna_rules.resolve`` where a value is written.
-    """
-    screen_path(path)
-    *parents, name = path.split(".")
-    holder = owner
-    for parent in parents:
-        rna = getattr(holder, "bl_rna", None)
-        if rna is not None and rna.properties.get(parent) is None:  # RNA properties only, never Python attributes.
-            raise PropertyPathError("PROPERTY_MISSING_IN_BUILD", path, "the owner has no " + parent)
-        holder = getattr(holder, parent, None)
-        if holder is None:
-            raise PropertyPathError("PROPERTY_MISSING_IN_BUILD", path, "the owner has no " + parent)
+    holder, rna = settings_holder(owner, path, allow_runtime=allow_runtime)
+    name = path.rpartition(".")[2]
+    if rna is not None:
+        prop = property_declarations(rna).get(name)
+        if prop is None:
+            raise PropertyPathError("PROPERTY_MISSING_IN_BUILD", path, "the owner has no " + name)
+        if not allow_runtime and getattr(prop, "is_runtime", False) and path not in ADMITTED_RUNTIME:
+            raise PropertyPathError("RUNTIME_PROPERTY", path, "Python-defined settings may run Python callbacks")
+        if not allow_runtime or holder is None:
+            require_callback_free(rna, prop)
+    if holder is None:
+        # The read-only property predicate uses both the declaration and the value.
+        holder = SimpleNamespace(bl_rna=rna, **{name: setting_value(None, prop)})
     return holder, name
+
+
+def settings_holder(owner, path, owner_kind=None, *, allocate=False, depth=None, allow_runtime=False):
+    """Resolve admitted parents. An unset owned group has a declaration and no instance."""
+    from .rna_rules import ADMITTED_RUNTIME, DENIED_STRUCTS, ID_HOPS, _bases, _is_id
+
+    screen_path(path, struct=owner_kind == "STRUCT")
+    owner_kind = owner_kind or owner_of(path)
+    parents = path.split(".")[:-1]
+    holder, rna = owner, getattr(owner, "bl_rna", None)
+    for index, segment in enumerate(parents[:depth]):
+        if rna is None:  # Host stand-ins can omit declarations on the outer wrapper.
+            holder = getattr(holder, segment, None)
+            if holder is None:
+                raise PropertyPathError("PROPERTY_MISSING_IN_BUILD", path, "the owner has no " + segment)
+            rna = getattr(holder, "bl_rna", None)
+            continue
+        prop = property_declarations(rna).get(segment)
+        if prop is None:
+            raise PropertyPathError("PROPERTY_MISSING_IN_BUILD", path, "%s has no %s" % (rna.identifier, segment))
+        if prop.type != "POINTER":
+            raise PropertyPathError("NOT_A_SETTING", path, "%s is not a settings struct" % segment)
+        if not allow_runtime and getattr(prop, "is_runtime", False) and path not in ADMITTED_RUNTIME:
+            raise PropertyPathError("RUNTIME_PROPERTY", path, "Python-defined settings may run Python callbacks")
+        fixed = getattr(prop, "fixed_type", None)
+        can_cross_id = index == 0 and (owner_kind, segment) in ID_HOPS
+        if not can_cross_id and any(base.identifier == "ID" for base in _bases(fixed)):
+            raise PropertyPathError("ID_POINTER", path, "only an object's data and active material and the scene's World are reachable")
+        if getattr(fixed, "identifier", None) in DENIED_STRUCTS:
+            raise PropertyPathError("NOT_ALLOWED", path, "%s settings are not written natively" % fixed.identifier)
+        require_callback_free(rna, prop)
+        child = read_walk_field(prop, holder, segment) if holder is not None else None
+        if child is None:
+            group = group_pointer_type(prop)
+            if group is None:
+                raise PropertyPathError("PROPERTY_MISSING_IN_BUILD", path, "the owner has no " + segment)
+            if allocate:
+                child = getattr(holder, segment)  # Only the staged kernel or an authorized setter needs the group.
+            rna = group
+        if child is not None:
+            rna = child.bl_rna
+            if _is_id(child) and not can_cross_id:
+                raise PropertyPathError("ID_POINTER", path, "only an object's data and active material and the scene's World are reachable")
+            if rna.identifier in DENIED_STRUCTS:
+                raise PropertyPathError("NOT_ALLOWED", path, "%s settings are not written natively" % rna.identifier)
+        holder = child
+    return holder, rna
+
+
+def setting_value(holder, prop):
+    """Read an admitted setting or its RNA default without creating its group."""
+    if holder is not None:
+        return read_walk_field(prop, holder, prop.identifier)
+    if prop.type == "POINTER":
+        return None
+    if getattr(prop, "is_array", False):
+        return prop.default_array
+    if getattr(prop, "is_enum_flag", False):
+        return prop.default_flag
+    return prop.default
 
 
 def same(path, expected, actual):

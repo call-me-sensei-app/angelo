@@ -253,7 +253,7 @@ class FrozenObligations:
 
 
 def _material_program(program):
-    return any(operation["kind"] in {"material_principled", "shader_nodes", "material_assign", "node_edit"}
+    return any(operation["kind"] in {"material_principled", "shader_nodes", "material_assign", "material_pbr_preset", "node_edit"}
                for operation in program["operations"])
 
 

@@ -201,13 +201,12 @@ def _animated_paths(obj):
     data = obj.animation_data
     if data is None:
         return set()
-    from bpy_extras import anim_utils
+    from .anim_channels import every_curve   # Every layer's curves, never only the active layer's.
     pairs = [(data.action, data.action_slot)] + [(strip.action, strip.action_slot) for track in data.nla_tracks
                                                  for strip in track.strips]
     paths = {curve.data_path for curve in data.drivers}
     for action, slot in pairs:
-        bag = anim_utils.action_get_channelbag_for_slot(action, slot) if action is not None and slot else None
-        paths.update(curve.data_path for curve in (bag.fcurves if bag is not None else ()))
+        paths.update(curve.data_path for curve in every_curve(action, slot))
     return paths
 
 
@@ -229,12 +228,11 @@ def _transform_paths(obj):
     data = obj.animation_data
     if data is None:
         return frozenset()
-    from bpy_extras import anim_utils
     from io_scene_gltf2.angelo_physics import fitting
+    from .anim_channels import every_curve
     slot = data.action_slot
-    bag = anim_utils.action_get_channelbag_for_slot(data.action, slot) if data.action is not None and slot else None
-    key = (fitting.animation[0], data.action.as_pointer() if data.action else None, slot.handle if slot else None,
-           len(bag.fcurves) if bag is not None else 0, len(data.nla_tracks), len(data.drivers))
+    key = (fitting.animation[0], int(data.action.session_uid) if data.action else None, slot.handle if slot else None,
+           len(every_curve(data.action, slot)), len(data.nla_tracks), len(data.drivers))
     cached = _TRANSFORMS.get(obj.session_uid)
     if cached is None or cached[0] != key:
         cached = (key, frozenset(_animated_paths(obj) & TRANSFORM_PATHS))

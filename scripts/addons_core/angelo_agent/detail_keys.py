@@ -38,4 +38,4 @@ KEYS = frozenset((
 
 def translated(label):
     """``label`` in the interface language when it is a known key, else unchanged."""
-    return iface_(label) if label in KEYS else label
+    return iface_(label, "Angelo") if label in KEYS else label

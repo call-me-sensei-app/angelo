@@ -108,7 +108,8 @@ class ChatSourceTests(unittest.TestCase):
 
     def test_personal_options_on_a_team_chat_follow_the_policy(self):
         source = (ADDON / "chat_welcome.py").read_text()
-        self.assertIn("if not connected or (team_line and personal):", source)
+        # The condition, however the statement holding it is written (the welcome's fit names it ``more``).
+        self.assertIn("not connected or (team_line and personal)", source)
 
 
 if __name__ == "__main__":

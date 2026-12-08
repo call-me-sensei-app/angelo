@@ -203,6 +203,12 @@ const rcti *ED_region_visible_rect(ARegion *region);
  * Overlapping regions only in the following restricted cases.
  */
 bool ED_region_is_overlap(int spacetype, int regiontype);
+/**
+ * Angelo: Blender's evaluated region visibility (matching `region_evaluate_visibility` and
+ * `wm_draw.cc`): false when hidden, too small, poll-failed, or hidden with its previous region,
+ * even if `winx`/`winy` still hold positive dimensions.
+ */
+bool ED_region_is_visible(const ARegion *region);
 
 int ED_region_snap_size_test(const ARegion *region);
 bool ED_region_snap_size_apply(ARegion *region, int snap_flag);

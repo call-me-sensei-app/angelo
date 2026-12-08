@@ -40,7 +40,18 @@ def owned_by_this_user(path, info=None):
     return info.st_uid == os.geteuid()
 
 
+_loaded = []
+
+
 def _api():
+    """``(ctypes, wintypes, advapi32, kernel32)`` with their prototypes, made once: a ``WinDLL`` built per call cost
+    a library load and a class each time, several times per local CLI request (profiled on Windows, 2026-11-26)."""
+    if not _loaded:
+        _loaded.append(_load())
+    return _loaded[0]
+
+
+def _load():
     import ctypes
     from ctypes import wintypes
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)

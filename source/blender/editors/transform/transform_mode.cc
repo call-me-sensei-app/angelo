@@ -402,6 +402,12 @@ static void constraintRotLim(const TransInfo * /*t*/, TransData *td, TransDataEx
           continue;
         }
 
+        /* Angelo: Swing Twist (Y) does not limit the transform itself (its twist is measured in the
+         * evaluated pose, which the channel alone does not give); the evaluated pose holds it. */
+        if (data->flag & LIMIT_ROT_SWING_TWIST_Y) {
+          continue;
+        }
+
         /* Only do conversion if necessary, to preserve quaternion and euler rotations. */
         if (do_limit == false) {
           constraintob_from_transdata(&cob, td_ext);

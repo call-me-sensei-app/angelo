@@ -9,4 +9,4 @@ One `<key id>.pub` per key in `scripts/addons_core/angelo_agent/linux_release_ke
 
     minisign -Vm Angelo-<version>-linux-x64.tar.xz -p <key id>.pub
 
-Empty until the ceremony: no Linux release has been signed yet.
+Keys: `linux-2026-11` (Cloud KMS Ed25519, software protection level, version 1; ceremony 2026-11-26).

@@ -24,7 +24,8 @@ from angelo_agent import external_visibility, view_warm  # noqa: E402
 def thing(name, materials):
     slots = [SimpleNamespace(material=SimpleNamespace(name=m)) for m in materials]
     evaluated = SimpleNamespace(material_slots=slots)
-    return SimpleNamespace(name=name, type="MESH", visible_get=lambda view_layer=None: True,
+    return SimpleNamespace(name=name, type="MESH", session_uid=next(warm.OBJECT_UIDS),
+                           visible_get=lambda view_layer=None: True,
                            evaluated_get=lambda depsgraph: evaluated, instance_type="NONE", modifiers=[])
 
 

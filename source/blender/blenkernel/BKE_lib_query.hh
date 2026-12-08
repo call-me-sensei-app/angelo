@@ -23,6 +23,7 @@
 
 #include "BLI_enum_flags.hh"
 #include "BLI_function_ref.hh"
+#include "BLI_set.hh"
 
 #include <array>
 
@@ -330,6 +331,12 @@ void BKE_library_foreach_ID_link(Main *bmain,
                                  void *user_data,
                                  LibraryForeachIDFlag flag);
 
+/** Read-only walk with storage accounting, including property maps on embedded sub-data. */
+void BKE_library_foreach_ID_link_bounded(
+    ID *id,
+    FunctionRef<LibraryIDLinkCallback> callback,
+    FunctionRef<bool(int depth, int64_t items)> visit_property);
+
 /**
  * Apply `callback` to all ID usages of the data as defined by `subdata_foreach_id`. Useful to e.g.
  * process all ID usages of a node, or a modifier, and so on.
@@ -408,6 +415,13 @@ bool BKE_library_ID_is_locally_used(Main *bmain, void *idv);
  * Check whether given ID is used indirectly (i.e. by another linked ID).
  */
 bool BKE_library_ID_is_indirectly_used(Main *bmain, void *idv);
+/**
+ * Batch version of #BKE_library_ID_is_indirectly_used().
+ *
+ * Scans \a bmain at most once and returns the subset of \a candidate_ids that are used indirectly
+ * (i.e. referenced by another linked ID, excluding self-usages and loop-back pointers).
+ */
+Set<ID *> BKE_library_IDs_indirectly_used_find(Main *bmain, const Set<ID *> &candidate_ids);
 /**
  * Combine #BKE_library_ID_is_locally_used() and #BKE_library_ID_is_indirectly_used()
  * in a single call.

@@ -13,6 +13,7 @@ from bpy.types import Panel
 
 from . import live_windows
 from .ui_text import n_
+from .rna_fields import property_declarations
 
 _items = []
 _native = False
@@ -23,7 +24,7 @@ AI_PROVIDERS_VALUE = 20
 
 
 def native_section():
-    return "AI_PROVIDERS" in bpy.context.preferences.bl_rna.properties["active_section"].enum_items.keys()
+    return "AI_PROVIDERS" in property_declarations(bpy.context.preferences.bl_rna)["active_section"].enum_items.keys()
 
 
 def redraw():
@@ -49,7 +50,7 @@ def select():
 def enum_get(_):
     if _selected:
         return AI_PROVIDERS_VALUE
-    return bpy.context.preferences.bl_rna.properties["active_section"].enum_items[bpy.context.preferences.active_section].value
+    return property_declarations(bpy.context.preferences.bl_rna)["active_section"].enum_items[bpy.context.preferences.active_section].value
 
 
 def enum_set(_, value):
@@ -95,7 +96,7 @@ def register():
     if _native:
         return
     _items.clear()
-    for item in bpy.context.preferences.bl_rna.properties["active_section"].enum_items:
+    for item in property_declarations(bpy.context.preferences.bl_rna)["active_section"].enum_items:
         if item.identifier in {"WORKSPACE_CONFIG", "WORKSPACE_ADDONS", "WORKSPACE_KEYMAPS", "EXPERIMENTAL", "DEVELOPER_TOOLS"}:
             continue
         _items.append((item.identifier, item.name, item.description, item.value) if item.identifier else None)

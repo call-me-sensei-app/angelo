@@ -15,11 +15,13 @@ import json
 
 from . import managed_policy
 from .protocol import RpcError
+from .ui_text import n_
 from .provider_registry import (EXTERNAL_CODEX_MODES, TEAM_MODES, is_endpoint, organization_mode, service_mode, spec_for,
                                 stream_settings)
 
 SIGN_IN = "Sign in to your Angelo team in Preferences > AI Providers"
 ENDPOINT_KEY = "Add your key for your organization's model server in Preferences > AI Providers"
+PERSONAL_ENDPOINT_KEY = n_("Add your key for this model server in Preferences > AI Providers")
 
 
 def base_url(mode):
@@ -42,7 +44,8 @@ def model_provider_entry(mode):
     if is_endpoint(mode):   # An organization's own server: its URL, key header and fixed headers (endpoint_connections).
         from .endpoint_connections import provider_entry
         if spec["removed"]:
-            raise RpcError(_removed())
+            raise RpcError(_removed(mode))
+        spec = _pinned(mode, spec, in_launch=True)   # The address the launch's environment fences (codex_command).
         return {"model_providers.%s.%s" % (mode, key): json.dumps(value) for key, value in provider_entry(spec).items()}
     entry = {"name": spec["name"], "base_url": base_url(mode) if mode in TEAM_MODES else spec["base_url"],
              "env_key": spec["env_key"], "wire_api": spec.get("wire_api", "responses"), "requires_openai_auth": False,
@@ -110,10 +113,10 @@ def apply_policy(env, mode):
     return env
 
 
-def _removed():
+def _removed(mode):
     """English, as every runtime error: the chat translates it where it shows it (``display_text.shown``)."""
-    from .endpoint_connections import REMOVED
-    return REMOVED
+    from .endpoint_connections import removed_message
+    return removed_message(mode)
 
 
 def apply_endpoint_environment(env, mode, key):
@@ -126,19 +129,49 @@ def apply_endpoint_environment(env, mode, key):
     the gateway.
     """
     from . import team_network
-    from .endpoint_connections import ENV_KEY, claude_environment, key_value, needs_key
+    from .endpoint_connections import ENV_KEY, claude_context_environment, claude_environment, key_value, needs_key
     from . import runtime_relay
-    from .endpoint_connections import NO_SEAT, admitted
+    from .endpoint_connections import NO_SEAT, admits, is_personal
     spec = spec_for(mode)
     if spec["removed"]:
-        raise RpcError(_removed())
-    if not runtime_relay.relayed() and not admitted():   # The seat rule, again at launch (a worker's is Angelo's).
-        raise RpcError(NO_SEAT)
+        raise RpcError(_removed(mode))
+    # The seat rule (an organization's endpoint) or the policy (a personal one), again at launch; a worker's is
+    # Angelo's. A personal endpoint the policy refuses is also refused by ``apply_policy``.
+    if not runtime_relay.relayed() and not admits(mode):
+        raise RpcError(managed_policy.personal_refusal(managed_policy.current(), True) or managed_policy.PERSONAL_OFF
+                       if is_personal(mode) else NO_SEAT)
+    from .endpoint_pin import one_launch
+    with one_launch():   # The launch's lookup, when its caller opened one (codex_command): URL and fence agree.
+        spec = _pinned(mode, spec)
     if spec["runtime"] == "claude":
         env.update(claude_environment(spec, key))
+        env.update(claude_context_environment(spec))
     elif key and needs_key(spec["credential"]):
         env[ENV_KEY] = key_value(spec, key)
     return team_network.apply(env, spec["runtime"], spec["host"])
+
+
+def _pinned(mode, spec, in_launch=False):
+    """A personal endpoint's spec as its runtime gets it: its name looked up now, every address on the person's own
+    network, and a plain ``http://`` name replaced by the address checked (``endpoint_pin.launch``).
+
+    Once per launch (``endpoint_pin.one_launch``): a setting built apart from the launch's environment
+    (``in_launch``, the Codex provider entry) is refused outside one, since its own lookup could pick another
+    address than the one the environment's ``NO_PROXY`` admits.
+    """
+    from .endpoint_connections import is_personal
+    if not is_personal(mode):
+        return spec
+    from . import endpoint_pin
+    from .endpoint_pin import Refused, launch
+    if in_launch and not endpoint_pin.in_launch():
+        raise RuntimeError("A personal server's launch settings come from one lookup: build them in "
+                           "endpoint_pin.one_launch() (codex_command)")
+    try:
+        url, hosts = launch(spec["base_url"])
+    except Refused as error:
+        raise RpcError(error.text) from None
+    return dict(spec, base_url=url, host=",".join(hosts))
 
 
 def apply_environment(env, mode, grant_key):
@@ -178,5 +211,5 @@ def endpoint_models(mode):
     """A custom endpoint format's models, from its organization's description; ``RpcError`` once it's removed."""
     spec = spec_for(mode)
     if spec["removed"] or not spec["models"]:
-        raise RpcError(_removed())
+        raise RpcError(_removed(mode))
     return [dict(m, access="endpoint") for m in spec["models"]]

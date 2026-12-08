@@ -55,6 +55,9 @@ import qa_input  # noqa: E402
 import qa_plus_menu  # noqa: E402
 import qa_waits  # noqa: E402
 import qa_hit
+import qa_text_draws  # noqa: E402
+
+qa_text_draws.track()   # The GPU scissor followed from the first draw (card text probes).
 
 product_env.clear('DISABLE_DEFAULT_CHAT')  # The dialog belongs to the default chat.
 OUT = Path(os.environ.get("ANGELO_QA_DIR") or Path(tempfile.gettempdir(), "angelo-trusted-consent-qa"))
@@ -116,7 +119,7 @@ def popup_open():
 
 def chat_view_state():
     from angelo_agent import chat_view
-    return chat_view._views.get(parts()["area"].as_pointer(), {})
+    return chat_view._views.get(parts()["area"].session_uid, {})
 
 
 def canvas_press(rect):
@@ -329,10 +332,23 @@ def probe_draws():
     card_draw, notice_draw = chat_card_draw.draw, chat_notices.draw
 
     def card(role, message, rows, key_, top, bottom, ctx):
-        card_draw(role, message, rows, key_, top, bottom, ctx)   # Recorded once it drew (a raise: never).
-        if role == "approval":
-            DRAWN["cards"] = DRAWN["cards"][-40:] + [{"key": key_, "at": time.monotonic(), "rows": [
-                str(row[0]).rstrip() for row in rows], "rect": (16, bottom, ctx["width"] - 32, top - bottom)}]
+        if role != "approval":
+            return card_draw(role, message, rows, key_, top, bottom, ctx)
+        import qa_text_draws
+        recorder = qa_text_draws.Recorder()
+        with recorder:
+            recorder.recording = True
+            card_draw(role, message, rows, key_, top, bottom, ctx)   # Recorded once it drew (a raise: never).
+        # What the card submitted to blf, row by row top to bottom, kept only when every glyph box of the row lies
+        # wholly inside the scissor it was drawn under, ascenders and both ends included (qa_text_draws; the review
+        # of bcf643173f3, MUST 6: a baseline inside the clip with the title's top cut away is not shown).
+        painted = [text.rstrip() for text, group in qa_text_draws.rows(recorder.draws)
+                   if text.strip() and all(d.shown() for d in group)]
+        # Everything the card painted in view, title first (since 9a66943a4d9 drawn from its prepared title rows,
+        # apart from the body rows): the title is where a card names what it acts on. Painted, never prepared: a
+        # drawer that dropped or clipped the title must fail (the review of a8e4be4adc2, MUST 6).
+        DRAWN["cards"] = DRAWN["cards"][-40:] + [{"key": key_, "at": time.monotonic(), "rows": painted,
+                                                  "rect": (16, bottom, ctx["width"] - 32, top - bottom)}]
 
     def notice(state, ui, controller, message, key_, top, bottom, width, *rest):
         notice_draw(state, ui, controller, message, key_, top, bottom, width, *rest)
@@ -377,7 +393,7 @@ def start_worker():
 
 def view_state():
     from angelo_agent import chat_view
-    return chat_view._views.get(parts()["area"].as_pointer(), {})
+    return chat_view._views.get(parts()["area"].session_uid, {})
 
 
 def actions():
@@ -567,13 +583,13 @@ def hosted_tick(phase):
         start_worker()
         REPORT["phase"] = "hosted_tile"
     elif phase == "hosted_tile":
-        placed = session_rail_draw.last.get(window.as_pointer())
+        placed = session_rail_draw.last.get(window.session_uid)
         tile = until(lambda: next((t for t in (placed[1].tiles if placed else ()) if t.session == chat.session
                                    and t.rect[2] > 0), None), "the worker's tile on the session rail")
         if tile is None:
             return 0.2
         check("worker_tile_on_the_rail", chat.session in parallel_sessions.sessions())
-        region = next(r for a in window.screen.areas if a.as_pointer() == placed[0] for r in a.regions
+        region = next(r for a in window.screen.areas if a.session_uid == placed[0] for r in a.regions
                       if r.type == 'WINDOW')
         HOSTED["actions"].append({"phase": phase, "click": "tile", "session": chat.session})
         qa_input.press(window, *qa_hit.point(qa_hit.RAW, region, tile.rect))   # The rail reads region pixels.

@@ -127,7 +127,7 @@ int dynamicPaint_calculateFrame(struct DynamicPaintSurface *surface,
                                 struct Scene *scene,
                                 struct Object *cObject,
                                 int frame);
-void dynamicPaint_outputSurfaceImage(struct DynamicPaintSurface *surface,
+bool dynamicPaint_outputSurfaceImage(struct DynamicPaintSurface *surface,
                                      const char *filepath,
                                      short output_layer);
 

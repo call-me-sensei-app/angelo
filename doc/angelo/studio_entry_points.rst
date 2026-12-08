@@ -65,7 +65,7 @@ you go further**: the same generation as a chain of steps you can rerun.
        name would not say where it came from. *Angelo Chat* in the Window menu follows the same rule. Its
        catalogs are **Models** and **Images**.
    * - Media Studio's tabs
-     - **Image**, **3D**, **Workflows** (1.0.6)
+     - **Image**, **3D**, **Video**, **Workflows** (1.0.6)
      - "on its 3D tab", "on its Image tab", "on its Workflows tab". Workflows runs a bundled template marked
        ``studio`` (Character in parts) as plain input → output; its why line, word for word: "Ready-made runs in
        Media Studio, such as a character image made into separate 3D parts".
@@ -88,10 +88,11 @@ for converting a Media Studio setup into a flow. Never "Add asset": in Blender, 
 
 Tooltips say what opens and where, and never list features the destination does not hold.
 
-* **Studio / Media Studio**: "Media Studio: generate images and 3D models in one step". While pressed: in
-  Director, "Close the Media Studio window"; in Manual, "Back to {workspace}".
-* **Flows / Generation Flows**: "Generation Flows: go further, chain generation steps into a flow you can rerun".
-  While pressed in Manual: "Back to {workspace}".
+* **Studio / Media Studio**: "Media Studio: generate images and 3D models in one step". While pressed: with
+  the Media Studio window open (Director, or Manual without its workspace), "Close the Media Studio window"; on
+  Manual's tab, "Back to {workspace}" when Studio has a workspace recorded to go back to.
+* **Flows / Generation Flows**: "Generation Flows: go further, chain generation steps into a flow you can rerun", in
+  every state (on Manual's tab and while the Flows popup is open too).
 * **Turn into a flow**: "Start a new flow from this Media Studio setup: its model, prompt and references".
 
 Flow node gate, neutral and never red before a real failure:
@@ -142,7 +143,14 @@ glyph.
 
 **One home per destination, per mode.** In **Manual** the home is the workspace tab. In **Director**, which shows
 no workspace strip, it is the destination's own window. Every entry in a mode goes to that mode's home, so the two
-never compete. ``open_media_studio(kind)`` and the flow opener route by mode in one place.
+never compete. ``open_media_studio(kind)`` and the flow opener route by mode in one place
+(``studio_workspaces.show``). In a Manual file, when the workspace for the selected destination (*Media Studio* or
+*Generation Flows*) is missing, entries that route through ``studio_workspaces.show`` for that destination have no tab
+to go to and open the surface Director's do (choosing Media Studio or Generation Flows under Add Workspace ▸ Angelo
+instead restores the corresponding tab). For Media Studio that is its window; for Generation Flows, an entry that opens
+the chooser (top-bar Flows, the pill, the welcome slide: then at the pointer) opens the Flows popup, and a flow opened
+through ``flow_open.show`` (such as chat bar :menuselection:`+ --> Create --> Generation Flows --> New Flow`, or a
+template or a saved flow on that page) opens in its own window. The table's Manual column assumes the workspace exists.
 
 **No entry edits a layout.** Switching to a workspace tab is navigation. No area is split, swapped or retyped in
 the workspace being left, and a hidden chat stays hidden.
@@ -160,6 +168,17 @@ references belong to the window, not the area (``studio_views``), so they stay, 
 Opening a Studio window starts it fresh, even at the address of one closed before; every other Studio area keeps its
 own state; states of closed windows and freed areas are dropped; a file load, its windows kept or not, carries
 nothing over. Studio's pump is a persistent timer, so a file load never stops it (``test_blender_studio_mode_switch``).
+Re-entering an already-open Studio window raises it in place via ``Window.angelo_raise`` (keeping its bounds, live
+area pointer, unapplied Expand draft and in-flight AI Enhance requests; a contextual tab change dismisses the outgoing
+tab's popover and clears its hit targets). Two platform/build limits apply without ever destroying the live window:
+in a mixed add-on/native build without ``Window.angelo_raise`` or on a window with no native handle (such as
+background mode), the existing Studio window is left intact rather than closed and reopened; on Wayland, when the
+compositor omits or declines ``xdg_activation_v1``, the existing Studio window stays intact and switches tabs as
+requested, though the compositor may leave it behind or minimized.
+
+In the chat bar's + menu, **Create** is a heading over its rows in the full layout and a tile of its own in the compact
+one (a small window or a large interface scale, ``chat_add_layout``), which opens a page holding the same rows: the
+routes below name it either way (review of reach (b), SHOULD).
 
 .. list-table::
    :header-rows: 1
@@ -169,29 +188,35 @@ nothing over. Studio's pump is a persistent timer, so a file load never stops it
      - Manual
      - Director
    * - Top bar **Studio**
-     - Switches to the *Media Studio* tab. Pressed while that tab is active; a click while pressed goes back
-       to the workspace you came from.
+     - Switches to the *Media Studio* tab. Pressed while that tab is active; a click while pressed goes back to the
+       workspace you came from. With that workspace missing: as in Director.
      - Opens the Media Studio window. Pressed while that window is open; a click while pressed closes it, as
        Chat does.
    * - Top bar **Flows**
-     - Switches to the *Generation Flows* tab. Pressed state and toggle work as for Studio.
+     - Switches to the *Generation Flows* tab. Pressed state and toggle work as for Studio. With that workspace
+       missing: as in Director.
      - Opens the Flows popup (owner A) under the button: **New Flow**, then *Start from a template*, then
        *Your flows*. A picked row opens that flow in its own window.
    * - A workspace tab clicked in the strip
      - Same as the matching button; the button's pressed state follows.
      - Not applicable (no strip).
-   * - Window ▸ or Angelo menu ▸ Media Studio; chat **+** ▸ Media Studio; welcome slide 2 *Open Media Studio*
-     - The *Media Studio* tab. Never toggles back.
+   * - Window ▸ or Angelo menu ▸ Media Studio; chat bar :menuselection:`+ --> Create --> Media Studio`; welcome slide 2
+       *Open Media Studio*
+     - The *Media Studio* tab (the Media Studio window when that workspace is missing). Never toggles back.
      - The Media Studio window. Never closes it.
-   * - chat **+** ▸ Workflows (1.0.6; ``angelo.open_media_studio`` kind WORKFLOW, a contextual entry)
-     - The *Media Studio* tab, on its Workflows tab.
+   * - chat bar :menuselection:`+ --> Create --> Workflows` (1.0.6; ``angelo.open_media_studio`` kind WORKFLOW, a
+       contextual entry)
+     - The *Media Studio* tab, on its Workflows tab (the window, on its Workflows tab, when the Media Studio
+       workspace is missing).
      - The Media Studio window, on its Workflows tab.
-   * - Window ▸ or Angelo menu ▸ Generation Flows ▸ (New Flow, templates, yours); chat **+** ▸ Generation Flows
-     - The *Generation Flows* tab, showing the picked flow.
+   * - Window ▸ or Angelo menu ▸ Generation Flows ▸ (New Flow, templates, yours); chat bar :menuselection:`+ --> Create
+       --> Generation Flows --> New Flow`, or a template or a saved flow on that page
+     - The *Generation Flows* tab, showing the picked flow (the flow's own window when that workspace is
+       missing).
      - The picked flow's own window.
    * - Asset Browser and Asset Shelf header pills: **Media Studio** · **Generation Flows**
      - Media Studio: the *Media Studio* tab, on the tab the context names. Generation Flows: the
-       *Generation Flows* tab.
+       *Generation Flows* tab. Each as in Director when its workspace is missing.
      - Media Studio: its window, on that tab. Generation Flows: the Flows popup, anchored under the pill.
    * - Asset Browser empty state and no-results state: **Generate in Media Studio**
      - As the Media Studio pill.
@@ -199,13 +224,14 @@ nothing over. Studio's pump is a persistent timer, so a file load never stops it
    * - Asset Browser no-results state: **Clear search**
      - Clears the browser's search field and nothing else.
      - Same as Manual.
-   * - Media Studio ▸ **Turn into a flow**
-     - A new flow pre-filled from this setup, in the *Generation Flows* tab.
+   * - Media Studio ▸ **Turn into a flow** (its Image and 3D tabs)
+     - A new flow pre-filled from this setup, in the *Generation Flows* tab (its own window when that workspace is
+       missing).
      - That new flow's own window.
    * - Flow bar ▸ **Media Studio**
-     - The *Media Studio* tab.
+     - The *Media Studio* tab (the Media Studio window, opened or brought forward, when that workspace is missing).
      - The Media Studio window, brought forward.
-   * - **+** Add Workspace ▸ Angelo ▸ Media Studio or Generation Flows
+   * - The workspace tabs' + button: Add Workspace ▸ Angelo ▸ Media Studio or Generation Flows
      - Switches to the existing tab. Adds the workspace only when the file has none; never creates a ``.001``
        duplicate.
      - Not applicable (no strip).
@@ -216,8 +242,8 @@ nothing over. Studio's pump is a persistent timer, so a file load never stops it
   computed before switching. It is Image for the Image editor, shader or texture nodes, material or texture
   properties, Texture Paint, or a material, image or texture asset; otherwise it is 3D.
 * After that, general entries keep the person's current tab. A menu must not overrule a choice they just made.
-* Contextual entries (the Browser and Shelf pills, the empty states, the **+** menu's Workflows) always select their
-  tab.
+* Contextual entries (the Browser and Shelf pills, the empty states, chat bar :menuselection:`+ --> Create -->
+  Workflows`) always select their tab.
 
 **The workspaces** (owner studio-disc):
 
@@ -243,7 +269,7 @@ the keyconfig-reload rule. Keyboard routes:
 
 * In Manual, Blender's own Ctrl+PageUp and Ctrl+PageDown cycle through the workspace tabs, Angelo's included.
 * F3 search finds **Media Studio** and **Generation Flows**. The operators behind the menus must not be
-  ``INTERNAL``; ``toggle_studio`` and ``show_flows`` are ``INTERNAL`` today.
+  ``INTERNAL``; ``show_flows`` is public (F3: *Generation Flows*).
 * The Window menu is keyboard-navigable.
 * In the Flows popup and the start page, the arrows move, Return opens and Esc closes, with the ``FOCUS`` ring.
 
@@ -328,9 +354,10 @@ needs captures at scale 1 and at scale 2.
   Every other hard-coded colour in ``studio.py`` and ``studio_*.py`` also resolves to one of these tokens.
   Re-capture the Media Studio window on every tab, empty and with items, in en and de_DE.
 
-* **Media Studio's top row (1.0.6).** Image · 3D · Workflows · Create, then *Turn into a flow* at the right end. The
-  pill is drawn only where it clears Create (``studio.TABS_END``): a narrow Studio shows its tabs whole. On the
-  Workflows tab it is not drawn: a workflow run already is a flow, and its card offers *Edit in Generation Flow*.
+* **Media Studio's top row (1.0.6).** Image · 3D · Video · Workflows · Create, then *Turn into a flow* at the right
+  end on the Image and 3D tabs (``studio_to_flow.converts``). The pill is drawn only where it clears Create
+  (the tabs' end, ``state["tabs_end"]``): a narrow Studio shows its tabs whole. It is not drawn on Video, whose setup maps to no flow
+  step, nor on Workflows: a workflow run already is a flow, and its card offers *Edit in Generation Flow*.
 
 5. Hierarchy: one route per view
 ================================
@@ -399,21 +426,22 @@ is the second thing they learn, and Flows the third.
        - The Studio tooltip (section 1); ``open_media_studio`` AUTO.
      * - 3
        - Go further with Generation Flows
-       - Chain generation steps into a flow you can rerun, or turn any Media Studio setup into one.
+       - Chain generation steps into a flow you can rerun.
        - **Open Generation Flows**
        - The Flows tooltip (section 1). In Manual it opens the *Generation Flows* tab; in Director, A's popup
-         under the top-bar Flows button.
+         under the top-bar Flows button; in a Manual file whose workspace was deleted, the popup at the pointer.
      * - 4
        - Everything you make, ready to use
        - Your images and models appear as assets in the Asset Browser and Asset Shelf.
-       - **Show my assets**
-       - "Show the Asset Shelf on its Angelo Media Studio tab". Shows the 3D view's Asset Shelf region on that
-         tab. This is the one layout change, and the slide names it.
+       - **Show my assets** (Director: **Show in Manual**, which switches to Manual first)
+       - "Show the Asset Shelf on its Angelo Media Studio tab" (Director: "Switch to Manual and show the Asset Shelf
+         on its Angelo Media Studio tab"). Shows the 3D view's Asset Shelf region on that tab. This is the one
+         layout change, and the slide names it.
 
   Conditions:
 
-  * Slide 3's "or turn any Media Studio setup into one" ships only with A's *Turn into a flow*. Without it, the
-    line is "Chain generation steps into a flow you can rerun."
+  * Slide 3's line is "Chain generation steps into a flow you can rerun." It makes no claim about *Turn into a
+    flow*, which takes only Media Studio's Image and 3D tabs.
   * Slide 4 ships only with E's library and D's shelf tab.
   * English headlines are at most 34 characters and lines at most 100. Every language wraps; nothing is
     ellipsized.
@@ -422,7 +450,7 @@ is the second thing they learn, and Flows the third.
 * Two of the chat's six suggestions generate media through the chat. They teach that the chat can do it; Media
   Studio is for doing it by hand.
 * The **+** menu's CREATE section lists Media Studio, then Generation Flows, with the why lines from section 0, then
-  Workflows (1.0.6), Media Studio's third tab, with its why line from section 1.
+  Workflows (1.0.6), Media Studio's fourth tab, with its why line from section 1.
 
 7. Checks every owner runs
 ==========================

@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[3]/'scripts/addons_core'))
 from angelo_agent import fab_browser_identity as identity, fab_browser_transport as transport
+from angelo_agent.fab_browser_navigation import DESKTOP_VIEWPORT  # noqa: E402
 from angelo_agent.fab_browser_failure import mapped_failure_details
 from angelo_agent.fab_browser_process import BrowserUnavailable
 from angelo_agent.fab_catalog import FabError
@@ -31,6 +32,9 @@ class AccountFailureTests(unittest.TestCase):
             if method=='Target.createTarget':return {'targetId':'target'}
             if method=='Target.attachToTarget':return {'sessionId':'session'}
             if method=='Page.navigate':return {}
+            if method=='Emulation.setDeviceMetricsOverride':   # Fab's desktop layout for the probe page (QA 12-01).
+                assert params==dict(DESKTOP_VIEWPORT) and kwargs['session']=='session',(params,kwargs)
+                return {}
             if method=='Target.closeTarget':
                 if close_error:raise close_error
                 return {'success':True}
@@ -85,6 +89,10 @@ class AccountFailureTests(unittest.TestCase):
         with self.binding():record=identity.read_current_account(c,Stop())
         self.assertEqual(len(record.opaque_account),64);self.assertIsNotNone(c._account_witness)
         self.assertEqual(calls.count('Target.closeTarget'),1);self.assertIsNone(c._account_probe_target)
+        # The probe page gets Fab's desktop layout before it loads Fab: a narrow window (958 px on a 1024x768 desktop)
+        # folds the account button into a menu and the proof timed out on a signed-in account (QA 12-01).
+        self.assertEqual(calls[:4],['Target.createTarget','Target.attachToTarget','Emulation.setDeviceMetricsOverride',
+                                    'Page.navigate'])
     def test_transport_unexpected_exception_is_closed_and_not_auth_success(self):
         owner=SimpleNamespace(current_account=lambda stop:(_ for _ in ()).throw(KeyError('SECRET_ACCOUNT')))
         with self.assertRaises(FabError) as caught:transport.BrowserTransport.observe(owner,Stop())

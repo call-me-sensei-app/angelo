@@ -27,9 +27,9 @@ import sys
 import threading
 from pathlib import Path
 
-from . import cli_client
+from . import cli_client, external_places
 from . import external_cli_protocol as protocol
-from .external_clients import AppRegistry
+from .external_clients import AppRegistry, record_reported
 from .external_mcp_agent import AgentTools
 from .external_mcp_hidden import HIDDEN_NAMES, HiddenTools
 from .external_mcp_tools import AGENT_NAMES, app_tools
@@ -114,6 +114,11 @@ class Server(AgentTools, HiddenTools):
     def answer(self, method, params):
         if method == "initialize":
             requested = params.get("protocolVersion")
+            try:   # The name the card shows for a connected app (MW-5); never in the way of the handshake.
+                if self.connected():
+                    record_reported(self.state, self.client, params.get("clientInfo"))
+            except (OSError, PermissionError):
+                pass
             text = app_tools()["instructions"] if self.connected() else NOT_CONNECTED
             mismatch = cli_client.endpoint_mismatch(self.state) if self.connected() else ""
             if mismatch:   # Another Angelo build holds access: every call says so too (cli_client.connect).
@@ -176,6 +181,20 @@ def _text_error(text):
     return {"content": [{"type": "text", "text": text}], "isError": True}
 
 
+def utf8_stdio(streams=None):
+    """MCP's stdio is UTF-8 JSON-RPC, one message per ``\n``-ended line, whatever the locale. Python picks the locale's
+    encoding for pipes (Windows: the ANSI code page, e.g. cp1252, which ``-I`` keeps since it ignores PYTHONUTF8 and
+    PYTHONIOENCODING): a prompt's non-ASCII text arrived garbled there, and a reply character outside the code page
+    ended the launcher. Text-mode Windows would also turn ``\n`` into ``\r\n``."""
+    stdin, stdout, stderr = streams or (sys.stdin, sys.stdout, sys.stderr)
+    for stream, options in ((stdin, {"encoding": "utf-8", "errors": "replace"}),
+                            (stdout, {"encoding": "utf-8", "errors": "strict", "newline": "\n"}),
+                            (stderr, {"encoding": "utf-8", "errors": "backslashreplace"})):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(**options)
+
+
 def main(argv=None, environ=None):
     environ = os.environ if environ is None else environ
     parser = argparse.ArgumentParser(prog="angelo-mcp", description="Angelo's MCP server (stdio) for external AI apps.")
@@ -185,9 +204,14 @@ def main(argv=None, environ=None):
     if not protocol.valid_label(options.client):
         parser.error("--client must be 1-32 characters from [A-Za-z0-9._-]")
     state = Path(options.state_dir) if options.state_dir else cli_client.default_state_directory(environ)
+    # The account store and console the person's window uses, never the app's settings' (external_places): this check,
+    # the hidden Angelo it may start (its environment is this one) and every policy read below.
+    external_places.follow(state, environ)
+    utf8_stdio()
     # MCP owns stdout: anything stray must go to stderr, never into the JSON-RPC stream.
     stdout, sys.stdout = sys.stdout, sys.stderr
     server = Server(options.client, state, stdout=stdout)
+    server.state_override = state if options.state_dir else None   # A hidden Angelo it starts uses this folder too.
     try:
         server.serve(sys.stdin)
     finally:

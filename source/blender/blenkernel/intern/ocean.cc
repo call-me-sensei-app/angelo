@@ -28,6 +28,8 @@
 #include "BLI_task_c.hh"
 #include "BLI_utildefines.hh"
 
+#include "BLT_translation.hh"
+
 #include "BKE_image.hh"
 #include "BKE_image_format.hh"
 #include "BKE_ocean.h"
@@ -1391,7 +1393,11 @@ static bool ocean_bake_write(ImBuf *ibuf, const char *filepath, const ImageForma
     printf("%s: '%s'\n", refusal, filepath);
     return false;
   }
-  return BKE_imbuf_write(ibuf, filepath, imf);
+  if (!BKE_imbuf_write(ibuf, filepath, imf)) {
+    angelo_writers::record_failure(N_("Could not write the Ocean bake image"), filepath);
+    return false;
+  }
+  return true;
 }
 
 void BKE_ocean_bake(Ocean *o,
@@ -1517,34 +1523,24 @@ void BKE_ocean_bake(Ocean *o,
 
     /* write the images */
     cache_filepath(filepath, och->bakepath, och->relbase, f, CACHE_TYPE_DISPLACE);
-    if (!ocean_bake_write(ibuf_disp, filepath, &imf)) {
-      printf("Cannot save Displacement File Output to %s\n", filepath);
-    }
+    bool saved = ocean_bake_write(ibuf_disp, filepath, &imf);
 
-    if (o->_do_jacobian) {
+    if (saved && o->_do_jacobian) {
       cache_filepath(filepath, och->bakepath, och->relbase, f, CACHE_TYPE_FOAM);
-      if (!ocean_bake_write(ibuf_foam, filepath, &imf)) {
-        printf("Cannot save Foam File Output to %s\n", filepath);
-      }
+      saved = ocean_bake_write(ibuf_foam, filepath, &imf);
 
-      if (o->_do_spray) {
+      if (saved && o->_do_spray) {
         cache_filepath(filepath, och->bakepath, och->relbase, f, CACHE_TYPE_SPRAY);
-        if (!ocean_bake_write(ibuf_spray, filepath, &imf)) {
-          printf("Cannot save Spray File Output to %s\n", filepath);
-        }
+        saved = ocean_bake_write(ibuf_spray, filepath, &imf);
 
         cache_filepath(filepath, och->bakepath, och->relbase, f, CACHE_TYPE_SPRAY_INVERSE);
-        if (!ocean_bake_write(ibuf_spray_inverse, filepath, &imf)) {
-          printf("Cannot save Spray Inverse File Output to %s\n", filepath);
-        }
+        saved = saved && ocean_bake_write(ibuf_spray_inverse, filepath, &imf);
       }
     }
 
-    if (o->_do_normals) {
+    if (saved && o->_do_normals) {
       cache_filepath(filepath, och->bakepath, och->relbase, f, CACHE_TYPE_NORMAL);
-      if (!ocean_bake_write(ibuf_normal, filepath, &imf)) {
-        printf("Cannot save Normal File Output to %s\n", filepath);
-      }
+      saved = ocean_bake_write(ibuf_normal, filepath, &imf);
     }
 
     IMB_freeImBuf(ibuf_disp);
@@ -1557,7 +1553,7 @@ void BKE_ocean_bake(Ocean *o,
 
     update_cb(update_cb_data, progress, &cancel);
 
-    if (cancel) {
+    if (!saved || cancel) {
       if (prev_foam) {
         MEM_delete(prev_foam);
       }

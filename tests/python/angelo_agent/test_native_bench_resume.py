@@ -311,14 +311,16 @@ class TrustedScriptsTests(unittest.TestCase):
 
     def test_the_in_app_tester_leaves_trusted_scripts_to_the_chat(self):
         source = (HERE / "eval_live_agent_session.py").read_text()
+        approvals = (HERE / "eval_approval.py").read_text()
         # The person's Trust scripts for this chat, stood in for through C's harness scope (the grant guard).
         self.assertIn("grant_guard.harness(self.controller.set_trusted_scripts, True)", source)
         self.assertEqual(source.count("**self.configure()"), 2, "Subscription and team boot set it alike")
+        self.assertIn("eval_approval.answer_pending(bpy, ui, self, delegation=delegation)", source)
         # Trusted, always-allowed or Auto-bounded alike, for the lead and (the parallel arm) each of its workers' chats:
         # the chat runs those itself, so the tester never answers them first (a worker's bounded edit was "approved"
         # by the tester between the chat's two steps, and counted as a card, in the 2026-10-25 dev check).
-        self.assertIn("if chat._automatic_script(call) or chat._auto_bounded(call):", source)
-        self.assertIn("for chat, call in eval_parallel.cards(ui, self.controller):", source)
+        self.assertIn("for chat, call in eval_parallel.cards(ui, trial.controller):", approvals)
+        self.assertRegex(approvals, r"if chat\._automatic_script\(call\) or chat\._auto_bounded\(call\):\s*continue\b")
 
     def test_the_in_app_tester_sends_as_the_chat_editor_does(self):
         source = (HERE / "eval_live_agent_session.py").read_text()

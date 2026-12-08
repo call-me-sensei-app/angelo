@@ -82,6 +82,18 @@ bool BLI_timer_is_registered(uintptr_t uuid)
   return false;
 }
 
+bool BLI_timer_wake_now(uintptr_t uuid)
+{
+  bool woken = false;
+  for (TimedFunction &timed_func : GlobalTimer.funcs) {
+    if (timed_func.uuid == uuid && !timed_func.tag_removal) {
+      timed_func.next_time = 0.0;
+      woken = true;
+    }
+  }
+  return woken;
+}
+
 static void execute_functions_if_necessary()
 {
   double current_time = GET_TIME();

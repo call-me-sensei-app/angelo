@@ -218,6 +218,7 @@ ViewLayer *BKE_view_layer_add(const Main *bmain,
       break;
     }
     case VIEWLAYER_ADD_COPY: {
+      bke::id::bake_before_layer_edit(*view_layer_source, bke::id::BakeInputEdit::Copy);
       /* Allocate and copy view layer data */
       view_layer_new = MEM_new<ViewLayer>("View Layer");
       *view_layer_new = *view_layer_source;
@@ -257,8 +258,17 @@ void BKE_view_layer_free(ViewLayer *view_layer)
   BKE_view_layer_free_ex(view_layer, true);
 }
 
+void bke::id::bake_before_layer_edit(const ViewLayer &layer, const BakeInputEdit edit)
+{
+  const BakeInputHooks *hooks = bake_input_hooks.load(std::memory_order_acquire);
+  if (hooks && BLI_thread_is_main()) {
+    hooks->before_layer_edit(layer, edit);
+  }
+}
+
 void BKE_view_layer_free_ex(ViewLayer *view_layer, const bool do_id_user)
 {
+  bke::id::bake_before_layer_edit(*view_layer, bke::id::BakeInputEdit::Remove);
   BKE_view_layer_free_object_content(view_layer);
 
   view_layer->aovs.free_no_destruct();

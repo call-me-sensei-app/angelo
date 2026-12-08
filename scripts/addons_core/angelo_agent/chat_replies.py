@@ -19,7 +19,7 @@ Copy copies its markdown source, tables included.
 from functools import lru_cache
 
 
-from . import canvas_controls, canvas_rtl, chat_tables, ui_tokens
+from . import canvas_controls, canvas_rtl, chat_selection, chat_tables, rtl_isolate, ui_tokens
 from .chat_tables import row_runs
 from .markdown_blocks import inline, parse
 from .ui_text import iface_
@@ -48,16 +48,21 @@ def _measure(font, size, value):
 @lru_cache(maxsize=256)
 def _layout(text, width, size, line_height, font, mono, scale=1.0):  # ``scale``: rows are measured at it (wrap).
     """Draw ops for a reply, top down: ``(kind, x, dy, ...)`` with ``dy`` below the block's top; and its height."""
-    view, ops, dy = _view(), [], 0
+    ops, dy = [], 0
+
+    def wrap(value, limit, font_size=size, face=font, ordered=True):
+        return chat_selection.wrap(value, limit, font_size, face, scale, ordered=ordered)
+
     body = size
     for index, block in enumerate(parse(text)):
         if block.kind == "heading":
             heading = {1: body + 7, 2: body + 5}.get(block.level, body + 2)
             dy += 14 if index else 0
             plain, _ = inline(block.text)
-            for value, _offset in view.wrap(plain, max(40, width), heading, font):
+            rows = wrap(plain, max(40, width), heading)
+            for i, row in enumerate(rows):
                 dy += heading + 9
-                ops.append(("runs", 0, dy, ((value.rstrip(), "", ""),), heading, "heading"))
+                ops.append(("runs", 0, dy, ((row.value, "", ""),), heading, "heading", row.prefix if i else "\n\n", row))
             dy += 8
             continue
         if block.kind == "rule":
@@ -67,11 +72,11 @@ def _layout(text, width, size, line_height, font, mono, scale=1.0):  # ``scale``
             continue
         if block.kind == "code":
             mono_size = body - 1
-            rows = view.wrap(block.text or " ", max(40, width - 28), mono_size, mono, ordered=False)
+            rows = wrap(block.text, max(40, width - 28), mono_size, mono, ordered=False)
             header = 26
             height = header + len(rows) * (mono_size + 7) + 14
             dy += 6 if index else 0
-            ops.append(("code", 0, dy, width, height, block.lang, block.text, tuple(v for v, _ in rows),
+            ops.append(("code", 0, dy, width, height, block.lang, block.text, rows,
                         block.closed, mono_size))
             dy += height + 8
             continue
@@ -79,7 +84,7 @@ def _layout(text, width, size, line_height, font, mono, scale=1.0):  # ``scale``
             dy += 6 if index else 0
             table, height = chat_tables.layout(
                 block.cells, block.aligns, width, body, line_height,
-                lambda value: _measure(font, body, value), lambda value, limit: view.wrap(value, limit, body, font))
+                lambda value: _measure(font, body, value), wrap)
             ops.extend((op[0], op[1], dy + op[2]) + tuple(op[3:]) for op in table)
             dy += height + 10
             continue
@@ -90,16 +95,18 @@ def _layout(text, width, size, line_height, font, mono, scale=1.0):  # ``scale``
             prefix = block.marker
         elif block.kind == "quote":
             indent = 14
-        plain, spans = inline(block.text)
+        plain, spans = chat_tables.inline_styled(block.text)
         rtl = canvas_rtl.has_rtl(plain)
         wrap_width = max(40, (width - indent) * (_CODE_WRAP if any(s[2] == "code" for s in spans) else 1))
-        rows = view.wrap(plain, wrap_width, body, font)
+        rows = wrap(plain, wrap_width)
         first_dy = dy
-        for row, (value, offset) in enumerate(rows):
+        for i, row in enumerate(rows):
             dy += line_height
-            runs = ((value.rstrip(), "", ""),) if rtl else row_runs(value.rstrip(), offset, spans)
-            ops.append(("runs", indent, dy - 6, runs, body, "quote" if block.kind == "quote" else "body"))
-            if row == 0 and prefix:
+            runs = row_runs(row.value, row.offset, spans) if not rtl else ()
+            runs = runs or ((row.value, "", ""),)
+            ops.append(("runs", indent, dy - 6, runs, body, "quote" if block.kind == "quote" else "body",
+                        row.prefix if i else "\n" if block.kind in {"bullet", "number"} else "\n\n", row if rtl else None))
+            if i == 0 and prefix:
                 ops.append(("marker", indent - 14 if block.kind == "bullet" else indent - 18, dy - 6, prefix, body))
         if block.kind == "quote" and rows:
             ops.append(("bar", 0, first_dy + 2, dy - first_dy + 2))
@@ -110,40 +117,47 @@ def _layout(text, width, size, line_height, font, mono, scale=1.0):  # ``scale``
 def block(message, key, text, width, size, line_height):
     """The transcript block of a reply: its cached layout and height (with room for its hover Copy)."""
     view = _view()
-    ops, height = _layout(text, max(40, width - 32), size, line_height, view._font, view._mono or view._font, getattr(view, "_scale", 1.0))
-    return "reply", dict(message, _reply_ops=ops), (), height + 26, key, 0
+    inputs = (max(40, width - 32), size, line_height, view._font, view._mono or view._font, getattr(view, "_scale", 1.0))
+    # Parse markdown in the field's reading order, before splitting it into plain strings.
+    source = rtl_isolate._source(text)
+    ops, height = _layout(text if source is None else source, *inputs)
+    return "reply", dict(message, _reply_ops=ops, _transcript_text=text, _transcript_layout=inputs), (), height + 26, key, 0
 
 
-def _draw_runs(state, runs, x, y, size, role, line_height):
+def _draw_runs(state, key, index, runs, x, y, size, role, line_height, row):
     view = _view()
     font, mono = view._font, view._mono or view._font
     color = ui_tokens.TEXT if role in {"body", "heading"} else ui_tokens.MUTED
     if len(runs) == 1 and not runs[0][1]:
-        view.text(runs[0][0], x, y, size, color)
+        if runs[0][0]:
+            chat_selection.draw_line(view, state, key, (index, 0), runs[0][0], x, y, size, color, height=line_height, row=row)
         return
     widths = [_measure(mono, size - 1, value) + 10 if kind == "code" else _measure(font, size, value)
               for value, kind, _ in runs]
     total, advance, mirrored = sum(widths), 0, canvas_rtl.mirrored()
-    for (value, kind, url), width in zip(runs, widths):
+    for j, ((value, kind, url), width) in enumerate(zip(runs, widths)):
         # Runs of a left-to-right row keep their order in a mirrored (right-to-left) canvas too.
         rx = x + total - advance - width if mirrored else x + advance
         advance += width
         if kind == "code":
             view.shape(rx, y - 4, width - 2, size + 6, CHIP_FILL, 4)
-            view.text(value, rx + 4, y, size - 1, CODE_TEXT, mono)
-        elif kind == "label":   # A stacked table cell's header (chat_tables).
-            view.text(value, rx, y, size, ui_tokens.MUTED)
+            chat_selection.draw_line(view, state, key, (index, j), value, rx + 4, y, size - 1, CODE_TEXT, mono,
+                                     height=line_height)
+            continue
+        if kind == "label":   # A stacked table cell's header (chat_tables).
+            ink = ui_tokens.MUTED
         elif kind == "link":
             lit = canvas_controls.state_of(state, "url", url) in {"hover", "pressed"}
-            view.text(value, rx, y, size, LINK_HOVER if lit else LINK)
+            ink = LINK_HOVER if lit else LINK
             view.stroke(rx, y - 3, rx + width, y - 3, LINK_HOVER if lit else (LINK[0], LINK[1], LINK[2], 0.45), 1.0)
             state["hits"].append(((rx, y - 5, width, line_height), "url", url))
             canvas_controls.style(state, "url", url, "link")
         else:
-            view.text(value, rx, y, size, color)
+            ink = color
+        chat_selection.draw_line(view, state, key, (index, j), value, rx, y, size, ink, height=line_height)
 
 
-def _draw_code(state, x, top, op, clip):
+def _draw_code(state, key, index, x, top, op, clip):
     view = _view()
     _, _, dy, width, height, lang, code, rows, closed, mono_size = op
     y0 = top - dy - height
@@ -166,9 +180,10 @@ def _draw_code(state, x, top, op, clip):
     y = top - dy - 26 - mono_size - 6
     low, high = clip
     with canvas_rtl.unmirrored():  # Code reads left to right in every language; the panel is centred, so x holds.
-        for value in rows:
+        for j, row in enumerate(rows):
             if low - mono_size <= y <= high:
-                view.text(value, x + 14, y, mono_size, CODE_TEXT, view._mono or view._font, shaped=False)
+                chat_selection.draw_line(view, state, key, (index, j), row.value, x + 14, y, mono_size, CODE_TEXT,
+                                         view._mono or view._font, height=mono_size + 7)
             y -= mono_size + 7
 
 
@@ -189,12 +204,13 @@ def draw(state, message, key, top, bottom, width, size, line_height, clip):
     """Draw a laid-out reply between ``top`` and ``bottom``; ``clip`` is the transcript's (low, high) y range."""
     view, x0 = _view(), 16
     low, high = clip
-    for op in message["_reply_ops"]:
+    ops = message["_reply_ops"]
+    for index, op in enumerate(ops):
         kind, dx, dy = op[0], op[1], op[2]
         y = top - dy
         if kind == "code":
             if top - dy - op[4] <= high and top - dy >= low:
-                _draw_code(state, x0 + dx, top, op, clip)
+                _draw_code(state, key, index, x0 + dx, top, op, clip)
             continue
         if kind == "table":
             if top - dy - op[4] <= high and top - dy >= low:
@@ -203,7 +219,8 @@ def draw(state, message, key, top, bottom, width, size, line_height, clip):
         if not low - line_height <= y <= high + line_height:
             continue
         if kind == "runs":
-            _draw_runs(state, op[3], x0 + dx, y, op[4], op[5], line_height)
+            _draw_runs(state, key, index, op[3], x0 + dx, y, op[4],
+                       "muted" if message.get("_superseded") else op[5], line_height, op[7])
         elif kind == "marker":
             view.text(op[3], x0 + dx, y, op[4], ui_tokens.MUTED)
         elif kind == "bar":

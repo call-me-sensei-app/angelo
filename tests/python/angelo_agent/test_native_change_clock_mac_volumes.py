@@ -9,6 +9,7 @@ attached there without showing in the Finder (``-nobrowse``), and detached and r
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+import file_times  # A stamp put back exactly, or an error (file_times.py).
 
 import os
 from pathlib import Path
@@ -43,7 +44,7 @@ def write_in_place(path, data, times_from=None):
         assert len(data) == os.fstat(fd).st_size
         os.write(fd, data)
         if times_from is not None:
-            os.utime(fd, ns=(times_from.st_atime_ns, times_from.st_mtime_ns))
+            file_times.set_times(fd, ns=(times_from.st_atime_ns, times_from.st_mtime_ns))
     finally:
         os.close(fd)
 

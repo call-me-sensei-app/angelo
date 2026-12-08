@@ -90,7 +90,7 @@ class FormatRestoreTests(LookCase):
                 overrides.apply({"render.resolution_x": 64})
             self.assertEqual(scene.render.resolution_x, 1920)
             self.assertEqual(overrides.originals, {})
-            self.assertNotIn(self.restore.TAG, scene)
+            self.assertNotIn(importlib.import_module("angelo_agent.job_settings").TAG, scene)   # Its restore record.
         finally:
             scene.render.values["image_settings"] = settings
 

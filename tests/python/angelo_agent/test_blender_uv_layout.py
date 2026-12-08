@@ -173,10 +173,18 @@ def density_and_tiles():
     before = [islands_of(obj) for obj in parts]
     try:
         uv_layout.run(parts, {"texture_size": 512, "density": 400, "unwrap": "SMART", "mips": 3, "search": 0})
-        refused = ""
+        refused, failure = "", None
     except ValueError as error:
-        refused = str(error)
+        refused, failure = str(error), error
     check("an_island_wider_than_a_tile_is_refused_clearly", "wider than a tile" in refused, refused=refused)
+    # The person reads it in their language (the agent keeps the English above): German, from Angelo's catalogue.
+    from angelo_agent import uv_layout_refusals
+    import qa_look   # The one way a suite changes the language: the run's own look comes back afterwards.
+    with qa_look.look(language="de_DE"):
+        german = uv_layout_refusals.text(failure)
+    check("the_refusal_reads_in_the_persons_language",
+          getattr(failure, "template", None) == uv_layout_refusals.TOO_WIDE and german != refused
+          and "400" in german, german=german)
     check("a_refused_layout_leaves_the_uvs_as_they_were", [islands_of(obj) for obj in parts] == before)
     # At 300 px/m the widest spans 0.9 of a tile and the kit still needs about ten tiles.
     receipt = uv_layout.run(parts, {"texture_size": 512, "density": 300, "unwrap": "SMART", "mips": 3,
@@ -385,6 +393,56 @@ def adaptive_margin():
               and not receipt["room"]["too_little"], got=got[obj.name])
 
 
+def inplace_rollback_preserves_edit_state():
+    """In-place UV rollback preserves select_mode, active face, select_history, independent vert/edge/face domains,
+    and restores use_uv_select_sync if snapshot fails."""
+    fresh()
+    obj = boxes("InPlace", 3, 77)
+    edit(obj)
+    bpy.ops.mesh.select_all(action="DESELECT")
+    bm = bmesh.from_edit_mesh(obj.data)
+    bm.verts.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    bm.select_mode = {'EDGE', 'FACE'}
+    # Deliberately select independent domains (vert 0, edge 5 without its verts, face 2) and active/history
+    bm.verts[0].select = True
+    bm.edges[5].select = True
+    bm.faces[2].select = True
+    bm.faces.active = bm.faces[2]
+    bm.select_history.clear()
+    bm.select_history.add(bm.faces[2])
+    bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
+    before_uvs = islands_of(obj)
+    before_v = [v.select for v in bm.verts]
+    before_e = [e.select for e in bm.edges]
+    before_f = [f.select for f in bm.faces]
+    before_active = bm.faces.active.index
+    before_mode = set(bm.select_mode)
+
+    bpy.context.scene.tool_settings.use_uv_select_sync = False
+    spec, objects, state = uv_layout.begin([obj], {"texture_size": 512, "mips": 2, "search": 0})
+    layout = uv_layout.steps(objects, spec)
+    uv_layout.pack(spec, next(layout))
+    missed = uv_layout.finish(state, restore=True)
+
+    bm2 = bmesh.from_edit_mesh(obj.data)
+    bm2.verts.ensure_lookup_table()
+    bm2.edges.ensure_lookup_table()
+    bm2.faces.ensure_lookup_table()
+    check("inplace_rollback_no_missed", missed == [], missed=missed)
+    check("inplace_rollback_preserves_uvs", islands_of(obj) == before_uvs)
+    check("inplace_rollback_preserves_select_mode_and_active",
+          set(bm2.select_mode) == before_mode
+          and bm2.faces.active is not None and bm2.faces.active.index == before_active
+          and len(bm2.select_history) == 1 and bm2.select_history[0].index == before_active)
+    check("inplace_rollback_preserves_independent_domains",
+          [v.select for v in bm2.verts] == before_v
+          and [e.select for e in bm2.edges] == before_e
+          and [f.select for f in bm2.faces] == before_f)
+    check("inplace_rollback_restores_uv_sync", bpy.context.scene.tool_settings.use_uv_select_sync is False)
+
+
 try:
     search_never_looser()
     density_and_tiles()
@@ -392,6 +450,7 @@ try:
     stacking_and_groups()
     operator_exec()
     changed_meanwhile()
+    inplace_rollback_preserves_edit_state()
     too_little_room()
     adaptive_margin()
     report["success"] = all(report["checks"].values()) and bool(report["checks"])

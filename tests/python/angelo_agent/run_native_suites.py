@@ -43,14 +43,20 @@ Such suites need a separately reviewed owner-marker supervisor and live cleanup
 handshake for a whole-workload bound; the validated QA marker is forwarded here. A suite fails on a
 nonzero exit, a signal, a timeout, a missing/stale/failed receipt, a missing
 completion marker, or native assertion, allocator, crash or Python traceback
-output in any of its logs. On macOS, the crash reports written during a suite
+output in any of its logs, or (a window suite in a run that names a language:
+``--language ID`` for every window suite, or the variant's own) a capture drawn in
+another language than the run's or its file name's (``qa_capture_looks``).
+On macOS, the crash reports written during a suite
 for the processes it launched move into its ``crash-reports`` folder and are
 summarised at the end of its log (``crash_reports``): none counts against
 macOS's 25-report limit, which deliberate crashes once filled. ``summary.json``
 and ``summary.txt`` are written to the run directory; the exit status is
 nonzero when any selected suite fails.
 While another run holds the machine's benchmark lock, the runner refuses to
-start (``scripts/angelo/load_guard.py``); ``--list`` still works.
+start (``scripts/angelo/load_guard.py``); ``--list`` still works. On a machine
+that keeps a queue for that lock, run it in a slot of your own (``slot_run.zsh``);
+the refusal gives the exact command. Once another run takes the lock part-way,
+no further suite starts ("refused"; exit 75 unless a suite that ran failed).
 """
 
 import argparse
@@ -70,19 +76,22 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 sys.path.insert(1, str(ROOT / "scripts/addons_core"))
 sys.path.append(str(ROOT / "scripts/angelo"))   # load_guard; appended, so it shadows nothing.
+import cli_stubs
 import crash_reports
 import gui_launch
 import load_guard
 import native_addon_guard as addon_guard
+import eval_addon_source as addon_source  # Which add-on the suites import: the checkout's or the app's own.
 import native_suite_harness
 import native_suite_inputs as suite_inputs
 import native_suite_manifest as manifest
 import native_suite_paths
 from native_suite_process import (_kill, _running, _session_options, _wait, evidence,  # noqa: F401 (re-exported)
                                    kill_running, run_all, run_plan)
-from native_suite_summary import human_summary, summarize  # summary.json and summary.txt
+from native_suite_summary import exit_status, human_summary, summarize  # summary.json and summary.txt
 import provider_isolation as isolation
 import qa_machine
+import qa_capture_looks
 import qa_stale_frames
 import qa_waits
 from angelo_agent import product_env  # Standard library only; imports no Blender module.
@@ -105,6 +114,10 @@ INHERITED_ENV = ("PATH", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "TERM", "USER
 # Rollout switches every suite takes from the caller (non-secret, product_env spellings): a suite that declares
 # variants (``native_suite_manifest.Variant``) sets its own for each run instead, so the caller cannot pin one.
 SWITCH_ENV = ("ANGELO_WORKER_CHAT_HOST",)
+# ``--late-order``: every suite runs as after a script region (script_confinement_blender.late_order_for_qa): a writer
+# whose folder was never named for Angelo's own writes is refused where a suite uses it. Opt-in: suites' stand-in chat
+# workspaces (a plain folder, never one the app uses) are refused there too (doc/angelo/script_confinement.rst).
+LATE_ORDER_ENV = "ANGELO_QA_LATE_ORDER"
 # A LIVE suite that declares one of these opt-ins keeps the caller's home folders: the login Keychain (its sign-in
 # items are keyed to the pinned CODEX_HOME/CLAUDE_CONFIG_DIR, never the person's own ~/.codex or ~/.claude).
 HOME_OPT_INS = (isolation.OPT_IN, isolation.KEYCHAIN_OPT_IN)
@@ -185,14 +198,20 @@ def build_environment(suite, directory, binary, base_env, log_path, report_path=
     """The complete child environment; every writable location is inside ``directory`` or its ``profile``
     (``profile_folder``), except the run's shared bytecode folder ``pycache`` (``PYCACHE_FOLDER``)."""
     paths = isolated_paths(directory, suite.state_in_qa, profile)
-    for path in paths.values():
-        path.mkdir(parents=True, exist_ok=True)
+    for name, path in paths.items():
+        path.mkdir(mode=0o700 if name == "connections" else 0o777, parents=True, exist_ok=True)
     home = paths["home"]
     # Windows' profile folders, inside the private home like HOME itself.
     roaming, local = home / "AppData/Roaming", home / "AppData/Local"
     for path in (roaming, local):
         path.mkdir(parents=True, exist_ok=True)
     env = {key: base_env[key] for key in INHERITED_ENV if key in base_env}
+    if suite.host_launcher:
+        token = base_env.get(load_guard.TOKEN_ENV)
+        if token and token == load_guard.lock_owner(load_guard.lock_path(base_env)):
+            env[load_guard.TOKEN_ENV] = token
+            if base_env.get(load_guard.LOCK_ENV):
+                env[load_guard.LOCK_ENV] = base_env[load_guard.LOCK_ENV]
     # A supervised QA slot must retain ownership across the native child's and
     # worker's separate sessions. No credentials or routing environment are widened.
     owner = base_env.get("ANGELO_QA_PROCESS_OWNER", "")
@@ -245,11 +264,22 @@ def build_environment(suite, directory, binary, base_env, log_path, report_path=
     if suite.report is not None and suite.report.env:
         env[suite.report.env] = str(report_path)
     env.update({key: base_env[key] for key in suite.options_env if key in base_env})
-    env.update({key: base_env[key] for key in SWITCH_ENV if key in base_env})
+    env.update({key: base_env[key] for key in (*SWITCH_ENV, LATE_ORDER_ENV, addon_source.ENV) if key in base_env})
     if base_env.get(EXPECT_CYCLES_GPU):
         env[EXPECT_CYCLES_GPU] = "1"
     if suite.variant is not None:
         env.update(dict(suite.variant.env))
+    if suite.kind != manifest.LIVE and os.name != "nt":
+        # Every provider CLI Angelo can discover is ABSENT first on PATH from the start (cli_stubs): the add-on's
+        # start-up discovery runs before a suite's own stub folder, and must never reach the machine's install.
+        # A LIVE suite runs the person's real CLIs, as shipped.
+        # The launched app's own registry counts too (cli_stubs.runner_folder); a caller with no PATH keeps the
+        # system's default search after it, as a process without PATH has.
+        imports = base_env.get(addon_source.ENV, addon_source.CHECKOUT)
+        absent = cli_stubs.runner_folder(home.parent, binary, require_bundle=imports == addon_source.APP)
+        env["PATH"] = os.pathsep.join((str(absent), env["PATH"])) if env.get("PATH") else \
+            str(absent) if "PATH" in env else os.pathsep.join((str(absent), os.defpath))
+        env[cli_stubs.ENV] = str(absent)   # Kept by a suite that builds a child's environment (cli_stubs.child_folder).
     if suite.kind == manifest.LIVE:
         env.pop("ANGELO_JOURNAL_VERIFY")
         env.pop("ANGELO_JOURNAL_TOUCHES")
@@ -290,9 +320,11 @@ def caller_value(base_env, key):
     return base_env.get(key)
 
 
-def build_command(suite, binary, window, qa_dir, first=None):
+def build_command(suite, binary, window, qa_dir, first=None, looks=None):
     """The suite's command line. ``first``: one line of Python a window suite's process runs before its script (the
-    stale-frame watch's start); placed here, where the window flags are, never spliced into a finished command."""
+    stale-frame watch's start); placed here, where the window flags are, never spliced into a finished command.
+    ``looks``: a second such line, its own argument after it (a language run's capture recorder,
+    ``qa_capture_looks``)."""
     script = HERE / suite.script
     if suite.host_launcher:
         values = {"binary": str(binary), "qa": str(qa_dir)}
@@ -303,7 +335,9 @@ def build_command(suite, binary, window, qa_dir, first=None):
     command += ["--python-exit-code", "1"]
     if not window:
         command.append("--background")
-        if suite.harness:   # C's harness scope exists only with the flag (native_suite_harness).
+        # C's harness scope exists only with the flag (native_suite_harness); a suite that asserts or calls
+        # Window.event_simulate (event_simulate=True) needs it as well. Never through extra_args.
+        if suite.harness or suite.event_simulate:
             command.append(native_suite_harness.FLAG)
     else:
         # Behind other applications, never focused, and deaf to real input under event simulation (gui_launch).
@@ -312,7 +346,8 @@ def build_command(suite, binary, window, qa_dir, first=None):
         command += gui_launch.window_flags(
             input_isolation=suite.event_simulate or bool(suite.harness) or not suite.real_input) + (
             ["--window-geometry", "0", "0", str(size[0]), str(size[1])] if size else [])
-    return (command + list(suite.extra_args) + (["--python-expr", first] if first and window else [])
+    lines = [line for line in (first, looks) if line] if window else []
+    return (command + list(suite.extra_args) + [part for line in lines for part in ("--python-expr", line)]
             + ["--python", str(script)])
 
 
@@ -335,13 +370,25 @@ def plan_suite(suite, run_dir, binary, base_env, gui=False, timeout_scale=1.0, m
     env = build_environment(suite, directory, binary, base_env, log_path, report_path,
                             pycache=Path(run_dir).parent / PYCACHE_FOLDER, profile=profile)
     env.update({qa_waits.SCALE_ENV: repr(float(timeout_scale)), qa_waits.FACTOR_ENV: repr(float(machine_factor))})
+    runtime = native_suite_paths.suite_cli_runtime(env, directory, platform)   # A person's short socket path.
+    env.update({"ANGELO_CLI_RUNTIME_DIR": str(runtime)} if runtime else {})
     # The caller's stale-frame watch (qa_stale_frames), an audit run: started in a window suite's process before
     # its script. Never in a windowless one: it reads the pictures the GPU drew.
     watch = base_env.get(qa_stale_frames.ENV, "")
     watched = isinstance(watch, str) and qa_stale_frames.valid(watch) and window and not suite.host_launcher
-    command = build_command(suite, binary, window, qa_dir, first=qa_stale_frames.start_line(HERE) if watched else None)
+    # A language run's pictures must be drawn in its language (qa_capture_looks): the variant's own, else the
+    # caller's (--language), which the recorder turns on first; recorded per capture, judged in ``evidence``.
+    own = qa_capture_looks.variant_language(suite.variant) if window and not suite.host_launcher else ""
+    asked = qa_capture_looks.normalize(base_env.get(qa_capture_looks.CALLER_ENV, "")) \
+        if window and not suite.host_launcher and not own else ""
+    language = own or asked
+    looks = qa_capture_looks.start_line(HERE, apply=base_env.get(qa_capture_looks.CALLER_ENV, "") if asked else "")
+    command = build_command(suite, binary, window, qa_dir, first=qa_stale_frames.start_line(HERE) if watched else None,
+                            looks=looks if language else None)
     if watched:
         env[qa_stale_frames.ENV] = watch
+    if language:
+        env[qa_capture_looks.ENV] = language
     missing = [key for key in suite.live_env if caller_value(base_env, key) is None]
     if missing:
         preconditions.append("missing opt-in variables: " + ", ".join(missing))
@@ -352,7 +399,8 @@ def plan_suite(suite, run_dir, binary, base_env, gui=False, timeout_scale=1.0, m
     if required and not Path(directory).resolve().is_relative_to(required.resolve()):
         preconditions.append("needs --output under %s" % required)
     return {"suite": suite, "directory": directory, "profile": profile, "window": window, "log": log_path, "qa": qa_dir,
-            "report": report_path, "env": env, "command": command,
+            "expect_language": language,
+            "report": report_path, "env": env, "command": command, "runtime": runtime,
             "timeout": (suite.timeout + suite.kernel_load_cap) * timeout_scale * max(1.0, float(machine_factor)),
             "preconditions": preconditions}   # Calibrated on the reference Mac, as every absolute limit is (qa_waits).
 
@@ -389,7 +437,11 @@ def list_suites(suites):
 
 
 def parse_args(argv):
-    parser = argparse.ArgumentParser(description="Run Angelo's native Blender suites with isolated state.")
+    parser = argparse.ArgumentParser(
+        description="Run Angelo's native Blender suites with isolated state.",
+        epilog="On a machine that keeps a queue for its benchmark lock (/tmp/angelo-billed.order), run suites in a "
+               "slot of your own (slot_run.zsh); while another run holds the lock this runner exits 75 with the "
+               "exact slot command. See scripts/angelo/load_guard.py.")
     parser.add_argument("--binary", default=product_env.get("BINARY"),
                         help="compiled Angelo executable (default: $ANGELO_BINARY or a deprecated spelling)")
     parser.add_argument("--gui", action="store_true", help="also run GUI suites (opens windows)")
@@ -399,11 +451,16 @@ def parse_args(argv):
     parser.add_argument("--exclude", action="append", default=[], metavar="GLOB", help="skip matching suites")
     parser.add_argument("--jobs", type=int, default=1, help="suites run concurrently (default 1)")
     parser.add_argument("--timeout-scale", type=float, default=1.0, help="multiply every suite timeout")
+    parser.add_argument("--language", default=None, metavar="ID",
+                        help="run every window suite in this interface language (an app id such as de, ar, zh_HANS) "
+                             "and fail a capture drawn in another (qa_capture_looks; also %s)"
+                             % qa_capture_looks.CALLER_ENV)
     parser.add_argument("--machine-factor", default="auto", help="auto (measure, qa_machine.py), off, or a number")
     parser.add_argument("--output", type=Path, default=None,
-                        help="parent directory for a new run directory (default /private/tmp on macOS, "
-                             "the temp folder elsewhere)")
+                        help="parent directory for a new run directory (default /private/tmp on macOS, else temp)")
     parser.add_argument("--list", action="store_true", help="print the manifest classification and exit")
+    parser.add_argument("--late-order", action="store_true", help="every suite runs as after a script region (a fixed "
+                        "folder missing from the registry turns red where a suite writes it)")
     parser.add_argument(addon_guard.OVERRIDE, action="store_true",
                         help="run although the app's bundled add-on is not this checkout's (native_addon_guard)")
     args = parser.parse_args(argv)
@@ -412,11 +469,20 @@ def parse_args(argv):
     return args
 
 
-def main(argv=None, suites=manifest.SUITES, base_env=None, launch=subprocess.Popen, addon_check=addon_guard.check):
+def main(argv=None, suites=manifest.SUITES, base_env=None, launch=subprocess.Popen, addon_check=addon_guard.check,
+         watch=None):
+    """``watch``: asked before each suite (default: a ``load_guard.Watch`` of this process's environment)."""
+    watch = watch or load_guard.Watch("the rest of this native suite run")   # The owner the entry's guard saw.
     args = parse_args(argv)
     if args.list:
         list_suites(suites)
         return 0
+    asked = args.language if args.language is not None else \
+        (os.environ if base_env is None else base_env).get(qa_capture_looks.CALLER_ENV)
+    if asked and not qa_capture_looks.normalize(asked):   # Refused before anything starts or is written.
+        print("Unknown interface language %r: one of %s" % (asked, ", ".join(sorted(qa_capture_looks.known()))),
+              file=sys.stderr)
+        return 2
     if not args.binary:
         print("Pass --binary or set ANGELO_BINARY to the compiled Angelo executable.", file=sys.stderr)
         return 2
@@ -429,11 +495,16 @@ def main(argv=None, suites=manifest.SUITES, base_env=None, launch=subprocess.Pop
     if fetch_first := addon_guard.pointer_refusal(bundled):   # Suites import the checkout's modules: no override.
         print(fetch_first, file=sys.stderr, end="")
         return 2
+    # The suites' add-on (suite_isolation): the checkout's, unless the caller names the app's own (eval_addon_source).
+    imports = (os.environ if base_env is None else base_env).get(addon_source.ENV, addon_source.CHECKOUT)
+    if imports not in (addon_source.CHECKOUT, addon_source.APP):
+        print("Unknown %s=%s (app or checkout)." % (addon_source.ENV, imports), file=sys.stderr)
+        return 2
     if not bundled["matches"]:
         if not args.allow_addon_mismatch:
-            print(addon_guard.refusal(bundled), file=sys.stderr, end="")
+            print(addon_guard.refusal(bundled, addon_guard.SUITES_OVERRIDE), file=sys.stderr, end="")
             return 2
-        print(addon_guard.warning(bundled), end="", flush=True)
+        print(addon_guard.warning(bundled, imports), end="", flush=True)
     selected, skipped = select_suites(manifest.expand(suites), gui=args.gui, includes=args.include,
                                       excludes=args.exclude,
                                       allow_live=args.allow_live, platform=sys.platform,
@@ -445,6 +516,9 @@ def main(argv=None, suites=manifest.SUITES, base_env=None, launch=subprocess.Pop
     output_root.mkdir(parents=True, exist_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix="angelo-native-suites-", dir=str(output_root)))
     base_env = dict(os.environ) if base_env is None else base_env
+    base_env = dict(base_env, **{addon_source.ENV: imports}, **({LATE_ORDER_ENV: "1"} if args.late_order else {}))
+    if args.language is not None:
+        base_env[qa_capture_looks.CALLER_ENV] = args.language
     # Machine inputs (an engine editor, pinned held-out models): resolved once, or the suite is a counted skip.
     # A resolver may ask the app under test itself (its GPU renderer): it is named to them, never to the suites.
     # An input that FAILED (its probe broke) makes its suites errors of this run, with the reason: never skips.
@@ -459,18 +533,23 @@ def main(argv=None, suites=manifest.SUITES, base_env=None, launch=subprocess.Pop
                 "platform": sys.platform, "output": str(run_dir), "started_at": started_at,
                 "jobs": max(1, args.jobs), "gui": args.gui, "allow_live": args.allow_live,
                 "includes": args.include, "excludes": args.exclude, "timeout_scale": args.timeout_scale,
-                "bundled_addon": bundled, "machine_factor": qa_machine.resolve(args.machine_factor, binary)}
+                "late_order": base_env.get(LATE_ORDER_ENV) == "1",
+                "bundled_addon": dict(bundled, imports=imports), "machine_factor": qa_machine.resolve(args.machine_factor, binary)}
     factor = settings["machine_factor"]["factor"]
     plans = [plan_suite(suite, run_dir, binary, dict(base_env, **input_values.get(suite.name, {})), args.gui,
                         args.timeout_scale, factor) for suite in selected]
     for plan in plans:
         if plan["suite"].name in failed_inputs:
             plan["preconditions"].append(failed_inputs[plan["suite"].name])
-    print("Running %d native suite(s) with %d job(s); output %s" % (len(plans), settings["jobs"], run_dir), flush=True)
+    alone = sum(1 for plan in plans if plan["suite"].serial)
+    extra = " (%d serial alone)" % alone if settings["jobs"] > 1 and alone else ""
+    print("Running %d native suite(s) with %d job(s)%s; output %s" % (len(plans), settings["jobs"], extra, run_dir),
+          flush=True)
     interrupted = False
     try:
         results = run_all(plans, settings["jobs"], launch, progress=lambda line: print(line, flush=True),
-                          reports=crash_reports.folder() if launch is subprocess.Popen else None)
+                          reports=crash_reports.folder() if launch is subprocess.Popen else None,
+                          stop=watch.refusal)
     except KeyboardInterrupt:
         kill_running()
         interrupted, results = True, []
@@ -481,9 +560,7 @@ def main(argv=None, suites=manifest.SUITES, base_env=None, launch=subprocess.Pop
     text = human_summary(summary)
     (run_dir / "summary.txt").write_text(text, encoding="utf-8")
     print(text, end="")
-    if interrupted:
-        return 130
-    return 0 if summary["success"] else 1
+    return exit_status(summary, interrupted)
 
 
 if __name__ == "__main__":

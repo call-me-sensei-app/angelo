@@ -31,7 +31,7 @@ FAMILIES = frozenset({
 CREATES = ({"object"}, {"children"}, {"object", "children"}, {"object_with_children"})
 FIELDS = frozenset({"kind", "operator", "source", "target", "mode", "parameters", "map", "reads_only", "creates",
                     "new_ids", "mutates", "input_bound", "job_kind", "job_if", "levers", "creates_if",
-                    "checks", "receipt", "guide"})
+                    "checks", "receipt", "guide", "target_property", "facts", "keeps_geometry"})
 
 
 def _literal(node):
@@ -60,13 +60,15 @@ def operator_properties(module, idname):
 
 
 def _imports(module):
+    """Module-level imports: registration imports the declaring module, so it stays plain data with no Blender; a
+    ``facts`` function the runner calls on the stage may import inside its body."""
     tree = ast.parse((ADDON / module).read_text(encoding="utf-8"))
-    return [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
+    return [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
 
 
 def check_declaration(case, module, declaration, operator_module):
     """Assert one plain-data declaration from ``module`` against its operator in ``operator_module``."""
-    case.assertEqual(_imports(module), [], "%s must stay plain data until wrapped_ops lands" % module)
+    case.assertEqual(_imports(module), [], "%s must stay plain data (no module-level import)" % module)
     case.assertLessEqual(set(declaration), FIELDS)
     case.assertIn(declaration["creates"], CREATES + (None,))
     case.assertLessEqual(set(declaration["mutates"]), FAMILIES)

@@ -90,11 +90,11 @@ class HotPathTests(unittest.TestCase):
                 self.assertEqual(unguarded(text, calls), [], relative)
 
     def test_the_setters_notes_are_the_hooks_checked(self):
-        """The two notes every RNA setter calls are among the functions the first check reads."""
-        names = [name for name, _body in functions((SOURCE / "makesrna/intern/rna_access.cc").read_text(
-            encoding="utf-8"))]
-        self.assertIn("angelo_note_property_set", names)
-        self.assertIn("angelo_note_string_set", names)
+        """The array/collection note and the scalar begin each test confinement before loading a gate."""
+        bodies = dict(functions((SOURCE / "makesrna/intern/rna_access.cc").read_text(encoding="utf-8")))
+        for hook in ("angelo_note_property_set", "begin"):
+            self.assertIn("BLI_fileops_gate_get()", bodies[hook])
+            self.assertEqual(bodies[hook].count(FAST), 1)
 
     def test_confined_now_starts_with_the_count(self):
         text = (SOURCE / "python/intern/bpy_angelo_guard_confine.cc").read_text(encoding="utf-8")
@@ -188,7 +188,11 @@ class HotPathTests(unittest.TestCase):
         self.assertIn("PyCode_AddWatcher(agent_code_watch)", bodies["agent_code_watch_install"])
         self.assertIn("agent_code_watch_install()", bodies["BPY_angelo_guard_confine_add"])
         # Taint: the whole tree of nested code, however deep, into the same set (counted, released on DESTROY).
-        self.assertIn("walk_code_tree(code, [](PyCodeObject *item) { return code_count(item); });", bodies["taint"])
+        # Each item also takes the chat whose code made it, when it has none (each chat's folder).
+        taint = bodies["taint"]
+        self.assertIn("walk_code_tree(code, [chat](PyCodeObject *item) {", taint)
+        self.assertIn("return code_count(item);\n  });", taint)
+        self.assertIn("code_chat_set(item, chat);", taint)
         walk = re.sub(r"/\*.*?\*/", "", bodies["walk_code_tree"], flags=re.S)
         self.assertIsNone(re.search(r"\b(level|depth)\b|> *\d", walk), walk)   # No bound that lets code through.
         self.assertIn("stack.push_back(constant)", walk)

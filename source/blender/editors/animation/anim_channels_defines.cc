@@ -6463,8 +6463,15 @@ void ANIM_channel_draw_widgets(const bContext *C,
           PointerRNA ptr = RNA_pointer_create_discrete(ale->id, RNA_NlaStrip, strip);
           prop = RNA_struct_find_property(&ptr, fcu->rna_path().c_str());
 
+          /* The component the curve writes: 0 for a single-value property whatever index the
+           * curve stores; no slider for an array index the property does not have. */
+          const int component = (prop && RNA_property_array_check(prop)) ? fcu->array_index : 0;
+          const bool has_component = prop && component >= 0 &&
+                                     (!RNA_property_array_check(prop) ||
+                                      component < RNA_property_array_length(&ptr, prop));
+
           /* create property slider */
-          if (prop) {
+          if (has_component) {
             ui::Button *but;
 
             /* Create the slider button,
@@ -6472,7 +6479,7 @@ void ANIM_channel_draw_widgets(const bContext *C,
             but = uiDefAutoButR(block,
                                 &ptr,
                                 prop,
-                                fcu->array_index,
+                                component,
                                 "",
                                 ICON_NONE,
                                 offset,
@@ -6572,7 +6579,18 @@ void ANIM_channel_draw_widgets(const bContext *C,
           PointerRNA id_ptr = RNA_id_pointer_create(ale->id);
 
           /* try to resolve the path */
-          if (RNA_path_resolve_property(&id_ptr, rna_path->c_str(), &ptr, &prop)) {
+          /* A slider for the component the curve writes: index 0 of a single-value property, none
+           * for an array index the property does not have. */
+          const bool resolved = RNA_path_resolve_property(&id_ptr, rna_path->c_str(), &ptr, &prop);
+          if (resolved && RNA_property_array_check(prop) &&
+              (array_index < 0 || array_index >= RNA_property_array_length(&ptr, prop)))
+          {
+            /* No slider. */
+          }
+          else if (resolved) {
+            if (!RNA_property_array_check(prop)) {
+              array_index = 0;
+            }
             ui::Button *but;
 
             /* Create the slider button,

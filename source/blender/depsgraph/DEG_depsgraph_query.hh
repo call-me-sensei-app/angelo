@@ -94,6 +94,13 @@ void DEG_get_customdata_mask_for_object(const Depsgraph *graph,
 Scene *DEG_get_evaluated_scene(const Depsgraph *graph);
 
 /**
+ * Angelo: whether #DEG_get_evaluated_scene has a scene to return, i.e. the graph was built and
+ * evaluated at least once. A graph made by #BKE_scene_ensure_depsgraph for a scene no window or
+ * script evaluated has none (its scene copy is null until the first evaluation).
+ */
+bool DEG_evaluated_scene_is_available(const Depsgraph *graph);
+
+/**
  * Get view layer at its evaluated state.
  * This is a shortcut for accessing active view layer from evaluated scene.
  */

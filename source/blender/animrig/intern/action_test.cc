@@ -7,23 +7,35 @@
 #include "BKE_action.hh"
 #include "BKE_anim_data.hh"
 #include "BKE_fcurve.hh"
+#include "BKE_global.hh"
 #include "BKE_gtest_base.hh"
 #include "BKE_idtype.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_main.hh"
 #include "BKE_object.hh"
+#include "BKE_report.hh"
 
 #include "DNA_anim_types.h"
+#include "DNA_array_utils.hh"
 #include "DNA_object_types.h"
 
 #include "RNA_access.hh"
 
+#include "BLI_fileops.hh"
+#include "BLI_listbase.hh"
+#include "BLI_path_utils.hh"
 #include "BLI_string.hh"
 #include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
+
+#include "BLO_readfile.hh"
+#include "BLO_writefile.hh"
 
 #include "DEG_depsgraph_build.hh"
 
+#include <filesystem>
 #include <limits>
+#include <random>
 
 #include "testing/testing.h"
 
@@ -121,6 +133,335 @@ TEST_F(ActionLayersTest, remove_layer)
 
   EXPECT_TRUE(action->layer_remove(layer0));
   EXPECT_EQ(0, action->layers().size());
+}
+
+TEST_F(ActionLayersTest, remove_layer_frees_its_strip_data)
+{
+  /* The strip data a removed layer's strips alone used goes with them (Angelo: it stayed in the
+   * action, and in the file, when only the strips were freed). */
+  Layer &layer0 = action->layer_add("Kept");
+  Layer &layer1 = action->layer_add("Removed");
+  layer0.strip_add(*action, Strip::Type::Keyframe);
+  layer1.strip_add(*action, Strip::Type::Keyframe);
+  ASSERT_EQ(2, action->strip_keyframe_data().size());
+  EXPECT_TRUE(action->layer_remove(layer1));
+  EXPECT_EQ(1, action->strip_keyframe_data().size());
+  for (int i = 0; i < 3; i++) { /* Repeatedly: each removal frees what it added. */
+    Layer &layer = action->layer_add("Again");
+    layer.strip_add(*action, Strip::Type::Keyframe);
+    EXPECT_TRUE(action->layer_remove(layer));
+  }
+  EXPECT_EQ(1, action->strip_keyframe_data().size());
+}
+
+/** The value of the first `location[0]` key of keyframe data `index` for `slot` (-1 when there is
+ * none), which tells apart the data blocks the strips below point at. */
+static float first_location_key(const Action &action, const int index, const Slot &slot)
+{
+  if (index < 0 || index >= action.strip_keyframe_data().size()) {
+    return -1.0f;
+  }
+  const Channelbag *bag = action.strip_keyframe_data()[index]->channelbag_for_slot(slot);
+  const FCurve *fcurve = bag ? bag->fcurve_find({"location", 0}) : nullptr;
+  return (fcurve && fcurve->totvert > 0) ? fcurve->bezt[0].vec[1][1] : -1.0f;
+}
+
+TEST_F(ActionLayersTest, remove_layer_keeps_strip_data_another_layer_shares)
+{
+  /* Two layers' strips sharing one keyframe data block: removing one layer keeps the data, and the
+   * other strip still points at it, keys intact. (Shared by pointing the second strip at the first's
+   * data; the block its own strip_add made stays unused, as data no strip references can.) */
+  const KeyframeSettings settings = get_keyframe_settings(false);
+  Slot &slot = action->slot_add();
+  Layer &kept = action->layer_add("Kept");
+  Layer &removed = action->layer_add("Removed");
+  Strip &kept_strip = kept.strip_add(*action, Strip::Type::Keyframe);
+  kept_strip.data<StripKeyframeData>(*action).keyframe_insert(
+      bmain, slot, {"location", 0}, {1.0f, 7.0f}, settings);
+  Strip &removed_strip = removed.strip_add(*action, Strip::Type::Keyframe);
+  removed_strip.data_index = kept_strip.data_index;
+  ASSERT_EQ(2, action->strip_keyframe_data().size());
+
+  EXPECT_TRUE(action->layer_remove(removed));
+  ASSERT_EQ(1, action->layers().size());
+  const Strip &survivor = *action->layer(0)->strip(0);
+  EXPECT_EQ(2, action->strip_keyframe_data().size()) << "The shared data must stay";
+  EXPECT_EQ(0, survivor.data_index);
+  EXPECT_EQ(7.0f, first_location_key(*action, survivor.data_index, slot));
+}
+
+TEST_F(ActionLayersTest, remove_layer_remaps_strips_sharing_the_swapped_data)
+{
+  /* Removing a layer whose strip alone used data index 0 frees it and swaps the last block into
+   * index 0: both strips sharing that last block must follow it there (the remap), and the other
+   * data keeps its index. */
+  const KeyframeSettings settings = get_keyframe_settings(false);
+  Slot &slot = action->slot_add();
+  Layer &first = action->layer_add("First");
+  Layer &sharing = action->layer_add("Sharing");
+  Layer &last = action->layer_add("Last");
+  Strip &first_strip = first.strip_add(*action, Strip::Type::Keyframe); /* Data 0. */
+  first_strip.data<StripKeyframeData>(*action).keyframe_insert(
+      bmain, slot, {"location", 0}, {1.0f, 1.0f}, settings);
+  Strip &sharing_strip = sharing.strip_add(*action, Strip::Type::Keyframe); /* Data 1, unused. */
+  Strip &last_strip = last.strip_add(*action, Strip::Type::Keyframe);       /* Data 2. */
+  last_strip.data<StripKeyframeData>(*action).keyframe_insert(
+      bmain, slot, {"location", 0}, {1.0f, 3.0f}, settings);
+  sharing_strip.data_index = last_strip.data_index;
+  ASSERT_EQ(3, action->strip_keyframe_data().size());
+  ASSERT_EQ(2, last_strip.data_index);
+
+  EXPECT_TRUE(action->layer_remove(first));
+  ASSERT_EQ(2, action->layers().size());
+  EXPECT_EQ(2, action->strip_keyframe_data().size());
+  const Strip &sharing_after = *action->layer(0)->strip(0);
+  const Strip &last_after = *action->layer(1)->strip(0);
+  EXPECT_EQ(0, sharing_after.data_index) << "Remapped to the index the last block moved to";
+  EXPECT_EQ(0, last_after.data_index);
+  EXPECT_EQ(3.0f, first_location_key(*action, last_after.data_index, slot));
+  EXPECT_EQ(-1.0f, first_location_key(*action, 1, slot)) << "The unused block keeps index 1";
+}
+
+TEST_F(ActionLayersTest, remove_layer_keeps_the_active_layer_active)
+{
+  /* Removing a layer below the active one leaves that same layer active (the array helper kept
+   * the index, which then named the layer above it: the next key went there); one above it changes
+   * nothing; removing the active layer itself leaves a layer active. */
+  Layer &bottom = action->layer_add("Bottom");
+  Layer &middle = action->layer_add("Middle");
+  Layer &top = action->layer_add("Top");
+  action->layer_active_set(middle);
+  EXPECT_TRUE(action->layer_remove(bottom));
+  EXPECT_EQ(action->layer_active(), &middle);
+  Layer &above = action->layer_add("Above");
+  action->layer_active_set(middle);
+  EXPECT_TRUE(action->layer_remove(above));
+  EXPECT_EQ(action->layer_active(), &middle);
+  EXPECT_TRUE(action->layer_remove(middle));
+  EXPECT_EQ(action->layer_active(), &top);
+}
+
+TEST_F(ActionLayersTest, remove_lower_layer_keeps_the_later_strips_data)
+{
+  /* Removing a layer whose strip data sits before a kept strip's in the action's array: the kept
+   * strip still points at its own data (the same object and its channels), its index remapped. */
+  Layer &removed = action->layer_add("Removed");
+  Layer &kept = action->layer_add("Kept");
+  removed.strip_add(*action, Strip::Type::Keyframe);
+  Strip &kept_strip = kept.strip_add(*action, Strip::Type::Keyframe);
+  Slot &slot = action->slot_add();
+  StripKeyframeData &kept_data = kept_strip.data<StripKeyframeData>(*action);
+  FCurve &fcurve = kept_data.channelbag_for_slot_ensure(slot).fcurve_ensure(nullptr,
+                                                                            {"location", 0});
+  ASSERT_EQ(1, kept_strip.data_index);
+  EXPECT_TRUE(action->layer_remove(removed));
+  ASSERT_EQ(1, action->layers().size());
+  Strip &still = *action->layer(0)->strip(0);
+  EXPECT_EQ(0, still.data_index);
+  EXPECT_EQ(&kept_data, &still.data<StripKeyframeData>(*action));
+  ASSERT_EQ(1, action->strip_keyframe_data().size());
+  EXPECT_EQ(&fcurve, kept_data.channelbag_for_slot(slot)->fcurve_find({"location", 0}));
+}
+
+/** A layer removed as Action::layer_remove did before it freed strip data: the layer and its
+ * strips freed, their data left in the action (as files written then hold it). */
+static void remove_layer_keeping_strip_data(Action &action, const int layer_index)
+{
+  dna::array::remove_index(&action.layer_array,
+                           &action.layer_array_num,
+                           &action.layer_active_index,
+                           layer_index,
+                           +[](ActionLayer **layer) { MEM_delete(&(*layer)->wrap()); });
+}
+
+TEST_F(ActionLayersTest, remove_unused_strip_data)
+{
+  /* Orphans before, between and after kept data: the sweep frees exactly the orphans and every
+   * kept strip points at its own data (the same object, its channels kept). */
+  Layer &orphan0 = action->layer_add("Orphan 0");
+  orphan0.strip_add(*action, Strip::Type::Keyframe);
+  Layer &kept0 = action->layer_add("Kept 0");
+  Strip &kept0_strip = kept0.strip_add(*action, Strip::Type::Keyframe);
+  Layer &orphan1 = action->layer_add("Orphan 1");
+  orphan1.strip_add(*action, Strip::Type::Keyframe);
+  Layer &kept1 = action->layer_add("Kept 1");
+  Strip &kept1_strip = kept1.strip_add(*action, Strip::Type::Keyframe);
+  Layer &orphan2 = action->layer_add("Orphan 2");
+  orphan2.strip_add(*action, Strip::Type::Keyframe);
+  Slot &slot = action->slot_add();
+  StripKeyframeData &data0 = kept0_strip.data<StripKeyframeData>(*action);
+  StripKeyframeData &data1 = kept1_strip.data<StripKeyframeData>(*action);
+  FCurve &curve0 = data0.channelbag_for_slot_ensure(slot).fcurve_ensure(nullptr, {"location", 0});
+  FCurve &curve1 = data1.channelbag_for_slot_ensure(slot).fcurve_ensure(nullptr, {"location", 1});
+  remove_layer_keeping_strip_data(*action, 4);
+  remove_layer_keeping_strip_data(*action, 2);
+  remove_layer_keeping_strip_data(*action, 0);
+  ASSERT_EQ(2, action->layers().size());
+  ASSERT_EQ(5, action->strip_keyframe_data().size()) << "three orphans, as an old file holds them";
+
+  action->strip_keyframe_data_remove_unused();
+  ASSERT_EQ(2, action->strip_keyframe_data().size());
+  Strip &still0 = *action->layer(0)->strip(0);
+  Strip &still1 = *action->layer(1)->strip(0);
+  EXPECT_EQ(&data0, &still0.data<StripKeyframeData>(*action));
+  EXPECT_EQ(&data1, &still1.data<StripKeyframeData>(*action));
+  EXPECT_EQ(&curve0, data0.channelbag_for_slot(slot)->fcurve_find({"location", 0}));
+  EXPECT_EQ(&curve1, data1.channelbag_for_slot(slot)->fcurve_find({"location", 1}));
+  action->strip_keyframe_data_remove_unused();
+  EXPECT_EQ(2, action->strip_keyframe_data().size()) << "nothing more to remove";
+}
+
+TEST_F(ActionLayersTest, remove_unused_strip_data_on_blend_read)
+{
+  /* A legacy .blend holding populated orphan StripKeyframeData entries before, between and after
+   * kept strips: reading via both Open (#BLO_read_from_file) and Link (#BLO_library_temp_load_id,
+   * used by Append and Modify Pose Asset) sweeps the orphans through action_blend_read_data while
+   * keeping each live strip's own keys intact. */
+  const KeyframeSettings settings = get_keyframe_settings(false);
+  Action *legacy = BKE_id_new<Action>(bmain, "OrphanStripData");
+  id_fake_user_set(&legacy->id);
+  Slot &slot = legacy->slot_add();
+  const auto add_populated_layer = [&](const char *name, const float key_value) {
+    Layer &layer = legacy->layer_add(name);
+    Strip &strip = layer.strip_add(*legacy, Strip::Type::Keyframe);
+    strip.data<StripKeyframeData>(*legacy).keyframe_insert(
+        bmain, slot, {"location", 0}, {1.0f, key_value}, settings);
+  };
+  add_populated_layer("Orphan 0", 99.0f);
+  add_populated_layer("Kept 0", 1.5f);
+  add_populated_layer("Orphan 1", 88.0f);
+  add_populated_layer("Kept 1", 2.5f);
+  add_populated_layer("Orphan 2", 77.0f);
+  remove_layer_keeping_strip_data(*legacy, 4);
+  remove_layer_keeping_strip_data(*legacy, 2);
+  remove_layer_keeping_strip_data(*legacy, 0);
+  ASSERT_EQ(2, legacy->layers().size());
+  ASSERT_EQ(5, legacy->strip_keyframe_data().size());
+
+  const std::string nonce = std::to_string(std::random_device()());
+  const std::string folder = (std::filesystem::temp_directory_path() /
+                              ("blender_action_orphans_" + nonce))
+                                 .string() +
+                             SEP_STR;
+  struct DirCleanup {
+    std::string path;
+    ~DirCleanup()
+    {
+      BLI_delete(path.c_str(), true, true);
+    }
+  } cleanup{folder};
+  BLI_delete(folder.c_str(), true, true);
+  ASSERT_TRUE(BLI_dir_create_recursive(folder.c_str()));
+  const std::string filepath = folder + "legacy_orphans.blend";
+  STRNCPY(bmain->filepath, filepath.c_str());
+
+  BlendFileWriteParams write_params{};
+  ASSERT_TRUE(BLO_write_file(bmain, filepath.c_str(), 0, &write_params, nullptr));
+
+  const auto verify_swept = [](const Action &loaded) {
+    ASSERT_EQ(2, loaded.layers().size());
+    EXPECT_EQ(2, loaded.strip_keyframe_data().size());
+    ASSERT_EQ(1, loaded.slots().size());
+    const Slot &loaded_slot = *loaded.slot(0);
+    ASSERT_FALSE(loaded.layer(0)->strips().is_empty());
+    ASSERT_FALSE(loaded.layer(1)->strips().is_empty());
+    EXPECT_FLOAT_EQ(
+        1.5f, first_location_key(loaded, loaded.layer(0)->strip(0)->data_index, loaded_slot));
+    EXPECT_FLOAT_EQ(
+        2.5f, first_location_key(loaded, loaded.layer(1)->strip(0)->data_index, loaded_slot));
+  };
+
+  /* #BLO_read_from_file updates library overrides via #BKE_blender_globals_main_swap, which
+   * requires a valid `G_MAIN` with `is_global_main` set. */
+  struct GlobalMainGuard {
+    Main *prev_main = G_MAIN;
+    bool prev_is_global = prev_main ? prev_main->is_global_main : false;
+    Main *owned_main = nullptr;
+    GlobalMainGuard()
+    {
+      if (prev_main == nullptr) {
+        owned_main = BKE_main_new();
+        owned_main->is_global_main = true;
+        G_MAIN = owned_main;
+      }
+      else if (!prev_is_global) {
+        prev_main->is_global_main = true;
+      }
+    }
+    ~GlobalMainGuard()
+    {
+      if (owned_main != nullptr) {
+        G_MAIN = nullptr;
+        BKE_main_free(owned_main);
+      }
+      else if (prev_main != nullptr) {
+        prev_main->is_global_main = prev_is_global;
+        G_MAIN = prev_main;
+      }
+    }
+  } gmain_guard;
+
+  /* Open path (local read). */
+  BlendFileReadReport read_reports{};
+  BlendFileData *bfd = BLO_read_from_file(filepath.c_str(), BLO_READ_SKIP_NONE, &read_reports);
+  struct BfdCleanup {
+    BlendFileData *data;
+    ~BfdCleanup()
+    {
+      if (data != nullptr) {
+        BLO_blendfiledata_free(data);
+      }
+    }
+  } bfd_cleanup{bfd};
+  ASSERT_NE(nullptr, bfd);
+  const bAction *opened = nullptr;
+  for (const bAction &act : bfd->main->actions) {
+    if (STREQ(act.id.name, legacy->id.name)) {
+      opened = &act;
+      break;
+    }
+  }
+  ASSERT_NE(nullptr, opened);
+  EXPECT_FALSE(ID_IS_LINKED(&opened->id));
+  verify_swept(opened->wrap());
+
+  /* Link / temp-load path (exercised by Link, Append, and Modify Pose Asset). Use a distinct
+   * caller filepath so #BLO_library_temp_load_id actually links from a library rather than
+   * matching the local main. */
+  Main *caller_main = BKE_main_new();
+  struct MainCleanup {
+    Main *main;
+    ~MainCleanup()
+    {
+      BKE_main_free(main);
+    }
+  } caller_cleanup{caller_main};
+  STRNCPY(caller_main->filepath, (folder + "caller.blend").c_str());
+
+  ReportList link_reports;
+  BKE_reports_init(&link_reports, RPT_STORE);
+  struct ReportsCleanup {
+    ReportList *reports;
+    ~ReportsCleanup()
+    {
+      BKE_reports_free(reports);
+    }
+  } reports_cleanup{&link_reports};
+  TempLibraryContext *temp_ctx = BLO_library_temp_load_id(
+      caller_main, filepath.c_str(), ID_AC, legacy->id.name + 2, &link_reports);
+  struct TempLibCleanup {
+    TempLibraryContext *ctx;
+    ~TempLibCleanup()
+    {
+      if (ctx != nullptr) {
+        BLO_library_temp_free(ctx);
+      }
+    }
+  } temp_cleanup{temp_ctx};
+  ASSERT_NE(nullptr, temp_ctx);
+  ASSERT_NE(nullptr, temp_ctx->temp_id);
+  EXPECT_TRUE(ID_IS_LINKED(temp_ctx->temp_id));
+  verify_swept(reinterpret_cast<const bAction *>(temp_ctx->temp_id)->wrap());
 }
 
 TEST_F(ActionLayersTest, add_strip)
@@ -1128,6 +1469,108 @@ TEST_F(ActionLayersTest, action_move_slot_without_channelbag)
   ASSERT_EQ(action, suzanne->adt->action);
 }
 
+/* Angelo (AUD-AL-10): a slot moved out of a layered Action keeps how each of its layers plays. A
+ * channelbag goes to the layer at the same index only when that layer's settings match, else to a
+ * new layer on top with the source layer's settings; the order is kept. */
+TEST_F(ActionLayersTest, action_move_slot_keeps_layer_settings)
+{
+  Action *action_2 = BKE_id_new<Action>(bmain, "Action 2");
+  Slot &slot_cube = action->slot_add();
+  Slot &slot_suzanne = action_2->slot_add();
+  EXPECT_EQ(assign_action_and_slot(action, &slot_cube, cube->id), ActionSlotAssignmentResult::OK);
+  EXPECT_EQ(assign_action_and_slot(action_2, &slot_suzanne, suzanne->id),
+            ActionSlotAssignmentResult::OK);
+
+  /* The destination: a bottom layer and an upper Replace layer at full influence. */
+  for (const char *name : {"Base", "Full"}) {
+    Layer &layer = action->layer_add(name);
+    layer.strip_add(*action, Strip::Type::Keyframe)
+        .data<StripKeyframeData>(*action)
+        .channelbag_for_slot_ensure(slot_cube)
+        .fcurve_ensure(bmain, {"location", 0});
+  }
+  /* The source: a bottom layer and an Add layer at half influence. */
+  for (const char *name : {"Bottom", "Half"}) {
+    Layer &layer = action_2->layer_add(name);
+    layer.strip_add(*action_2, Strip::Type::Keyframe)
+        .data<StripKeyframeData>(*action_2)
+        .channelbag_for_slot_ensure(slot_suzanne)
+        .fcurve_ensure(bmain, {"location", 1});
+  }
+  Layer &half = *action_2->layer(1);
+  half.influence = 0.5f;
+  half.layer_mix_mode = int8_t(Layer::MixMode::Add);
+  Layer &full = *action->layer(1);
+  action->layer_active_set(full);
+
+  move_slot(*bmain, slot_suzanne, *action_2, *action);
+
+  ASSERT_EQ(action->layers().size(), 3)
+      << "the Add layer at 0.5 must not land in the Replace layer";
+  const Slot *moved = action->slot_for_handle(suzanne->adt->slot_handle);
+  ASSERT_NE(moved, nullptr);
+  const auto bag_of = [&](Layer &layer) {
+    return layer.strip(0)->data<StripKeyframeData>(*action).channelbag_for_slot(*moved);
+  };
+  EXPECT_NE(bag_of(*action->layer(0)), nullptr) << "bottom layers match: the bags share it";
+  EXPECT_EQ(bag_of(*action->layer(1)), nullptr);
+  Layer &added = *action->layer(2);
+  ASSERT_NE(bag_of(added), nullptr);
+  EXPECT_STREQ(added.name, "Half");
+  EXPECT_FLOAT_EQ(added.influence, 0.5f);
+  EXPECT_EQ(added.mix_mode(), Layer::MixMode::Add);
+  EXPECT_EQ(action->layer_active(), &full) << "the destination's active layer stays active";
+  EXPECT_EQ(action, suzanne->adt->action);
+}
+
+/* Angelo (v11 review): a source bottom layer played whole; landing above a destination bottom it
+ * does not match (muted), it becomes Replace at full influence, which plays its channels the same. */
+TEST_F(ActionLayersTest, action_move_slot_keeps_a_bottom_layer_whole)
+{
+  Action *action_2 = BKE_id_new<Action>(bmain, "Action 2");
+  Slot &slot_cube = action->slot_add();
+  Slot &slot_suzanne = action_2->slot_add();
+  EXPECT_EQ(assign_action_and_slot(action, &slot_cube, cube->id), ActionSlotAssignmentResult::OK);
+  EXPECT_EQ(assign_action_and_slot(action_2, &slot_suzanne, suzanne->id),
+            ActionSlotAssignmentResult::OK);
+  Layer &muted = action->layer_add("Muted");
+  muted.strip_add(*action, Strip::Type::Keyframe)
+      .data<StripKeyframeData>(*action)
+      .channelbag_for_slot_ensure(slot_cube)
+      .fcurve_ensure(bmain, {"location", 0});
+  muted.layer_flags |= uint8_t(Layer::Flags::Mute);
+  Layer &source = action_2->layer_add("Half");
+  source.influence = 0.5f; /* Taken whole as the bottom layer: its influence does not apply. */
+  source.strip_add(*action_2, Strip::Type::Keyframe)
+      .data<StripKeyframeData>(*action_2)
+      .channelbag_for_slot_ensure(slot_suzanne)
+      .fcurve_ensure(bmain, {"location", 1});
+
+  move_slot(*bmain, slot_suzanne, *action_2, *action);
+
+  ASSERT_EQ(action->layers().size(), 2);
+  Layer &added = *action->layer(1);
+  EXPECT_STREQ(added.name, "Half");
+  EXPECT_EQ(added.mix_mode(), Layer::MixMode::Replace);
+  EXPECT_FLOAT_EQ(added.influence, 1.0f);
+
+  /* A silent source bottom (influence 0) stays silent: it never starts playing. */
+  Action *action_3 = BKE_id_new<Action>(bmain, "Action 3");
+  Object *third = BKE_object_add_only_object(bmain, OB_EMPTY, "Third");
+  Slot &slot_third = action_3->slot_add();
+  EXPECT_EQ(assign_action_and_slot(action_3, &slot_third, third->id),
+            ActionSlotAssignmentResult::OK);
+  Layer &silent = action_3->layer_add("Silent");
+  silent.influence = 0.0f;
+  silent.strip_add(*action_3, Strip::Type::Keyframe)
+      .data<StripKeyframeData>(*action_3)
+      .channelbag_for_slot_ensure(slot_third)
+      .fcurve_ensure(bmain, {"location", 2});
+  move_slot(*bmain, slot_third, *action_3, *action);
+  ASSERT_EQ(action->layers().size(), 3);
+  EXPECT_FLOAT_EQ(action->layer(2)->influence, 0.0f);
+}
+
 TEST_F(ActionLayersTest, action_duplicate_slot)
 {
   ASSERT_TRUE(action->is_empty());
@@ -1412,6 +1855,25 @@ class ChannelbagTest : public bke::BlenderGTestBase {
     delete channelbag;
   }
 };
+
+TEST_F(ChannelbagTest, long_group_names_join_one_group)
+{
+  /* Angelo: a group name longer than bActionGroup::name (an FBX node's, max2025-longnames.fbx's),
+   * asked for by every curve of one fcurve_create_many: one group holding them all, named as
+   * stored (truncated, UTF-8 safe), instead of one numbered group per curve. Two-byte characters
+   * straddle the cut. */
+  const std::string long_name = std::string(62, 'g') + "\xc3\xa9\xc3\xa9";
+  FCurveDescriptor desc[] = {{"a", 0, {}, {}, long_name},
+                             {"a", 1, {}, {}, long_name},
+                             {"b", 0, {}, {}, long_name},
+                             {"b", 1, {}, {}, long_name}};
+  channelbag->fcurve_create_many(nullptr, {desc, ARRAY_SIZE(desc)});
+
+  ASSERT_EQ(1, channelbag->channel_groups().size());
+  const bActionGroup *group = channelbag->channel_group(0);
+  EXPECT_EQ(4, group->fcurve_range_length);
+  EXPECT_EQ(std::string(62, 'g'), std::string(group->name));
+}
 
 TEST_F(ChannelbagTest, fcurve_create_many)
 {
@@ -2158,6 +2620,170 @@ TEST_F(ActionFCurveMoveTest, test_fcurve_move_layered)
   bActionGroup *group_dst = cbag_dst.channel_group_find("Gröpje");
   ASSERT_NE(nullptr, group_dst) << "Expected channel group to be created";
   ASSERT_EQ(group_dst, fcurve_to_move.grp) << "Expected group membership to move as well";
+}
+
+TEST_F(ActionFCurveMoveTest, test_fcurve_create_many_grouped_invariants_and_equivalence)
+{
+  /* Compare Channelbag::fcurve_create_many against sequential fcurve_create_unique on a complex
+   * fixture with: pre-existing duplicate group names, empty group names, mixed existing/new
+   * groups, ungrouped curves, duplicate descriptors, and empty RNA paths. */
+  auto setup_bag = [&](Action &action, bActionGroup **r_dup_first, bActionGroup **r_dup_second) {
+    Slot &slot = action.slot_add();
+    action.layer_keystrip_ensure();
+    StripKeyframeData &strip_data = action.layer(0)->strip(0)->data<StripKeyframeData>(action);
+    Channelbag &bag = strip_data.channelbag_for_slot_ensure(slot);
+
+    bActionGroup &g0 = bag.channel_group_create("Dup");
+    bActionGroup &g1 = bag.channel_group_create("Other");
+    bActionGroup &g2 = bag.channel_group_create("DupTemp");
+    STRNCPY(g2.name, "Dup"); /* Force duplicate group name as user rename allows. */
+    *r_dup_first = &g0;
+    *r_dup_second = &g2;
+
+    FCurve &f0 = bag.fcurve_ensure(this->bmain, {"existing_a", 0});
+    bag.fcurve_assign_to_channel_group(f0, g0);
+    FCurve &f1 = bag.fcurve_ensure(this->bmain, {"existing_b", 0});
+    bag.fcurve_assign_to_channel_group(f1, g1);
+    FCurve &f2 = bag.fcurve_ensure(this->bmain, {"existing_c", 0});
+    bag.fcurve_assign_to_channel_group(f2, g2);
+    bag.fcurve_ensure(this->bmain, {"existing_ungrouped", 0});
+    return &bag;
+  };
+
+  Action &act_bulk = action_add(*this->bmain, "BulkAction");
+  Action &act_ref = action_add(*this->bmain, "RefAction");
+  bActionGroup *bulk_dup0 = nullptr, *bulk_dup1 = nullptr;
+  bActionGroup *ref_dup0 = nullptr, *ref_dup1 = nullptr;
+  Channelbag *bag_bulk = setup_bag(act_bulk, &bulk_dup0, &bulk_dup1);
+  Channelbag *bag_ref = setup_bag(act_ref, &ref_dup0, &ref_dup1);
+
+  Vector<FCurveDescriptor> descs;
+  descs.append({"", 0, std::nullopt, std::nullopt, "Dup"});                 /* empty path -> null */
+  descs.append({"existing_a", 0, std::nullopt, std::nullopt, "Dup"});       /* already exists -> null */
+  descs.append({"bulk_dup_0", 0, std::nullopt, std::nullopt, "Dup"});       /* -> first "Dup" */
+  descs.append({"bulk_ungrouped_0", 0, std::nullopt, std::nullopt, std::nullopt});
+  descs.append({"bulk_new_g1", 0, std::nullopt, std::nullopt, "NewGroup"});
+  descs.append({"bulk_empty_grp_0", 0, std::nullopt, std::nullopt, ""});    /* -> "Group" */
+  descs.append({"bulk_empty_grp_1", 1, std::nullopt, std::nullopt, ""});    /* -> "Group.001" */
+  descs.append({"bulk_dup_0", 0, std::nullopt, std::nullopt, "Other"});     /* dup in batch -> null */
+  descs.append({"bulk_other_1", 1, std::nullopt, std::nullopt, "Other"});
+  descs.append({"bulk_new_g1", 1, std::nullopt, std::nullopt, "NewGroup"});
+  descs.append({"bulk_dup_1", 2, std::nullopt, std::nullopt, "Dup"});
+  descs.append({"bulk_ungrouped_1", 1, std::nullopt, std::nullopt, std::nullopt});
+
+  const Vector<FCurve *> bulk_created = bag_bulk->fcurve_create_many(this->bmain, descs);
+
+  Vector<FCurve *> ref_created;
+  for (const FCurveDescriptor &desc : descs) {
+    if (desc.rna_path.is_empty()) {
+      ref_created.append(nullptr);
+    }
+    else {
+      ref_created.append(bag_ref->fcurve_create_unique(this->bmain, desc));
+    }
+  }
+
+  ASSERT_EQ(bulk_created.size(), ref_created.size());
+  for (const int64_t i : descs.index_range()) {
+    EXPECT_EQ(bulk_created[i] == nullptr, ref_created[i] == nullptr) << "index " << i;
+    if (bulk_created[i] != nullptr) {
+      EXPECT_EQ(bulk_created[i]->rna_path(), ref_created[i]->rna_path());
+      EXPECT_EQ(bulk_created[i]->array_index, ref_created[i]->array_index);
+      EXPECT_EQ(bulk_created[i]->grp == nullptr, ref_created[i]->grp == nullptr);
+      if (bulk_created[i]->grp != nullptr) {
+        EXPECT_STREQ(bulk_created[i]->grp->name, ref_created[i]->grp->name);
+      }
+    }
+  }
+
+  /* Verify duplicate-group first-match and pointer stability. */
+  EXPECT_EQ(bulk_created[2]->grp, bulk_dup0);
+  EXPECT_EQ(bulk_created[10]->grp, bulk_dup0);
+  EXPECT_NE(bulk_created[2]->grp, bulk_dup1);
+
+  /* Verify exact final fcurve order & group ranges match sequential reference. */
+  ASSERT_EQ(bag_bulk->fcurves().size(), bag_ref->fcurves().size());
+  for (const int64_t i : bag_bulk->fcurves().index_range()) {
+    EXPECT_EQ(bag_bulk->fcurve(i)->rna_path(), bag_ref->fcurve(i)->rna_path());
+    EXPECT_EQ(bag_bulk->fcurve(i)->array_index, bag_ref->fcurve(i)->array_index);
+  }
+  ASSERT_EQ(bag_bulk->channel_groups().size(), bag_ref->channel_groups().size());
+  for (const int64_t g : bag_bulk->channel_groups().index_range()) {
+    EXPECT_STREQ(bag_bulk->channel_group(g)->name, bag_ref->channel_group(g)->name);
+    EXPECT_EQ(bag_bulk->channel_group(g)->fcurve_range_start,
+              bag_ref->channel_group(g)->fcurve_range_start);
+    EXPECT_EQ(bag_bulk->channel_group(g)->fcurve_range_length,
+              bag_ref->channel_group(g)->fcurve_range_length);
+  }
+
+  /* Verify active-curve semantics on empty bag (first non-null created curve is active)
+   * and bulk scaling on 2,000 grouped curves across 200 groups. */
+  Action &act_scale = action_add(*this->bmain, "ScaleAction");
+  Slot &slot_scale = act_scale.slot_add();
+  act_scale.layer_keystrip_ensure();
+  Channelbag &bag_scale = act_scale.layer(0)
+                              ->strip(0)
+                              ->data<StripKeyframeData>(act_scale)
+                              .channelbag_for_slot_ensure(slot_scale);
+  Vector<std::string> path_storage;
+  Vector<std::string> group_storage;
+  path_storage.reserve(2000);
+  group_storage.reserve(200);
+  for (int g = 0; g < 200; g++) {
+    group_storage.append("Bone_" + std::to_string(g));
+  }
+  Vector<FCurveDescriptor> scale_descs;
+  scale_descs.reserve(2001);
+  scale_descs.append({"", 0, std::nullopt, std::nullopt, group_storage[0]});
+  for (int i = 0; i < 2000; i++) {
+    path_storage.append("pose.bones[\"Bone_" + std::to_string(i % 200) + "\"].location");
+    scale_descs.append(
+        {path_storage.last(), i / 200, std::nullopt, std::nullopt, group_storage[i % 200]});
+  }
+  const Vector<FCurve *> scale_created = bag_scale.fcurve_create_many(this->bmain, scale_descs);
+  EXPECT_EQ(scale_created[0], nullptr);
+  ASSERT_NE(scale_created[1], nullptr);
+  EXPECT_TRUE((scale_created[1]->flag & FCURVE_ACTIVE) != 0);
+  EXPECT_EQ(bag_scale.fcurves().size(), 2000);
+  EXPECT_EQ(bag_scale.channel_groups().size(), 200);
+}
+
+TEST_F(ChannelbagTest, fcurve_create_many_rejects_corrupt_group_ranges_and_dedups_long_names)
+{
+  /* 1. Long (>63 byte) requested group names sharing the first 63 bytes must get distinct stored
+   * names within sizeof(bActionGroup::name) rather than colliding after truncation. */
+  const std::string long_a(63, 'X');
+  const std::string req1 = long_a + "_first";
+  const std::string req2 = long_a + "_second";
+  Vector<FCurveDescriptor> long_descs = {
+      {"location", 0, std::nullopt, std::nullopt, req1},
+      {"location", 1, std::nullopt, std::nullopt, req2},
+  };
+  const Vector<FCurve *> long_created = channelbag->fcurve_create_many(nullptr, long_descs);
+  ASSERT_EQ(long_created.size(), 2);
+  ASSERT_NE(long_created[0], nullptr);
+  ASSERT_NE(long_created[1], nullptr);
+  ASSERT_EQ(channelbag->channel_groups().size(), 2);
+  EXPECT_STRNE(channelbag->channel_group(0)->name, channelbag->channel_group(1)->name);
+
+  /* 2. Corrupt a group's serialized range -> fcurve_create_many must refuse without OOB memcpy or
+   * mutating the bag. */
+  const int saved_start = channelbag->channel_group(0)->fcurve_range_start;
+  const int saved_len = channelbag->channel_group(0)->fcurve_range_length;
+  channelbag->channel_group(0)->fcurve_range_length = 9999;
+
+  Vector<FCurveDescriptor> more_descs = {
+      {"scale", 0, std::nullopt, std::nullopt, "ValidGroup"},
+  };
+  const Vector<FCurve *> rejected = channelbag->fcurve_create_many(nullptr, more_descs);
+  ASSERT_EQ(rejected.size(), 1);
+  EXPECT_EQ(rejected[0], nullptr);
+  EXPECT_EQ(channelbag->fcurves().size(), 2);
+  EXPECT_EQ(channelbag->channel_groups().size(), 2);
+
+  /* Restore valid invariants for clean TearDown. */
+  channelbag->channel_group(0)->fcurve_range_start = saved_start;
+  channelbag->channel_group(0)->fcurve_range_length = saved_len;
 }
 
 }  // namespace blender::animrig::tests

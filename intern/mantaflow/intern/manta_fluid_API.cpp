@@ -53,6 +53,11 @@ bool manta_write_noise(MANTA *fluid, FluidModifierData *fmd, int framenr)
   return fluid->writeNoise(fmd, framenr);
 }
 
+const char *manta_last_failed_file(MANTA *fluid)
+{
+  return fluid ? fluid->getLastFailedFile() : nullptr;
+}
+
 bool manta_read_config(MANTA *fluid, FluidModifierData *fmd, int framenr)
 {
   return fluid->readConfiguration(fmd, framenr);

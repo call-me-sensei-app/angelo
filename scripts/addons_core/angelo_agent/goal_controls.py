@@ -11,6 +11,8 @@ The goal's rounds, its state in this process and its turn ends are ``goal_loop``
 through it. Main thread; no bpy at import.
 """
 
+from pathlib import Path
+
 from . import goal_loop as L
 from . import goal_probes as P
 from . import goal_state as G
@@ -75,8 +77,8 @@ def _after_person_end(controller, previous):
     if previous is not None and previous.get("status") in {G.STOPPED, G.BUDGET}:
         return True
     from .external_clients import AppRegistry
-    workspace = getattr(controller, "workspace", None)
-    return bool(workspace is not None and AppRegistry(workspace.parent).load().get(label, {}).get("goal_ended"))
+    store = getattr(controller, "store", None)
+    return bool(store is not None and AppRegistry(Path(store.directory)).load().get(label, {}).get("goal_ended"))
 
 
 def execute(controller, window, arguments):
@@ -197,11 +199,11 @@ def start(controller):
 
 def _person_started(controller):
     """The person started a goal in a connected app's conversation: its next goals follow the chat's rule again."""
-    label, workspace = getattr(controller, "external_client", ""), getattr(controller, "workspace", None)
-    if label and workspace is not None:
+    label, store = getattr(controller, "external_client", ""), getattr(controller, "store", None)
+    if label and store is not None:
         from .external_clients import AppRegistry
         try:
-            AppRegistry(workspace.parent).goal_started(label)
+            AppRegistry(Path(store.directory)).goal_started(label)
         except OSError as error:
             print("Angelo: an app's goal state could not be saved:", error)
 

@@ -58,11 +58,16 @@ SLOT_CONFLICT = ("this program also changes the object's material slots or activ
 # (its material moves with it).
 _SLOT_KEEPERS = frozenset({"object.material_slot_select", "object.material_slot_deselect", "object.material_slot_assign",
                            "object.material_slot_move"})
-_MATERIAL_KINDS = frozenset({"material_assign", "material_principled", "shader_nodes"})
+_MATERIAL_KINDS = frozenset({"material_assign", "material_principled", "shader_nodes", "material_pbr_preset"})
 _DATA_FAMILIES = frozenset({"mesh", "armature", "camera", "light", "curve", "data"})  # program_commit.DATA_SWAP_RESOURCES
 # Kinds that make an object without material slots, and other kinds than the material ones that can give it some.
-_SLOTLESS_MAKERS = frozenset({"create_primitive", "create_object"})
+_SLOTLESS_MAKERS = frozenset({"create_primitive", "create_object", "create_lathe", "create_sweep"})
 _SLOT_MAKERS = frozenset({"operator_run", "property_set", "object_join", "mesh_separate", "object_convert", "node_edit"})
+
+
+def _arrange_total(params):
+    from .action_placement_spec import arrange_instance_count
+    return arrange_instance_count(params)
 
 
 def check(operations):
@@ -106,16 +111,18 @@ def linked_edits(operations):
                 group[root(alias)] = root(params["source"])
                 shared.update({alias, params["source"]})
             continue
-        if kind == "batch":
+        if kind == "batch" or (kind == "object_arrange" and _arrange_total(params) > 1):
             batches += 1
+            total = instance_count(params) if kind == "batch" else _arrange_total(params)
             for part, source in enumerate(params["sources"]):
-                for alias in copy_aliases(source, batches, part, instance_count(params)):
+                for alias in copy_aliases(source, batches, part, total):
                     copied(source, alias)
                     if params["linked"]:
                         group[root(alias)] = root(source)
                         shared.update({alias, source})
             continue
-        touched = ([operation["target"]] + (list(params.get("sources", ())) if kind == "object_join" else [])
+        touched = ([operation["target"]]
+                   + (list(params.get("sources", ())) if kind in ("object_join", "object_arrange") else [])
                    + list(params.get("also") or ()))  # A material step's also objects get their slots edited too.
         hit = [reference for reference in touched if reference is not None and reference in shared]
         if kind in STATING_KINDS and edits_in_place(operation) and not names_only(operation):

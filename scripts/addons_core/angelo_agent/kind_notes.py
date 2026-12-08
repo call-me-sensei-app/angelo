@@ -13,6 +13,8 @@ schema offers every field to every mode while its validator refuses another mode
 """
 
 from . import anim_spec, anim_structure_spec, node_edit_spec
+from .action_anime_spec import ANIME_NOTES
+from .action_w4_registry import W4_NOTES
 from .action_camera_light_spec import settings_statement, type_table
 from .action_schemas import BEND_NOTE, ORIGIN_FIELDS
 from .batch_spec import PLACEMENT_NOTE
@@ -47,6 +49,14 @@ def note(kind):
         return PLACEMENT_NOTE
     if kind == 'mesh_bend':
         return BEND_NOTE
+    if kind == 'pattern_linear':
+        return 'offset is in world space; copies are baked into the target mesh (refuses empty seeds or zero-displacement collapse).'
+    if kind == 'pattern_radial':
+        return 'center, axis and radius are in world space; radius sets the seed centroid distance from the axis (refuses on-axis seeds without radius).'
+    if kind in ANIME_NOTES:
+        return ANIME_NOTES[kind]
+    if kind in W4_NOTES:
+        return W4_NOTES[kind]
     if kind in MODE_FIELDS and MODE_FIELDS[kind][0] != 'edits':
         return mode_statement(kind)
     return None

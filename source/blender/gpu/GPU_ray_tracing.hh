@@ -10,6 +10,7 @@
 
 #include "BLI_math_matrix_types.hh"
 
+#include <atomic>
 #include <memory>
 #include <optional>
 
@@ -48,6 +49,7 @@ class TopLevelAS {
                                uint8_t mask = 0xFF) = 0;
   virtual void build() = 0;
   virtual void bind(int slot) = 0;
+  virtual bool is_valid() const = 0;
 };
 
 /**
@@ -56,17 +58,34 @@ class TopLevelAS {
 class BottomLevelAS {
  private:
   const char *name_;
+  uint64_t uid_;
+
+  static uint64_t next_uid()
+  {
+    static std::atomic<uint64_t> counter{1};
+    return counter.fetch_add(1, std::memory_order_relaxed);
+  }
 
  protected:
-  BottomLevelAS(const char *name) : name_(name) {}
+  BottomLevelAS(const char *name) : name_(name), uid_(next_uid()) {}
 
   const char *name_get() const
   {
     return name_;
   }
 
+  void bump_uid()
+  {
+    uid_ = next_uid();
+  }
+
  public:
   virtual ~BottomLevelAS() = default;
+
+  uint64_t uid() const
+  {
+    return uid_;
+  }
 
   /**
    * Add geometry to the BLAS.

@@ -15,13 +15,15 @@ SkyLoader::SkyLoader(const bool multiple_scattering,
                      const float altitude,
                      const float air_density,
                      const float aerosol_density,
-                     const float ozone_density)
+                     const float ozone_density,
+                     const float sun_temperature)
     : multiple_scattering(multiple_scattering),
       sun_elevation(sun_elevation),
       altitude(altitude),
       air_density(air_density),
       aerosol_density(aerosol_density),
-      ozone_density(ozone_density)
+      ozone_density(ozone_density),
+      sun_temperature(sun_temperature)
 {
 }
 
@@ -54,7 +56,8 @@ bool SkyLoader::load_pixels(const ImageMetaData &metadata, void *pixels)
                                                altitude,
                                                air_density,
                                                aerosol_density,
-                                               ozone_density);
+                                               ozone_density,
+                                               sun_temperature);
   }
   else {
     SKY_single_scattering_precompute_texture(pixel_data,
@@ -65,7 +68,8 @@ bool SkyLoader::load_pixels(const ImageMetaData &metadata, void *pixels)
                                              altitude,
                                              air_density,
                                              aerosol_density,
-                                             ozone_density);
+                                             ozone_density,
+                                             sun_temperature);
   }
 
   metadata.conform_pixels(pixels);
@@ -83,7 +87,7 @@ bool SkyLoader::equals(const ImageLoader &other) const
   return multiple_scattering == other_sky.multiple_scattering &&
          sun_elevation == other_sky.sun_elevation && altitude == other_sky.altitude &&
          air_density == other_sky.air_density && aerosol_density == other_sky.aerosol_density &&
-         ozone_density == other_sky.ozone_density;
+         ozone_density == other_sky.ozone_density && sun_temperature == other_sky.sun_temperature;
 }
 
 CCL_NAMESPACE_END

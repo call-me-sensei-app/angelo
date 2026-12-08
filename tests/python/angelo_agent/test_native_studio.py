@@ -64,6 +64,23 @@ class StudioStateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 library_directory()
 
+    def test_the_library_is_named_for_c_wherever_the_environment_puts_it(self):
+        """Not only an ANGELO_LIBRARY_DIR override: beside an account store ANGELO_CONNECTIONS_DIR names (outside
+        every private folder) and beside the default one too, each path once per process (draws call this), through
+        the one registry (fixed_folders). The in-app proof, after a script ran: test_blender_fixed_folders."""
+        from angelo_agent import fixed_folders
+        with tempfile.TemporaryDirectory() as root, patch.object(fixed_folders, "_registered", {}), \
+                patch.object(fixed_folders.owned_paths, "register_writable", return_value=True) as register:
+            cases = ({"ANGELO_CONNECTIONS_DIR": str(Path(root, "accounts"))},
+                     {"ANGELO_LIBRARY_DIR": str(Path(root, "named"))}, {})
+            for environ in cases:
+                with platform_env.cleared(**environ):
+                    for _ in range(2):
+                        library_directory()
+            self.assertEqual([call.args[0] for call in register.call_args_list][:2],
+                             [Path(root, "media-studio"), Path(root, "named")])
+            self.assertEqual(register.call_count, 3)
+
     def test_enhancer_default_and_selection_persist_without_new_key(self):
         with tempfile.TemporaryDirectory() as root:
             store = StudioLibrary(root)

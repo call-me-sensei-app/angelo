@@ -29,7 +29,8 @@ copies cannot be zeroed.
 
 import ctypes
 
-from .key_store import COMMENT, SERVICE, KeyStoreError, decode_secret, encode_secret
+from .key_store import (COMMENT, MUTATION_CONFIRMED, MUTATION_MAYBE, MUTATION_NONE, SERVICE, KeyStoreError,
+                        decode_secret, encode_secret)
 
 STORE = "Credential Manager"
 CRED_TYPE_GENERIC = 1
@@ -58,10 +59,10 @@ _ERRORS = {
 
 
 class CredentialManagerError(KeyStoreError):
-    def __init__(self, code):
+    def __init__(self, code, *, mutated=None):
         self.status = int(code)
         kind, message = _ERRORS.get(self.status, ("failed", "Credential Manager error"))
-        super().__init__(kind, message, "Windows error %d" % self.status)
+        super().__init__(kind, message, "Windows error %d" % self.status, mutated=mutated)
 
 
 DWORD = ctypes.c_uint32
@@ -175,9 +176,14 @@ class CredentialManagerStore:
         comment = ("%s. %s" % (label, self.comment))[:CRED_MAX_STRING_LENGTH - 1]
         status = self.api.write(self.target(account), account, comment, data)
         if status:
-            raise CredentialManagerError(status)
-        if self.read(account) != str(secret):
-            raise KeyStoreError("failed", "The saved API key did not read back")  # Never echo it.
+            raise CredentialManagerError(status, mutated=MUTATION_NONE)
+        try:
+            stored = self.read(account)
+        except KeyStoreError as error:
+            error.mutated = MUTATION_CONFIRMED
+            raise
+        if stored != str(secret):
+            raise KeyStoreError("failed", "The saved API key did not read back", mutated=MUTATION_MAYBE)  # Never echo it.
         return True
 
     def delete(self, account, interactive=False):

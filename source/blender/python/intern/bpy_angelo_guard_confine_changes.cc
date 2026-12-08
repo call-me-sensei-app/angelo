@@ -993,6 +993,14 @@ int changes_forget(const std::string &folder_key)
   return rewrite(s) ? forgotten : -1;
 }
 
+bool changes_unreadable()
+{
+  State &s = state();
+  std::lock_guard<std::mutex> guard(s.mutex);
+  load(s);
+  return s.unreadable;
+}
+
 size_t changes_paths_count()
 {
   std::lock_guard<std::mutex> guard(state().mutex);

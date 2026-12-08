@@ -347,9 +347,10 @@ static void recalcData_mesh_skin(TransInfo *t)
                               data->verts.as_span().drop_front(tc->data_len),
                               data->cd_skin_radius_offset);
     }
+    /* Skin resize only edits the `skin_modifier_radius` vertex attribute; vertex coordinates,
+     * topology, looptris, and edit-mesh normals are unchanged and the depsgraph geometry update
+     * refreshes the skin modifier and edit-cage display. */
     DEG_id_tag_update(tc->obedit->data, ID_RECALC_GEOMETRY);
-    BMEditMesh *em = BKE_editmesh_from_object(tc->obedit);
-    BKE_editmesh_looptris_and_normals_calc(em, BKE_editmesh_bmesh_get_for_write(tc->obedit));
   }
 }
 

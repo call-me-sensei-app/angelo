@@ -25,7 +25,8 @@ MAX_RETAINED = 200
 SELECTION_SECONDS, REQUEST_SECONDS = 1200, 900
 PURCHASE_NOTE = ("purchase_required: paid Fab assets the person does not own (price as Fab shows it). Never import "
                  "one: tell the person its price and ask them to open Library > Fab, choose it and press Buy on Fab; "
-                 "Angelo adds it to the scene once Fab shows it as theirs. Offer a free result when there is one.")
+                 "once Fab shows it as theirs, they choose its version and press Add to scene. Offer a free result "
+                 "when there is one.")
 
 
 class Transport(Protocol):
@@ -40,7 +41,7 @@ class Transport(Protocol):
     file location only here, with normal TLS/host/redirect checks; do not return it in metadata or exception text.
     """
     def search(self, query, limit, include_paid, cancel): ...
-    def authorize(self, item, variant, cancel): ...
+    def authorize(self, item, variant, cancel): ...   # True, or the checked current Item (same reviewed facts)
     def stream(self, item, variant, cancel): ...
 
 
@@ -99,6 +100,12 @@ class PreparedImport:
 
     def __exit__(self, *_args):
         self.close()
+
+
+def _reviewed(item):
+    """The listing facts an approval showed: which listing, its title, author and license; never its access (the
+    approved add changes it) or a search card's thumb. The transport's authorize and Session.prepare both use this."""
+    return (item.identity, item.title, item.author, item.license)
 
 
 class Session:
@@ -243,7 +250,7 @@ class Session:
                 raise FabError('INVALID_METADATA')
             return item, variant
 
-    def prepare(self, item_id, variant_id, *, expected, cancel=None, progress=None):
+    def prepare(self, item_id, variant_id, *, expected, cancel=None, progress=None, acquire=False):
         """Worker: authorize then reuse/download one variant. expected is the tuple captured before approval.
 
         A concurrent metadata refresh cannot substitute another revision or size after approval. Callers must
@@ -256,7 +263,13 @@ class Session:
             raise FabError('EXPIRED')
         lease = None
         try:
-            if self._transport.authorize(item, variant, stop) is not True:
+            authorized = self._transport.authorize(item, variant, stop, **({'acquire': True} if acquire else {}))
+            if type(authorized) is Item and _reviewed(authorized) == _reviewed(item) and variant in authorized.variants:
+                # Fab's listing as authorize checked it (after an approved add its access changed; a search result's
+                # card thumb is no listing fact): what the download checks (reviews c20323b5aa7 MUST 2, e2ccbef71c4
+                # MUST 4). A transport without a fresh read returns True and the approved item stands.
+                item = authorized
+            elif authorized is not True:
                 raise FabError('PURCHASE_REQUIRED' if item.access == 'purchase_required' else 'ACQUISITION_REQUIRED')
             stop.check()
             with ExitStack() as stack:

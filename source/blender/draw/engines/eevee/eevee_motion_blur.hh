@@ -118,7 +118,15 @@ class MotionBlurModule {
   /* Runs after rendering a sample. */
   void step();
 
+  /* Restore original scene frame if rendering exits early before `sampling.finished()`. */
+  void restore_frame();
+
   void sync();
+
+  bool enabled() const
+  {
+    return enabled_;
+  }
 
   bool postfx_enabled() const
   {

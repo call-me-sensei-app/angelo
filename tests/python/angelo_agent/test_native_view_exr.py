@@ -179,6 +179,11 @@ WORKER = textwrap.dedent("""
     if mode == "no_newline":
         sys.stdout.buffer.write(b'{"ok": true}')
         sys.exit(0)
+    if mode == "flood":   # Answers, then writes without end: blocks once the pipe is full and nobody reads it.
+        sys.stdout.write(json.dumps({"ok": True, "width": W, "height": H}) + "\\n")
+        sys.stdout.flush()
+        while True:
+            sys.stdout.buffer.write(bytes(1 << 16))
     width, height = (W + 1, H) if mode == "wrong_size" else (W, H)
     sys.stdout.write(json.dumps({"ok": True, "width": width, "height": height}) + "\\n")
     sys.stdout.flush()
@@ -311,6 +316,89 @@ class CodecTests(ExrCase):
         view_exr_codecs.TIMEOUT = self.saved[2]
         with self.assertRaisesRegex(view_exr.ExrError, "wrong size"):
             view_exr.read_channels(self.path, 1, ["ViewLayer.Normal.X", "ViewLayer.Normal.Y"])
+
+    def test_an_answer_that_cannot_be_held_is_a_refusal_and_the_child_is_stopped_before_any_wait(self):
+        # The child answers and keeps writing (blocked once the pipe is full); the buffer for its answer fails to
+        # allocate. The MemoryError is a refusal (never escaping into the application), and the child is killed
+        # before any wait: a wait first would sit out its 2 s on a child that cannot exit. Then closed and reaped.
+        from unittest import mock
+        self.pizzed()
+        self.worker("flood")
+        started, calls = [], []
+        real_popen = __import__("angelo_agent.child_process", fromlist=["popen"]).popen
+
+        def popen(*args, **kwargs):
+            process = real_popen(*args, **kwargs)
+            for name in ("kill", "wait"):
+                def recorded(*a, _name=name, _real=getattr(process, name), **k):
+                    calls.append(_name)
+                    return _real(*a, **k)
+                setattr(process, name, recorded)
+            started.append(process)
+            return process
+
+        def no_memory(size):
+            raise MemoryError
+
+        with mock.patch("angelo_agent.child_process.popen", popen), \
+                mock.patch.object(view_exr_codecs, "bytearray", no_memory, create=True):
+            with self.assertRaisesRegex(view_exr.ExrError, "did not fit in memory"):
+                view_exr.read_channels(self.path, 0, ["ViewLayer.Depth.Z"])
+        self.assertEqual(len(started), 1)
+        self.assertIn("kill", calls)
+        self.assertLess(calls.index("kill"), calls.index("wait") if "wait" in calls else len(calls), calls)
+        self.assertIsNotNone(started[0].returncode, "the child was reaped")
+        self.assertTrue(started[0].stdout.closed)
+
+    def test_a_tree_kill_that_fails_still_ends_closes_and_reaps_the_child(self):
+        # Ending the decoder's tree can fail (on Windows taskkill missing, timed out, or no memory to start it): the
+        # decoder itself is still ended, then closed and reaped, never waited on while it can't exit.
+        from unittest import mock
+        self.pizzed()
+        self.worker("flood")
+        started = []
+        real_popen = __import__("angelo_agent.child_process", fromlist=["popen"]).popen
+
+        def popen(*args, **kwargs):
+            process = real_popen(*args, **kwargs)
+
+            def failing_kill():
+                raise MemoryError
+            process.kill = failing_kill
+            started.append(process)
+            return process
+
+        def no_memory(size):
+            raise MemoryError
+
+        with mock.patch("angelo_agent.child_process.popen", popen), \
+                mock.patch.object(view_exr_codecs, "bytearray", no_memory, create=True):
+            with self.assertRaisesRegex(view_exr.ExrError, "did not fit in memory"):
+                view_exr.read_channels(self.path, 0, ["ViewLayer.Depth.Z"])
+        self.assertIsNotNone(started[0].returncode, "the child was ended and reaped")
+        self.assertTrue(started[0].stdout.closed)
+
+    def test_a_watchdog_that_cannot_start_still_stops_closes_and_reaps_the_child(self):
+        from unittest import mock
+        self.pizzed()
+        self.worker("flood")
+        started = []
+        real_popen = __import__("angelo_agent.child_process", fromlist=["popen"]).popen
+
+        def popen(*args, **kwargs):
+            started.append(real_popen(*args, **kwargs))
+            return started[-1]
+
+        class NoThread(view_exr_codecs.threading.Timer):
+            def start(self):
+                raise RuntimeError("can't start new thread")
+
+        with mock.patch("angelo_agent.child_process.popen", popen), \
+                mock.patch.object(view_exr_codecs.threading, "Timer", NoThread):
+            with self.assertRaisesRegex(view_exr.ExrError, "could not be started"):
+                view_exr.read_channels(self.path, 0, ["ViewLayer.Depth.Z"])
+        self.assertIsNotNone(started[0].returncode)
+        self.assertTrue(started[0].stdout.closed)
 
     def test_more_channels_than_the_limit_are_refused_before_the_child_starts(self):
         many = {"C%03d" % index: (ramp(), "HALF") for index in range(view_exr_codecs.MAX_NAMES + 1)}

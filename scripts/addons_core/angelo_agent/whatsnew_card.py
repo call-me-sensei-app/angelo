@@ -53,6 +53,7 @@ class WhatsNewCard(kit.BaseCard):
         notes = self.notes
         width = min(WIDTH * scale, region_w - 40 * scale)
         b = kit.Builder(view, scale, width, ui, padding=28)
+        width = b.width   # A side strip over the view may narrow it (card_room).
         b.icon("spark", b.pad, b.y, 44)
         text_x = b.pad + 58 * scale
         top = b.y

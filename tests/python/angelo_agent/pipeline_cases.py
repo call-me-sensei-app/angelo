@@ -130,6 +130,18 @@ cache.attribute("searchpath", PLAIN)
 assert cache.get_imagespec("oiio_a.exr").width == 4
 result = "ok"
 """,
+    # OpenImageIO's colour work with the default configuration, and a project LUT: they run, with their values.
+    "oiio_color": """
+import os, OpenImageIO as oiio
+buf = oiio.ImageBuf(oiio.ImageSpec(2, 2, 3, "float"))
+oiio.ImageBufAlgo.fill(buf, (0.25, 0.25, 0.25))
+names = oiio.ColorConfig().getColorSpaceNames()
+same = oiio.ImageBufAlgo.colorconvert(buf, names[0], names[0])
+assert abs(same.getpixel(0, 0)[0] - 0.25) < 1e-4, same.getpixel(0, 0)
+lut = oiio.ImageBufAlgo.ociofiletransform(buf, os.path.join(PLAIN, "plain.cube"))
+assert abs(lut.getpixel(0, 0)[0] - 0.125) < 1e-3, lut.getpixel(0, 0)
+result = "ok"
+""",
     "openexr": """
 import os, numpy, OpenEXR
 path = os.path.join(PLAIN, "exr_a.exr")

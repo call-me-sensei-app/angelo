@@ -2,8 +2,6 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-from __future__ import annotations
-
 import bpy
 from bpy.types import Operator
 
@@ -143,7 +141,7 @@ class AddTorus(Operator, object_utils.AddObjectHelper):
             ('EXT_INT', "Exterior/Interior",
              "Use the exterior/interior radii for torus dimensions"),
         ),
-        update=AddTorus.mode_update_callback,
+        update=mode_update_callback,
     )
     major_radius: FloatProperty(
         name="Major Radius",

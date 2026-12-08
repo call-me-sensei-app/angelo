@@ -172,7 +172,15 @@ ccl_device_intersect bool scene_intersect(KernelGlobals kg,
 {
   metal::raytracing::ray r(ray->P, ray->D, ray->tmin, ray->tmax);
   metalrt_intersector_type metalrt_intersect;
-  metalrt_intersect.force_opacity(metal::raytracing::forced_opacity::non_opaque);
+  /* Primary/portal/volume rays with no originating self-object and standard visibility bits
+   * stay 100% inside fixed-function MetalRT hardware (no software any-hit callback, no self-hit
+   * fallback). Secondary rays starting at an unshifted surface point use non-opaque filtering
+   * directly in a single trace instead of double-tracing on self-hits. */
+  const bool can_use_opaque_fastpath = (ray->self.object == OBJECT_NONE) &&
+                                       ((visibility & ~0xFFu) == 0);
+  metalrt_intersect.force_opacity(can_use_opaque_fastpath ?
+                                      metal::raytracing::forced_opacity::none :
+                                      metal::raytracing::forced_opacity::non_opaque);
   metalrt_intersect.assume_geometry_type(
       metal::raytracing::geometry_type::triangle |
       (kernel_data.bvh.have_curves ? metal::raytracing::geometry_type::curve :
@@ -263,7 +271,16 @@ ccl_device_intersect bool scene_intersect_shadow(KernelGlobals kg,
 {
   metal::raytracing::ray r(ray->P, ray->D, ray->tmin, ray->tmax);
   metalrt_intersector_type metalrt_intersect;
-  metalrt_intersect.force_opacity(metal::raytracing::forced_opacity::non_opaque);
+  /* Hardware-opaque fast-path is exact when neither origin self-skip nor light self-skip is
+   * needed (e.g. volume shadow rays). Surface shadow rays start at unshifted ray->P on self.prim,
+   * so forcing non_opaque avoids a guaranteed t=0 self-hit and double-trace. */
+  const bool can_use_opaque_fastpath =
+      (ray->self.object == OBJECT_NONE) && (ray->self.light_object == OBJECT_NONE) &&
+      ((visibility & ~0xFFu) == 0) &&
+      !(kernel_data.kernel_features & KERNEL_FEATURE_SHADOW_LINKING);
+  metalrt_intersect.force_opacity(can_use_opaque_fastpath ?
+                                      metal::raytracing::forced_opacity::none :
+                                      metal::raytracing::forced_opacity::non_opaque);
   metalrt_intersect.assume_geometry_type(
       metal::raytracing::geometry_type::triangle |
       (kernel_data.bvh.have_curves ? metal::raytracing::geometry_type::curve :
@@ -295,6 +312,7 @@ ccl_device_intersect bool scene_intersect_shadow(KernelGlobals kg,
   intersection = metalrt_intersect.intersect(
       r, metal_ancillaries->accel_struct, ray_mask, metal_ancillaries->ift_shadow, payload);
 #endif
+
   return (intersection.type != metal::raytracing::intersection_type::none);
 }
 
@@ -344,16 +362,23 @@ ccl_device_intersect bool scene_intersect_local(KernelGlobals kg,
                                                metal_ancillaries->ift_local_single_hit_mblur,
                                                payload);
 #  else
-    /* We only need custom intersection filtering (i.e. non_opaque) if we are performing a
-     * self-primitive intersection check. */
-    metalrt_intersect.force_opacity((ray->self.prim == PRIM_NONE) ?
-                                        metal::raytracing::forced_opacity::opaque :
-                                        metal::raytracing::forced_opacity::non_opaque);
-    intersection = metalrt_intersect.intersect(
-        r,
-        metal_ancillaries->blas_accel_structs[local_object].blas,
-        metal_ancillaries->ift_local_single_hit,
-        payload);
+    if (ray->self.prim == PRIM_NONE) {
+      /* Bounces without an originating self-primitive stay 100% in fixed-function MetalRT
+       * hardware with zero intersection callback overhead. */
+      metalrt_intersect.force_opacity(metal::raytracing::forced_opacity::opaque);
+      intersection = metalrt_intersect.intersect(
+          r, metal_ancillaries->blas_accel_structs[local_object].blas);
+    }
+    else {
+      /* Rays starting on ray->self.prim (e.g. SSS bounce 0 at tmin == 0) almost always hit
+       * self.prim first; filter in a single non-opaque trace instead of double-tracing. */
+      metalrt_intersect.force_opacity(metal::raytracing::forced_opacity::non_opaque);
+      intersection = metalrt_intersect.intersect(
+          r,
+          metal_ancillaries->blas_accel_structs[local_object].blas,
+          metal_ancillaries->ift_local_single_hit,
+          payload);
+    }
 #  endif
 
     if (intersection.type == metal::raytracing::intersection_type::none) {

@@ -25,8 +25,8 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/angelo"))
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 
-from i18n import catalogs, languages, po, pseudo, scan, sources, validate  # noqa: E402
-from angelo_agent import rtl_text, ui_text  # noqa: E402
+from i18n import catalogs, languages, po, pseudo, release_labels, scan, sources, validate  # noqa: E402
+from angelo_agent import detail_keys, review_text, rtl_text, ui_text  # noqa: E402
 
 ADDON = sources.ADDON
 
@@ -126,7 +126,7 @@ MODEL_SIDE_UI_USERS = {"controller", "controller_external", "external_agent", "p
                        "snapshot_service", "external_requests", "change_feed", "turn_context", "files", "memory_projects",
                        "references", "routing", "generative", "chat_changes", "session_validation", "credential_manager_windows",
                        "studio_generation", "studio_http", "studio_state", "studio_enhance", "fal_models", "fal_queue",
-                       "fal_video", "video_resume", "fal_3d", "byteplus_models", "byteplus_video"}
+                       "fal_video", "video_resume", "fal_3d", "fal_image", "byteplus_models", "byteplus_video"}
 
 
 class TemplateTests(unittest.TestCase):
@@ -213,6 +213,20 @@ class TemplateTests(unittest.TestCase):
                         isinstance(arg, ast.Constant) and isinstance(arg.value, str) for arg in node.args[1:3])):
                     found.append(f"{path.name}:{node.lineno}")
         self.assertEqual([], found, "plural_(count, \"{count} thing\", \"{count} things\") with literal forms")
+
+    def test_counted_words_use_plural_forms(self):
+        """A count written as "3 layer(s)" has no correct translation: German showed "1 Decal(s) ... gebacken" (UI/UX audit DC-1,
+        2026-11-27), and Arabic, Russian and Polish change the noun itself with the number. A counted noun is a
+        ``plural_`` family (localization.rst), never a "(s)" or "(es)" suffix."""
+        suffixed = re.compile(r"[A-Za-z]\((?:s|es)\)")
+        release_notes = [f"src: {release_labels.NOTES}"]
+        found = set()
+        for entry in self.template:
+            # Release notes can quote old UI wording. Keep checking it if any live source uses the same key.
+            text = re.sub(r"“[^”]*”", " ", entry.id) if entry.extracted == release_notes else entry.id
+            if suffixed.search(text):
+                found.add(entry.id)
+        self.assertEqual([], sorted(found), "plural_(count, \"{count} layer\", \"{count} layers\")")
 
     def test_each_message_is_in_the_template_once(self):
         self.assertEqual(len(self.template), len(self.keys), "one entry per (context, message)")
@@ -313,18 +327,65 @@ class CatalogueTests(unittest.TestCase):
                                          (entry.str.startswith("\n"), entry.str.endswith("\n")))
 
     def test_positional_templates_from_blenders_scripts_are_checked_like_named_ones(self):
-        # Blender's own UI scripts format with positional fields ("Version: {:s} {:s}" in About).
-        japanese, source = languages.BY_CODE["ja"], po.Entry("Version: {:s} {:s}", "", "")
+        # Blender's own UI scripts format with positional fields ("Version: {:s} {:s}" in About). An Angelo message
+        # numbers them (two automatic fields are refused as authoring: unnamed_fields_problem), and the format
+        # comparison still reads Blender's legacy automatic template as it reads named fields.
+        japanese, source = languages.BY_CODE["ja"], po.Entry("Version: {0:s} {1:s}", "", "")
 
         def errors(text):
             return [i.message for i in validate.check_entry(japanese, source, po.Entry(source.id, text, ""))
                     if i.severity == "error"]
-        self.assertEqual([], errors("バージョン: {:s} {:s}"))
-        self.assertTrue(errors("バージョン: {:s}"))
-        self.assertTrue(errors("バージョン: {:s} {name}"))
+        self.assertEqual([], errors("バージョン: {0:s} {1:s}"))
+        self.assertEqual([], errors("{1:s} のバージョン {0:s}"))   # Numbered: a translation may reorder them.
+        self.assertTrue(errors("バージョン: {0:s}"))
+        self.assertTrue(errors("バージョン: {0:s} {name}"))
+        legacy = "Version: {:s} {:s}"
+        self.assertTrue(validate.unnamed_fields_problem(legacy))
+        self.assertIsNone(validate.format_problem(legacy, "バージョン: {:s} {:s}"))
+        self.assertTrue(validate.format_problem(legacy, "バージョン: {:s}"))
+        self.assertTrue(validate.format_problem(legacy, "バージョン: {:s} {name}"))
         positional, named = validate.format_arguments("{0} {1:d} {name}")
         self.assertEqual((2, ["name"]), (len(positional), list(named)))
-        self.assertEqual("  ", "{0} {1:d} {name}".format(*positional, **named))
+        self.assertEqual("0 0 0", "{0} {1:d} {name}".format(*positional, **named))   # Each stand-in reads 0.
+        _, typed = validate.format_arguments("{product:s} {name:>4.2s} {row.name:s} {items[0]:d} {items[key]:s}")
+        self.assertEqual("       0 ", "{product:s} {name:>4.2s} {row.name:s} {items[0]:d} {items[key]:s}".format(**typed))
+
+    def test_fields_the_layout_reads_as_prose_are_compared_on_both_sides(self):   # Brace review r3 MUST 2.
+        """``str.format`` reads "{0:ا>5}" (a right-to-left fill) and "{0:ا>{1}}" as fields, which the layout tokenizer
+        leaves as prose: a translation can't drop, add or nest one, and the source can't hide a mix behind one."""
+        problem = validate.format_problem
+        self.assertTrue(problem("Value {0:ا>5} again {0}", "القيمة {0}"))            # The padded field vanished.
+        self.assertTrue(problem("Width {1}, value {0}", "Breite {0:ا>{1}}, Wert {0}"))   # A width became padding.
+        self.assertIsNone(problem("Width {1}, value {0}", "Wert {0}, Breite {1}"))
+        self.assertIsNone(problem("{name} has {count:,}", "{count:,} pour {name}"))
+        self.assertTrue(validate.unnamed_fields_problem("Value {0:ا>5} then {}"))     # A hidden explicit index.
+        self.assertTrue(validate.unnamed_fields_problem("Value {value:ا>5}"))         # A spec the layout splits.
+        self.assertIsNone(validate.unnamed_fields_problem("Value {value:>5} at {frame}"))
+        self.assertIsNone(problem("100% done", "100% fertig"))                       # Not a format: not compared.
+        # Review r4: a printf message's translation may hold literal braces; only a brace template is read that way.
+        self.assertIsNone(problem("BASE serialization failed (%s)", "La sérialisation BASE a échoué {%s}"))
+        self.assertTrue(validate.unnamed_fields_problem("Value {+-} and {name}"))   # A field the layout reverses.
+        self.assertTrue(validate.unnamed_fields_problem("Value {name:>5\n}"))      # A line break in a spec.
+        french = languages.BY_CODE["fr"]
+        nested = po.Entry("Value {value!s:.{precision}s}", "", "")   # Valid: a named nested precision.
+        self.assertEqual([], [i.message for i in validate.check_entry(
+            french, nested, po.Entry(nested.id, "Valeur {value!s:.{precision}s}", "")) if i.severity == "error"])
+        typed = po.Entry("Value {value!s:.{precision:d}s}", "", "")   # Review r5: a formatted nested precision.
+        self.assertEqual([], [i.message for i in validate.check_entry(
+            french, typed, po.Entry(typed.id, "Valeur {value!s:.{precision:d}s}", "")) if i.severity == "error"])
+        self.assertTrue(validate.unnamed_fields_problem("Value {+-}"))   # Review r5: a lone punctuation field.
+        self.assertIsNone(problem("Could not open {%s}", "Impossible d’ouvrir « %s »"))   # printf braces: prose.
+        printf_braces = po.Entry("Could not open {%s}", "", "")   # Review r6: kept braces pass the whole check.
+        self.assertEqual([], [i.message for i in validate.check_entry(
+            french, printf_braces, po.Entry(printf_braces.id, "Impossible d’ouvrir { %s }", "")) if i.severity == "error"])
+        self.assertTrue(validate.unnamed_fields_problem("Value {part-id}"))   # A key no plain name.
+        stray = po.Entry("Count {count}}", "", "")   # Urdu review r5: a template the formatter refuses still says so.
+        self.assertTrue([i.message for i in validate.check_entry(
+            french, stray, po.Entry(stray.id, "Total {count}}", "")) if "does not format" in i.message])
+        percent = po.Entry("Count {count}} %%", "", "")   # Brace review r9: a literal %% makes no printf message.
+        self.assertTrue([i.message for i in validate.check_entry(
+            french, percent, po.Entry(percent.id, "Total {count}} %%", "")) if "does not format" in i.message])
+        self.assertIsNone(validate.unnamed_fields_problem("Could not open {read-only}: %s"))   # printf braces: prose.
 
     def test_thai_word_breaks_sit_between_words_only(self):
         self.assertIsNone(validate.break_problem("ทำริก\u200bและ\u200bจัดท่า\u200bตัวละคร"))
@@ -370,7 +431,55 @@ class ArabicTests(unittest.TestCase):
         shipped = {e.key: e.str for e in built}
         for entry in source:
             if entry.str and not entry.obsolete:
-                self.assertEqual(rtl_text.to_visual(entry.str), shipped.get(entry.key), entry.id)
+                self.assertEqual(catalogs.visual_text(entry.str), shipped.get(entry.key), entry.id)
+
+    def test_a_file_extension_never_shows_its_dot_on_the_wrong_side(self):
+        """A bare leading dot (".blend" after a space, a bracket that holds Arabic, or "و") is drawn "blend." by the
+        visual build; the source writes «.blend» (localization.rst). Every source entry, and check_entry refuses one
+        (review tk-tr MUST 2, as a class)."""
+        flagged = ("ملف .blend", "و.blend بنقرة", "(كما يحوّل Unity ملف .blend)", "ملف GLSL (.glsl أو .frag)",
+                   "مجلدات .angelo-cleanup مخفية", "مجلدات «.angelo»-cleanup مخفية")
+        fine = ("ملف «.blend»", "و«.blend»", "(.glsl, .frag)", "(.ply)", "مشهد مستعاد.blend", "\u200e.glb",
+                "ImageInput.open(path).spec()", "Window.height", "1.0.5", "مجلدات «.angelo-cleanup» مخفية",
+                ".po", "update main .po files")   # No Arabic letter: the shaper leaves the line in its order.
+        for text in flagged:
+            self.assertTrue(validate.bare_extensions(text), text)
+        for text in fine:
+            self.assertEqual([], validate.bare_extensions(text), text)
+        self.assertEqual(["مجلدات .angelo-cleanup مخفية"], [t for t in flagged if ".angelo-cleanup" in
+                                                               validate.bare_extensions(t)])   # Matched whole.
+        # Dot placement in a complete mixed-direction sentence: bare, the dot lands after the name; quoted, it stays.
+        for name in (".blend", ".angelo-cleanup"):
+            bare, quoted = f"لا يترك مجلدات {name} مخفية.", f"لا يترك مجلدات «{name}» مخفية."
+            self.assertIn(name[1:] + ".", catalogs.visual_text(bare))
+            self.assertIn("«" + name + "»", catalogs.visual_text(quoted))
+            self.assertNotIn(name[1:] + ".", catalogs.visual_text(quoted))
+        arabic = languages.BY_CODE["ar"]
+        _, source = po.read(str(catalogs.catalog_path(arabic)))
+        self.assertEqual([], [e.id[:60] for e in source if e.str and not e.obsolete and validate.bare_extensions(e.str)])
+        _, built = po.read(str(catalogs.build_catalog_path(arabic)))
+        shown = next(e.str for e in built if e.id.startswith("Publishing a job's output to an exFAT"))
+        self.assertIn("«.angelo-cleanup»", shown)   # The whole name survives in the rendered line (review tk-tr3).
+        # The diagnostic names the whole repair, and following it passes (review tk-tr4): the exFAT note as
+        # 207451e0248 shipped it, a bare name, and a line left in order beside an Arabic heading (not reported).
+        exfat = ("Publishing a job's output to an exFAT or FAT drive on macOS no longer leaves hidden .angelo-cleanup "
+                 "folders behind.")
+        for english, text, repair in (
+                (exfat, "لم يعد نشر مخرجات مهمة على محرك exFAT أو FAT في macOS يترك مجلدات «.angelo»-cleanup مخفية.",
+                 "«.angelo-cleanup»"),
+                ("Check a .blend file", "تحقق من ملف .blend", "«.blend»")):
+            with self.subTest(text=text[-30:]):
+                issues = validate.check_entry(arabic, po.Entry(english), po.Entry(english, text))
+                named = [i.message for i in issues if "is cut or shows its dot" in i.message]
+                self.assertEqual(1, len(named), issues)
+                self.assertIn(repr(repair), named[0])
+                fixed = validate.quote_bare_extensions(text)
+                self.assertIn(repair, fixed)
+                self.assertIn(repair, catalogs.visual_text(fixed))   # Whole in the rendered line.
+                self.assertFalse(any("is cut or shows its dot" in i.message for i in validate.check_entry(
+                    arabic, po.Entry(english), po.Entry(english, fixed))))
+        self.assertEqual([], validate.bare_extensions("عنوان\n.po"))   # The shaper leaves that line in order.
+        self.assertEqual(".po", catalogs.visual_text("عنوان\n.po").split("\n")[1])
 
     def test_shaping_matches_blenders_own_fribidi_built_catalogue(self):
         _, entries = po.read(str(ROOT / "locale/po/ar.po"))
@@ -486,6 +595,18 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual("Puntos clave", catalogue[(None, "Keys")])
         finally:
             ui_text._pgettext["iface"] = original
+
+    def test_explicit_angelo_context_keeps_equal_to_source_translation(self):
+        catalogue = {
+            ("Angelo", "Option"): "Option", (None, "Option"): "Флажки",
+            ("Angelo", "Root"): "Root", (None, "Root"): "Wortel",
+            ("Angelo", "Armature"): "Armature", (None, "Armature"): "Skelett",
+        }
+        fake = lambda message, context=None: catalogue.get((context, message), message)  # noqa: E731
+        with patch.dict(ui_text._pgettext, {"iface": fake}):
+            self.assertEqual("Option", ui_text.iface_("Option", "Angelo"))
+            self.assertEqual("Root", detail_keys.translated("Root"))
+            self.assertEqual("Armature", review_text._kind("ARMATURE"))
 
     def test_a_bad_translation_never_breaks_a_draw(self):
         original, ui_text._pgettext["iface"] = ui_text._pgettext.get("iface"), lambda message, context=None: "{missing} {count}"

@@ -26,6 +26,7 @@
 #include "BLI_string_utf8.hh"
 #include "BLI_string_utils.hh"
 #include "BLI_utildefines.hh"
+#include "BLI_vector.hh"
 
 #include "BLT_translation.hh"
 
@@ -57,6 +58,7 @@
 #include "BKE_texture.h"
 
 #include "ANIM_action.hh"
+#include "ANIM_action_layers.hh"
 #include "ANIM_evaluation.hh"
 
 #include "DEG_depsgraph.hh"
@@ -377,20 +379,23 @@ bool BKE_animsys_rna_path_resolve(
     return false;
   }
 
-  int array_len = RNA_property_array_length(&r_result->ptr, r_result->prop);
-  if (array_len && array_index >= array_len) {
+  /* An array property takes a curve of a component it has (0 to length - 1); a single-value
+   * property takes its curve whatever the curve's array index. */
+  const bool is_array = RNA_property_array_check(r_result->prop);
+  const int array_len = is_array ? RNA_property_array_length(&r_result->ptr, r_result->prop) : 0;
+  if (is_array && (array_index < 0 || array_index >= array_len)) {
     if (G.debug & G_DEBUG) {
       CLOG_WARN(&LOG_ANIM_FCURVE,
                 "Invalid array index. ID = '%s',  '%s[%d]', array length is %d",
                 (ptr->owner_id) ? (ptr->owner_id->name + 2) : "<No ID>",
                 rna_path::to_string(rna_path).c_str(),
                 array_index,
-                array_len - 1);
+                array_len);
     }
     return false;
   }
 
-  r_result->prop_index = array_len ? array_index : -1;
+  r_result->prop_index = is_array ? array_index : -1;
   return true;
 }
 
@@ -701,6 +706,13 @@ void animsys_evaluate_action(PointerRNA *ptr,
   /* Note that this is _only_ for evaluation of actions linked by NLA strips. As in, legacy code
    * paths that I (Sybren) tried to keep as much intact as possible when adding support for slotted
    * Actions. This code will go away when we implement layered Actions. */
+  if (!animrig::action_plays_one_layer(action)) {
+    /* Angelo: a layered Action plays its layer stack (ANIM_action_layers.hh), never its active
+     * layer's curves alone; a single muted or zero-influence layer plays nothing, as there. */
+    animrig::evaluate_and_apply_action(
+        *ptr, action, action_slot_handle, *anim_eval_context, flush_to_original);
+    return;
+  }
   const Span<FCurve *> fcurves = animrig::fcurves_for_action_slot(action, action_slot_handle);
   animsys_evaluate_fcurves(ptr, fcurves, anim_eval_context, flush_to_original);
 }
@@ -1130,7 +1142,7 @@ static void nlaeval_free(NlaEvalData *nlaeval)
     nlaevalchan_free(&nec);
   }
   nlaeval->channels.clear_no_delete();
-  BLI_ghash_free(nlaeval->path_hash, nullptr, nullptr);
+  BLI_ghash_free(nlaeval->path_hash, MEM_delete_void, nullptr);
   MEM_delete(nlaeval->key_hash);
 }
 
@@ -1148,7 +1160,16 @@ static int nlaevalchan_validate_index(const NlaEvalChannel *nec, int index)
   return 0;
 }
 
-static bool nlaevalchan_validate_index_ex(const NlaEvalChannel *nec, const int array_index)
+/**
+ * The index of the channel's snapshot value an F-Curve with \a array_index writes, or -1 when it
+ * writes none. As outside the NLA (#BKE_animsys_rna_path_resolve): a single-value property takes
+ * its curve whatever the curve's array index (the snapshot holds one value, index 0), and an array
+ * index past an array property's length writes nothing. Snapshot values and domain bits must be
+ * indexed by this, never by the curve's own index: a single-value property's curve can carry any
+ * array index (a file or the channelbag API can set one), and indexing its one-value snapshot by
+ * it writes past the allocation.
+ */
+static int nlaevalchan_validate_index_ex(const NlaEvalChannel *nec, const int array_index)
 {
   /* Although array_index comes from fcurve, that doesn't necessarily mean the property has that
    * many elements. */
@@ -1164,10 +1185,8 @@ static bool nlaevalchan_validate_index_ex(const NlaEvalChannel *nec, const int a
                 array_index,
                 nec->base_snapshot.length);
     }
-
-    return false;
   }
-  return true;
+  return index;
 }
 
 /* Initialize default values for NlaEvalChannel from the property data. */
@@ -1316,10 +1335,19 @@ static NlaEvalChannel *nlaevalchan_verify(PointerRNA *ptr, NlaEvalData *nlaeval,
   }
 
   /* Lookup the path in the path based hash. */
-  NlaEvalChannel **p_path_nec;
-  bool found_path = BLI_ghash_ensure_p(nlaeval->path_hash, (void *)path, (void ***)&p_path_nec);
+  if (void **p_existing = BLI_ghash_lookup_p(nlaeval->path_hash, path)) {
+    return static_cast<NlaEvalChannel *>(*p_existing);
+  }
 
-  if (found_path) {
+  /* Own the path string inside `path_hash` so callers passing transient paths (such as
+   * `rna_path::to_string()` for a layered Action's evaluation result) never leave a dangling key
+   * in `path_hash` or a dangling `NlaEvalChannel::rna_path`. */
+  char *owned_path = BLI_strdup(path);
+  NlaEvalChannel **p_path_nec = nullptr;
+  if (BLI_ghash_ensure_p(nlaeval->path_hash, owned_path, reinterpret_cast<void ***>(&p_path_nec)))
+  {
+    BLI_assert_unreachable();
+    MEM_delete(owned_path);
     return *p_path_nec;
   }
 
@@ -1329,13 +1357,13 @@ static NlaEvalChannel *nlaevalchan_verify(PointerRNA *ptr, NlaEvalData *nlaeval,
   /* Resolve the property and look it up in the key hash. */
   NlaEvalChannelKey key{};
 
-  if (!RNA_path_resolve_property(ptr, path, &key.ptr, &key.prop)) {
+  if (!RNA_path_resolve_property(ptr, owned_path, &key.ptr, &key.prop)) {
     /* Report failure to resolve the path. */
     if (G.debug & G_DEBUG) {
       CLOG_WARN(&LOG_ANIM_NLA,
                 "Invalid path. ID = '%s',  '%s'",
                 (ptr->owner_id) ? (ptr->owner_id->name + 2) : "<No ID>",
-                path);
+                owned_path);
     }
 
     return nullptr;
@@ -1346,10 +1374,10 @@ static NlaEvalChannel *nlaevalchan_verify(PointerRNA *ptr, NlaEvalData *nlaeval,
     return nullptr;
   }
 
-  NlaEvalChannel *nec = nlaevalchan_verify_key(nlaeval, path, &key);
+  NlaEvalChannel *nec = nlaevalchan_verify_key(nlaeval, owned_path, &key);
 
   if (nec->rna_path == nullptr) {
-    nec->rna_path = path;
+    nec->rna_path = owned_path;
   }
 
   return *p_path_nec = nec;
@@ -2415,6 +2443,40 @@ static void nlasnapshot_from_action(PointerRNA *ptr,
   const float modified_evaltime = evaluate_time_fmodifiers(
       &storage, modifiers, nullptr, 0.0f, evaltime);
 
+  animrig::Action &layered = action->wrap();
+  if (!animrig::action_plays_one_layer(layered)) {
+    /* Angelo: a layered Action in a strip plays its layer stack (ANIM_action_layers.hh), never
+     * its active layer's curves alone. The strip's value modifiers read only a curve's flags and
+     * index, so a stand-in curve carries them. */
+    const AnimationEvalContext stack_context = {nullptr, modified_evaltime};
+    const animrig::EvaluationResult result = animrig::evaluate_action(
+        *ptr, layered, slot_handle, stack_context);
+    FCurve stand_in{};
+    for (const auto item : result.items()) {
+      const std::string path = rna_path::to_string(item.key.rna_path);
+      NlaEvalChannel *nec = nlaevalchan_verify(ptr, channels, path.c_str());
+      if (nec == nullptr) {
+        continue;
+      }
+      const int index = nlaevalchan_validate_index_ex(nec, item.key.array_index);
+      if (index < 0) {
+        continue;
+      }
+      NlaEvalChannelSnapshot *necs = nlaeval_snapshot_ensure_channel(r_snapshot, nec);
+      float value = item.value.value;
+      stand_in.array_index = index;
+      evaluate_value_fmodifiers(&storage, modifiers, &stand_in, &value, evaltime);
+      necs->values[index] = value;
+      if (nec->mix_mode == NEC_MIX_QUATERNION) {
+        BLI_bitmap_set_all(necs->blend_domain.ptr, true, 4);
+      }
+      else {
+        BLI_BITMAP_ENABLE(necs->blend_domain.ptr, index);
+      }
+    }
+    return;
+  }
+
   for (const FCurve *fcu : animrig::fcurves_for_action_slot(action->wrap(), slot_handle)) {
     if (!is_fcurve_evaluatable(fcu)) {
       continue;
@@ -2427,7 +2489,8 @@ static void nlasnapshot_from_action(PointerRNA *ptr,
       continue;
     }
 
-    if (!nlaevalchan_validate_index_ex(nec, fcu->array_index)) {
+    const int index = nlaevalchan_validate_index_ex(nec, fcu->array_index);
+    if (index < 0) {
       continue;
     }
 
@@ -2435,13 +2498,13 @@ static void nlasnapshot_from_action(PointerRNA *ptr,
 
     float value = evaluate_fcurve(fcu, modified_evaltime);
     evaluate_value_fmodifiers(&storage, modifiers, fcu, &value, evaltime);
-    necs->values[fcu->array_index] = value;
+    necs->values[index] = value;
 
     if (nec->mix_mode == NEC_MIX_QUATERNION) {
       BLI_bitmap_set_all(necs->blend_domain.ptr, true, 4);
     }
     else {
-      BLI_BITMAP_ENABLE(necs->blend_domain.ptr, fcu->array_index);
+      BLI_BITMAP_ENABLE(necs->blend_domain.ptr, index);
     }
   }
 }
@@ -2910,7 +2973,8 @@ static void nla_eval_domain_action(PointerRNA *ptr,
     return;
   }
 
-  for (const FCurve *fcu : animrig::fcurves_for_action_slot(act->wrap(), slot_handle)) {
+  /* Angelo: the curves of the layers that play (the stack writes nothing for a muted layer's). */
+  for (const FCurve *fcu : animrig::fcurves_of_playing_layers(act->wrap(), slot_handle)) {
     /* check if this curve should be skipped */
     if (!is_fcurve_evaluatable(fcu)) {
       continue;
@@ -2919,17 +2983,20 @@ static void nla_eval_domain_action(PointerRNA *ptr,
     NlaEvalChannel *nec = nlaevalchan_verify(ptr, channels, fcu->rna_path().c_str());
 
     if (nec != nullptr) {
+      /* Only a curve that writes a component of the channel puts the channel in the domain (a
+       * single-value property's curve at any array index writes component 0). */
+      const int idx = nlaevalchan_validate_index(nec, fcu->array_index);
+      if (idx < 0) {
+        continue;
+      }
+
       /* For quaternion properties, enable all sub-channels. */
       if (nec->mix_mode == NEC_MIX_QUATERNION) {
         BLI_bitmap_set_all(nec->domain.ptr, true, 4);
         continue;
       }
 
-      int idx = nlaevalchan_validate_index(nec, fcu->array_index);
-
-      if (idx >= 0) {
-        BLI_BITMAP_ENABLE(nec->domain.ptr, idx);
-      }
+      BLI_BITMAP_ENABLE(nec->domain.ptr, idx);
     }
   }
 }
@@ -3521,6 +3588,147 @@ NlaKeyframingContext *BKE_animsys_get_nla_keyframing_context(
   return ctx;
 }
 
+bool BKE_animsys_nla_remap_is_identity(const NlaKeyframingContext *context)
+{
+  /* As #BKE_animsys_nla_remap_keyframe_values decides: no context, or a full-influence Replace
+   * strip with no upper tracks evaluating, means no correction. */
+  if (context == nullptr || context->strip.act == nullptr) {
+    return true;
+  }
+  return context->eval_strip != nullptr && context->strip.blendmode == NLASTRIP_MODE_REPLACE &&
+         context->strip.influence == 1.0f && context->upper_estrips.is_empty();
+}
+
+bool BKE_animsys_nla_remap_channel_passes_through(const NlaKeyframingContext *context,
+                                                  const blender::StringRefNull rna_path,
+                                                  const int index)
+{
+  if (BKE_animsys_nla_remap_is_identity(context)) {
+    return true;
+  }
+  if (context->eval_strip == nullptr || context->strip.blendmode != NLASTRIP_MODE_REPLACE ||
+      context->strip.influence != 1.0f)
+  {
+    return false;
+  }
+  for (const NlaEvalStrip &upper : context->upper_estrips) {
+    const NlaStrip *strip = upper.strip;
+    if (strip == nullptr || strip->act == nullptr || strip->type != NLASTRIP_TYPE_CLIP) {
+      return false;
+    }
+    const blender::animrig::Action &action = strip->act->wrap();
+    const auto plays = [&](const FCurve *fcurve) {
+      return fcurve->array_index == index && fcurve->rna_path() == rna_path &&
+             !(fcurve->flag & FCURVE_MUTED) && !BKE_fcurve_is_empty(fcurve);
+    };
+    /* Legacy Actions are converted to layered ones on load. Count only layers that play, matching
+     * #nla_eval_domain_action and #evaluate_action. */
+    for (const FCurve *fcurve :
+         blender::animrig::fcurves_of_playing_layers(action, strip->action_slot_handle))
+    {
+      if (plays(fcurve)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool BKE_animsys_nla_eval_keyframe_values(NlaKeyframingContext *context,
+                                          PointerRNA *prop_ptr,
+                                          PropertyRNA *prop,
+                                          const Span<float> strip_values,
+                                          const Span<bool> strip_animated,
+                                          const AnimationEvalContext *anim_eval_context,
+                                          const MutableSpan<float> r_blended_values)
+{
+  const int count = int(strip_values.size());
+  BLI_assert(int(strip_animated.size()) == count);
+  BLI_assert(int(r_blended_values.size()) == count);
+
+  if (BKE_animsys_nla_remap_is_identity(context)) {
+    r_blended_values.copy_from(strip_values);
+    return true;
+  }
+  if (context->eval_strip == nullptr || context->strip.influence <= 0.0f ||
+      prop_ptr == nullptr || prop_ptr->owner_id == nullptr || anim_eval_context == nullptr)
+  {
+    return false;
+  }
+
+  ListBaseT<FModifier> *strip_modifiers = &context->strip.modifiers;
+  const bool has_strip_modifiers = !strip_modifiers->is_empty();
+  FModifiersStackStorage storage{};
+  Vector<uchar> storage_buffer;
+  const float strip_evaltime = context->strip.strip_time;
+  if (has_strip_modifiers) {
+    storage.modifier_count = strip_modifiers->count();
+    storage.size_per_modifier = evaluate_fmodifiers_storage_size_per_modifier(strip_modifiers);
+    storage_buffer.resize(int64_t(storage.modifier_count) * int64_t(storage.size_per_modifier));
+    storage.buffer = storage_buffer.is_empty() ? nullptr : storage_buffer.data();
+    if (evaluate_time_fmodifiers(&storage, strip_modifiers, nullptr, 0.0f, strip_evaltime) !=
+        strip_evaltime)
+    {
+      return false;
+    }
+  }
+
+  NlaEvalData *eval_data = &context->lower_eval_data;
+  NlaEvalChannelKey key{};
+  key.ptr = *prop_ptr;
+  key.prop = prop;
+
+  NlaEvalChannel *nec = nlaevalchan_verify_key(eval_data, nullptr, &key);
+  BLI_assert(nec);
+  if (nec == nullptr || nec->base_snapshot.length != count) {
+    return false;
+  }
+
+  NlaEvalSnapshot strip_snapshot;
+  nlaeval_snapshot_init(&strip_snapshot, eval_data, nullptr);
+  NlaEvalChannelSnapshot *strip_necs = nlaeval_snapshot_ensure_channel(&strip_snapshot, nec);
+  FCurve stand_in{};
+  bool any_animated = false;
+  for (int i = 0; i < count; i++) {
+    if (!strip_animated[i]) {
+      continue;
+    }
+    any_animated = true;
+    float value = strip_values[i];
+    if (has_strip_modifiers) {
+      stand_in.array_index = i;
+      evaluate_value_fmodifiers(&storage, strip_modifiers, &stand_in, &value, strip_evaltime);
+    }
+    strip_necs->values[i] = value;
+    BLI_BITMAP_ENABLE(strip_necs->blend_domain.ptr, i);
+  }
+  if (any_animated && nec->mix_mode == NEC_MIX_QUATERNION) {
+    BLI_bitmap_set_all(strip_necs->blend_domain.ptr, true, 4);
+  }
+
+  NlaEvalSnapshot blended_snapshot;
+  nlaeval_snapshot_init(&blended_snapshot, eval_data, nullptr);
+  NlaEvalChannelSnapshot *lower_necs = nlaeval_snapshot_find_channel(
+      &context->lower_eval_data.eval_snapshot, nec);
+  NlaEvalChannelSnapshot *blended_necs = nlaeval_snapshot_ensure_channel(&blended_snapshot, nec);
+  nlaevalchan_blendOrcombine(
+      lower_necs, strip_necs, context->strip.blendmode, context->strip.influence, blended_necs);
+  nlaeval_snapshot_free_data(&strip_snapshot);
+
+  PointerRNA id_ptr = RNA_id_pointer_create(prop_ptr->owner_id);
+  for (NlaEvalStrip &nes : context->upper_estrips) {
+    nlasnapshot_blend_strip(
+        &id_ptr, eval_data, nullptr, &nes, &blended_snapshot, anim_eval_context, false);
+  }
+
+  const NlaEvalChannelSnapshot *out_necs = nlaeval_snapshot_find_channel(&blended_snapshot, nec);
+  for (int i = 0; i < count; i++) {
+    r_blended_values[i] = out_necs->values[i];
+  }
+  nlaeval_snapshot_free_data(&blended_snapshot);
+  return true;
+}
+
 void BKE_animsys_nla_remap_keyframe_values(NlaKeyframingContext *context,
                                            PointerRNA *prop_ptr,
                                            PropertyRNA *prop,
@@ -3535,6 +3743,11 @@ void BKE_animsys_nla_remap_keyframe_values(NlaKeyframingContext *context,
 
   if (r_force_all != nullptr) {
     *r_force_all = false;
+  }
+
+  /* A requested component the property does not have: nothing to remap or key (-1 is all). */
+  if (index < -1 || index >= count) {
+    return;
   }
 
   BitVector remap_domain(count, false);

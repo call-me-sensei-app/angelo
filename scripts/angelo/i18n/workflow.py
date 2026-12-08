@@ -96,7 +96,8 @@ def apply(language, directory):
             if entry is None or not isinstance(text, str):
                 continue
             candidate = po.Entry(item["id"], text, item["ctxt"])
-            errors = [i for i in validate.check_entry(language, entry, candidate) if i.severity == "error"]
+            errors = [i for i in validate.check_entry(language, entry, candidate, generated=False)
+                      if i.severity == "error"]
             if errors:
                 problems.append(f"{out_file.name}: {item['id'][:60]!r}: {errors[0].message}")
                 continue

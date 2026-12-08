@@ -140,6 +140,7 @@ def window(objects, uid=1):
     scene.frame_current = 1
     layer = FakeID(uid + 500, "View layer")
     layer.objects = scene.objects
+    layer.angelo_lifetime = "layer-%d" % uid   # A view layer has no session number; its lifetime token stands in.
     return SimpleNamespace(scene=scene, view_layer=layer)
 
 
@@ -155,10 +156,12 @@ with patch.dict(sys.modules, {"bpy": fake_bpy}):
 class SceneContractTests(unittest.TestCase):
     def test_public_api_and_cohesive_module_size_and_imports(self):
         expected = {"execute": ["window", "name", "args"], "invalidate": ["window", "depsgraph"],
-                    "resolve_object": ["window", "handle"], "object_revision": ["window", "obj"],
+                    "resolve_object": ["window", "handle"], "object_revision": ["window", "obj", "detaching"],
                     "object_handle": ["obj"]}
         for name, parameters in expected.items():
             self.assertEqual(list(inspect.signature(getattr(queries, name)).parameters), parameters)
+        detaching = inspect.signature(queries.object_revision).parameters["detaching"]
+        self.assertEqual((detaching.kind, detaching.default), (inspect.Parameter.KEYWORD_ONLY, ()))
         directory = Path(queries.__file__).parent
         modules = ("scene_queries", "scene_spec", "scene_read_values", "scene_read_fields",
                    "scene_metadata", "scene_geometry", "scene_catalog_graphs", "scene_fingerprints", "scene_relationships",
@@ -304,10 +307,10 @@ class SceneObservationTests(unittest.TestCase):
         other_window = window([self.obj], uid=77)
         with self.assertRaisesRegex(ValueError, "another document"):
             queries.execute(other_window, "angelo_scene_delta", {"observation_token": token})
-        self.window.view_layer.pointer += 2
+        lifetime, self.window.view_layer.angelo_lifetime = self.window.view_layer.angelo_lifetime, "another layer"
         with self.assertRaisesRegex(ValueError, "view layer"):
             self.delta(token)
-        self.window.view_layer.pointer -= 2
+        self.window.view_layer.angelo_lifetime = lifetime
         handle = queries.object_handle(self.obj)
         queries.invalidate()
         with self.assertRaisesRegex(ValueError, "expired"):

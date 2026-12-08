@@ -13,11 +13,12 @@ from mathutils import Matrix, Vector
 
 try:
     from .gltf_morph import import_options
-    from . import gltf_checks, material_display_sync
+    from . import gltf_checks, material_display_sync, mesh_transform
 except ImportError:   # A plain sibling module in studio_assets_convert's child Blender.
     from gltf_morph import import_options
     import gltf_checks
     import material_display_sync
+    import mesh_transform
 
 KINDS = ("objects", "meshes", "armatures", "materials", "images", "actions", "collections", "textures", "node_groups")
 
@@ -27,11 +28,11 @@ class Made:
     ``collections``, and ``discard`` removes every datablock it made, whatever stage it failed at."""
 
     def __init__(self):
-        self.before = {kind: {i.as_pointer() for i in getattr(bpy.data, kind)} for kind in KINDS}
+        self.before = {kind: {int(i.session_uid) for i in getattr(bpy.data, kind)} for kind in KINDS}
         self.objects, self.collections = [], []
 
     def new(self, kind):
-        return [i for i in getattr(bpy.data, kind) if i.as_pointer() not in self.before[kind]]
+        return [i for i in getattr(bpy.data, kind) if int(i.session_uid) not in self.before[kind]]
 
     def collect(self):
         self.objects, self.collections = self.new("objects"), self.new("collections")
@@ -99,8 +100,8 @@ def shape(objects):
     with its origin at the base centre; several keep their places (their collection's instance offset is ``base``)."""
     bpy.context.view_layer.update()
     one = single(objects)
-    if one is not None:
-        one.data.transform(one.matrix_world, shape_keys=True)
+    if one is not None:   # Faces reversed for a mirrored import; a collapsed one flattens as before, its side kept.
+        mesh_transform.bake(one.data, one.matrix_world, flat=mesh_transform.collapsed(one), shape_keys=True)
         one.matrix_world = Matrix.Identity(4)
     low, high = bounds(objects)
     base = Vector(((low.x + high.x) / 2, (low.y + high.y) / 2, low.z))

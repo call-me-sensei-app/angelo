@@ -1,0 +1,223 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Capture ordinary object dependencies and the geometry reached through Flesh collections."""
+
+from . import field_encodings
+from .action_flesh_dependencies import (COLLIDER_KINDS, collider_modifier_problem, collection_membership,
+                                        object_collection_pointers, scene_member_ids)
+from .refusal_codes import refusal_code
+from .scene_read_values import BudgetExceeded, SceneQueryError, hash_value, label, session_uid, vector
+
+
+def _collection_targets(scene, obj, assignments, targets, work):
+    """Add collection geometry edges without overriding an ordinary edge's nested-dependency rules. Returns
+    ``(collections, geometry_only, closure, reaches)``: ``reaches`` maps each collider to the closure targets that
+    only colliders read (``detach`` clears them with the collection, tk-flesh4 MUST 8)."""
+    collections, geometry_only, closure, reaches = {}, set(), set(), {}
+    ordinary = {identity for identity, (_target, mirror_only) in targets.items() if not mirror_only}
+    for collection in assignments.values():
+        uid = session_uid(collection)
+        if uid in collections:
+            continue
+        rows, members = collection_membership(collection, lambda items: work.take(items=items))
+        if members:
+            scene_ids = scene_member_ids(scene, work)
+            members = tuple(member for member in members if session_uid(member) in scene_ids)
+        # Delete can unlink an object from the scene and leave every link under the collider collection intact.
+        collections[uid] = rows, tuple(session_uid(member) for member in members)
+        for target in members:
+            # The deform modifier skips its owner, and presses only with COLLIDER_KINDS: another member (a rig, a
+            # Grease Pencil guide) is read only as what a collider's evaluation links to (its closure).
+            if target == obj or target.type not in COLLIDER_KINDS:
+                continue
+            identity = session_uid(target)
+            # Geometry-only against the body's own ordinary edges, never against what another collider's closure
+            # added first: each collider's reachability is its own, whatever order the assignments are visited in
+            # (review tk-flesh6 MUST 4: A shrinkwrapped to B, a collider of another layer).
+            if identity in ordinary:
+                continue   # An ordinary edge keeps its guards.
+            geometry_only.add(identity)
+            targets[identity] = target, False
+            if identity in reaches:
+                continue   # Already walked for another assignment.
+            reads = collider_closure(target, work)   # Its parents, constraint and modifier targets...
+            if obj in reads:
+                continue   # Reading the body (its stale self in a copy) blocks.
+            closure.add(identity)
+            reached = reaches.setdefault(identity, set())
+            for dependency in reads:
+                targets.setdefault(session_uid(dependency), (dependency, False))
+                closure.add(session_uid(dependency))
+                if session_uid(dependency) not in ordinary:
+                    reached.add(session_uid(dependency))
+    return collections, geometry_only, closure, reaches
+
+
+def collider_closure(obj, work=None):
+    """Every other object ``obj``'s evaluation reads (the collider's private copy reads their copies): its parent
+    chain, constraint and bone-constraint targets (an Armature constraint's ``targets`` included), modifier objects
+    and the objects its data points at (a curve's bevel and taper objects), transitively, found from RNA by the
+    collection-aware walk (``object_dependencies.object_pointers``). Each is a revision row, so a moved parent,
+    pivot or control rig is a new revision (tk-flesh4 MUST 7). ``work`` meters each object read once per pass and
+    keeps its direct reads, so several pieces on one rig walk the rig once."""
+    found, queue, root = {}, [obj], session_uid(obj)
+    while queue:
+        for target in _direct_reads(queue.pop(), work):
+            identity = session_uid(target)
+            if identity != root and identity not in found:
+                found[identity] = target
+                queue.append(target)
+    return list(found.values())
+
+
+def _direct_reads(item, work):
+    from .object_dependencies import object_pointers
+    shared = getattr(work, "shared", None)
+    key = ("flesh_closure_reads", session_uid(item))
+    if shared is not None and key in shared:
+        return shared[key]
+    pose = getattr(item, "pose", None)
+    owners = [*getattr(item, "constraints", ()), *getattr(item, "modifiers", ()),
+              *(owner for bone in (getattr(pose, "bones", None) or ()) for owner in bone.constraints)]
+    if work is not None:
+        work.take(items=1 + len(owners))
+    data = getattr(item, "data", None)
+    reads = [getattr(item, "parent", None), *(object_pointers(data, collections=False) if data is not None else ())]
+    reads += [target for owner in owners for target in object_pointers(owner)]
+    reads = [target for target in reads if target is not None]
+    if shared is not None:
+        shared[key] = reads
+    return reads
+
+
+def _target_state(reader, target, work, unsupported, mirror_only, collider, closure=False, scene=None):
+    mesh = reader.geometry.mesh(target, work)
+    metadata = reader.metadata
+    row = {"object": reader.object_handle(target), "matrix_world": [vector(axis) for axis in target.matrix_world],
+           "transform": metadata.settings(target, ("location", "rotation_mode", "rotation_euler", "rotation_quaternion",
+                                                  "rotation_axis_angle", "scale", "delta_location", "delta_rotation_euler",
+                                                  "delta_rotation_quaternion", "delta_scale", "hide_viewport", "hide_render")),
+           "geometry": mesh["geometry_revision"] if mesh else None,
+           "mesh_limitations": mesh.get("revision_limitations", []) if mesh else [],
+           "rig": metadata.rig(target, work), "animation": metadata.animation(target, work),
+           "data_animation": metadata.animation(target.data, work) if target.data else None,
+           "shape_key_animation": metadata.animation(target.data.shape_keys, work) if getattr(target.data, "shape_keys", None) else None,
+           "materials": metadata.materials(target, work)}
+    unsupported.extend(row["mesh_limitations"])
+    if target.type in {"CURVE", "FONT", "SURFACE"}:
+        row["curve_data"] = reader.curve_data(target, work, unsupported, objects_are_rows=closure)
+    elif target.type == "LATTICE":
+        row["lattice_data"] = reader.lattice_data(target, work, unsupported)
+    elif target.type in {"CAMERA", "LIGHT"}:
+        row["camera_light"] = metadata.camera_light(target, work)
+    elif target.type == "ARMATURE":
+        # Every writable bone and pose-bone setting, B-Bone curves and segments included, and the armature's own
+        # (Rest Position): what the rig deforms with beyond the pose channels (review tk-flesh8 MUST 4). The same
+        # bounded reader as an armature's own revision (scene_fingerprints).
+        from .bone_state import armature_state
+        row["bones"] = hash_value(armature_state(target, work, lambda value: label(value.name)))
+    elif target.type not in {"MESH", "EMPTY", "ARMATURE"}:
+        unsupported.append("unfingerprinted_dependency_data:" + target.type)
+    # Only the modifier-stack refusal is role-specific. Parents, constraints, drivers and live Sculpt keep
+    # their existing guards. Physics may affect the transform independently of these fields.
+    mirror_transform = mirror_only and not (getattr(target, "rigid_body", None) or
+                                            getattr(target, "rigid_body_constraint", None))
+    # A Flesh collider and what its evaluation reads (``closure``: parents, constraint and modifier targets, each a
+    # row of this revision) are copied for the stage: their stacks are read by their settings, and their own parent
+    # and constraints are rows too, so neither blocks an exact revision.
+    bounded_stack = (closure and (target.type == "MESH" or not collider)
+                     and not any(map(collider_modifier_problem, target.modifiers)))
+    if target.modifiers and bounded_stack:
+        row["modifiers"], limits = metadata.modifiers(target, work, textures=scene)
+        unsupported.extend(limits)
+    if closure and (target.constraints or (target.pose and any(b.constraints for b in target.pose.bones))):
+        row["constraints"] = [metadata.constraint(entry, work) for entry in target.constraints]
+        row["bone_constraints"] = [[bone.name, [metadata.constraint(entry, work) for entry in bone.constraints]]
+                                   for bone in (target.pose.bones if target.pose else ()) if bone.constraints]
+    if ((target.modifiers and not (mirror_transform or bounded_stack)) or (not closure and (
+            target.constraints or target.parent or (target.pose and any(b.constraints for b in target.pose.bones))))):
+        unsupported.append("nested_dependency_configuration")
+    if target.mode == "SCULPT":
+        unsupported.append("live_sculpt_dependency_requires_exact_sculpt_observation")
+    return row, field_encodings.mesh_encoding(mesh)
+
+
+def capture_dependencies(reader, scene, obj, work, targets, fields, captured, unsupported, detaching, offer_detach,
+                         encodings=None):
+    """Return completeness and the modifier names whose collider reads blocked a full revision."""
+    assignments = {modifier.name: collection for modifier, _, collection in object_collection_pointers(obj)
+                   if modifier.name not in detaching}
+    collections, complete = None, True
+    unread, dependencies, dependency_encodings, reaches, failed = set(), [], {}, {}, {}
+    try:
+        collections, geometry_only, closure, reaches = _collection_targets(scene, obj, assignments, targets, work)
+        # Only colliders read these: a failed read of any of them is cleared by detaching each assignment reaching it.
+        detachable = geometry_only.union(*reaches.values())
+        if offer_detach:
+            unread.update(detachable)
+        if collections:
+            fields["modifier_collections"] = hash_value(list(collections.values()))
+            captured["invalidation_ids"].extend(uid for rows, _ in collections.values() for uid, _ in rows)
+        for identity, (target, mirror_only) in targets.items():
+            work.take(items=1)
+            collider = identity in geometry_only
+            limit_count = len(unsupported)
+            try:
+                row, mesh_encoding = _target_state(reader, target, work, unsupported, mirror_only, collider,
+                                                   closure=identity in closure, scene=scene)
+            except SceneQueryError as error:
+                if identity not in detachable or refusal_code(error) != "UNSUPPORTED":
+                    raise
+                unsupported.append("unreadable_collider_geometry")
+                failed[identity] = target.name, ["unreadable_collider_geometry"]
+                continue
+            dependency_encodings[row["object"]] = mesh_encoding
+            dependencies.append(row)
+            limits = unsupported[limit_count:] + nested_limitations(row)
+            if identity in detachable and limits:
+                # The stated reason of the collider's own stack beside the closed code (review tk-flesh8 MUST 6).
+                reason = next(filter(None, map(collider_modifier_problem, getattr(target, "modifiers", ()))), None)
+                failed[identity] = target.name, sorted(set(limits)) + ([reason] if reason else [])
+            if identity in unread and not limits:
+                unread.remove(identity)
+        fields["dependencies"] = hash_value(dependencies)
+        if encodings is not None:
+            encodings["dependencies"] = field_encodings.dependencies_label(dependency_encodings)   # Targets' readers.
+        captured["dependency_ids"] = list(targets)
+        captured["dependencies"] = dependencies
+    except BudgetExceeded:
+        complete = False
+    # Which collider input stopped the revision, for each assignment reaching it: a refusal names it, its reason
+    # and the way out (program_flesh.revision_refusal; review tk-flesh6 MUST 5).
+    captured["flesh_blockers"] = [
+        {"modifier": name, "collection": collection.name, "object": failed[identity][0],
+         "limitations": failed[identity][1][-4:]}
+        for name, collection in sorted(assignments.items()) if collections is not None
+        for identity in sorted(_reached(collections[session_uid(collection)][1], reaches) & set(failed))][:8]
+    blocked = tuple(sorted(name for name, collection in assignments.items()
+                           if offer_detach and (collections is None or not unread.isdisjoint(
+                               _reached(collections[session_uid(collection)][1], reaches)))))
+    return complete, blocked
+
+
+def _reached(members, reaches):
+    """A collection's colliders and the collider-only objects they read."""
+    found = set(members)
+    for member in members:
+        found.update(reaches.get(member, ()))
+    return found
+
+
+def nested_limitations(value):
+    """Revision limitations anywhere in captured dicts and lists, including unsupported drivers."""
+    found, stack = [], [value]
+    while stack:  # A material graph alone holds hundreds of containers.
+        value = stack.pop()
+        if isinstance(value, dict):
+            found.extend(value.get("revision_limitations", ()))
+            if any(not isinstance(driver, dict) or not driver.get("native") for driver in value.get("drivers") or ()):
+                found.append("animation_driver_expressions")
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
+    return found

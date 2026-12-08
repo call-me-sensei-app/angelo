@@ -2215,8 +2215,8 @@ static wmOperatorStatus nlaedit_apply_scale_exec(bContext *C, wmOperator * /*op*
         /* setup iterator, and iterate over all the keyframes in the action,
          * applying this scaling */
         animrig::Action &action = strip.act->wrap();
-        Span<FCurve *> fcurves = animrig::fcurves_for_action_slot(action,
-                                                                  strip.action_slot_handle);
+        /* Angelo: every layer's keys, so the layers stay in time with each other. */
+        Vector<FCurve *> fcurves = animrig::fcurves_all_layers(action, strip.action_slot_handle);
         ked.data = &strip;
         for (FCurve *fcurve : fcurves) {
           ANIM_fcurve_keyframes_loop(

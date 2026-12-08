@@ -538,14 +538,19 @@ IDTypeInfo IDType_ID_IM = {
 
 /* prototypes */
 static int image_num_viewfiles(Image *ima);
-static ImBuf *image_load_image_file(
-    Image *ima, ImageUser *iuser, int entry, int cfra, bool is_sequence);
+static ImBuf *image_load_image_file(Image *ima,
+                                    ImageUser *iuser,
+                                    int entry,
+                                    int cfra,
+                                    bool is_sequence,
+                                    bool allow_autopack = true);
 static ImBuf *image_acquire_ibuf(Image *ima,
                                  ImageUser *iuser,
                                  void **r_lock,
                                  const bool ensure_host_buffer,
                                  bool *r_load_failed = nullptr,
-                                 const bool cached_only = false);
+                                 const bool cached_only = false,
+                                 const bool allow_autopack = true);
 static void image_update_views_format(Image *ima, ImageUser *iuser);
 static void image_add_view(Image *ima, const char *viewname, const char *filepath);
 
@@ -2403,11 +2408,16 @@ void BKE_image_stamp_buf(Scene *scene,
                          const StampData *stamp_data_template,
                          ImBuf *ibuf)
 {
+  std::lock_guard lock(blf_mono_font_render_mutex);
   StampData stamp_data;
   int w, h, pad;
   int x, y, y_ofs;
   int h_fixed;
   const int mono = blf_mono_font_render; /* XXX */
+  if (mono == -1) {
+    /* Angelo: no render font could be loaded: no metadata text rather than measuring with none. */
+    return;
+  }
 
   /* vars for calculating wordwrap */
   struct {
@@ -2448,7 +2458,11 @@ void BKE_image_stamp_buf(Scene *scene,
   }
 
   /* set before return */
-  BLF_size(mono, scene->r.stamp_font_id);
+  if (!BLF_size_checked(mono, scene->r.stamp_font_id)) {
+    /* Angelo: its face could not be opened (a font file removed after it was evicted): no metadata
+     * text rather than measuring with no size. */
+    return;
+  }
   BLF_wordwrap(mono, ibuf->x - (BUFF_MARGIN_X * 2));
 
   BLF_buffer(mono,
@@ -3813,6 +3827,8 @@ ImageTile *BKE_image_add_tile(Image *ima, int tile_number, const char *label)
   }
 
   BKE_image_free_gpu_udim_textures(ima);
+  /* Angelo: a tile added changes what the image reads (a bake's destination check sees it). */
+  bke::angelo_image_source_changed(*ima);
 
   return tile;
 }
@@ -3823,7 +3839,11 @@ bool BKE_image_remove_tile(Image *ima, ImageTile *tile)
     return false;
   }
 
-  return image_remove_tile(ima, tile);
+  const bool removed = image_remove_tile(ima, tile);
+  if (removed) {
+    bke::angelo_image_source_changed(*ima); /* Angelo: as for a tile added. */
+  }
+  return removed;
 }
 
 void BKE_image_reassign_tile(Image *ima, ImageTile *tile, int new_tile_number)
@@ -3856,6 +3876,7 @@ void BKE_image_reassign_tile(Image *ima, ImageTile *tile, int new_tile_number)
   }
 
   BKE_image_free_gpu_udim_textures(ima);
+  bke::angelo_image_source_changed(*ima); /* Angelo: a tile renumbered, as for a tile added. */
 }
 
 static int tile_sort_cb(const void *a, const void *b)
@@ -3881,6 +3902,7 @@ bool BKE_image_fill_tile(Image *ima, ImageTile *tile)
   }
 
   image_free_tile(ima, tile);
+  bke::angelo_image_source_changed(*ima); /* Angelo: the tile's pixels regenerated, as for a tile added. */
 
   ImBuf *tile_ibuf = add_ibuf_for_tile(ima, tile);
 
@@ -4332,6 +4354,16 @@ static ImBufFlags imbuf_alpha_flags_for_image(Image *ima)
   return ImBufFlags::Zero;
 }
 
+bool BKE_image_packed_layout_matches(Image *image)
+{
+  if (!BKE_image_has_packedfile(image) || ELEM(image->source, IMA_SRC_SEQUENCE, IMA_SRC_MOVIE)) {
+    return true;
+  }
+  /* The rule #image_load_image_file applies before reading. */
+  const int totfiles = image_num_viewfiles(image) * image->tiles.count();
+  return BLI_listbase_count_is_equal_to(&image->packedfiles, totfiles);
+}
+
 /**
  * \return the number of files will vary according to the stereo format.
  */
@@ -4350,7 +4382,8 @@ static int image_num_viewfiles(Image *ima)
   return ima->views.count();
 }
 
-static ImBuf *image_load_sequence_multilayer(Image *ima, ImageUser *iuser, int entry, int frame)
+static ImBuf *image_load_sequence_multilayer(
+    Image *ima, ImageUser *iuser, int entry, int frame, const bool allow_autopack = true)
 {
   ImBuf *ibuf = nullptr;
 
@@ -4368,7 +4401,7 @@ static ImBuf *image_load_sequence_multilayer(Image *ima, ImageUser *iuser, int e
       ima->rr = nullptr;
     }
 
-    ibuf = image_load_image_file(ima, iuser, entry, frame, true);
+    ibuf = image_load_image_file(ima, iuser, entry, frame, true, allow_autopack);
 
     if (ibuf) { /* actually an error */
       ima->type = IMA_TYPE_IMAGE;
@@ -4506,7 +4539,8 @@ static ImBuf *load_image_single(Image *ima,
                                 const int view_id,
                                 const bool has_packed,
                                 const bool is_sequence,
-                                bool *r_cache_ibuf)
+                                bool *r_cache_ibuf,
+                                const bool allow_autopack = true)
 {
   char filepath[FILE_MAX];
   ImBuf *ibuf = nullptr;
@@ -4613,7 +4647,8 @@ static ImBuf *load_image_single(Image *ima,
       }
 
       /* Make packed file for auto-pack. */
-      if (!is_sequence && (has_packed == false) && (G.fileflags & G_FILE_AUTOPACK)) {
+      if (allow_autopack && !is_sequence && (has_packed == false) && (G.fileflags & G_FILE_AUTOPACK))
+      {
         ImagePackedFile *imapf = MEM_new<ImagePackedFile>("Image Pack-file");
         BLI_addtail(&ima->packedfiles, imapf);
 
@@ -4634,8 +4669,12 @@ static ImBuf *load_image_single(Image *ima,
 /* warning, 'iuser' can be null
  * NOTE: Image->views was already populated (in image_update_views_format)
  */
-static ImBuf *image_load_image_file(
-    Image *ima, ImageUser *iuser, int entry, int cfra, bool is_sequence)
+static ImBuf *image_load_image_file(Image *ima,
+                                    ImageUser *iuser,
+                                    int entry,
+                                    int cfra,
+                                    bool is_sequence,
+                                    const bool allow_autopack)
 {
   ImBuf *ibuf = nullptr;
   const bool is_multiview = BKE_image_is_multiview(ima);
@@ -4649,17 +4688,18 @@ static ImBuf *image_load_image_file(
   }
 
   /* this should never happen, but just playing safe */
-  if (!is_sequence && has_packed) {
-    const int totfiles = tot_viewfiles * ima->tiles.count();
-    if (!BLI_listbase_count_is_equal_to(&ima->packedfiles, totfiles)) {
+  if (!is_sequence && has_packed && !BKE_image_packed_layout_matches(ima)) {
+    /* The rule Angelo camera autofocus's sampler refuses by (one predicate for both). */
+    if (allow_autopack) {
       image_free_packedfiles(ima);
-      has_packed = false;
     }
+    has_packed = false;
   }
 
   if (!is_multiview) {
     bool put_in_cache;
-    ibuf = load_image_single(ima, iuser, cfra, 0, has_packed, is_sequence, &put_in_cache);
+    ibuf = load_image_single(
+        ima, iuser, cfra, 0, has_packed, is_sequence, &put_in_cache, allow_autopack);
     if (put_in_cache) {
       const int index = (is_sequence || is_tiled) ? 0 : IMA_NO_INDEX;
       image_assign_ibuf(ima, ibuf, index, entry);
@@ -4674,7 +4714,7 @@ static ImBuf *image_load_image_file(
 
     for (int i = 0; i < tot_viewfiles; i++) {
       ibuf_arr[i] = load_image_single(
-          ima, iuser, cfra, i, has_packed, is_sequence, &cache_ibuf_arr[i]);
+          ima, iuser, cfra, i, has_packed, is_sequence, &cache_ibuf_arr[i], allow_autopack);
     }
 
     /* multi-views/multi-layers OpenEXR files directly populate ima, and return null ibuf... */
@@ -4776,12 +4816,14 @@ void BKE_image_populate_cache_from_autosave(Image *ima)
   BKE_image_clear_autosave(ima);
 }
 
-static ImBuf *image_get_ibuf_multilayer(Image *ima, ImageUser *iuser)
+static ImBuf *image_get_ibuf_multilayer(Image *ima,
+                                        ImageUser *iuser,
+                                        const bool allow_autopack = true)
 {
   ImBuf *ibuf = nullptr;
 
   if (ima->rr == nullptr) {
-    ibuf = image_load_image_file(ima, iuser, 0, 0, false);
+    ibuf = image_load_image_file(ima, iuser, 0, 0, false, allow_autopack);
     if (ibuf) { /* actually an error */
       ima->type = IMA_TYPE_IMAGE;
       return ibuf;
@@ -5149,7 +5191,8 @@ static ImBuf *image_acquire_ibuf(Image *ima,
                                  void **r_lock,
                                  const bool ensure_host_buffer,
                                  bool *r_load_failed,
-                                 const bool cached_only)
+                                 const bool cached_only,
+                                 const bool allow_autopack)
 {
   ImBuf *ibuf = nullptr;
   int entry = 0, index = 0;
@@ -5189,12 +5232,12 @@ static ImBuf *image_acquire_ibuf(Image *ima,
     else if (ima->source == IMA_SRC_SEQUENCE) {
       if (ima->type == IMA_TYPE_IMAGE) {
         /* Regular files, ibufs in flip-book, allows saving. */
-        ibuf = image_load_image_file(ima, iuser, entry, entry, true);
+        ibuf = image_load_image_file(ima, iuser, entry, entry, true, allow_autopack);
       }
       /* no else; on load the ima type can change */
       if (ima->type == IMA_TYPE_MULTILAYER) {
         /* Only 1 layer/pass stored in imbufs, no EXR-handle anim storage, no saving. */
-        ibuf = image_load_sequence_multilayer(ima, iuser, entry, entry);
+        ibuf = image_load_sequence_multilayer(ima, iuser, entry, entry, allow_autopack);
       }
     }
     else if (ima->source == IMA_SRC_TILED) {
@@ -5207,12 +5250,12 @@ static ImBuf *image_acquire_ibuf(Image *ima,
       else {
         if (ima->type == IMA_TYPE_IMAGE) {
           /* Regular files, ibufs in flip-book, allows saving */
-          ibuf = image_load_image_file(ima, iuser, entry, 0, false);
+          ibuf = image_load_image_file(ima, iuser, entry, 0, false, allow_autopack);
         }
         /* no else; on load the ima type can change */
         if (ima->type == IMA_TYPE_MULTILAYER) {
           /* Only 1 layer/pass stored in imbufs, no EXR-handle anim storage, no saving. */
-          ibuf = image_load_sequence_multilayer(ima, iuser, entry, 0);
+          ibuf = image_load_sequence_multilayer(ima, iuser, entry, 0, allow_autopack);
         }
       }
     }
@@ -5220,12 +5263,12 @@ static ImBuf *image_acquire_ibuf(Image *ima,
 
       if (ima->type == IMA_TYPE_IMAGE) {
         ibuf = image_load_image_file(
-            ima, iuser, 0, entry, false); /* cfra only for '#', this global is OK */
+            ima, iuser, 0, entry, false, allow_autopack); /* cfra only for '#', this global is OK */
       }
       /* no else; on load the ima type can change */
       if (ima->type == IMA_TYPE_MULTILAYER) {
         /* keeps render result, stores ibufs in listbase, allows saving */
-        ibuf = image_get_ibuf_multilayer(ima, iuser);
+        ibuf = image_get_ibuf_multilayer(ima, iuser, allow_autopack);
       }
     }
     else if (ima->source == IMA_SRC_GENERATED) {
@@ -5295,6 +5338,16 @@ ImBuf *BKE_image_acquire_ibuf(Image *ima, ImageUser *iuser, void **r_lock)
 
   std::scoped_lock lock(ima->runtime->cache_mutex);
   return image_acquire_ibuf(ima, iuser, r_lock, true);
+}
+
+ImBuf *BKE_image_acquire_ibuf_no_autopack(Image *ima, ImageUser *iuser, void **r_lock)
+{
+  if (ima == nullptr) {
+    return nullptr;
+  }
+
+  std::scoped_lock lock(ima->runtime->cache_mutex);
+  return image_acquire_ibuf(ima, iuser, r_lock, true, nullptr, false, false);
 }
 
 /* Identical to BKE_image_acquire_ibuf but passing false to the ensure_host_buffer argument for the

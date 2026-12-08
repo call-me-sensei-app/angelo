@@ -214,11 +214,13 @@ class AppPolicyShapeTests(AccountCase):
     def test_an_organization_that_never_set_a_policy_blocks_nothing(self):
         self.console.app_policy({})
         self.assertEqual(self.console.policy, {"allowPersonalConnections": True, "allowLocalCliAccess": True,
-                                               "allowVoice": True, "allowCollaborators": True, "adminContact": None})
+                                               "allowVoice": True, "allowCollaborators": True, "allowExternalApps": True, "allowExternalAppSteering": True, "allowAddOnServers": True,
+                                               "adminContact": None, "externalApps": None})
         account = self.account()
         self.sign_in(account)
         self.assertEqual(account.view().org_policy, {"allowPersonalConnections": True, "allowLocalCliAccess": True,
                                                      "allowVoice": True, "allowCollaborators": True,
+                                                     "allowExternalApps": True, "allowExternalAppSteering": True, "allowAddOnServers": True,
                                                      "adminContact": ""})
         managed_policy.set_organization_source(lambda: account.view().org_policy)
         policy = managed_policy.current()
@@ -237,6 +239,7 @@ class AppPolicyShapeTests(AccountCase):
         account.access_token()
         self.assertEqual(account.view().org_policy, {"allowPersonalConnections": False, "allowLocalCliAccess": True,
                                                      "allowVoice": False, "allowCollaborators": True,
+                                                     "allowExternalApps": True, "allowExternalAppSteering": True, "allowAddOnServers": True,
                                                      "adminContact": ""})
         managed_policy.set_organization_source(lambda: account.view().org_policy)
         policy = managed_policy.current()
@@ -260,6 +263,7 @@ class AppPolicyShapeTests(AccountCase):
         self.sign_in(account)
         self.assertEqual(account.view().org_policy, {"allowPersonalConnections": True, "allowLocalCliAccess": True,
                                                      "allowVoice": False, "allowCollaborators": True,
+                                                     "allowExternalApps": True, "allowExternalAppSteering": True, "allowAddOnServers": True,
                                                      "adminContact": ""})
 
     def test_the_machine_policy_reads_admin_contact_by_the_same_rule(self):
@@ -304,6 +308,17 @@ class AuthorizeHintTests(AccountCase):
         browse(self.console.callback(url))
         wait_for(lambda: account.view().status == "signed_out" and "@hyperbond.example" in account.view().message)
         self.policy = Policy()
+        self.assertNotIn("login_hint=", account.begin_sign_in(device="Test computer"))
+
+    def test_a_removed_member_is_never_hinted(self):
+        """No longer a member: the same account can't come back, so the next allow screen asks for another (TS-3)."""
+        account = self.account()
+        self.sign_in(account)
+        self.console.remove_member()
+        self.clock.advance(600)
+        with self.assertRaises(SignInRequired):
+            account.access_token()
+        self.assertEqual(account.view().ended, "removed")
         self.assertNotIn("login_hint=", account.begin_sign_in(device="Test computer"))
 
 

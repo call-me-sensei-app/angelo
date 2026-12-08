@@ -15,6 +15,7 @@ import time
 import bpy
 
 from . import engine_link_assets as assets, gltf_scene_reads, live_windows, scene_changes, web_link_live
+from .render_extensions import frame_change_contract
 
 
 link = None   # The engine_link module (it binds itself).
@@ -33,7 +34,7 @@ def unlisten():
 
 def _window():
     wm = bpy.context.window_manager
-    return live_windows.find(wm, link._state["window"], live=False) or live_windows.first(wm, temporary=False)
+    return live_windows.find(wm, live_windows.session(link._state["window"]), live=False) or live_windows.first(wm, temporary=False)
 
 
 def _followed(window):
@@ -68,6 +69,7 @@ def _on_edit(scene):
         state["dirty_at"] = time.monotonic()
 
 
+@frame_change_contract()   # On a frame change it only marks the link's export due: the scene is not touched.
 @bpy.app.handlers.persistent
 def _on_depsgraph(scene, depsgraph):   # depsgraph_update_post and frame_change_post (scene_changes.watch).
     state = link._state

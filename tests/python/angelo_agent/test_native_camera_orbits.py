@@ -208,6 +208,20 @@ class OrbitRefusalTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "VALIDATION")
         self.assertIn("has none", str(caught.exception))
 
+    def test_a_camera_this_program_made_and_deleted_leaves_none(self):
+        """Orbits read the scene camera in program order: one this program made, made the scene's and then deleted
+        is gone (program_temporaries.removed_references), so an orbit after it has none to measure from. The stage
+        refuses that delete on its own (OBJECT_IN_USE: the scene's camera), so such a program is refused either way;
+        this pins only what the orbit reads, which a model may meet first (break-it F1 f017f5a758d N-5)."""
+        made = {"kind": "camera_create", "target": None,
+                "parameters": {"name": "Temp Cam", "alias": "temp", "location": [5., -5., 3.]}}
+        sets = {"kind": "property_set", "target": SCENE, "parameters": {"values": {"camera": "$temp"}}}
+        gone = {"kind": "object_delete", "target": "$temp", "parameters": {}}
+        binding = [{"handle": SCENE, "revision": "c" * 64}]
+        with self.assertRaises(RefusalError) as caught:
+            resolve(program([made, sets, gone] + RIG, write_set=binding), CAMERA)
+        self.assertIn("has none", str(caught.exception))
+
     def test_a_program_that_edits_the_scene_camera(self):
         moves = {"kind": "transform", "target": CAMERA["handle"], "parameters": {"location": [1, 2, 3]}}
         binding = [{"handle": SCENE, "revision": "c" * 64}, {"handle": CAMERA["handle"], "revision": "d" * 64}]
@@ -318,9 +332,11 @@ class ControllerResolutionTests(unittest.TestCase):
 
 class ModelFacingTests(unittest.TestCase):
     def test_every_model_reads_what_orbit_means(self):
+        from angelo_agent import claude_plan_guidance
         from angelo_agent.codex_reference import program_reference
         from angelo_agent.tool_specs import native_plan_schema
-        self.assertIn(json.dumps(ORBIT_NOTE), json.dumps(native_plan_schema()))
+        self.assertIn(ORBIT_REFERENCE_NOTE, claude_plan_guidance.for_tools(None))
+        self.assertIn(json.dumps(ORBIT_NOTE), json.dumps(native_plan_schema(lean=False)))
         for text in (program_reference(), program_reference(plan=True)):
             self.assertIn("orbit?:{azimuth:number;elevation:number;distance?:number;}", text)
             self.assertIn("\n" + ORBIT_REFERENCE_NOTE + "\n", text)

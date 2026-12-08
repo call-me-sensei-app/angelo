@@ -84,8 +84,10 @@ class RefusalTests(unittest.TestCase):
                             "o2's revision cannot be read (unfingerprinted_data:SURFACE), so no program can bind it; "
                             "angelo_execute_python can edit it"),
             "read budget": ({"reason": "BUDGET", "detail": "original_state_work_budget"},
-                            "o2's revision cannot be read (original_state_work_budget), so no program can bind it; "
-                            "angelo_execute_python can edit it"),
+                            "o2's exact state is more than a typed program can read (original_state_work_budget: a "
+                            "rig's bones, constraints and drivers count toward it), so no program can bind it, the "
+                            "checked rig tools (Pose Body, root motion, retargeting) included; angelo_execute_python "
+                            "can edit it"),
             "selected": ({"reason": "OVER_LIMIT", "detail": "selected_revision_count"},
                          "o2 has no revision in your latest observation (more objects are selected than the "
                          'observation gives revisions (8)): angelo_scene_object {"object":"o2"} returns its '

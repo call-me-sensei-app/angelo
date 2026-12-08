@@ -15,7 +15,7 @@ import stat
 import time
 from pathlib import Path
 
-from . import change_clock, owned_paths, shared_replace
+from . import change_clock, nofollow, owned_paths, shared_replace
 
 SUFFIX = ".blend"
 OUTPUT_TAG = ".angelo-"
@@ -144,7 +144,7 @@ def place(staged, target):
     # A new file beside the target, made exclusively by C and recorded as Angelo's (the person's document folder is
     # not otherwise writable), then opened without following a link.
     temporary = Path(owned_paths.create_beside(target, ".%s.%s.tmp" % (target.name, secrets.token_hex(6))))
-    descriptor = os.open(temporary, os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0))
+    descriptor = nofollow.open(temporary, os.O_WRONLY)
     mine = os.fstat(descriptor)   # The file this call created: only it is ever removed again.
     held = None
     try:
@@ -159,7 +159,7 @@ def place(staged, target):
             mine = os.fstat(handle.fileno())   # The file written, on its own handle: the name is checked against it.
         try:   # Sharing delete on Windows lets the verified descriptor survive the rename there too.
             held = shared_replace.open_shared(temporary, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
-                                              | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+                                              | getattr(os, "O_CLOEXEC", 0), nofollow=True)
         except PermissionError:   # A umask can deny the owner read access; never guess a renumbered identity.
             held = None
         named = os.stat(temporary, follow_symlinks=False)

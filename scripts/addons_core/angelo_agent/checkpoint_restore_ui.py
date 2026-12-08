@@ -9,34 +9,16 @@ After a real scene load, independent failures are partial recovery, not no-ops.
 
 from pathlib import Path
 
-from . import change_clock, checkpoint_images, checkpoint_store_text, display_text, live_windows, restored_document, \
+from . import change_clock, checkpoint_images, checkpoint_store_text, display_text, restored_document, save_failure, \
     ui_text
-from .document_scene import same_file
 from .checkpoint_review_ui import checkpoint_review, mark_scene_history as _mark_scene_history, restore_outcome
+from .restore_host import (RestoreResources as _RestoreResources, diagnostic_text as _diagnostic,
+                           error_text as _error, note_pixels as _note_pixels, quiesce_jobs as _quiesce_jobs,
+                           reason_text as _reason, refresh_views as _refresh_views,
+                           restore_bindings as _restore_bindings, save_chat as _save)
 from .restore_load_handlers import bundled as _bundled, owners as _handler_owners, resume as _resume_load_handlers, \
     suspend as _suspend_load_handlers
-from . import save_failure
-from .tool_finalization import PERSISTENCE_ERRORS
 from .transcript_rows import changing
-
-
-def _error(controller, error):
-    return controller.redact(str(error))
-
-
-def _reason(controller, error):
-    """A pre-open refusal's reason: a sentence for the person (a field-less ``display_text.Text``, as the snapshot
-    store's refusals are) stays translatable, in the error report and any chat row; else redacted English."""
-    first = error.args[0] if getattr(error, "args", None) else None
-    return first if isinstance(first, display_text.Text) and not first.fields else _error(controller, error)
-
-
-def _diagnostic(controller, error):
-    """After the scene was replaced, a stored English diagnostic: a sentence for the person (which says the scene is
-    unchanged) gives way to the clock's own reason it was raised from."""
-    first = error.args[0] if getattr(error, "args", None) else None
-    cause = error.__cause__ if isinstance(first, display_text.Text) else None
-    return _error(controller, cause if isinstance(cause, change_clock.Unsettled) else error)
 
 
 def _safety_notice(controller, selected, safety, unsaved):
@@ -68,19 +50,6 @@ class _SafetyReloaded(Exception):
     def __init__(self, message, suspended=()):
         super().__init__(message)
         self.suspended = tuple(suspended)
-
-
-def _quiesce_jobs():
-    """Stop window-manager jobs (icon and material previews, renders) GIL-safely before the safety
-    capture: a preview written into Main afterwards would make the document differ from its safety
-    capture, and reading the file stops every job anyway, as File > Open does."""
-    try:
-        import _bpy
-    except ImportError:
-        return
-    quiesce = getattr(getattr(_bpy, '_angelo_checkpoint', None), 'quiesce_jobs', None)
-    if callable(quiesce):
-        quiesce()
 
 
 def _reload_safety(ui, controller, native, safety, warnings, kept=None):
@@ -126,36 +95,7 @@ def _reload_safety(ui, controller, native, safety, warnings, kept=None):
                     warnings.append('Safety reload working-copy release failed: ' + _error(controller, error))  # i18n: stored diagnostic
 
 
-def _save(controller):
-    """Save the chat with a restore's outcome: why the save failed and what to do (``save_failure.cause``, which
-    holds nothing of the error's own text), or None. Only persistence errors are caught (``PERSISTENCE_ERRORS``):
-    anything else, such as a test's journal check, still raises."""
-    try:
-        controller.save()
-    except PERSISTENCE_ERRORS as error:
-        return str(save_failure.cause(error))
-    return None
-
-
-def _note_pixels(controller, discarded, never_held):
-    """Say in the chat which unsaved image pixel edits the replaced document took with it (checkpoint_images)."""
-    with controller.lock:
-        controller.state['messages'].extend(checkpoint_images.restore_notices(discarded, never_held))
-
-
-def _refresh_views(ui, warnings):
-    ui.console._versions.clear()
-    ui.console._states.clear()
-    ui.chat_view._modals.clear()
-    for window, area in live_windows.window_areas(ui.bpy.context.window_manager):
-        if ui.console.is_chat(area):
-            try:
-                ui.setup_chat_area(window, area)
-            except Exception as error:
-                warnings.append('Chat layout refresh failed: ' + str(error))  # i18n: stored diagnostic
-
-
-def _finish_chats(ui, controller, checkpoint_id, scopes, record, file_count, warnings, names):
+def _finish_chats(ui, controller, checkpoint_id, scopes, record, file_count, warnings, names, *, scene_only=False):
     """Rebind every chat: one holding work to its own scene (``names``, read before the load, and the scene map of
     ``checkpoint_id``, the checkpoint the load read), any other to the window's
     (``controller_recovery.restored_document``)."""
@@ -175,7 +115,7 @@ def _finish_chats(ui, controller, checkpoint_id, scopes, record, file_count, war
         except Exception as error:
             warnings.append('Chat ' + target.state['id'] + ' recovery lifecycle needs review: ' + _error(target, error))  # i18n: stored diagnostic
         try:
-            _mark_scene_history(target, record, file_count)
+            _mark_scene_history(target, record, file_count, scene_only=scene_only)
         except Exception as error:
             warnings.append('Chat history annotation failed: ' + _error(target, error))  # i18n: stored diagnostic
     try:  # Which captured scene each restored scene continues, for a later Restore of an earlier load's checkpoint.
@@ -201,6 +141,8 @@ def execute_restore(ui, operator):
         operator.report({'ERROR'}, busy_message(ui._controllers.values(), ui_text.rpt_,
                                                 ui_text.rpt_('Stop active requests before restoring')))
         return {'CANCELLED'}
+    if restored_document.refused_now(operator, ui_text.rpt_):   # The one gate, before any job is quiesced.
+        return {'CANCELLED'}
     from . import edit_tool_hold, worker_routing
     if edit_tool_hold.running():   # Its safety snapshot and the reload: never under the person's operation.
         operator.report({'ERROR'}, ui_text.rpt_("Finish the tool you are using, then restore"))
@@ -209,40 +151,24 @@ def execute_restore(ui, operator):
         operator.report({'ERROR'}, ui_text.rpt_("Request snapshot is unavailable: {reason}",
                                                 reason="it is a snapshot of a worker's file"))
         return {'CANCELLED'}
+    from . import one_file_checkpoint
+    terminal = one_file_checkpoint.terminal_checkpoint()
+    transaction = getattr(operator, "recovery_transaction", "")
+    if reason := one_file_checkpoint.refusal(controller, operator.checkpoint_id, transaction, terminal):
+        operator.report({'ERROR'}, ui_text.rpt_(reason))
+        return {'CANCELLED'}
+    if transaction or hasattr(operator, "_reviewed_recovery"):
+        confirmed = getattr(operator, "_reviewed_recovery", None)
+        operator._reviewed_recovery = None
+        if not transaction or confirmed is None or confirmed != terminal:
+            operator.report({'ERROR'}, ui_text.rpt_(one_file_checkpoint.UNAVAILABLE))
+            return {'CANCELLED'}
+        return one_file_checkpoint.restore(ui, controller, operator, terminal)
     warnings, notice = [], None
     opened, file_count, file_progress, never_held = False, None, None, []
-    native, prepared, recovery_owner, safety_capture = None, None, None, None
+    resources = _RestoreResources()
     native_ran, install_failed, names = False, False, {}
     kept = []   # A safety reload's refused adoption, kept past the reload attempts' own warnings.
-
-    def release_safety():
-        nonlocal safety_capture
-        safety, safety_capture = safety_capture, None
-        if safety is not None:
-            try:
-                native.capture_release(safety)
-            except Exception as error:
-                warnings.append('Safety checkpoint resource release failed: ' + _error(controller, error))  # i18n: stored diagnostic
-
-    def release_recovery():
-        nonlocal prepared, recovery_owner
-        pending, prepared = prepared, None
-        owner, recovery_owner = recovery_owner, None
-        try:
-            if pending is not None:
-                try:
-                    native.close_restore(pending)
-                except Exception as error:
-                    warnings.append('Native recovery resource release failed: ' + _error(controller, error))  # i18n: stored diagnostic
-        finally:
-            try:
-                if owner is not None:
-                    try:
-                        owner.close()
-                    except Exception as error:
-                        warnings.append('Recovery working-copy release failed: ' + _error(controller, error))  # i18n: stored diagnostic
-            finally:
-                release_safety()
 
     try:
         # All strict preparation completes without replacing the user scene.
@@ -250,11 +176,11 @@ def execute_restore(ui, operator):
         if selected.get('version') == 4:
             import _bpy
             from .checkpoint_recovery import CheckpointRecovery
-            native = _bpy._angelo_checkpoint
-            recovery_owner = CheckpointRecovery.prepare(controller.checkpoints, operator.checkpoint_id)
-            prepared = native.prepare_restore(recovery_owner)
-            record, recovery = recovery_owner.record, recovery_owner.path
-            plan = controller.checkpoints.restore_plan(operator.checkpoint_id, recovery=recovery_owner)
+            resources.native = _bpy._angelo_checkpoint
+            resources.recovery_owner = CheckpointRecovery.prepare(controller.checkpoints, operator.checkpoint_id)
+            resources.prepared = resources.native.prepare_restore(resources.recovery_owner)
+            record, recovery = resources.recovery_owner.record, resources.recovery_owner.path
+            plan = controller.checkpoints.restore_plan(operator.checkpoint_id, recovery=resources.recovery_owner)
         else:
             plan = controller.checkpoints.restore_plan(operator.checkpoint_id)
             with checkpoint_store_text.awaited():   # The person waits for it: a coarse step is waited out, not refused.
@@ -262,27 +188,14 @@ def execute_restore(ui, operator):
         review = checkpoint_review(record, controller.state['messages'])
         never_held = (checkpoint_images.recorded_unsaved(controller.state['messages'], operator.checkpoint_id)
                       if review['scope'] == 'before_restore' else [])
-        scopes = {controller.state['id']: controller.project_scope_for_restore(operator.checkpoint_id)}
-        for target in ui._controllers.values():
-            if not callable(getattr(target, 'rebind_after_restore', None)):
-                raise RuntimeError('The host recovery lifecycle is unavailable; no scene was opened')
-            # Only a chat on this load of the document shares its notes; one waiting for or bound to another file
-            # is not about it (its notes stay isolated, as ``restore_memory`` leaves them without a scope).
-            if target is not controller and not target.document_invalid and same_file(target.document, controller.document):
-                try:
-                    scopes[target.state['id']] = target.project_scope_for_restore(operator.checkpoint_id, source_controller=controller)
-                except (OSError, ValueError, TypeError) as error:
-                    warnings.append('Chat ' + target.state['id'] + ' public notes remain isolated: ' + _error(target, error))  # i18n: stored diagnostic
-        # Each chat's own scene by name, read while its session uid still names it (the load renews them).
-        from .controller_recovery import scene_names
-        names = scene_names(tuple(ui._controllers.values()), ui.document_key(), ui.bpy.data.scenes)
+        scopes, names = _restore_bindings(ui, controller, operator.checkpoint_id, warnings)
         # Before the safety capture: what is unsaved now is what this restore discards.
         unsaved = checkpoint_images.unsaved_images(ui.bpy)
         # The document after this Restore is the one open now, read natively: never a path the snapshot recorded.
         restored_document.begin(getattr(controller.checkpoints, 'root', None))
         _quiesce_jobs()
-        if prepared is not None:
-            safety, safety_capture = ui.capture_checkpoint(controller, purpose='safety', _retain_native=True)
+        if resources.prepared is not None:
+            safety, resources.safety_capture = ui.capture_checkpoint(controller, purpose='safety', _retain_native=True)
             if (safety.get('state') != 'READY' or safety.get('protected') is not True
                     or safety.get('purpose') != 'safety'):
                 raise RuntimeError('The complete protected safety checkpoint was not acknowledged')
@@ -296,35 +209,35 @@ def execute_restore(ui, operator):
         ui._restoring_snapshot = True
         try:
             with ui.bpy.context.temp_override(window=ui.main_window()):
-                if prepared is not None:
+                if resources.prepared is not None:
                     native_ran = True
-                    opened = native.restore(prepared, safety_capture) is True
+                    opened = resources.native.restore(resources.prepared, resources.safety_capture) is True
                 else:
                     result = ui.bpy.ops.wm.open_mainfile(filepath=str(recovery), load_ui=False, use_scripts=False)
                     opened = 'FINISHED' in result
             if not opened:
                 raise RuntimeError('Angelo did not finish opening the recovery scene')
         except Exception as error:
-            if prepared is not None and native.failed_restore_safety() == safety['id']:
+            if resources.prepared is not None and resources.native.failed_restore_safety() == safety['id']:
                 # Native Restore freed the previous document but could not install the selected
                 # state. Reload the exact pre-Restore document from the protected safety capture,
                 # whose pin must close before it becomes a recovery source.
-                release_safety()
+                resources.release_safety(controller, warnings)
                 reload_failures = len(warnings)
                 # Transient install faults are retried before anything else changes.
                 for _attempt in range(2):
-                    if _reload_safety(ui, controller, native, safety, warnings, kept):
+                    if _reload_safety(ui, controller, resources.native, safety, warnings, kept):
                         del warnings[reload_failures:]
                         warnings.extend(kept)
                         raise _SafetyReloaded(_error(controller, error)) from error
-                    if native.failed_restore_safety() != safety['id']:
+                    if resources.native.failed_restore_safety() != safety['id']:
                         break
                 # Still refused: an add-on load handler edits the document on every load. Reload the
                 # exact pre-Restore state with add-on load handlers suspended, so nothing is lost.
-                if native.failed_restore_safety() == safety['id']:
+                if resources.native.failed_restore_safety() == safety['id']:
                     suspended = _suspend_load_handlers(ui)
                     try:
-                        if _reload_safety(ui, controller, native, safety, warnings, kept):
+                        if _reload_safety(ui, controller, resources.native, safety, warnings, kept):
                             del warnings[reload_failures:]
                             warnings.extend(kept)
                             raise _SafetyReloaded(_error(controller, error), _handler_owners(suspended)) from error
@@ -339,18 +252,18 @@ def execute_restore(ui, operator):
             warnings.append('The recovery scene opened, but its load reported: ' + _error(controller, error))  # i18n: stored diagnostic
         # Native consumption has finished. The protected safety record remains,
         # but its capture pin must close before its journal can own file effects.
-        release_safety()
+        resources.release_safety(controller, warnings)
         restored_document.adopt_or_say(warnings, controller.redact)   # The document open at the Restore, never the copy.
         try:
             with change_clock.awaited():   # Each backup put back: waited out; a failure keeps its file progress.
-                since = {} if recovery_owner is None else {"recovery": recovery_owner}
+                since = {} if resources.recovery_owner is None else {"recovery": resources.recovery_owner}
                 file_count = controller.checkpoints.restore_since(operator.checkpoint_id, plan, **since)
         except Exception as error:
             file_progress = getattr(error, 'restored_files', None)
             if type(file_progress) is not int or not 0 <= file_progress <= len(plan):
                 file_progress = None
             warnings.append('File restoration failed: ' + _error(controller, error))  # i18n: stored diagnostic
-        release_recovery()
+        resources.release_recovery(controller, warnings)
         _finish_chats(ui, controller, operator.checkpoint_id, scopes, record, file_count, warnings, names)
         _refresh_views(ui, warnings)
         # Files that actually changed: rewriting a file that already holds its restored bytes changes nothing.
@@ -387,7 +300,7 @@ def execute_restore(ui, operator):
             operator.report({'WARNING'}, ui_text.rpt_(checkpoint_images.DISCARDED, images=checkpoint_images.names(unsaved)))
         return {'FINISHED'}
     except _SafetyReloaded as error:
-        release_recovery()
+        resources.release_recovery(controller, warnings)
         # Every chat now addresses the reloaded document, exactly as after Undo restore.
         safety_id = notice['restore_checkpoint']
         reload_scopes = {}
@@ -443,7 +356,7 @@ def execute_restore(ui, operator):
                                                       snapshot=notice['restore_checkpoint']))
         return {'FINISHED'}
     except Exception as error:
-        release_recovery()
+        resources.release_recovery(controller, warnings)
         if opened:
             # Unexpected post-open exceptions must not erase the durable safety
             # reference or misrepresent an already-replaced scene as a no-op.
@@ -468,11 +381,11 @@ def execute_restore(ui, operator):
         operator.report({'ERROR'}, display_text.shown(reason) if isinstance(reason, display_text.Text) else reason)
         return {'CANCELLED'}
     finally:
-        release_recovery()
-        if native is not None:
-            native.clear_failed_restore()  # A later document never inherits the reload admission.
+        resources.release_recovery(controller, warnings)
+        if resources.native is not None:
+            resources.native.clear_failed_restore()  # A later document never inherits the reload admission.
         # Like File > Open, an add-on handler that raised is reported, never a Restore failure.
-        if native_ran and getattr(native, 'restore_handler_errors', lambda: 0)():
+        if native_ran and getattr(resources.native, 'restore_handler_errors', lambda: 0)():
             operator.report({'WARNING'}, ui_text.rpt_("An add-on's file handler raised an error during Restore; "
                                                       "see the system console for details"))
         ui._restoring_snapshot = False

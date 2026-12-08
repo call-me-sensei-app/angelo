@@ -38,6 +38,7 @@
 
 #include "BLT_translation.hh"
 
+#include "BKE_angelo_struct_lifetime.hh"
 #include "BKE_idprop.hh"
 #include "BKE_idtype.hh"
 #include "BKE_lib_id.hh"
@@ -153,6 +154,11 @@ static void screen_copy_data(Main * /*bmain*/,
       area_dst->regionbase.clear_no_delete();
       area_dst->actionzones.clear_no_delete();
       area_dst->handlers.clear_no_delete();
+      /* Angelo: a copied area is another area: it takes a number of its own on its first read. The byte copy carried
+       * the source's number and address; left there, a later copy of this unread copy landing at the freed source's
+       * address would read as the source (BKE_angelo_ui_session_uid.hh). */
+      area_dst->runtime.session_uid = 0;
+      area_dst->runtime.session_uid_owner[0] = area_dst->runtime.session_uid_owner[1] = 0;
 
       BKE_area_copy(area_dst, area_src);
     }
@@ -435,6 +441,7 @@ void BKE_spacedata_freelist(ListBaseT<SpaceLink> *lb)
 {
   for (SpaceLink &sl : *lb) {
     SpaceType *st = BKE_spacetype_from_id(sl.spacetype);
+    bke::struct_lifetime_forget(&sl); /* Angelo: BKE_angelo_struct_lifetime.hh. */
 
     /* free regions for pushed spaces */
     for (ARegion &region : sl.regionbase) {

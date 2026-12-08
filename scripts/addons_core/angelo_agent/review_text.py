@@ -30,7 +30,7 @@ PASSED, FAILED, UNCHECKED = n_("Passed", "Angelo"), n_("Failed"), n_("Not verifi
 
 def _kind(value):
     from .agent_workspace_ui import readable_label
-    return iface_(KINDS[value]) if value in KINDS else readable_label(value)
+    return (iface_(KINDS[value]) if value == "FONT" else iface_(KINDS[value], "Angelo")) if value in KINDS else readable_label(value)
 
 
 def _object(entry, group):
@@ -53,10 +53,10 @@ def _object(entry, group):
 def _status(check):
     status = check.get("status", check.get("passed"))
     if status is True or str(status).lower() in {"pass", "passed", "ok", "true"}:
-        return iface_(PASSED)
+        return iface_(PASSED, "Angelo")
     if status is False or str(status).lower() in {"fail", "failed", "false"}:
         return iface_(FAILED)
-    return iface_(UNCHECKED) if status is None else str(status).replace("_", " ").capitalize()
+    return iface_(UNCHECKED, "Angelo") if status is None else str(status).replace("_", " ").capitalize()
 
 
 def _checks(checks):
@@ -74,7 +74,7 @@ def sections(descriptor):
     for group, heading in GROUPS:
         entries = changes.get(group) or ()
         if entries:
-            rows.append(("heading", iface_("{group} · {count}", group=iface_(heading), count=len(entries))))
+            rows.append(("heading", iface_("{group} · {count}", group=iface_(heading, "Angelo"), count=len(entries))))
             rows += [("item", _object(entry, group)) for entry in entries]
     if not any(changes.get(group) for group, _ in GROUPS):
         rows.append(("heading", iface_("Nothing is added, changed or removed.")))

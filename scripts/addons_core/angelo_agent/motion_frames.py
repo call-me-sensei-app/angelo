@@ -17,8 +17,8 @@ other), then keeps the stored value of every channel an animation can
 write in any view layer's depsgraph (``animated_values``: every animated ID listed whole, else not measured).
 ``close`` returns to the frame and subframe with the same call, writes back every stored value the evaluations
 replaced (an unkeyed edit stands until its animation is evaluated again, and the model's or the artist's own must
-outlive a read), sets the scene camera back if a marker switched it, updates every layer's depsgraph, and states when
-the frame did not come back (``restored``).
+outlive a read), sets the scene camera back if a marker switched it and the saved camera survived the read, updates
+every layer's depsgraph, and states when the frame did not come back (``restored``).
 The change feed, view cache and scene revision counter ignore the read's own updates (``change_feed.paused``): a
 frames read never stales an approved script's precondition (otherwise four updates did); a frame that did not
 come back counts as a change. What is not measured is ``motion_guards.unmeasured``.
@@ -54,13 +54,14 @@ class Sampler:
     def __init__(self, window, clock=time.perf_counter, seconds=MAX_SECONDS, mode=None):
         self.window, self.seconds, self.clock, self.mode = window, seconds, clock, mode
         self.started = self.channels = self.value = None
-        self.opened, self.restored, self.read, self.slowest, self.framed = False, True, 0, 0.0, 0.0
+        self.opened, self.restored, self._moved, self.read, self.slowest, self.framed = False, True, False, 0, 0.0, 0.0
 
     def open(self):
         from . import animated_values
         scene, layer = self.window.scene, self.window.view_layer
         # The edit's own pending updates first (recorded as any edit's are): the depsgraph must be current before its
         # IDs are read, since a stale one still lists objects an edit removed, and every part must be evaluated.
+        # Admission guards below (e.g. Ask-mode refusal) short-circuit before callers check held-object liveness.
         layer.update()
         for graph in graphs(scene):  # Every other layer's too: one an edit has not updated lists objects it freed.
             if graph is not None and graph != layer.depsgraph:
@@ -88,6 +89,7 @@ class Sampler:
         if self.read and spent + 2 * self.slowest > self.seconds:
             return False
         started = self.clock()
+        self._moved = True
         with _paused():
             self.window.scene.frame_set(int(frame), subframe=0.0)
         self.value = read() if read is not None else None
@@ -105,15 +107,22 @@ class Sampler:
     def close(self):
         if not self.opened:
             return
-        from . import animated_values
         self.opened = False
+        if not self._moved:
+            return
+        from . import animated_values
         scene, layer = self.window.scene, self.window.view_layer
         with _paused():
             scene.frame_set(self.frame, subframe=self.subframe)
             after = self.channels.read()
             animated_values._restore(self.channels, self.channels.values, after)
-            if scene.camera != self.camera:
-                scene.camera = self.camera
+            try:
+                if scene.camera != self.camera:
+                    scene.camera = self.camera
+            except ReferenceError:
+                # Camera restoration requires the saved camera to survive the read: if a callback switched and freed
+                # it, restoration continues with the surviving camera while ``restored`` still tracks the playhead.
+                pass
             layer.update()
             for graph in graphs(scene):  # The other layers' evaluated state, of the values put back.
                 if graph is not None and graph != layer.depsgraph:

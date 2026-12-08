@@ -17,18 +17,20 @@ from bpy.props import BoolProperty, CollectionProperty, EnumProperty, StringProp
 from bpy.types import Operator, Panel, PropertyGroup
 
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard.grant)
-from . import flow_capture, flow_host, flow_nodes, flow_prices, flow_tree
+from . import dialog_disclosure, flow_capture, flow_host, flow_nodes, flow_prices, flow_tree, text_layout
 from .studio_state import MEDIA_KINDS
-from .flow_approvals import price_text
+from .flow_approvals import STOP, price_text, step_cost, step_error, step_transfer
 from .flow_setup import step_label
 from .flow_graph import check_selection, connect_steps, connection_needs, plan, scope_nodes, select
-from .flow_spec import FlowError, REFERENCE_INPUT
+from .flow_spec import FlowError
+from .flow_pick_ui import ANGELO_OT_flow_pick_image, ANGELO_OT_flow_pick_image_file, _use_image  # noqa: F401
 from .ui_text import iface_, n_, plural_, rpt_
 
 _dialog = {}  # The open run dialog's plan and its one-time approval token, re-checked on confirm.
 connect_notices = []  # Steps each "Connect a provider to generate" popup named, newest last: fixtures assert on them.
 NEEDS_ACCOUNT = n_("Nothing ran. These steps need a connected generation account:")
 LEFT_OUT = n_("Left out until a generation account is connected: {steps}")
+REPLACED = n_("A newer Run Generation Flow replaced this review. Run the flow again to review it.")
 
 
 def show_connect_notice(context, lines):
@@ -61,6 +63,14 @@ class ANGELO_OT_flow_connect(Operator):
             return {'CANCELLED'}
 
 
+def _shown(selection):
+    """What a Flow Run dialog's draw showed for ``selection``: the steps run now (with their review stops) and after
+    review, and the total."""
+    return (tuple(sorted(l["node"] for l in selection["now"])), tuple(sorted(l["node"] for l in selection["later"])),
+            tuple(sorted((node, bool(stop)) for node, stop in (selection.get("stops") or {}).items())),
+            round(float(selection["total"] or 0.0), 6), bool(selection["unknown_prices"]))
+
+
 def _tree(name):
     tree = bpy.data.node_groups.get(name)
     if tree is None or tree.bl_idname != flow_nodes.TREE:
@@ -69,7 +79,9 @@ def _tree(name):
 
 
 def _accounts():
-    return {(e["connection"], e["id"]): e["name"] + " · " + e["account"]
+    from .provider_registry import PROVIDER_NAMES, SPECS   # Two accounts may share a name and a model: say whose.
+    return {(e["connection"], e["id"]): " · ".join(filter(None, (
+        e["name"], PROVIDER_NAMES.get(SPECS.get(e.get("mode") or "", {}).get("provider"), ""), e["account"])))
             for kind in MEDIA_KINDS for e in flow_host.catalog_entries(kind)}
 
 
@@ -154,12 +166,13 @@ class ANGELO_OT_flow_run(Operator):
                 continue
             item = lines.add()
             item.node, item.label = line["node"], step_label(line["label"])
-            each = line["price_each"]
-            item.detail = iface_("{count} × {account} · {cost} · {reason}", count=line["count"], account=line["account"],
-                                 cost=f"≈ ${each * line['count']:.2f}" if each is not None else iface_("price unknown"),
-                                 reason=line["reason"])
+            detail = iface_("{count} × {account} · {cost} · {reason}", count=line["count"], account=line["account"],
+                            cost=step_cost(line), reason=line["reason"])
+            item.detail = " · ".join((detail, *step_transfer(line)))   # Who receives its images (media_disclosure).
             item.stop = line["review"]
             item.include = line["node"] not in excluded
+        if not lines:   # The shared rows are gone: an older dialog's review is void now (Codex r2 MUST 2).
+            _dialog.clear()
         if not lines and needs_account:
             show_connect_notice(context, needs_account)
             return {'CANCELLED'}
@@ -171,9 +184,16 @@ class ANGELO_OT_flow_run(Operator):
         self.approval = uuid.uuid4().hex
         _dialog.clear()
         _dialog.update(tree=tree.name, flow=flow, plan=run_plan, left_out=[step_label(line["label"]) for line in needs_account],
-                       approval=self.approval)
+                       approval=self.approval, rows=tuple(item.node for item in lines),
+                       # The bindings the dialog shows: a key replaced before Run must not bill another account.
+                       scopes=flow_host.binding_scopes([l for l in run_plan["lines"] if l["action"] == "GENERATE"]))
         return context.window_manager.invoke_props_dialog(self, width=520, title=iface_("Run Generation Flow"),
                                                           confirm_text=iface_("Run"))
+
+    def cancel(self, context):   # Escape: only this dialog's own review goes (Codex r2 NIT); a newer one stays.
+        if self.approval and self.approval == _dialog.get("approval"):
+            _dialog.clear()
+            context.window_manager.angelo_flow_run_lines.clear()
 
     def _selection(self, context):
         lines = context.window_manager.angelo_flow_run_lines
@@ -182,34 +202,69 @@ class ANGELO_OT_flow_run(Operator):
 
     def draw(self, context):
         layout = self.layout
+        lines = context.window_manager.angelo_flow_run_lines
+        if (not self.approval or self.approval != _dialog.get("approval")
+                or tuple(item.node for item in lines) != _dialog.get("rows")):
+            # A newer Run Generation Flow replaced this review's plan or rows: it shows and certifies nothing.
+            layout.label(text=iface_(REPLACED), icon='ERROR', translate=False)
+            return
         selection = self._selection(context)
         now = {l["node"] for l in selection["now"]}
         later = {l["node"] for l in selection["later"]}
-        for item in context.window_manager.angelo_flow_run_lines:
+        # Run runs only after a pass that drew every account, cost and billing row whole, in a dialog its window can
+        # hold (dialog_disclosure; 2.2.0 audit of F5final16: they were fixed-width labels, cut in longer translations,
+        # beside Run). The steps' own rows are measured first, then drawn between the checkboxes.
+        dialog = dialog_disclosure.Dialog('flow_run', 520)
+        details = [dialog.add(item.detail if item.node in now else
+                              iface_("{detail} (after review: next card)", detail=item.detail) if item.node in later else
+                              iface_("{detail} (left out)", detail=item.detail)) for item in lines]
+        dialog.extra(len(details))   # Each step's checkbox row...
+        dialog.boxes(len(details))   # ...in its own box.
+        left_out = dialog.add(iface_(LEFT_OUT, steps=", ".join(_dialog["left_out"][:6])), 'ERROR') \
+            if _dialog.get("left_out") else None
+        if left_out is not None:   # Its own box with the Connect button.
+            dialog.extra(1)
+            dialog.boxes(1)
+        dialog.extra(0.5)   # The separator above the totals.
+        total = price_text(selection["total"], selection["unknown_prices"], selection["now"])
+        footer = [dialog.add(plural_(selection["count"], "Runs {count} paid generation now · {total}",
+                                     "Runs {count} paid generations now · {total}", total=total), 'FUND'),
+                  dialog.add(iface_("Billed to these API accounts, not a coding subscription. No automatic retries.")),
+                  dialog.add(iface_("Unchanged steps are reused for free.")),
+                  dialog.add(iface_(STOP))]   # What the person's Stop does and what may still be billed.
+        offered = dialog.fit(context, layout)
+        if self.approval and self.approval == _dialog.get("approval"):   # Only this dialog certifies its own plan.
+            _dialog["offered"] = offered
+            _dialog["shown"] = _shown(selection)
+        if not offered:
+            dialog.hint(layout)
+            return
+        for item, index in zip(lines, details):
             box = layout.box()
             row = box.row()
             row.prop(item, "include", text=item.label, translate=False)
             row.prop(item, "stop", text="Stop for review", toggle=True)
-            detail = (item.detail if item.node in now else
-                      iface_("{detail} (after review: next card)", detail=item.detail) if item.node in later else
-                      iface_("{detail} (left out)", detail=item.detail))
-            box.label(text=detail, translate=False)
-        if _dialog.get("left_out"):
+            dialog.line(box, index)
+        if left_out is not None:
             box = layout.box()
-            box.label(text=iface_(LEFT_OUT, steps=", ".join(_dialog["left_out"][:6])), icon='ERROR', translate=False)
+            dialog.line(box, left_out)
             box.operator("angelo.flow_connect", text=iface_("Connect in AI Providers"), icon='PREFERENCES', translate=False)
         layout.separator()
-        total = price_text(selection["total"], selection["unknown_prices"])
-        layout.label(text=plural_(selection["count"], "Runs {count} paid generation now · {total}",
-                                  "Runs {count} paid generations now · {total}", total=total), icon='FUND', translate=False)
-        layout.label(text="Billed to these API accounts, not a coding subscription. No automatic retries.")
-        layout.label(text="Unchanged steps are reused for free. Stop only ends local monitoring.")
+        for index in footer:
+            dialog.line(layout, index)
 
     def execute(self, context):
-        if not self.approval or self.approval != _dialog.pop("approval", None):
-            # Not the confirm of the dialog that showed this plan (a repeat, a script, a dialog already used).
-            context.window_manager.angelo_flow_run_lines.clear()
+        if not self.approval or self.approval != _dialog.get("approval"):
+            # Not the confirm of the dialog that showed the current plan (a repeat, a script, a dialog already used or
+            # replaced by a newer one): nothing runs, and the newer dialog's plan and rows are left as they are.
             self.report({'WARNING'}, rpt_("Nothing ran. Run the flow again to review and confirm its generations"))
+            return {'CANCELLED'}
+        _dialog.pop("approval")
+        if (not dialog_disclosure.still_fits(context, _dialog.get("offered"))
+                or _dialog.get("shown") != _shown(self._selection(context))):
+            # Its last draw couldn't show all it bills, or the choices changed after it did (disclosure_gate).
+            context.window_manager.angelo_flow_run_lines.clear()
+            self.report({'WARNING'}, rpt_(dialog_disclosure.WITHHELD))
             return {'CANCELLED'}
         retaken = None
         try:
@@ -232,13 +287,19 @@ class ANGELO_OT_flow_run(Operator):
             raise
         finally:
             context.window_manager.angelo_flow_run_lines.clear()
+        scopes = _dialog.get("scopes")
         _dialog.clear()
         try:
-            flow_host.start_run(tree, selection, owner="ui")
+            run = flow_host.start_run(tree, selection, owner="ui", scopes=scopes)
         except BaseException:
             if retaken is not None:
                 retaken.take -= 1   # The run never started: the request stays the one already made.
             raise
+        if getattr(run, "refusal", ""):   # It stopped itself at once: say why, never that it started.
+            if retaken is not None and not run.result()["generations_started"]:
+                retaken.take -= 1   # Nothing started: the step is as it was.
+            self.report({'WARNING'}, step_error(run.refusal))  # i18n: step_error translates Angelo's own refusal
+            return {'FINISHED'}
         self.report({'INFO'}, plural_(selection["count"], "Started {count} generation", "Started {count} generations"))
         return {'FINISHED'}
 
@@ -264,94 +325,6 @@ class ANGELO_OT_flow_choose(Operator):
 def choose(tree, name, asset_id):
     """Set a generator step's chosen output (a Subflow's inner step: on that use only)."""
     flow_host.set_chosen(tree, name, asset_id)
-
-
-def _library_images(self, context):
-    images = sorted((a for a in flow_host.library().assets.values()
-                     if a.get("kind") == "IMAGE" and a.get("status") == "ready" and a.get("files")),
-                    key=lambda a: a.get("created", 0), reverse=True)[:200]
-    items = [("FILE", n_("From a file…"), n_("Import an image file into the library"), 'FILEBROWSER', 0)]
-    items += [(a["id"], (a.get("prompt") or iface_("Image"))[:60], a.get("model", ""), 'IMAGE_DATA', i + 1) for i, a in enumerate(images)]
-    _library_images.cache = items  # Blender requires enum strings to stay referenced.
-    return items
-
-
-_library_images.cache = []
-
-
-def _use_image(tree, name, socket_name, asset_id):
-    """Point an Image node at an asset, or wire a new Image node into a generator's reference input."""
-    node = tree.nodes.get(name)
-    if node is None:
-        raise FlowError(rpt_("That node no longer exists"))
-    if node.bl_idname == flow_nodes.ANGELO_FlowImageNode.bl_idname and not socket_name:
-        node.asset_id, node.url = asset_id, ""
-        return node
-    kind = flow_nodes.TYPE_BY_IDNAME.get(node.bl_idname)
-    socket = next((s for s in node.inputs if s.identifier == (socket_name or REFERENCE_INPUT.get(kind, ""))), None)
-    if socket is None:
-        raise FlowError(rpt_("This node has no reference input"))
-    image = tree.nodes.new(flow_nodes.ANGELO_FlowImageNode.bl_idname)
-    # Below and left of the step it feeds, stacked per existing link, so it
-    # doesn't land on the nodes of the previous column.
-    image.location = (node.location.x - 240, node.location.y - 320 - 200 * len(socket.links))
-    image.asset_id = asset_id
-    tree.links.new(image.outputs["output"], socket)
-    return image
-
-
-class ANGELO_OT_flow_pick_image(Operator):
-    bl_description = ("Pick a reference image from the Media Studio library or a file. Picking adds an Image node "
-                      "wired into the input")
-    bl_idname = "angelo.flow_pick_image"
-    bl_label = "Pick Image"
-    bl_options = {'UNDO', 'INTERNAL'}
-    bl_property = "choice"
-    tree: StringProperty(options={'SKIP_SAVE'})
-    node: StringProperty(options={'SKIP_SAVE'})
-    input: StringProperty(options={'SKIP_SAVE'})
-    choice: EnumProperty(items=_library_images)
-
-    def invoke(self, context, event):
-        context.window_manager.invoke_search_popup(self)
-        return {'RUNNING_MODAL'}
-
-    def execute(self, context):
-        if self.choice == "FILE":
-            bpy.ops.angelo.flow_pick_image_file('INVOKE_DEFAULT', tree=self.tree, node=self.node, input=self.input)
-            return {'FINISHED'}
-        try:
-            _use_image(_tree(self.tree), self.node, self.input, self.choice)
-        except FlowError as error:
-            self.report({'ERROR'}, str(error))
-            return {'CANCELLED'}
-        return {'FINISHED'}
-
-
-class ANGELO_OT_flow_pick_image_file(Operator):
-    bl_description = "Import an image file into the Media Studio library and use it as a reference"
-    bl_idname = "angelo.flow_pick_image_file"
-    bl_label = "Use Image File"
-    bl_options = {'UNDO', 'INTERNAL'}
-    tree: StringProperty(options={'SKIP_SAVE'})
-    node: StringProperty(options={'SKIP_SAVE'})
-    input: StringProperty(options={'SKIP_SAVE'})
-    filepath: StringProperty(subtype='FILE_PATH', options={'SKIP_SAVE'})
-    filter_image: BoolProperty(default=True, options={'HIDDEN', 'SKIP_SAVE'})
-    filter_folder: BoolProperty(default=True, options={'HIDDEN', 'SKIP_SAVE'})
-
-    def invoke(self, context, event):
-        context.window_manager.fileselect_add(self)
-        return {'RUNNING_MODAL'}
-
-    def execute(self, context):
-        try:
-            asset = flow_host.library().import_image(self.filepath)
-            _use_image(_tree(self.tree), self.node, self.input, asset["id"])
-        except (FlowError, ValueError, OSError) as error:
-            self.report({'ERROR'}, str(error))
-            return {'CANCELLED'}
-        return {'FINISHED'}
 
 
 class ANGELO_OT_flow_place(Operator):
@@ -430,6 +403,12 @@ class ANGELO_PT_flow(Panel):
         entry = flow_host._cache.get(tree.name)
         if entry and entry["error"]:
             layout.label(text=entry["error"], icon='ERROR')
+        refused = flow_host.refusal(tree.name)
+        if refused and not flow_host.active_runs(tree.name):   # Its last run's refusal, whole and wrapped.
+            column = layout.column(align=True)
+            width = max(24, int(context.region.width / (7 * context.preferences.system.ui_scale)))
+            for index, text in enumerate(text_layout.label_rows(step_error(refused), width)):
+                column.label(text=text, icon='ERROR' if index == 0 else 'BLANK1', translate=False)
         flow_nodes.connect_notice(layout, tree, width=max(16, int(context.region.width / (8 * context.preferences.system.ui_scale))))
         runs = flow_host.active_runs(tree.name)
         if runs:

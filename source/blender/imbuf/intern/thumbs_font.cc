@@ -53,7 +53,10 @@ ImBuf *IMB_font_preview(const char *filepath,
                         const float color[4],
                         const char *sample_text)
 {
-  int font_id = (filepath[0] != '<') ? BLF_load(filepath) : 0;
+  const bool load = filepath[0] != '<';
+  /* Angelo: a real file's own font (unique): a shared one can be another caller's, or resized by
+   * glyph fallback on another thread. The built-in preview borrows the interface font, slot 0. */
+  int font_id = load ? BLF_load_unique(filepath) : 0;
   if (font_id == -1) {
     return nullptr;
   }
@@ -84,7 +87,7 @@ ImBuf *IMB_font_preview(const char *filepath,
 
   BLF_buffer(font_id, nullptr, nullptr, 0, 0, 4, nullptr);
 
-  if (font_id != 0) {
+  if (load) { /* Angelo: release what this call loaded, whatever its ID. */
     BLF_unload_id(font_id);
   }
 

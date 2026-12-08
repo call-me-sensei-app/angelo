@@ -1,8 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Closed, Blender-free deterministic scene-check schemas. Targets are aliases in an already bound execution/observation
-context, never expressions, selectors, paths or executable code. Verification is fail closed: unsupported
-observations are inconclusive, not successful assertions."""
+"""Closed, Blender-free deterministic scene-check schemas (fail closed: unsupported observations are inconclusive)."""
 
 import copy, math, re  # noqa: E401
 
@@ -178,7 +176,7 @@ CHECK_VARIANTS.append(_check("property", {"target": TARGET, "values": PROPERTY_C
 _FRAMES = {"type": "array", "items": _integer(-100000, 100000), "maxItems": 64, "uniqueItems": True}
 # property: a transform channel or a keyable property_set path (property_keyframe).
 from .anim_spec import PATH as _CHANNEL, INTERPOLATIONS, EASINGS, HANDLE_TYPES, KEY_TYPES, EXTRAPOLATIONS  # noqa: E402
-from .anim_structure_spec import STRIP_SETTINGS as _STRIP  # noqa: E402
+from .anim_structure_spec import LAYER_CHECK_ROWS as _LAYERS, STRIP_SETTINGS as _STRIP  # noqa: E402
 CHECK_VARIANTS.append(_check("keyframes", {
     "target": TARGET, "property": _CHANNEL, "index": _integer(-1, 63),
     "frames": _FRAMES, "absent": _FRAMES, "interpolation": _enum(*INTERPOLATIONS), "easing": _enum(*EASINGS),
@@ -206,7 +204,8 @@ CHECK_VARIANTS.append(_check("nla", {
     "absent_strips": _NAMES, "strip": {"type": "object", "properties": {
         "track": LABEL, "name": LABEL, "values": {"type": "object", "additionalProperties": False, "properties": {
             key: value["oneOf"][0] for key, value in _STRIP["properties"].items()}}},
-        "required": ["track", "name"], "additionalProperties": False}}, ["target"]))
+        "required": ["track", "name"], "additionalProperties": False},
+    "layers": _LAYERS, "absent_layers": _NAMES, "active_layer": LABEL}, ["target"]))
 # Whether a target still exists (deleted objects and created duplicates).
 CHECK_VARIANTS.append(_check("object_exists", {"target": TARGET, "expected": BOOL}))
 # Collection names an object is in, and names it is not in (bound scene only).
@@ -236,8 +235,9 @@ CHECK_VARIANTS.append(_check("bone", {
     "tolerance": TOLERANCE}, ["target", "bone"]))
 # One node tree's nodes (by name or type), absent nodes, links and unlinked inputs (node_edit_spec).
 from .node_edit_spec import NODE_GRAPH_CHECK  # noqa: E402
+from .shape_key_spec import SHAPE_KEY_AUDIT_CHECK, screen_audit as _screen_sk_audit, audit_references as _sk_audit_refs  # noqa: E402
 from . import read_only
-CHECK_VARIANTS.append(NODE_GRAPH_CHECK)
+CHECK_VARIANTS.extend((NODE_GRAPH_CHECK, SHAPE_KEY_AUDIT_CHECK))
 # Points and curves of Grease Pencil drawings (current frame), hair curves, curves and lattices; characters and
 # lines of text; positions: a curve's only spline's points, local, in order.
 CHECK_VARIANTS.append(_check("curve_counts", {"target": TARGET, **{key: {
@@ -245,13 +245,12 @@ CHECK_VARIANTS.append(_check("curve_counts", {"target": TARGET, **{key: {
     "required": ["minimum", "maximum"], "additionalProperties": False}
     for key in ("points", "curves", "characters", "lines")},
     "positions": {"type": "array", "items": VECTOR, "minItems": 1, "maxItems": 256}, "tolerance": TOLERANCE}, ["target"]))
-# A batch's copies of one source: that many exist, of its type, on its data when linked. alias: the stem of the
-# copies' aliases when the source is not itself an alias ($copy<batch>_<part>). first, stride: the first copy's
-# name and the step of its number, for a check outside the program that made them (a batch result states both).
+from .action_spatial_spec import spatial_check_variants as _spatial_checks  # noqa: E402
 CHECK_VARIANTS.append(_check("copies", {"target": TARGET, "count": _integer(1, 1024), "linked": BOOL,
                                         "alias": {"type": "string", "pattern": "^\\$[A-Za-z][A-Za-z0-9_]{0,31}$"},
                                         "first": {"type": "string", "minLength": 1, "maxLength": 63},
                                         "stride": _integer(1, 8)}, ["target", "count", "linked"]))
+CHECK_VARIANTS.extend(_spatial_checks(TARGET, NUMBER, TOLERANCE, BOOL))
 CHECK_SCHEMA = {"oneOf": CHECK_VARIANTS}
 CHECKS_SCHEMA = {"type": "array", "items": CHECK_SCHEMA, "minItems": 1, "maxItems": MAX_CHECKS}
 VALIDATED_CHECKS = read_only.frozen(CHECKS_SCHEMA)   # What validate_checks reads (the schemas stay plain: tools).
@@ -339,7 +338,6 @@ def validate_checks(checks):
     result = validate_value(checks, checks_schema, "checks")
     for index, check in enumerate(result):
         if check["kind"] == "keyframes":
-            pass  # Any channel data path (anim_spec.CHANNEL_PATTERN): keys are read from the slot, never evaluated.
             check.setdefault("index", -1)
             check.setdefault("frames", [])
             check.setdefault("absent", [])
@@ -383,11 +381,11 @@ def validate_checks(checks):
                 screen_path(path, struct=True)
                 json_value(value, path)
         if check["kind"] == "bone":
-            from .action_bones_spec import screen_check
-            screen_check(check)
+            from .action_bones_spec import screen_check; screen_check(check)
         if check["kind"] == "node_graph":
-            from .node_edit_spec import screen_check as screen_graph
-            screen_graph(check)
+            from .node_edit_spec import screen_check as screen_graph; screen_graph(check)
+        if check["kind"] == "shape_key_audit":
+            _screen_sk_audit(check)
         if check["kind"] == "property":
             from .action_schema_types import _validate
             _validate(check["values"], _property_values(), "checks[%d].values" % index)  # Shape only.
@@ -434,13 +432,16 @@ def check_references(check):
         refs.append(check["expected"])
     if check["kind"] == "armature_binding":
         refs.append(check["armature"])
+    if check["kind"] == "mesh_clearance":
+        refs.append(check["other"])
     if check["kind"] == "property":
         refs.extend(_property_references(check["values"]))
     if check["kind"] == "bone":
-        from .action_bones_spec import references
-        refs.extend(references(check))
+        from .action_bones_spec import references; refs.extend(references(check))
     if check["kind"] == "markers":
         refs.extend(row["camera"] for row in check["present"] if row.get("camera") is not None)
+    if check["kind"] == "shape_key_audit":
+        refs.extend(_sk_audit_refs(check))
     return tuple(dict.fromkeys(refs))
 
 
@@ -490,10 +491,9 @@ def validate_validation(name, arguments):
 
 
 def validation_capabilities():
-    return {"version": 1, "kinds": sorted(CHECK_KINDS), "schema": copy.deepcopy(CHECK_SCHEMA),
-            "max_checks": MAX_CHECKS, "read_only": True, "geometry_scope": "BASE_MESH",
+    return {"version": 1, "kinds": sorted(CHECK_KINDS), "schema": copy.deepcopy(CHECK_SCHEMA), "max_checks": MAX_CHECKS,
+            "read_only": True, "geometry_scope": "BASE_MESH", "unsupported_is": "inconclusive", "automatic_correction": False,
             "limits": {"objects": MAX_OBJECTS, "vertices_per_mesh": MAX_VERTICES,
-                       "mesh_elements": MAX_MESH_ELEMENTS, "total_elements": MAX_TOTAL_ELEMENTS},
-            "unsupported_is": "inconclusive", "automatic_correction": False}
+                       "mesh_elements": MAX_MESH_ELEMENTS, "total_elements": MAX_TOTAL_ELEMENTS}}
 
 read_only.seal(globals(), '_PROPERTY_SET')   # What the validators above read: as registered, read only.

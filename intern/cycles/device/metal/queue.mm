@@ -30,15 +30,7 @@ MetalDeviceQueue::MetalDeviceQueue(MetalDevice *device)
 
     mtlDevice_ = device->mtlDevice;
     mtlCommandQueue_ = device->mtlComputeCommandQueue;
-
-    shared_event_ = [mtlDevice_ newSharedEvent];
-    shared_event_id_ = 1;
-
-    /* Shareable event listener */
-    event_queue_ = dispatch_queue_create("com.cycles.metal.event_queue", nullptr);
-    shared_event_listener_ = [[MTLSharedEventListener alloc] initWithDispatchQueue:event_queue_];
-
-    wait_semaphore_ = dispatch_semaphore_create(0);
+    mtlFence_ = [mtlDevice_ newFence];
 
     if (auto *str = getenv("CYCLES_METAL_PROFILING")) {
       if (atoi(str) && [mtlDevice_ supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary])
@@ -196,16 +188,22 @@ void MetalDeviceQueue::end_capture()
 
 MetalDeviceQueue::~MetalDeviceQueue()
 {
+  close_compute_encoder(false);
+  close_blit_encoder(false);
+
+  if (mtlCommandBuffer_ && metal_device_->have_error()) {
+    [mtlCommandBuffer_ release];
+    mtlCommandBuffer_ = nil;
+  }
+
   /* Tidying up here isn't really practical - we should expect and require the work
    * queue to be empty here. */
   assert(mtlCommandBuffer_ == nil);
   assert(command_buffers_submitted_ == command_buffers_completed_);
 
-  close_compute_encoder();
-  close_blit_encoder();
+  [mtlFence_ release];
+  mtlFence_ = nil;
 
-  [shared_event_listener_ release];
-  [shared_event_ release];
   [command_buffer_desc_ release];
 
   if (mtlCaptureScope_) {
@@ -422,6 +420,14 @@ bool MetalDeviceQueue::enqueue(DeviceKernel kernel,
     LOG_TRACE << "Metal queue launch " << device_kernel_as_string(kernel) << ", work_size "
               << work_size;
 
+    if (!active_pipelines_[kernel].update(metal_device_, kernel)) {
+      if (!metal_device_->is_cancelled() && !metal_device_->have_error()) {
+        metal_device_->set_error(string_printf(
+            "Could not activate pipeline for %s\n", device_kernel_as_string(kernel)));
+      }
+      return false;
+    }
+
     id<MTLComputeCommandEncoder> mtlComputeCommandEncoder = get_compute_encoder(kernel);
 
     if (profiling_enabled_) {
@@ -433,12 +439,6 @@ bool MetalDeviceQueue::enqueue(DeviceKernel kernel,
           stringWithFormat:@"Metal queue launch %s, work_size %d",
                            device_kernel_as_string(kernel),
                            work_size];
-    }
-
-    if (!active_pipelines_[kernel].update(metal_device_, kernel)) {
-      metal_device_->set_error(
-          string_printf("Could not activate pipeline for %s\n", device_kernel_as_string(kernel)));
-      return false;
     }
     MetalDispatchPipeline &active_pipeline = active_pipelines_[kernel];
 
@@ -543,9 +543,10 @@ bool MetalDeviceQueue::enqueue(DeviceKernel kernel,
         break;
     }
 
-    if (shared_mem_bytes) {
+    if (shared_mem_bytes != encoder_shared_mem_bytes_) {
       assert(shared_mem_bytes <= 32 * 1024);
       [mtlComputeCommandEncoder setThreadgroupMemoryLength:shared_mem_bytes atIndex:0];
+      encoder_shared_mem_bytes_ = shared_mem_bytes;
     }
 
     MTLSize size_threads_per_dispatch = MTLSizeMake(work_size, 1, 1);
@@ -555,27 +556,8 @@ bool MetalDeviceQueue::enqueue(DeviceKernel kernel,
 
     metal_device_->prepare_residency();
 
-    [mtlCommandBuffer_ addCompletedHandler:^(id<MTLCommandBuffer> command_buffer) {
-      /* Enhanced command buffer errors */
-      string str;
-      if (command_buffer.status != MTLCommandBufferStatusCompleted) {
-        str = string_printf("Command buffer not completed. status = %d. ",
-                            int(command_buffer.status));
-      }
-      if (command_buffer.error) {
-        @autoreleasepool {
-          const char *errCStr = [[NSString stringWithFormat:@"%@", command_buffer.error]
-              UTF8String];
-          str += string_printf("(%s.%s):\n%s\n",
-                               kernel_type_as_string(active_pipeline.pso_type),
-                               device_kernel_as_string(kernel),
-                               errCStr);
-        }
-      }
-      if (!str.empty()) {
-        metal_device_->set_error(str);
-      }
-    }];
+    last_enqueued_kernel_ = kernel;
+    last_enqueued_pso_type_ = active_pipeline.pso_type;
 
     if (verbose_tracing_ || is_capturing_) {
       /* Force a sync we've enabled step-by-step verbose tracing or if we're capturing. */
@@ -644,27 +626,46 @@ bool MetalDeviceQueue::synchronize()
 {
   @autoreleasepool {
     if (has_captured_to_disk_ || metal_device_->have_error()) {
+      close_compute_encoder(false);
+      close_blit_encoder(false);
+      if (mtlCommandBuffer_) {
+        [mtlCommandBuffer_ release];
+        mtlCommandBuffer_ = nil;
+      }
+      fence_pending_ = false;
       return false;
     }
 
-    close_compute_encoder();
-    close_blit_encoder();
+    close_compute_encoder(false);
+    close_blit_encoder(false);
+    fence_pending_ = false;
 
     if (mtlCommandBuffer_) {
       scoped_timer timer;
 
-      uint64_t shared_event_id_ = this->shared_event_id_++;
-
-      __block dispatch_semaphore_t block_sema = wait_semaphore_;
-      [shared_event_ notifyListener:shared_event_listener_
-                            atValue:shared_event_id_
-                              block:^(id<MTLSharedEvent> /*sharedEvent*/, uint64_t /*value*/) {
-                                dispatch_semaphore_signal(block_sema);
-                              }];
-
-      [mtlCommandBuffer_ encodeSignalEvent:shared_event_ value:shared_event_id_];
       [mtlCommandBuffer_ commit];
-      dispatch_semaphore_wait(wait_semaphore_, DISPATCH_TIME_FOREVER);
+      [mtlCommandBuffer_ waitUntilCompleted];
+
+      if (mtlCommandBuffer_.status != MTLCommandBufferStatusCompleted || mtlCommandBuffer_.error) {
+        string str;
+        if (mtlCommandBuffer_.status != MTLCommandBufferStatusCompleted) {
+          str = string_printf("Command buffer not completed. status = %d. ",
+                              int(mtlCommandBuffer_.status));
+        }
+        if (mtlCommandBuffer_.error) {
+          const char *errCStr = [[NSString stringWithFormat:@"%@", mtlCommandBuffer_.error]
+              UTF8String];
+          str += string_printf("(%s.%s):\n%s\n",
+                               kernel_type_as_string(last_enqueued_pso_type_),
+                               (last_enqueued_kernel_ < DEVICE_KERNEL_NUM) ?
+                                   device_kernel_as_string(last_enqueued_kernel_) :
+                                   "unknown",
+                               errCStr);
+        }
+        if (!str.empty()) {
+          metal_device_->set_error(str);
+        }
+      }
 
       [mtlCommandBuffer_ release];
 
@@ -790,26 +791,27 @@ void MetalDeviceQueue::prepare_resources()
 
 id<MTLComputeCommandEncoder> MetalDeviceQueue::get_compute_encoder(DeviceKernel kernel)
 {
-  bool concurrent = int(kernel) < int(DEVICE_GPU_KERNEL_INTEGRATOR_NUM);
+  /* Reuse a single MTLDispatchTypeSerial compute encoder across consecutive compute dispatches
+   * (avoiding repeated macOS < 15 prepare_resources() locks and encoder switches), and use an
+   * explicit MTLFence across compute <-> blit encoder boundaries so untracked MTLResidencySet
+   * bindless buffer accesses are strictly synchronized. */
+  const bool concurrent = false;
 
   if (profiling_enabled_) {
-    /* Close the current encoder to ensure we're able to capture per-encoder timing data. */
-    close_compute_encoder();
+    /* Close the current encoder to capture per-encoder GPU timestamps. */
+    close_compute_encoder(true);
   }
 
   if (mtlComputeEncoder_) {
-    if (mtlComputeEncoder_.dispatchType == concurrent ? MTLDispatchTypeConcurrent :
-                                                        MTLDispatchTypeSerial)
+    if (mtlComputeEncoder_.dispatchType ==
+        (concurrent ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial))
     {
-      /* declare usage of MTLBuffers etc */
-      prepare_resources();
-
       return mtlComputeEncoder_;
     }
-    close_compute_encoder();
+    close_compute_encoder(true);
   }
 
-  close_blit_encoder();
+  close_blit_encoder(true);
 
   if (!mtlCommandBuffer_) {
     mtlCommandBuffer_ = [mtlCommandQueue_ commandBuffer];
@@ -828,6 +830,7 @@ id<MTLComputeCommandEncoder> MetalDeviceQueue::get_compute_encoder(DeviceKernel 
     [desc setDispatchType:concurrent ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
 
     mtlComputeEncoder_ = [mtlCommandBuffer_ computeCommandEncoderWithDescriptor:desc];
+    [desc release];
   }
   else {
     mtlComputeEncoder_ = [mtlCommandBuffer_
@@ -837,6 +840,11 @@ id<MTLComputeCommandEncoder> MetalDeviceQueue::get_compute_encoder(DeviceKernel 
 
   [mtlComputeEncoder_ retain];
   [mtlComputeEncoder_ setLabel:@(device_kernel_as_string(kernel))];
+
+  if (fence_pending_ && mtlFence_) {
+    [mtlComputeEncoder_ waitForFence:mtlFence_];
+    fence_pending_ = false;
+  }
 
   /* declare usage of MTLBuffers etc */
   prepare_resources();
@@ -850,7 +858,7 @@ id<MTLBlitCommandEncoder> MetalDeviceQueue::get_blit_encoder()
     return mtlBlitEncoder_;
   }
 
-  close_compute_encoder();
+  close_compute_encoder(true);
 
   if (!mtlCommandBuffer_) {
     mtlCommandBuffer_ = [mtlCommandQueue_ commandBuffer];
@@ -859,21 +867,36 @@ id<MTLBlitCommandEncoder> MetalDeviceQueue::get_blit_encoder()
 
   mtlBlitEncoder_ = [mtlCommandBuffer_ blitCommandEncoder];
   [mtlBlitEncoder_ retain];
+
+  if (fence_pending_ && mtlFence_) {
+    [mtlBlitEncoder_ waitForFence:mtlFence_];
+    fence_pending_ = false;
+  }
+
   return mtlBlitEncoder_;
 }
 
-void MetalDeviceQueue::close_compute_encoder()
+void MetalDeviceQueue::close_compute_encoder(bool signal_fence)
 {
   if (mtlComputeEncoder_) {
+    if (signal_fence && mtlFence_) {
+      [mtlComputeEncoder_ updateFence:mtlFence_];
+      fence_pending_ = true;
+    }
     [mtlComputeEncoder_ endEncoding];
     [mtlComputeEncoder_ release];
     mtlComputeEncoder_ = nil;
+    encoder_shared_mem_bytes_ = 0;
   }
 }
 
-void MetalDeviceQueue::close_blit_encoder()
+void MetalDeviceQueue::close_blit_encoder(bool signal_fence)
 {
   if (mtlBlitEncoder_) {
+    if (signal_fence && mtlFence_) {
+      [mtlBlitEncoder_ updateFence:mtlFence_];
+      fence_pending_ = true;
+    }
     [mtlBlitEncoder_ endEncoding];
     [mtlBlitEncoder_ release];
     mtlBlitEncoder_ = nil;

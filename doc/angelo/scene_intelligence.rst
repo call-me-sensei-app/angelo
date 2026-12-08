@@ -140,6 +140,13 @@ expansion/active flags and derived solver errors are outside this revision scope
 Catalog Noise shader graphs cover dimensions, noise type, normalization, all
 numeric input/output defaults and links, texture mapping and color mapping/ramp
 controls. This does not admit arbitrary texture/image graphs.
+The bulk scene reader and the standalone native material reader share a
+shader-tree digest. It walks effective writable compiled RNA declarations on
+supported nodes and interface items, and includes the interface hierarchy,
+socket defaults and graph links. The guarded material reader covers shader
+interface settings when a graph needs its fallback. Object settings include
+stored game physics, and the rig field includes the names, order and weight
+locks of mesh vertex groups.
 Camera and light objects have exact revisions covering every writable semantic
 and display setting in ``scene_read_fields`` (``CAMERA_FIELDS`` with depth of
 field and stereo, ``LIGHT_FIELDS`` across light subtypes) plus the light's node
@@ -310,6 +317,14 @@ shared predicate) to every object with inexpensive live reads, fingerprints only
 the returned page, and admits an ``OBJECTS`` token for that page. Its rows carry
 the same exact revisions a ``SCENE`` search returns, and its matching counts are
 exact when the scan completes. ``SCENE`` remains the default search coverage.
+The native bulk digest binds the scene and returned object session numbers
+and the full scene object count, even when the requested rows cover only part
+of the scene. The reader resolves its scene and validates the original view
+layer after copying the call's arguments. If that layer is unsynced, the
+Python bridge discards the current exact-read memo and reads the active object
+under the callback guard. Blender's RNA getter synchronizes the layer without
+evaluating the dependency graph. The bridge retries with the remaining read
+budget, so rebuilding the view-layer cache alone does not change revisions.
 
 A delta against an ``OBJECTS`` baseline compares exactly its objects. Each one
 is looked up by session UID in the live scene, so a missing object is a proven
@@ -321,8 +336,9 @@ object counts are informational live scene counts. An ID replaced under a
 covered handle rotates the document epoch and fails the query rather than
 reading as a removal.
 
-Each whole-scene pass resolves collection membership from one index built after
-its read budget starts, with the same membership and order as
+Each whole-scene pass resolves collection membership from one index, built once
+on first use (the native pass's first fallback row, or a collection filter) over
+exactly the objects the pass scanned, with the same membership and order as
 ``Object.users_collection``. That property is implemented in Python and rescans
 every collection's object list on each call, which made per-object reads
 quadratic in the object count. The index visits every collection link in the
@@ -332,8 +348,38 @@ pass deadline every 4,096 links and caps the recorded links at
 ``MAX_MEMBERSHIP_LINKS`` (a total of four times ``MAX_OBJECTS`` for all scanned
 objects together, not a per-object limit). It is all-or-nothing: on either
 bound it is discarded, never used partially, each object reads its own
-membership once, and the ``membership_fallbacks`` counter records the pass.
-It is not retained after the pass.
+membership once, and the ``membership_fallbacks`` counter records the pass. A
+collection filter without the index checks the pass deadline before each such
+read and, past it, stops and reports ``matching_count_exact: false`` (and
+``truncated``). It is not retained after the pass. A native batch that passes
+the link cap declines every row; each such row is read again natively on its
+own (one scene walk per row, only past the cap), which gives the revision and
+field digests a standalone read gives, exact when that read is. A row the
+native pass declines for itself is captured in Python at once.
+
+A field digest's bytes depend on the reader that produced it. The native fast
+pass and the Python capture encode most fields differently; within the Python
+capture, geometry is the native mesh digest in Object Mode, a BMesh digest in
+Edit Mode and a Python digest when the native reader is unavailable, materials
+and the transform each have a native and a Python reader, and the dependency
+digest embeds its targets' geometry digests. Every captured row records each
+field's encoding (``field_encodings``): a reader default plus labels for the
+fields whose reader varies. The transform's label is shared when both readers
+used the native transform digest (both C++ readers emit the same bytes for the
+same transform: an invariant ``test_native_field_encodings`` pins), and the
+context's label is shared when the capture was exact (an inexact capture never
+proved the object frame-independent, so its context holds the frame). Delta
+compares a field only when both captures labelled it alike (for the dependency
+field: when every target present in both used the same reader, so a target
+added or removed is an exact change; a label past 32 targets is a digest of its
+target-reader map and compares only when equal, which keeps every row and
+recovery record bounded): a differing
+compared field is reported ``MODIFIED`` with ``exact: false`` when any other
+field was not compared, an object with no differing compared field and an
+uncompared one is ``UNCERTAIN`` with reason ``revision_source_changed``, and
+``delta_exact`` is false. Request recovery never compares such a field either
+and lists it under ``uncompared`` in the object's ``unexplained`` entry, also
+beside a change its values explain.
 
 Untracked mutable dependencies are explicit, not guessed. In particular live
 Sculpt/PBVH/Multires displacement, image pixels, arbitrary Geometry Nodes modifier
@@ -381,11 +427,14 @@ is only hashed and walked, and it is dropped with the pass's budget, so nothing
 is reused across passes, edits or documents.
 
 Baselines are retained in two independent LRU pools: at most 16 ``SCENE``
-baselines (16 MB compressed) and 128 ``OBJECTS`` baselines (8 MB), so frequent
+baselines (16 MB) and 128 ``OBJECTS`` baselines (8 MB), each charged its exact
+encoded size uncompressed and stored as a deep copy, so frequent
 object-scoped queries never evict a whole-scene baseline or the reverse. At most
 32 cursors are retained; evicted or fabricated IDs fail closed. ``SCENE`` search
 and delta cursors pin the original admitted token and exact query and reject
-any scanned change instead of skipping or duplicating objects. Discovery cursors
+any scanned change instead of skipping or duplicating objects; a search cursor
+also pins its ordered matches, so a filter that stops at a different point on an
+unchanged scene is refused, never skipped or repeated. Discovery cursors
 reject a changed ordered match list, and each discovery page admits its own
 token. Relationship cursors reject changed edges or labels; unrelated scene
 edits do not affect them. Incomplete membership scans cannot prove absence: deltas

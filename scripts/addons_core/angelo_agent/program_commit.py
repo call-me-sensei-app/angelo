@@ -13,12 +13,11 @@ from .program_jobs import ProgramError
 from .refusal_codes import refusal_code, refusal_details
 from .scene_read_values import SceneQueryError, label, revision_omission
 from .program_dependencies import _bpy, _uid, _embedded_links, _dependency_closure, _RNA_SKIP
-from .program_storage import (retain_cleanup, cleanup_identities as capture_cleanup_identities,
+from .program_cleanup import (retain_cleanup, cleanup_identities as capture_cleanup_identities,
                               _owned_cleanup_ids, protected_cleanup)
 from .program_identities import _adopt_names, _assign_environment_image, _assign_images, _restore_source_identities
 from .program_fields import (TRANSFORM_FIELDS as _TRANSFORM_FIELDS, transform_values as _transform_values,  # noqa: F401
                              set_transforms as _set_transforms, repoint)
-from .action_properties import data_family
 from .action_particles import restore_sources, transfer_systems
 from .node_edit_commit import transfer_trees, transfer_world
 from . import material_sharing as shared_edits, stage_names
@@ -26,11 +25,12 @@ from .work_clock import WorkClock
 from .revision_budget import READ_BACK_SECONDS
 # Re-exported: native_programs imports _set_settings; tests patch _sync_stack and _append_tracks here.
 from .program_transfers import (_set_settings, _settings, _live_id, touched_paths, modified_row,  # noqa: F401
-                                _transfer_settings, _sync_stack, _restore_stacks, _append_tracks, MAX_RESULT_ROWS,
-                                active_state, restore_active_state, transfer_scene_settings)
+                                _sync_stack, _restore_stacks, _append_tracks, MAX_RESULT_ROWS,
+                                active_state, restore_active_state, checked_settings_log, SettingsReplay,
+                                transfer_active_shape_key)
 from .program_memberships import (link_new_objects, verify_new_memberships,  # Tests patch these here.
                                   ProgramMembershipMixin)
-from . import camera_guards, commit_fidelity, commit_orphans, exact_fence, kept_values
+from . import camera_guards, commit_fidelity, commit_orphans, exact_fence, kept_values, stage_new_objects
 from .program_commit_report import ProgramCommitReportMixin
 
 
@@ -47,6 +47,10 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
         before_apply, self.pending_before_apply = self.pending_before_apply, None
         from .program_commit_scope import for_backend
         scope = for_backend(self)
+        from . import program_preimages
+        writes = checked_settings_log(stage)
+        if writes:  # Only a settings commit reads Main's modes here.
+            program_preimages.require_settings_undo(writes, _bpy().data, scope)
         observer = {"record_transfer": scope.record_transfer} if scope is not None else {}
         if scope is not None:
             scope.validate_stage(stage)
@@ -56,16 +60,18 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
         stage_routes.disarm(stage)  # Never evaluated after final routing checks.
         exact_fence.require_ran(before_apply, ProgramError)  # An override of final_checks that skipped it: no write.
         bpy = _bpy()
-        source_map = {obj.as_pointer(): stage.originals[handle] for handle, obj in stage.objects.items()}
-        new_objects = [obj for obj in stage.scene.objects if obj.as_pointer() not in source_map]
-        source_map.update({obj.as_pointer(): obj for obj in new_objects})
+        # {staged object's session number: the live object it commits to}: numbers, not addresses, because the
+        # transfers below free and make blocks before the last lookup (program_transfers._live_id).
+        source_map = {int(obj.session_uid): stage.originals[handle] for handle, obj in stage.objects.items()}
+        new_objects = stage_new_objects.new_objects(stage)
+        source_map.update({int(obj.session_uid): obj for obj in new_objects})
         from . import stage_links
         source_map.update(stage_links.originals(stage))
         fidelity = commit_fidelity.capture(stage, new_objects)  # Before any write (commit_fidelity).
         world = self._world_before()  # What the World and its Sun lights showed, to report a change (never raises).
         journals, linked, new_groups, new_modifiers, new_constraints = [], [], [], [], []
         transferred_transforms, isolated = [], []
-        settings_journal = []  # (holder, property name, previous value), restored in reverse.
+        field_journal = []  # Transfers outside property_set (stacks, links, names, visibility).
         stack_journal = []  # Removed modifiers and previous stack orders, restored after new ones go.
         membership_journal = []  # ("link"|"unlink"|"created", collection, object or None), undone in reverse.
         new_tracks = []  # (animation data, NLA track) appended by push-downs.
@@ -87,7 +93,14 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
                                    "active": active_state(obj),  # Active modifier and NLA track (program_transfers).
                                    "constraint_settings": {item.name: _settings(item) for item in obj.constraints},
                                    "material_slots": [(slot.link, slot.material) for slot in obj.material_slots]}))
+        # The last step before the first write, after the rollback journal's reads (RNA getters can settle):
+        # final_checks' proofs still hold, or nothing is written.
+        self.require_proof_current()
         try:
+            replayed_data = set()
+            if writes:
+                self.mutation_started = True
+                replayed_data = SettingsReplay(self, stage, scope).apply(writes, isolated, replaced_worlds, kept_worlds)
             # New staged dependencies become live references only when their
             # corresponding existing object is admitted in this exact write set.
             for handle in stage.binding["writes"]:
@@ -97,7 +110,7 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
                     raise ProgramError("Applying transforms or moving the origin would move this object's live children",
                                        code='UNSUPPORTED')
                 self.mutation_started = True
-                if resources & DATA_SWAP_RESOURCES:
+                if resources & DATA_SWAP_RESOURCES and handle not in replayed_data:
                     # Shared-data policy: only this object receives the private
                     # staged copy; other users keep the original datablock.
                     if original.data is not None and original.data.users > 1:
@@ -143,57 +156,49 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
                     _sync_stack(original, staged, stack_journal)
                 if resources & {"modifiers", "particles"}:
                     # Edited or new ParticleSettings and per-system settings (action_particles).
-                    transfer_systems(original, staged, new_modifiers, source_map, settings_journal, replaced_particles)
+                    transfer_systems(original, staged, new_modifiers, source_map, field_journal, replaced_particles)
                 if "node_trees" in resources:  # After any data swap and modifier transfer (node_edit_commit).
                     transfer_trees(original, staged, stage, next(j["data"] for o, j in journals if o == original),
-                                   settings_journal, replaced_trees, isolated, **observer)
+                                   field_journal, replaced_trees, isolated, **observer)
                 if "vertex_groups" in resources:
                     for source in staged.vertex_groups:
                         if original.vertex_groups.get(source.name) is None:
                             target = original.vertex_groups.new(name=source.name)
                             new_groups.append((original, target))
                 if "animation" in resources:
-                    animation = original.animation_data_create()
-                    animation.action = staged.animation_data.action if staged.animation_data else None
-                    # A pushed-down Action leaves no active Action, and so no slot to assign.
-                    if hasattr(animation, "action_slot") and staged.animation_data and animation.action is not None:
-                        animation.action_slot = staged.animation_data.action_slot
+                    if staged.animation_data is not None:
+                        animation = original.animation_data_create()
+                        animation.action = staged.animation_data.action
+                        # A pushed-down Action leaves no active Action, and so no slot to assign.
+                        if hasattr(animation, "action_slot") and animation.action is not None:
+                            animation.action_slot = staged.animation_data.action_slot
+                    elif original.animation_data is not None:
+                        original.animation_data.action = None
                 if "nla" in resources and "nla_stack" not in resources:  # A rebuilt stack holds the push-down too.
                     _append_tracks(original, staged, new_tracks)
                 if resources & {"animation", "nla_stack"}:
                     from .anim_commit import transfer_object
-                    transfer_object(stage, handle, original, staged, resources, settings_journal, undo_journal, isolated)
+                    transfer_object(stage, handle, original, staged, resources, field_journal, undo_journal, isolated)
                 if "pose" in resources:
                     # After any armature data swap (the pose was rebuilt on it): channels and settings, journaled.
                     from .bone_state import transfer_pose
-                    transfer_pose(original, staged, source_map, settings_journal,
+                    transfer_pose(original, staged, source_map, field_journal,
                                   stage.extras.get("posed_bones", {}).get(handle),
                                   stage.extras.get("posed_channels", {}).get(handle))
-                if "properties" in resources:
-                    # Object settings path by path; data paths moved with the swapped data above.
-                    paths = [path for path in touched_paths(resources) if data_family(path) is None]
-                    _transfer_settings(original, staged, paths, source_map, settings_journal, commit_scope=scope)
-                    material_paths = [path.split(".", 1)[1] for path in touched_paths(resources)
-                                      if data_family(path) == "material"]
-                    if material_paths:
-                        # In place on the live material the staged clone copies (the swapped
-                        # data may already point at the clone), as Blender edits a material.
-                        from .program_identities import settings_material
-                        live_material = settings_material(staged.active_material, stage)  # None: made by this program.
-                        shared_edits.record_property_edit(stage, live_material)  # Edited for all users: who.
-                        if live_material is not None:
-                            _transfer_settings(live_material, staged.active_material, material_paths, source_map,
-                                               settings_journal, commit_scope=scope)
+                if "pose_constraints" in resources:   # A wrapped kind's existing pose-bone constraints (bone_state).
+                    from .bone_state import transfer_pose_constraints
+                    transfer_pose_constraints(original, staged, source_map, self._apply_settings, undo_journal,
+                                              lambda message: ProgramError(message, code='STALE_DEPENDENCY'))
                 if "kind:operator_run" in resources:
                     # Object-level state operators set beside the swapped data (slot and shape-key indexes, field).
                     from .operator_state import commit_object_state
-                    commit_object_state(original, staged, settings_journal,
+                    commit_object_state(original, staged, field_journal,
                                         lambda message: ProgramError(message, code='INTERNAL_ERROR'))
+                if resources & DATA_SWAP_RESOURCES:
+                    transfer_active_shape_key(original, staged, field_journal)
             scene = stage.binding.get("scene")
             if scene is not None and scene["write"] and scene["handle"] in stage.changes:
                 self.mutation_started = True
-                transfer_scene_settings(self.scene, stage, source_map, settings_journal, isolated, replaced_worlds,
-                                        kept_worlds, scope)
                 if "markers" in stage.changes[scene["handle"]]:
                     from .anim_markers import transfer as transfer_markers
                     transfer_markers(stage, self.scene, source_map, undo_journal)
@@ -202,7 +207,7 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
                     live_world = self.scene.world
                     if live_world is not None and live_world.users > 1:
                         isolated.append({"name": label(live_world.name), "data_users_before": live_world.users})
-                    settings_journal.append((self.scene, "world", live_world))
+                    field_journal.append((self.scene, "world", live_world))
                     self.scene.world = stage.scene.world
                     if scope is not None:
                         scope.record_transfer(stage.scene.world, self.scene.world, "world_assigned", scene["handle"])
@@ -210,14 +215,14 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
                     _assign_environment_image(stage.scene.world, stage.extras)
                     kept_worlds.append(stage.scene.world)
                 if "world_nodes" in stage.changes[scene["handle"]]:  # An edited World graph (node_edit_commit).
-                    kept_worlds.append(transfer_world(self.scene, stage, settings_journal, replaced_trees, isolated, **observer))
+                    kept_worlds.append(transfer_world(self.scene, stage, field_journal, replaced_trees, isolated, **observer))
             # Remap ONLY newly-owned IDs, never the user's old dependencies.
             # Object roots include OBJECT-linked material slots, pose actions,
             # constraints and existing modifiers whose pointers were changed.
             keep_roots = [obj for obj, _ in journals] + list(new_objects) + kept_worlds
             _restore_source_identities([obj for obj, _ in journals] + list(new_objects), stage, **observer)
             restore_sources(new_objects, stage)
-            _assign_images(stage, **observer)
+            _assign_images(stage, scene=self.scene, **observer)
             replaced = []
             for obj, journal in journals:
                 replaced.append((journal["data"], obj.data))
@@ -229,30 +234,34 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             replaced.extend(replaced_worlds + replaced_particles + replaced_trees)
             # Graph-only routing: irreversible self-retirement remains disabled.
             stage_links.commit(stage, replaced, source_map)
-            _adopt_names(replaced, settings_journal)
-            apply_renames(stage, settings_journal)  # action_set RENAME, after names are adopted.
+            from .shape_key_sync import remap_staged_drivers
+            remap_staged_drivers(stage, journals, new_objects, source_map, field_journal)
+            _adopt_names(replaced, field_journal)
+            apply_renames(stage, field_journal)  # action_set RENAME, after names are adopted.
             owned_identities = capture_cleanup_identities(stage.owned_ids + list(stage.context.created_ids))
             kept = []
             for block in _dependency_closure(keep_roots):
-                pointer = block.as_pointer()
-                if pointer in owned_identities and owned_identities[pointer] == (_uid(block), block.id_type):
+                if owned_identities.get(_uid(block)) == block.id_type:
                     kept.append(block)
                     for holder, prop, dependency in list(_embedded_links(block)):  # The whole walk before a write.
-                        if isinstance(dependency, bpy.types.Object) and dependency.as_pointer() in source_map and not prop.is_readonly:
-                            repoint(holder, prop, source_map[dependency.as_pointer()], dependency)
+                        if (isinstance(dependency, bpy.types.Object) and int(dependency.session_uid) in source_map
+                                and not prop.is_readonly):
+                            repoint(holder, prop, source_map[int(dependency.session_uid)], dependency)
             stage_links.verify(stage, kept, keep_roots)
-            stage_names.publish(stage.extras, kept, settings_journal)  # Kept copies take public names (stage_names).
+            stage_names.publish(stage.extras, kept, field_journal)  # Kept copies take public names (stage_names).
             from .program_names import apply_names  # Renames and claimed names in program order, journaled.
-            apply_names(stage, self.scene, new_objects, settings_journal)
+            apply_names(stage, self.scene, new_objects, field_journal)
             # Memberships (program_memberships): the program's collections, then each new object into exactly its
             # staged collections, then the declared objects' edits.
             self._create_collections(stage, membership_journal)
+            from .program_identities import _repoint_lineart_collections
+            _repoint_lineart_collections(stage, self.scene)
             link_new_objects(self, stage, new_objects, membership_journal, scope)
             self._apply_collection_intents(stage, membership_journal)
             verify_new_memberships(self, stage, new_objects)  # Exactly the staged collections, or a rollback.
             from .action_visibility import apply_intents
             created = {"$" + alias.lstrip("$"): obj for alias, obj in stage.context.aliases.items()}
-            apply_intents(stage.extras, {**stage.originals, **created}, self.view_layer, settings_journal,
+            apply_intents(stage.extras, {**stage.originals, **created}, self.view_layer, field_journal,
                           lambda message: ProgramError(message, code='INTERNAL_ERROR'),
                           stale=lambda message: ProgramError(message, code='STALE_DEPENDENCY'),
                           refused=lambda message: ProgramError(message, code='CHECK_FAILED'))
@@ -276,17 +285,20 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             live_checks = verify_live(self, stage, getattr(self, "pending_checks", None) or [], unobservable)
             camera_guards.verify(cameras)  # The cameras, at the frame the program ends on (rolls back on failure).
             camera_guards.measure(cameras)  # What an animation replaces of what it stored, measured, for the result.
+            program_preimages.verify_live(self, stage)
             retained = _dependency_closure(keep_roots)
-            keep = {block.as_pointer() for block in retained}
+            keep = {_uid(block) for block in retained}
             if scope is not None:
                 scope.seal_transfers(stage, new_objects, retained)
             # Capture immutable ownership BEFORE any cleanup can free RNA.
             cleanup_identities = capture_cleanup_identities(
                 [block for block in stage.owned_ids + list(stage.context.created_ids)
-                 if block.as_pointer() not in keep])
+                 if _uid(block) not in keep])
         except Exception as error:
             if scope is not None:
                 scope.job.committed_transfers = None  # A rollback never publishes a partial correspondence.
+            if writes:
+                raise  # The native owner restores Before after the job releases its staged IDs.
             rollback_errors = []
             try:
                 stage_links.rollback(stage)
@@ -309,7 +321,7 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
                             scope.delete_created_collections((collection,))
                 except Exception as rollback:
                     rollback_errors.append(str(rollback))
-            for holder, name, value in reversed(settings_journal):
+            for holder, name, value in reversed(field_journal):
                 try:
                     setattr(holder, name, value)
                 except Exception as rollback:
@@ -356,7 +368,7 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
                     rollback_errors.append(str(rollback))
             try:
                 self.view_layer.update()
-                camera_guards.rolled_back(cameras, settings_journal)  # Blender's update for the restored frame.
+                camera_guards.rolled_back(cameras, field_journal)  # Blender's update for the restored frame.
                 kept_values.rolled_back(cameras, self.view_layer)  # Unkeyed values that update re-evaluated.
             except Exception as rollback:
                 rollback_errors.append(str(rollback))
@@ -393,8 +405,7 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             except Exception as fallback:
                 cleanup_error += "; fallback: " + str(fallback)[:1000]
             current = _owned_cleanup_ids(cleanup_identities)
-            remaining = {pointer: identity for pointer, identity in cleanup_identities.items()
-                         if pointer in current}
+            remaining = {uid: kind for uid, kind in cleanup_identities.items() if uid in current}
         retain_cleanup(remaining)
         if stage.bundle:
             self._remove_bundle(stage.bundle)
@@ -453,14 +464,12 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
         return result
 
     def verify_rollback(self, stage):
-        """Read back the original binding and written paths, never undo history.
+        """Read back the original binding after the legacy transfers' recovery.
 
         The job calls this after owned stage cleanup, which may invoke callbacks.
         Only binding/originals/extras are used: staged RNA may already be freed.
         """
-        from . import program_preimages
         self.verify(stage.binding)
-        program_preimages.check(self, stage)
 
 
 # Every written or created object of one program: at most 64 bound inputs plus

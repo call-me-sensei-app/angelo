@@ -157,8 +157,8 @@ class EligibilityTests(unittest.TestCase):
                     self.assertIsNone(borrowing._plan({HANDLE: obj}, graph))
         with patch.object(dependencies, "_mutable_dependencies", return_value=[obj, Block("Mesh", animation_data=animated())]):
             plan = borrowing._plan({HANDLE: obj}, graph)  # Empty animation data animates nothing.
-        self.assertEqual(list(plan.plan), [material.pointer])
-        self.assertEqual(plan.plan[material.pointer][2], 2)
+        self.assertEqual(list(plan.plan), [material.session_uid])
+        self.assertEqual(plan.plan[material.session_uid][2], 2)
 
 
     def test_the_data_and_its_shape_keys_are_checked_even_where_the_closure_misses_them(self):
@@ -188,7 +188,7 @@ class ResidencyTests(unittest.TestCase):
         self.stage = SimpleNamespace(objects={HANDLE: self.staged}, extras={}, context=None,
                                      borrowing=borrowing.Borrowing())
         for material in (self.first, self.second):
-            self.stage.borrowing.plan[material.as_pointer()] = (((material.id_type, material.session_uid,
+            self.stage.borrowing.plan[material.session_uid] = (((material.id_type, material.session_uid,
                                                                   material.pointer),), [material], 3)
         borrowing.record(self.stage, HANDLE, "DATA", 0, self.first)
         borrowing.record(self.stage, HANDLE, "OBJECT", 1, self.second)
@@ -231,6 +231,37 @@ class ResidencyTests(unittest.TestCase):
         self.assertNotIn(borrowing.BORROWED, self.stage.extras)
         self.assertIsNone(self.stage.borrowing)
 
+    def test_privatizing_preserves_extra_edges_to_the_same_material(self):
+        from angelo_agent import stage_links
+
+        holder = Block("Private object", is_embedded_data=False)
+        self.stage.owned_ids = [holder]
+        other = "other"
+        self.stage.objects[other] = Staged([self.first])
+        borrowing.record(self.stage, other, "DATA", 0, self.first)
+        filter_link = [self.first]
+
+        def outside(holders):
+            self.assertEqual(holders, [holder])
+            self.assertIsNone(self.staged.data.materials[0])
+            self.assertIsNone(self.stage.objects[other].data.materials[0])
+            return filter_link
+
+        def relink(holders, pairs):
+            self.assertEqual(holders, [holder])
+            (source, replacement), = pairs
+            self.assertIs(source, self.first)
+            filter_link[0] = replacement
+            return [], object()
+
+        with patch.object(stage_links, "available", return_value=True), \
+             patch.object(stage_links, "outside", side_effect=outside), \
+             patch.object(stage_links, "relink", side_effect=relink):
+            borrowing.privatize(self.stage, lambda material: Material("Copy of " + material.name))
+        self.assertIs(self.staged.data.materials[0], filter_link[0])
+        self.assertIs(self.stage.objects[other].data.materials[0], filter_link[0])
+        self.assertIsNot(filter_link[0], self.first)
+
     def test_a_family_edited_while_the_job_waited_refuses_hydration(self):
         borrowing.release(self.stage)
         self.links[self.second] = [NodeTree("A group added while waiting")]
@@ -245,7 +276,7 @@ class ResidencyTests(unittest.TestCase):
         self.assertEqual(self.staged.data.materials[0], None, "Nothing is put back before every family is proven")
 
     def test_release_clears_every_borrowed_slot_and_restore_puts_the_same_ids_back(self):
-        self.assertEqual(borrowing.resident_pointers(self.stage), {self.first.pointer, self.second.pointer})
+        self.assertEqual(borrowing.resident_uids(self.stage), {self.first.session_uid, self.second.session_uid})
         borrowing.release(self.stage)
         self.assertEqual((self.staged.data.materials[0], self.staged.material_slots[1].material), (None, None))
         borrowing.restore(self.stage)
@@ -254,7 +285,7 @@ class ResidencyTests(unittest.TestCase):
     def test_a_slot_that_changed_while_resident_is_an_internal_error(self):
         self.staged.data.materials[0] = Material("Other")
         with self.assertRaises(ProgramError) as caught:
-            borrowing.resident_pointers(self.stage)
+            borrowing.resident_uids(self.stage)
         self.assertEqual(caught.exception.code, "INTERNAL_ERROR")
         self.staged.data.materials[0] = self.first
         self.staged.material_slots[1].link = "DATA"

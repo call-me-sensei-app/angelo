@@ -21,6 +21,7 @@
 #include "BLI_utildefines.hh"
 
 #include "BLI_string.hh"      /* #BLI_string_debug_size. */
+#include "BLI_string_positional.hh"
 #include "BLI_string_utf8.hh" /* own include */
 #ifdef WIN32
 #  include "utfconv.hh"
@@ -563,7 +564,7 @@ size_t BLI_vsnprintf_utf8(char *__restrict dst,
   BLI_assert(dst_maxncpy > 0);
   BLI_assert(format != nullptr);
 
-  const size_t n = size_t(vsnprintf(dst, dst_maxncpy, format, arg));
+  const size_t n = size_t(BLI_vsnprintf_positional(dst, dst_maxncpy, format, arg));
   if (n < dst_maxncpy) {
     dst[n] = '\0';
   }
@@ -585,7 +586,7 @@ size_t BLI_vsnprintf_utf8_rlen(char *__restrict dst,
   BLI_assert(dst_maxncpy > 0);
   BLI_assert(format != nullptr);
 
-  size_t n = size_t(vsnprintf(dst, dst_maxncpy, format, arg));
+  size_t n = size_t(BLI_vsnprintf_positional(dst, dst_maxncpy, format, arg));
   if (n < dst_maxncpy) {
     dst[n] = '\0';
   }

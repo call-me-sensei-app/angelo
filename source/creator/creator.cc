@@ -91,6 +91,10 @@
 #  include "FRS_freestyle.h"
 #endif
 
+#ifdef WITH_PYTHON
+#  include "BPY_extern_python.hh"
+#endif
+
 #include <csignal>
 
 #ifdef __FreeBSD__
@@ -281,6 +285,14 @@ static void restore_ld_preload()
    * we don't want it for other executables launched from Blender. */
   const char *restore_ld_preload = BLI_getenv("BLENDER_RESTORE_LD_PRELOAD");
   if (restore_ld_preload) {
+    /* Angelo: keep what the launcher preloaded, so Angelo can start another Angelo with it: the executable itself,
+     * never the launcher's shell (`angelo_agent/app_launch.py`). Only the first Angelo after the launcher records
+     * it (the launcher clears an inherited record): an Angelo started from another one keeps the record it
+     * inherited, whatever environment its starter passed, since its own LD_PRELOAD is the restored one. */
+    if (BLI_getenv("ANGELO_LAUNCH_LD_PRELOAD") == nullptr) {
+      const char *launch_ld_preload = BLI_getenv("LD_PRELOAD");
+      BLI_setenv("ANGELO_LAUNCH_LD_PRELOAD", launch_ld_preload ? launch_ld_preload : "");
+    }
     BLI_setenv("LD_PRELOAD", restore_ld_preload);
   }
 }
@@ -361,6 +373,12 @@ int main(int argc,
 #endif
 
   restore_ld_preload();
+
+#if defined(WITH_PYTHON) && !defined(WITH_PYTHON_MODULE)
+  /* Before anything loads a library that could listen: AllowAddOnServers judges every listen() (Python's guard decides
+   * what; nothing is refused until it does). */
+  BPY_angelo_listen_install();
+#endif
 
   /* Use the v2 Level Zero adapter of the SYCL unified runtime. As a fix for #159584, the v1 Level
    * Zero adapter is not included. While the Cycles oneAPI device sets this as well, we also need

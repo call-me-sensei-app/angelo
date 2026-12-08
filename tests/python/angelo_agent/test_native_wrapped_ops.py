@@ -291,6 +291,19 @@ class TheAddOn(unittest.TestCase):
         self.assertEqual(sorted(wrapped_op_modules.MODULES), declaring)
         self.assertEqual(len(set(wrapped_op_modules.MODULES)), len(wrapped_op_modules.MODULES))
 
+    def test_every_agent_kinds_operator_is_registered_by_a_listed_module(self):
+        """A worker registers OPERATOR_MODULES before it seals (wrapped_op_seal.ensure_sealed, AUD-PB-01): an
+        AGENT_KINDS operator defined in another module would be unsealed there, and every call of it refused."""
+        operations = wrapped_ops.registry()
+        defined = {}
+        for name in wrapped_op_modules.OPERATOR_MODULES:
+            text = (ADDON / (name + ".py")).read_text(encoding="utf-8")
+            self.assertRegex(text, r"(?m)^def register\(\):", name)
+            defined.update({idname: name for idname in re.findall(r'bl_idname = "([a-z_]+\.[a-z_0-9]+)"', text)})
+        for kind in wrapped_op_modules.AGENT_KINDS:
+            with self.subTest(kind=kind):
+                self.assertIn(operations[kind]["operator"], defined)
+
     def test_the_add_on_builds_the_registry_as_it_registers(self):
         """Before any agent script runs, so no declaration is read after a script could edit it (the uv-pack
         lock-bypass review, S1): ``registry()`` builds once, at the add-on's ``register``."""

@@ -28,10 +28,12 @@ class HIPDevice : public GPUDevice {
   hipCtx_t hipContext;
   hipModule_t hipModule;
   int pitch_alignment;
+  int max_shared_mem_bytes = 0;
   int hipDevId;
   int hipDevArchitecture;
   int hipRuntimeVersion;
   bool first_error;
+  int scene_max_shaders_ = 0;
 
   HIPDeviceKernels kernels;
 

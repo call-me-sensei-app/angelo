@@ -72,6 +72,7 @@ from .world_surface import lighting
 from .view_framing import output_size
 from .view_picture import MIN_REGION_PIXELS
 from .view_render_restore import SLOT  # noqa: F401  (the suites read it here)
+from . import job_failure_reports as failure_reports
 from .view_render_runner import NO_IMAGE, LookRunner
 from .view_spec import RENDER_REQUEST_SECONDS, RENDER_SAMPLES, RENDER_SECONDS, RENDERED, SCENE_CAMERA
 from .refusal_codes import coded, refusal_code
@@ -326,8 +327,11 @@ def _outcome(pending):
         pending.discard()
         error = ("The document was closed or reloaded during the look; nothing was rendered" if status == "interrupted"
                  else reason or NO_IMAGE)
-        return dict({"error": error, "read_only": True, "scene_changed": False},
-                    **({"side_effects": side_effects} if side_effects else {}))
+        result = dict({"error": error, "read_only": True, "scene_changed": False},
+                      **({"side_effects": side_effects} if side_effects else {}))
+        if said := failure_reports.for_agent(record["receipt"]):   # Why, in Blender's words.
+            result["reports"] = said
+        return result
     if scene_queries.document_epoch() != context["epoch"]:
         pending.discard()
         return {"error": "Document IDs were replaced during the look; search the scene and view again",

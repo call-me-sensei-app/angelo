@@ -94,28 +94,12 @@ class CommittedTransfers:
     pre_cleanup_keep_ids: tuple
 
 
-class _EngineRollback:
-    """An ordinary settings-journal row backed by one exact native engine right."""
-
-    def __init__(self, owner, right):
-        self.owner, self.right = owner, right
-        self.needed = True
-
-    @property
-    def value(self):
-        return None
-
-    @value.setter
-    def value(self, _previous):
-        if self.needed:
-            self.owner.engine_apply(self.right, rollback=True)
-
-
 class CommitScope:
-    def __init__(self, controller, call, preparation, bridge, scope):
-        from .program_storage import current_main_pointer
+    def __init__(self, controller, call, preparation, bridge, scope, settings_undo):
+        from .program_cleanup import current_main_pointer
         self.controller, self.call, self.preparation = controller, call, preparation
         self.bridge, self.native_scope = bridge, scope
+        self.settings_undo = settings_undo
         self.job, self.backend = preparation.job, preparation.job.backend
         self.job_id = self.job.id
         self.document, self.main_pointer = preparation.document, current_main_pointer()
@@ -123,17 +107,22 @@ class CommitScope:
         self.created_collections = set()
         self.sealed = False
         self.approved_deletions = dict(preparation.approved_deletions)
-        self.approved_engine = None
+        from .program_preimages import written_settings
+        from .program_transfers import COMPUTED, settings_steps
         scene = preparation.binding.get("scene")
-        for operation in (preparation.approved_program or {}).get("operations", ()):
-            if (scene is not None and operation["target"] == scene["handle"]
-                    and operation["kind"] in {"property_set", "property_keyframe"}
-                    and "render.engine" in operation["parameters"]["values"]):
-                self.approved_engine = operation["parameters"]["values"]["render.engine"]
+        # Only an authored engine is approved: a kernel-computed engine fails the transfer closed.
+        self.approved_engines = iter(
+            value for operation in (preparation.approved_program or {}).get("operations", ())
+            for reference, path, value in settings_steps(operation)
+            if scene is not None and reference == scene["handle"] and path == "render.engine"
+            and value is not COMPUTED)
+        if written_settings(preparation.approved_program or {}) and not settings_undo:
+            from .program_undo import settings_undo_refusal
+            raise ProgramError(str(settings_undo_refusal()), code="UNSUPPORTED")
 
     def retain_stage_residue(self):
         """Hand failed registration evidence off before the native lease closes."""
-        from .program_storage import retain_native_residue
+        from .program_cleanup import retain_native_residue
         self.check()
         try:
             remaining, unknown, error = _stage_residue_rows(self.bridge.stage_residue(self.native_scope))
@@ -148,7 +137,7 @@ class CommitScope:
 
     def stage_owned_ids(self):
         """Resolve only the native loader's admitted identities, including Keys."""
-        from .program_storage import _bpy, _main_ids, retain_native_residue
+        from .program_cleanup import _bpy, _main_ids, retain_native_residue
         self.check()
         rows = []
         try:
@@ -162,9 +151,9 @@ class CommitScope:
         try:
             current = _main_ids()
             # This native Main family has no public remove() and is omitted by _main_ids.
-            current.update((block.as_pointer(), block) for block in getattr(_bpy().data, "shape_keys", ()))
-            resolved = tuple(current[pointer] for pointer, uid, kind in rows
-                             if pointer in current and (_uid(current[pointer]), current[pointer].id_type) == (uid, kind))
+            current.update((_uid(block), block) for block in getattr(_bpy().data, "shape_keys", ()))
+            resolved = tuple(block for address, uid, kind in rows if (block := current.get(uid)) is not None
+                             and block.id_type == kind and block.as_pointer() == address)
             if len(resolved) != len(rows):
                 raise ValueError("An admitted native stage identity could not be resolved")
             return resolved
@@ -208,11 +197,12 @@ class CommitScope:
                 or set(stage.extras.get("deleted", ())) != set(self.approved_deletions)):
             raise ProgramError("Staged deletion differs from the original approved targets", code="OWNERSHIP")
         for reference, original in self.approved_deletions.items():
-            if identity(stage.originals.get(reference)) != identity(original):
+            found = stage.originals.get(reference)
+            if found is None or _uid(found) != _uid(original) or found != original:
                 raise ProgramError("A staged deletion no longer names its approved original Object", code="OWNERSHIP")
 
     def _delete_uncertainty(self, method, message):
-        from .program_storage import retain_native_residue
+        from .program_cleanup import retain_native_residue
         error = ProgramError(message, code="CLEANUP_FAILED")
         error.partial_changes_possible = True
         if method == "delete_stage" or method == "delete_created_collections" and self.created_collections:
@@ -239,7 +229,7 @@ class CommitScope:
             raise self._delete_uncertainty(method, "Native deletion returned no exact effect receipt") from failure
         if (method in {"delete_stage", "delete_created_collections"} and result["kernel_called"] is True
                 and result.get("scope_valid_after") is True):
-            from .program_storage import retire_native_receipt
+            from .program_cleanup import retire_native_receipt
             retire_native_receipt(self.document, self.main_pointer, removed)
         if not result["success"] or result["remaining"]:
             message = result.get("error")
@@ -252,7 +242,7 @@ class CommitScope:
             error.cleanup_pending = bool(result["remaining"])
             error.partial_changes_possible = bool(result["kernel_called"] or result["remaining"])
             if method in {"delete_stage", "delete_created_collections"} and result["remaining"]:
-                from .program_storage import retain_native_residue
+                from .program_cleanup import retain_native_residue
                 if method == "delete_created_collections":
                     remaining = [row for row in remaining if row in self.created_collections]
                 cleanup = retain_native_residue(remaining, (), message, document=self.document,
@@ -307,44 +297,29 @@ class CommitScope:
 
     def delete_created_collections(self, roots):
         roots = tuple(roots)
-        known = {pointer: (uid, kind) for pointer, uid, kind in map(identity, roots)
+        known = {uid: kind for pointer, uid, kind in map(identity, roots)
                  if (pointer, uid, kind) in self.created_collections}
         try:
             return self._delete("delete_created_collections", roots)
         except Exception:
             # Only actual collections created by this native owner enter the
             # protected registry. Artist Object deletion has no such retry path.
-            from .program_storage import _owned_cleanup_ids, retain_cleanup
+            from .program_cleanup import _owned_cleanup_ids, retain_cleanup
             live = _owned_cleanup_ids(known) if known else {}
-            retain_cleanup({pointer: known[pointer] for pointer in live}, reason="Native created-Collection cleanup retained owned IDs")
+            retain_cleanup({uid: known[uid] for uid in live}, reason="Native created-Collection cleanup retained owned IDs")
             raise
 
-    def engine_transfer(self, scene, expected, target, journal):
+    def replay_engine(self, scene, target):
+        """Consume the approved engine writes in order through the one-use native right."""
         self.check()
-        if scene is not self.backend.scene or self.approved_engine is None or target != self.approved_engine:
+        if scene is not self.backend.scene or target != next(self.approved_engines, None):
             raise ProgramError("The engine transfer differs from the original approved Scene change", code="OWNERSHIP")
-        right = self.bridge.engine_prepare(self.native_scope, scene, expected, target)
-        rollback = _EngineRollback(self, right)
-        journal.append((rollback, "value", expected))
-        try:
-            self.engine_apply(right)
-        except ProgramError as error:
-            effect = getattr(error, "native_engine_result", None)
-            if isinstance(effect, dict) and effect.get("setter_called") is False:
-                rollback.needed = False
-            raise
-
-    def engine_apply(self, right, *, rollback=False):
-        self.check()
-        result = self.bridge.engine_apply(self.native_scope, right, rollback)
+        right = self.bridge.engine_prepare(self.native_scope, scene, scene.render.engine, target)
+        result = self.bridge.engine_apply(self.native_scope, right, False)
         if not isinstance(result, dict) or result.get("success") is not True:
             message = ((result.get("error") or result.get("callback_error") or "Native engine transfer failed")
                        if isinstance(result, dict) else "Native engine transfer returned no effect receipt")
-            error = ProgramError(str(message), code="INTERNAL_ERROR")
-            error.native_engine_result = result
-            error.partial_changes_possible = True
-            raise error
-        return result
+            raise ProgramError(str(message), code="INTERNAL_ERROR")
 
     def record_transfer(self, staged, live, reason, occurrence=""):
         self.check()
@@ -362,9 +337,9 @@ class CommitScope:
         deleted = set(self.approved_deletions)
         targets = [(reference, identity(block)) for reference, block in stage.originals.items()
                    if reference not in deleted]
-        created = {int(block.as_pointer()) for block in new_objects}
+        created = {_uid(block) for block in new_objects}
         targets.extend(("$" + alias.lstrip("$"), identity(block)) for alias, block in stage.context.aliases.items()
-                       if int(block.as_pointer()) in created)
+                       if _uid(block) in created)
         for reference, staged in stage.objects.items():
             if reference not in deleted:
                 live = stage.originals[reference]
@@ -383,13 +358,13 @@ class CommitScope:
 
 
 @contextmanager
-def bind(controller, call, preparation, bridge, scope):
+def bind(controller, call, preparation, bridge, scope, *, settings_undo=False):
     """Bind one exact backend through commit and cleanup, before native finish."""
     if call.native_preparation is not preparation or preparation.job is None or active() is not None:
         raise ProgramError("Native commit scope binding requires its exact preparation owner", code="OWNERSHIP")
     if any(not callable(getattr(bridge, name, None)) for name in _API):
         raise ProgramError("This binary lacks the required native commit rights", code="RECOVERY_REQUIRED")
-    owner = CommitScope(controller, call, preparation, bridge, scope)
+    owner = CommitScope(controller, call, preparation, bridge, scope, settings_undo)
     if getattr(owner.backend, "_native_commit_scope", None) is not None:
         raise ProgramError("The backend already owns a native commit scope", code="OWNERSHIP")
     owner.backend._native_commit_scope = owner

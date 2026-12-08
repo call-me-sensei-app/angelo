@@ -20,6 +20,8 @@ struct Depsgraph;
 struct ImBuf;
 struct Mesh;
 struct Render;
+struct RenderEngine;
+struct TextureMarginReplay;
 
 struct BakeImage {
   struct Image *image;
@@ -31,6 +33,17 @@ struct BakeImage {
 
   /* For associating render result layer with image. */
   char render_layer_name[RE_MAXNAME];
+
+  /* Angelo: the destination as the bake found it before sampling (#angelo_destination_record): the image's session
+   * UID, its pixel revision (#BKE_image_angelo_pixel_revision: painting, a script's pixels, a resize; never moved by a
+   * buffer freed and read again, as Cycles' bake sync does to file-backed images) and its source revision
+   * (`angelo_source_revision`: reload, replace, packing, a changed file, a tile added, removed or filled). The result
+   * is written only into that image, unchanged since (#bake_targets_output_internal). `angelo_recorded` false:
+   * nothing recorded. */
+  uint32_t angelo_image_uid;
+  uint64_t angelo_revision;
+  uint64_t angelo_source_revision;
+  bool angelo_recorded;
 };
 
 struct BakeTargets {
@@ -83,7 +96,17 @@ bool RE_bake_engine(struct Render *re,
                     const BakeTargets *targets,
                     eScenePassType pass_type,
                     int pass_filter,
-                    float result[]);
+                    float result[],
+                    struct RenderEngine **kept_engine = nullptr);
+
+/**
+ * Angelo: free the engine #RE_bake_engine left in `*kept_engine` for the next pass of the same bake (one session for
+ * every pass: the scene synced and kernels loaded once, then only what a pass changes updated), and clear it. Does
+ * nothing when none is kept.
+ */
+void RE_bake_engine_release(struct RenderEngine **kept_engine);
+/** Angelo: whether the scene's render engine keeps its session across a bake's passes (Cycles). */
+bool RE_bake_engine_keeps_session(const struct Render *re);
 
 /* `bake.cc` */
 
@@ -117,7 +140,8 @@ void RE_bake_margin(struct ImBuf *ibuf,
                     char margin_type,
                     const Mesh *mesh,
                     StringRef uv_layer,
-                    const float uv_offset[2]);
+                    const float uv_offset[2],
+                    TextureMarginReplay *replay = nullptr);
 
 void RE_bake_normal_world_to_object(const BakePixel pixel_array[],
                                     size_t pixels_num,

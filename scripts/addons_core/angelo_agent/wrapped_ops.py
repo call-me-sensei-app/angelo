@@ -22,13 +22,17 @@ import json
 import re
 from types import MappingProxyType
 
-from . import read_only, wrapped_op_budget
-from .action_schemas import VALIDATED_OPERATIONS, _mutations
-from .wrapped_op_modules import MODULES
+from . import read_only, wrapped_op_budget, wrapped_op_cost, wrapped_op_params
+from .wrapped_op_modules import AGENT_KINDS, MODULES
 
 REQUIRED = frozenset({"kind", "operator", "source", "target", "mode", "parameters", "map", "reads_only", "creates",
                       "mutates", "input_bound", "checks", "guide"})
-OPTIONAL = frozenset({"new_ids", "creates_if", "receipt", "job_kind", "job_if", "levers"})
+OPTIONAL = frozenset({"new_ids", "creates_if", "receipt", "job_kind", "job_if", "levers", "target_property", "facts",
+                      "keeps_geometry", "measure", "cost", "price"})
+# Families program_commit carries that no native kind writes: an existing pose-bone constraint's settings
+# (bone_state.transfer_pose_constraints), which retarget changes when it switches a target's IK off for baked keys.
+COMMIT_ONLY = frozenset({"pose_constraints"})
+GEOMETRY_FAMILIES = frozenset({"mesh", "curve", "data"})   # derived_geometry.GEOMETRY_FAMILIES
 
 KIND = re.compile(r"^[a-z][a-z0-9_]{1,47}$")
 OPERATOR = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$")        # bpy.ops idname: module.name
@@ -51,7 +55,16 @@ ID_TYPES = frozenset({   # OBJECT is left out: only ``creates`` may add objects.
     "MOVIECLIP", "NODETREE", "PAINTCURVE", "PALETTE", "PARTICLE", "POINTCLOUD", "SCENE", "SCREEN", "SOUND",
     "SPEAKER", "TEXT", "TEXTURE", "VOLUME", "WINDOWMANAGER", "WORKSPACE", "WORLD"})
 
-FAMILIES = frozenset(family for families in _mutations.values() for family in families)   # What a journal records.
+
+
+@functools.cache
+def families():
+    """The families a program journal records (``action_schemas._mutations``). Read on first use: ``action_schemas``
+    imports this module to add the agent's wrapped kinds to the program's kinds."""
+    from .action_schemas import NATIVE_MUTATIONS
+    return frozenset(family for names in NATIVE_MUTATIONS.values() for family in names) | COMMIT_ONLY
+
+
 CREATES = (frozenset({"object"}), frozenset({"children"}), frozenset({"object", "children"}),
            frozenset({"object_with_children"}))
 _COLLECTIONS = (set, frozenset, tuple, list)
@@ -85,9 +98,9 @@ def _check_writes(declaration):
     reads_only, creates = declaration["reads_only"], declaration["creates"]
     if not isinstance(reads_only, bool):
         raise ValueError("reads_only is True or False")
-    mutates = _names(declaration["mutates"], FAMILIES)
+    mutates = _names(declaration["mutates"], families())
     if mutates is None:
-        raise ValueError("mutates names journaled families only: %s" % ", ".join(sorted(FAMILIES)))
+        raise ValueError("mutates names journaled families only: %s" % ", ".join(sorted(families())))
     if creates is not None and (not isinstance(creates, (set, frozenset)) or frozenset(creates) not in CREATES):
         raise ValueError("creates is None or one of %s" % ", ".join(str(sorted(c)) for c in CREATES))
     new_ids = None
@@ -120,6 +133,7 @@ def _check_parameters(declaration):
             and isinstance(schema.get("properties"), dict)
             and all(isinstance(spec, dict) for spec in schema["properties"].values())):
         raise ValueError("parameters is a JSON Schema object with additionalProperties false")
+    wrapped_op_params.check_schema(schema)   # Only keywords the runner enforces; every default validates.
     try:
         json.dumps(schema, allow_nan=False)
     except (TypeError, ValueError):
@@ -139,6 +153,26 @@ def _check_parameters(declaration):
         raise ValueError("receipt is a function (after) -> dict")
     if not isinstance(declaration["guide"], str) or not KIND.match(declaration["guide"]):
         raise ValueError("guide is a feature_guide id")
+    if "facts" in declaration and not callable(declaration["facts"]):
+        raise ValueError("facts is a function (objects) -> dict of the operation's own snapshot facts")
+    if "price" in declaration and not callable(declaration["price"]):
+        raise ValueError("price is a function (view) -> seconds on this stage that the runner's own terms don't see")
+    if "measure" in declaration and not callable(declaration["measure"]):
+        raise ValueError("measure is a function (objects) -> {measure: count} of what the operator iterates")
+    written = [spec["object_type"] for spec in wrapped_op_params.handle_specs(schema) if spec["role"] == "write"]
+    if "keeps_geometry" in declaration and not (
+            declaration["keeps_geometry"] is True and set(declaration["mutates"]) & GEOMETRY_FAMILIES
+            and declaration["target"] == "MESH" and all(kind == "MESH" for kind in written)):
+        raise ValueError("keeps_geometry is True, for a mesh operation (its target and write handles meshes) that "
+                         "writes mesh data but never moves or reconnects a point (the runner proves it on every call)")
+    target = declaration.get("target_property")
+    if target is not None:
+        spec = schema["properties"].get(target) if isinstance(target, str) else None
+        if declaration["target"] is None:
+            raise ValueError("target_property needs a target type: a scene-level operation has no target to pass")
+        if not spec or spec.get("type") != "string" or "handle" in spec or "default" in spec:
+            raise ValueError("target_property names a string parameter, with no handle or default, that the "
+                             "operation's target fills")
 
 
 def check(declaration, job_kinds, taken):
@@ -156,6 +190,7 @@ def check(declaration, job_kinds, taken):
     _check_parameters(declaration)
     _check_writes(declaration)
     wrapped_op_budget.check_declaration(declaration, job_kinds)
+    wrapped_op_cost.check_cost(declaration)
 
 
 def register(declarations, job_kinds=None, taken=None):
@@ -163,7 +198,9 @@ def register(declarations, job_kinds=None, taken=None):
     down; functions kept); ValueError naming the kind for the first declaration that breaks Part E."""
     if job_kinds is None:
         from .job_spec import KINDS as job_kinds
-    taken = set(VALIDATED_OPERATIONS if taken is None else taken)   # The read-only copy (2.0.0's rule).
+    if taken is None:
+        from .action_schemas import NATIVE_KINDS as taken   # The program's own kinds, as they registered.
+    taken = set(taken)
     operations = {}
     for declaration in declarations:
         kind = declaration.get("kind") if isinstance(declaration, dict) else None
@@ -185,14 +222,25 @@ def registry():
     return MappingProxyType(register(declarations))
 
 
+def agent_kinds(operations=None):
+    """The registered kinds the agent may call (``wrapped_op_modules.AGENT_KINDS``), in that order. ValueError for a
+    listed kind that is not registered: a lane cannot enable what never passed registration."""
+    operations = registry() if operations is None else operations
+    missing = [kind for kind in AGENT_KINDS if kind not in operations]
+    if missing:
+        raise ValueError("AGENT_KINDS lists kinds no module declares: %s" % ", ".join(missing))
+    return tuple(AGENT_KINDS)
+
+
 def model_schema(kind, operations=None):
     """The registered operation's parameters as plain JSON, a fresh copy each call (``read_only.thawed``): what a model
-    is sent about it, never the frozen copy (a JSON encoder refuses it) nor the declaring module's own dict.
+    is sent about it (its lookup), never the frozen copy (a JSON encoder refuses it) nor the declaring module's dict.
     ValueError for a kind that is not registered."""
     operations = registry() if operations is None else operations
     if kind not in operations:
         raise ValueError("no wrapped operation %r" % (kind,))
-    return read_only.thawed(operations[kind]["parameters"])
+    # Handles in the program's form, the target_property left out (wrapped_op_params.agent_schema).
+    return wrapped_op_params.agent_schema(read_only.thawed(operations[kind]))
 
 
 def admit(kind, measured, parameters=None, operations=None):

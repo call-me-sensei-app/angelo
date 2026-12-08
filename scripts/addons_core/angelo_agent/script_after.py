@@ -230,7 +230,8 @@ def motion(window, result, changes, touched=None, index=None):
     """Add ``motion`` (``motion_facts.after_edit``) for the objects the script added or changed that move in time:
     those its change list names, then those Blender's own updates show it changed (``touched``, and its pending
     update evaluated here, as the read would first), which the change list's caps can leave out. ``index``: the
-    scene's objects by name (``named``), when the caller built it."""
+    scene's objects by name (``named``), when the caller built it. If this pending update deletes the sole edited
+    object before ``after_edit`` captures it, the optional ``motion`` field is omitted."""
     from .change_feed import collecting
     from .motion_facts import after_edit, changed_names
     try:

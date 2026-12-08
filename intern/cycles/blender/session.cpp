@@ -482,7 +482,11 @@ void BlenderSession::render_frame_finish()
   b_rlay_name = "";
   b_rview_name = "";
 
-  if ((b_render->mode & blender::R_PERSISTENT_DATA) == 0) {
+  /* Angelo: a bake whose engine Blender keeps for its next pass (object.bake's angelo_passes) keeps the sync and the
+   * device too, as Persistent Data does: the next pass bakes in this session without syncing the scene again. */
+  if ((b_render->mode & blender::R_PERSISTENT_DATA) == 0 &&
+      (b_engine.flag & blender::RE_ENGINE_BAKE_KEPT) == 0)
+  {
     /* Free the sync object so that it can properly dereference nodes from the scene graph before
      * the graph is freed. */
     sync.reset();
@@ -490,9 +494,29 @@ void BlenderSession::render_frame_finish()
     session->device_free();
   }
 
+  /* Angelo: a bake (Blender's bake targets set) whose result is read back from disk here fails when a read fails,
+   * reported by the engine as bake() reports, never onto the Render Result the bake shares with the last render: a
+   * tile read after another failed would otherwise leave its texels unwritten while the bake succeeded. */
+  const bool baking = b_engine.bake.targets != nullptr;
+  /* Angelo: a bake whose tiles on disk include placeholders no render wrote (zeros written so the file is whole)
+   * fails, never taking those zeros for baked texels; a Stop is a cancel anyway. */
+  if (baking && session->wrote_placeholder_tiles() && !RE_engine_test_break(&b_engine)) {
+    RE_engine_report(&b_engine, 1 << 5, "Cycles left tiles of the bake unrendered; nothing was baked");
+    b_engine.flag |= blender::RE_ENGINE_BAKE_ERROR;
+  }
   for (const string_view filename : full_buffer_files_) {
+    /* Angelo: a bake stopped while its tiles are read back reads no further one (Blender then writes nothing);
+     * every file is still removed below. */
+    if (baking && RE_engine_test_break(&b_engine)) {
+      break;
+    }
     session->process_full_buffer_from_disk(filename);
-    if (check_and_report_session_error()) {
+    if (baking && session->progress.get_error()) {
+      RE_engine_report(&b_engine, 1 << 5, session->progress.get_error_message().c_str());
+      b_engine.flag |= blender::RE_ENGINE_BAKE_ERROR;
+      break;
+    }
+    if (!baking && check_and_report_session_error()) {
       break;
     }
   }
@@ -645,6 +669,13 @@ static bool bake_setup_pass(Scene *scene, const string &bake_type, const int bak
     return false;
   }
 
+  /* The bake's result is the scene's only pass (Cycles adds the bake's own auxiliary passes
+   * itself). With Persistent Data the scene keeps the passes of an earlier render, its own
+   * "Combined" among them, and Blender reads the bake's result by that name: it would read the
+   * render's pass, empty in a bake. Renders delete them the same way (sync_render_passes). */
+  const vector<Pass *> &scene_passes = scene->passes;
+  scene->delete_nodes(set<Pass *>(scene_passes.begin(), scene_passes.end()));
+
   /* Create pass. */
   Pass *pass = scene->create_node<Pass>();
   pass->set_name(ustring("Combined"));
@@ -665,6 +696,28 @@ static bool bake_setup_pass(Scene *scene, const string &bake_type, const int bak
   return true;
 }
 
+/* Why a bake found no target, from where the object sync left it out. Constants, so that the
+ * report is translated (sources.EXTRA_MSGIDS lists each). */
+static const char *bake_target_miss_message(const BlenderSync::BakeTargetMiss miss)
+{
+  switch (miss) {
+    case BlenderSync::BakeTargetMiss::NO_RAY_VISIBILITY:
+      return "Cycles does not render this object, so nothing was baked from it: all of its Ray "
+             "Visibility options under Visibility in Object Properties are off";
+    case BlenderSync::BakeTargetMiss::NOT_SHOWN:
+      return "Cycles does not render this object, so nothing was baked from it: it is not shown "
+             "in renders (Show In under Visibility, or Show Instancer under Instancing, in "
+             "Object Properties)";
+    case BlenderSync::BakeTargetMiss::NO_SURFACE:
+      return "Cycles does not render this object, so nothing was baked from it: it has no "
+             "surface Cycles can render";
+    case BlenderSync::BakeTargetMiss::NONE:
+    case BlenderSync::BakeTargetMiss::NOT_SYNCED:
+      break;
+  }
+  return "Cycles does not render this object, so nothing was baked from it";
+}
+
 void BlenderSession::bake(blender::Depsgraph &b_depsgraph_,
                           blender::Object &b_object,
                           const string &bake_type,
@@ -678,15 +731,37 @@ void BlenderSession::bake(blender::Depsgraph &b_depsgraph_,
   const SessionParams session_params = BlenderSync::get_session_params(
       b_engine, b_userpref, *b_scene, background, pixelsize);
 
+  /* Angelo: a sample range that leaves the bake no samples (a subset starting at or past them) renders nothing, and
+   * the disk writer skips empty tiles: the bake fails instead of leaving its texels as if baked. */
+  if (session_params.samples <= 0 ||
+      (session_params.use_sample_subset &&
+       (session_params.sample_subset_offset >= session_params.samples ||
+        session_params.sample_subset_length <= 0)))
+  {
+    RE_engine_report(&b_engine, 1 << 5, "The scene's sample range leaves the bake no samples; nothing was baked");
+    b_engine.flag |= blender::RE_ENGINE_BAKE_ERROR;
+    return;
+  }
+
+  /* Angelo: placeholder tiles the full-frame files hold are this bake's (#render_frame_finish, once after all its
+   * images): cleared at its first image only, so a later image's complete file never erases an earlier one's. */
+  if (b_engine.bake.image_id == 0) {
+    session->clear_placeholder_tiles();
+  }
+
   /* Initialize bake manager, before we load the baking kernels. */
   scene->bake_manager->set_baking(scene, true);
+  /* Angelo: its kernel data names the bake target's object (BakeManager::device_update), computed only when tagged.
+   * A session kept across passes (object.bake's angelo_passes) bakes from one source, then the next: each bake
+   * finds its own target. */
+  scene->bake_manager->tag_update();
 
   session->set_display_driver(nullptr);
   session->set_output_driver(make_unique<BlenderOutputDriver>(b_engine));
   session->full_buffer_written_cb = [&](string_view filename) { full_buffer_written(filename); };
 
   /* Sync scene. */
-  sync->set_bake_target(b_object);
+  sync->set_bake_target(b_object, *b_depsgraph);
   sync->sync_camera(*b_render, width, height, "");
   sync->sync_data(*b_render,
                   *b_depsgraph,
@@ -701,6 +776,19 @@ void BlenderSession::bake(blender::Depsgraph &b_depsgraph_,
    * (for passed which do not support denoising). */
   Integrator *integrator = scene->integrator;
   const bool was_denoiser_enabled = integrator->get_use_denoise();
+
+  /* Angelo: what bake_setup_pass changes for this bake's pass, put back after it, as the denoiser is. Blender bakes
+   * several passes in one session (object.bake's angelo_passes: the scene is synced once), and a pass must start
+   * from the synced state, never from the previous pass's (a Combined bake without Emit would leave emission off
+   * for the next pass). A bake in a fresh session finds and leaves the same values. */
+  const bool was_direct = integrator->get_use_direct_light();
+  const bool was_indirect = integrator->get_use_indirect_light();
+  const bool was_diffuse = integrator->get_use_diffuse();
+  const bool was_glossy = integrator->get_use_glossy();
+  const bool was_transmission = integrator->get_use_transmission();
+  const bool was_emission = integrator->get_use_emission();
+  Film *film = scene->film;
+  const bool was_approximate_catcher = film->get_use_approximate_shadow_catcher();
 
   /* Add render pass that we want to bake, and name it Combined so that it is
    * used as that on the Blender side. */
@@ -732,6 +820,10 @@ void BlenderSession::bake(blender::Depsgraph &b_depsgraph_,
   const bool was_shadow_catcher = (bake_object) ? bake_object->get_is_shadow_catcher() : false;
   if (bake_object && bake_type == "SHADOW") {
     bake_object->set_is_shadow_catcher(true);
+    /* Angelo: tagged, so the scene recounts its shadow catchers. A fresh session's sync has just tagged every object;
+     * a session kept from the bake's previous pass (object.bake's angelo_passes) has not, and the change would go
+     * unseen (no shadow catcher pass data, a Shadow map wrong, and the passes after it too). */
+    bake_object->tag_update(scene);
   }
 
   if (bake_object && !session->progress.get_cancel()) {
@@ -756,14 +848,44 @@ void BlenderSession::bake(blender::Depsgraph &b_depsgraph_,
     session->wait();
   }
 
+  /* A device error (kernels that failed to load or compile, memory) ends the session without
+   * baking anything: report it and fail the bake, or Blender writes the empty result. The render
+   * path reports through update_status_progress, which baking does not use. Each bake reports its
+   * own error: not check_and_report_session_error, which skips a message an earlier render already
+   * reported (Persistent Data keeps this session) and writes it onto the Render Result, which the
+   * bake shares with the last render. 1 << 5 is RPT_ERROR, as there. */
+  if (session->progress.get_error()) {
+    RE_engine_report(&b_engine, 1 << 5, session->progress.get_error_message().c_str());
+    b_engine.flag |= blender::RE_ENGINE_BAKE_ERROR;
+  }
+
+  /* No object of the synced scene is the bake target, although texels take their result from it
+   * (Blender bakes only such objects): Cycles does not render it, so nothing was baked. Fail with
+   * the reason the object sync recorded rather than let Blender write the empty result. A bake
+   * refused here before it started (no bake pass) cancels and keeps doing so. */
+  if (!bake_object && !session->progress.get_cancel()) {
+    RE_engine_report(&b_engine, 1 << 5, bake_target_miss_message(sync->get_bake_target_miss()));
+    b_engine.flag |= blender::RE_ENGINE_BAKE_ERROR;
+  }
+
   /* Restore object state. */
-  if (bake_object) {
+  if (bake_object && bake_object->get_is_shadow_catcher() != was_shadow_catcher) {
     bake_object->set_is_shadow_catcher(was_shadow_catcher);
+    bake_object->tag_update(scene); /* Angelo: as above, for the next pass of a kept session. */
   }
 
   /* Restore the state of denoiser to before it was possibly disabled by the pass, so that the
    * next baking pass can use the original value. */
   integrator->set_use_denoise(was_denoiser_enabled);
+
+  /* Angelo: and the rest of what the pass set (see above). */
+  integrator->set_use_direct_light(was_direct);
+  integrator->set_use_indirect_light(was_indirect);
+  integrator->set_use_diffuse(was_diffuse);
+  integrator->set_use_glossy(was_glossy);
+  integrator->set_use_transmission(was_transmission);
+  integrator->set_use_emission(was_emission);
+  film->set_use_approximate_shadow_catcher(was_approximate_catcher);
 }
 
 void BlenderSession::synchronize(blender::Depsgraph &b_depsgraph_)
@@ -977,6 +1099,12 @@ void BlenderSession::view_draw(const int w, const int h)
 
   /* draw */
   session->draw();
+
+  /* Angelo: a session that failed shows its error, never a view still preparing
+   * (RenderEngine::angelo_first_result_pending, set by the display driver's draw). */
+  if (session->progress.get_error()) {
+    b_engine.angelo_first_result_pending = false;
+  }
 }
 
 void BlenderSession::get_status(string &status, string &substatus)

@@ -128,7 +128,7 @@ class ConnectionSweeps(Hosted):
                      "RuntimeError": RuntimeError, "Text": str, "n_": str, "threading": __import__("threading"),
                      "runtime_bindings": SimpleNamespace(retire_connection=lambda identity: None),
                      # No connection shares this key (shared_keys_ui; pinned by test_native_gemini_connection.py).
-                     "shared_keys_ui": SimpleNamespace(in_use=lambda identity: False, share=lambda identity: None)}
+                     "shared_keys_ui": SimpleNamespace(in_use=lambda identity: False, share=lambda identity, check=True: None)}
         exec(textwrap.dedent(_function(UI, "replace_connection_key")), namespace)
         namespace["replace_connection_key"]({"id": "conn"}, "sk-test")
         self.assertEqual(namespace["_memory_keys"].get("conn"), "sk-test")
@@ -138,11 +138,23 @@ class ConnectionSweeps(Hosted):
         self.mirror.state["connection_id"] = self.mirror._pins["connection_id"] = "conn"   # As Angelo pinned it.
         self.mirror.invalidate_runtime("other")
         self.mirror.busy = True
+        emitted, emit = [], self.mirror.emit
+        self.mirror.emit = lambda kind, data=None: emitted.append((kind, data)) or emit(kind, data)
         self.mirror.invalidate_runtime("conn")   # The sweep's own Stop ends a busy turn; its kill follows.
+        self.mirror.emit = emit
         self.assertEqual(self.killed, [])
+        self.assertEqual(emitted, [], "as on R3 and 2.2.0: no row from the removal (#101 is window-chat scope)")
         self.mirror.busy = False
         self.mirror.invalidate_runtime()
         self.assertEqual(self.killed, [self.session])
+
+    def test_every_stop_on_a_worker_chat_forwards_its_notice_as_on_r3(self):
+        """Review of ac943c559fb: the window chat's one-closing-row mark (turn_end.closed) never applies to the lead's
+        mirror of a worker chat; each Stop click forwards its notice, as R3 and 2.2.0."""
+        from angelo_agent.stop_notice import person_stop
+        self.mirror.busy = True
+        self.assertIsNotNone(person_stop(self.mirror))
+        self.assertIsNotNone(person_stop(self.mirror), "a second click too")
 
     def test_a_restore_badges_nothing_and_never_raises_for_a_worker_chat(self):
         from angelo_agent.checkpoint_review_ui import mark_scene_history

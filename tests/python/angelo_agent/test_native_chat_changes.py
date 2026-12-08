@@ -153,7 +153,7 @@ class ChatChangeTests(unittest.TestCase):
         view = (ROOT / "scripts/addons_core/angelo_agent/chat_view.py").read_text(encoding="utf-8")
         self.assertIn("chat_guard.call(\"The change summary\", change_counts", view)
         self.assertIn("chat_guard.draw_plain(state, saved, hits_at, role, message, rows, key, error,", view)
-        self.assertIn("_errors[area.as_pointer()] = chat_guard.errors()", view)   # -2 N10: every chat's failures.
+        self.assertIn("_errors[area.session_uid] = chat_guard.errors()", view)   # -2 N10: every chat's failures.
         self.assertIn("chat_guard.call(\"The workspace cards\", native_cards, controller)", view)   # M2.
         self.assertIn("chat_guard.checked(list(blocks) + chat_blocks.cards(", view)
         self.assertIn("gpu.matrix.push_pop():   # Popped even when drawing raises.", view)   # M5.
@@ -166,7 +166,7 @@ class ChatChangeTests(unittest.TestCase):
         from angelo_agent import chat_guard
         view = (ROOT / "scripts/addons_core/angelo_agent/chat_view.py").read_text(encoding="utf-8")
         self.assertIn("chat_guard.begin_draw()", view)
-        self.assertIn("_errors[area.as_pointer()] = chat_guard.errors()", view)
+        self.assertIn("_errors[area.session_uid] = chat_guard.errors()", view)
         self.assertIn('last_error = "; ".join(error for error in _errors.values() if error) or None', view)
         self.assertNotIn("last_error = None\n    except", view)
         chat_guard.begin_draw()
@@ -299,24 +299,54 @@ class ChatChangeTests(unittest.TestCase):
                                   "a draw's count of 50 kept reports")
 
     def test_a_plain_approval_keeps_its_answer_when_a_row_cannot_be_drawn(self):
-        """-3 L1: the buttons are registered before the rows are drawn."""
+        """-3 L1: Decline stays whatever a row does; Approve only after every row drew (disclosure_gate, 2.2.0)."""
         import sys
         from types import ModuleType, SimpleNamespace
         from unittest.mock import patch
         from angelo_agent import chat_guard
-        pressed = []
+        events = []
         card_draw = ModuleType("angelo_agent.chat_card_draw")
         card_draw.BUTTON_Y = 8
-        card_draw._button = lambda state, x, y, label, action, ident, style: pressed.append(action) or x + 100
+        card_draw._button = lambda state, x, y, label, action, ident, style: events.append(action) or x + 100
         view = ModuleType("angelo_agent.chat_view")
         view.TEXT = (1, 1, 1, 1)
-        view.text = lambda *args: 1 / 0
+
+        def draw_row(value, x, y, size, color, *, shaped):
+            events.append((value, x, y, size, color, shaped))
+            if value == "Move Cube":
+                raise RuntimeError("row renderer failed")
+
+        view.text = draw_row
         text_module = ModuleType("angelo_agent.ui_text")
         text_module.iface_ = lambda value: value
-        with patch.dict(sys.modules, {"angelo_agent.chat_card_draw": card_draw, "angelo_agent.chat_view": view,
-                                      "angelo_agent.ui_text": text_module}):
-            chat_guard.draw_approval({}, SimpleNamespace(id="c1"), True, [("Move Cube", 0)], 200, 0, 12, 18)
-        self.assertEqual(pressed, ["approve", "decline"])
+        rows = [("Move Cube", 0), ("To 1 m", 0)]
+        shown = {"message_viewport": (0, 0, 400, 400)}   # The card wholly inside the transcript's viewport.
+        with (patch.dict(sys.modules, {"angelo_agent.chat_card_draw": card_draw, "angelo_agent.chat_view": view,
+                                       "angelo_agent.ui_text": text_module}),
+              patch.object(chat_guard, "_drawing", []), patch.object(chat_guard, "_logged", set())):
+            chat_guard.draw_approval(dict(shown), SimpleNamespace(id="c1"), True, rows, 200, 0, 12, 18)
+            self.assertEqual("A plain approval row: RuntimeError: row renderer failed", chat_guard.errors())
+        # A row that could not be drawn takes Approve away (disclosure_gate: nothing is approved unseen, 2.2.0) and
+        # never Decline: the request still has an answer.
+        self.assertEqual([("Move Cube", 32, 182, 12, view.TEXT, False), ("To 1 m", 32, 164, 12, view.TEXT, False),
+                          "decline"], events)
+        events.clear()
+        with (patch.dict(sys.modules, {"angelo_agent.chat_card_draw": card_draw, "angelo_agent.chat_view": view,
+                                       "angelo_agent.ui_text": text_module}),
+              patch.object(chat_guard, "_drawing", []), patch.object(chat_guard, "_logged", set())):
+            chat_guard.draw_approval(dict(shown), SimpleNamespace(id="c1"), True, [("To 1 m", 0)], 200, 0, 12, 18)
+            chat_guard.draw_approval(dict(shown), SimpleNamespace(id="c2"), True, rows[1:] * 20, 200, 0, 12, 18)
+            # Drawn but scrolled away: the row's baseline (182) is above the transcript's viewport, or its top is cut
+            # by it, or no viewport was measured: Decline only (Codex c20323b5aa7 MUST 3).
+            for viewport in ((0, 0, 400, 150), (0, 0, 400, 190), None):
+                chat_guard.draw_approval({"message_viewport": viewport}, SimpleNamespace(id="c3"), True,
+                                         [("To 1 m", 0)], 200, 0, 12, 18)
+            # Under the Rules page drawn over the transcript: Decline only.
+            chat_guard.draw_approval({"message_viewport": (0, 0, 400, 400), "covers": [((12, 170, 376, 230), float("inf"))]},
+                                     SimpleNamespace(id="c4"), True, [("To 1 m", 0)], 200, 0, 12, 18)
+        self.assertEqual(["approve", "decline"], [e for e in events if isinstance(e, str)][:2])   # All drawn: both.
+        self.assertEqual(["approve", "decline", "decline", "decline", "decline", "decline", "decline"],
+                         [e for e in events if isinstance(e, str)])   # Cut, scrolled away or unmeasured: Decline.
 
     def test_a_message_that_is_no_record_is_a_plain_row(self):
         """-2 N5: the row's identity was read outside its guard, so a message that is no dict stopped the chat."""
@@ -333,7 +363,7 @@ class ChatChangeTests(unittest.TestCase):
     def test_chat_summary_uses_the_shared_definition(self):
         # chat_view draws with GPU modules; the popup's behaviour is exercised in
         # test_native_dispatch_fixes, which runs its actual draw code.
-        source = (ROOT / "scripts/addons_core/angelo_agent/chat_view.py").read_text()
+        source = (ROOT / "scripts/addons_core/angelo_agent/chat_view.py").read_text(encoding="utf-8")
         self.assertIn("from .chat_changes import change_counts", source)
         self.assertNotIn("def change_counts", source)
 

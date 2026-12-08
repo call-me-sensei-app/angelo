@@ -51,7 +51,8 @@ import os
 import types
 from contextlib import contextmanager
 
-from .key_store import SERVICE, KeyStoreError, KeyStoreUnavailable, decode_secret, encode_secret
+from .key_store import (MUTATION_CONFIRMED, MUTATION_MAYBE, MUTATION_NONE, SERVICE, KeyStoreError,
+                        KeyStoreUnavailable, decode_secret, encode_secret)
 
 STORE = "Your keyring"
 SCHEMA = "org.angelo.ApiKey"
@@ -420,24 +421,34 @@ class SecretServiceStore:
         False: saved, but the keyring locked again before the read-back.
         """
         data = encode_secret(secret, STORE)
-        with self._session() as service:
-            collection = self.library.default_collection(service)
-            if not collection:
-                raise KeyStoreError("unavailable", self.no_collection)
-            try:
-                if self.library.collection_locked(collection):
-                    raise _locked(False)
-                self.library.create_item(collection, self._attributes(account), label, data)
-            finally:
-                self.library.release(collection)
+        creating = False
+        try:
+            with self._session() as service:
+                collection = self.library.default_collection(service)
+                if not collection:
+                    raise KeyStoreError("unavailable", self.no_collection, mutated=MUTATION_NONE)
+                try:
+                    if self.library.collection_locked(collection):
+                        raise _locked(False)
+                    creating = True
+                    self.library.create_item(collection, self._attributes(account), label, data)
+                    creating = False
+                finally:
+                    self.library.release(collection)
+        except KeyStoreError as error:
+            if error.mutated is None:
+                error.mutated = (MUTATION_MAYBE if creating and error.kind in {"timeout", "failed"}
+                                 else MUTATION_NONE)
+            raise
         try:
             stored = self.read(account)
         except KeyStoreError as error:
             if error.kind == "approval":
                 return False
+            error.mutated = MUTATION_CONFIRMED
             raise
         if stored != str(secret):
-            raise KeyStoreError("failed", "The saved API key did not read back")  # Never echo it.
+            raise KeyStoreError("failed", "The saved API key did not read back", mutated=MUTATION_MAYBE)  # Never echo it.
         return True
 
     def delete(self, account, interactive=False):

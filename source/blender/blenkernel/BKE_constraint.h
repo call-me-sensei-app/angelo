@@ -16,6 +16,7 @@ struct BlendDataReader;
 struct BlendWriter;
 struct Depsgraph;
 struct ID;
+struct Bone;
 struct Object;
 struct Scene;
 struct bConstraint;
@@ -163,6 +164,43 @@ const bConstraintTypeInfo *BKE_constraint_typeinfo_from_type(int type);
 void BKE_constraint_unique_name(struct bConstraint *con, ListBaseT<bConstraint> *list);
 
 /**
+ * Angelo: the roll about its own Y axis that brings the twist of `mat` within the directed range
+ * [min, max] (radians, looping as Limit Rotation's angles do); 0 when it is within, or undefined.
+ * The twist is read by swing-twist decomposition (`q = swing * twist`, the twist applied first)
+ * in `mat`'s frame anchored on its Y column (X the X column with its Y part taken out, or Y x Z
+ * where that vanishes; right-handed, so a mirror, shear or non-uniform scale does not bend it),
+ * against the rotation `ref` (nullptr: identity). It stays meaningful whatever the swing, short of
+ * a half turn where the twist is undefined: an Euler Y angle flips by half a turn past 90 degrees.
+ */
+float BKE_constraint_twist_y_correction(const float mat[4][4],
+                                        const float ref[3][3],
+                                        float min,
+                                        float max);
+/** Angelo: turn the columns of `mat` by `angle` about its own Y column's direction. */
+void BKE_constraint_roll_y(float mat[4][4], float angle);
+/**
+ * Angelo: the pose-space frame Swing Twist (Y) in Local space measures pose bone `pchan` (its
+ * `bone`) against when it inherits its parent's rotation: the parent's evaluated frame at their rest
+ * turn, each anchored on its Y axis. False when it has no parent, does not inherit rotation (then
+ * Blender's own Local space is used), or where undefined.
+ */
+bool BKE_constraint_twist_y_reference(const bPoseChannel *pchan,
+                                      const Bone *bone,
+                                      float r_ref[3][3]);
+/**
+ * Angelo: the twist about Y of `mat` against `ref` (nullptr: identity), each anchored on its Y axis,
+ * as `BKE_constraint_twist_y_correction` measures it. False where undefined (no Y column, no frame
+ * off it, or a half-turn swing).
+ */
+bool BKE_constraint_twist_y_angle(const float mat[4][4], const float ref[3][3], float *r_angle);
+/**
+ * Angelo: limit the twist of `mat` about its own Y axis to [min, max]
+ * (`BKE_constraint_twist_y_correction` against identity), applying only that roll: the
+ * location, the direction of Y and the basis (scale, a mirror, any shear) stay.
+ */
+void BKE_constraint_rotlimit_twist_y(float mat[4][4], float min, float max);
+
+/**
  * Allocate and duplicate a single constraint, outside of any object/pose context.
  */
 struct bConstraint *BKE_constraint_duplicate_ex(struct bConstraint *src, int flag, bool do_extern);
@@ -183,6 +221,22 @@ void BKE_constraints_free(ListBaseT<bConstraint> *list);
  * Free all constraints from a constraint-stack.
  */
 void BKE_constraints_free_ex(ListBaseT<bConstraint> *list, bool do_id_user);
+/**
+ * Angelo: clear the marks a feature puts on the constraints it makes (Limit While Posing's
+ * `LIMIT_ROT_TWIST_POSING`) on every constraint of `list`: for a stack copied without the drivers
+ * that feature binds (Copy Constraints to Selected, Link Constraints, Edit Mode duplicate), whose
+ * copies are the person's own. A whole-object or armature copy keeps them.
+ */
+void BKE_constraints_clear_feature_marks(ListBaseT<bConstraint> *list);
+/**
+ * Angelo: before a constraint stack `list` (of pose bone `pchan` of `id`, or of the object when
+ * `pchan` is null) is replaced by a copy, remove the drivers a feature bound to its marked
+ * constraints (Limit While Posing's `min_y`, `max_y`, `influence`): a copy landing on the same
+ * names must not inherit them. Drivers on unmarked constraints are the person's and stay.
+ */
+void BKE_constraints_retire_feature_drivers(ID *id,
+                                            const bPoseChannel *pchan,
+                                            const ListBaseT<bConstraint> *list);
 void BKE_constraints_copy(ListBaseT<bConstraint> *dst,
                           const ListBaseT<bConstraint> *src,
                           bool do_extern);

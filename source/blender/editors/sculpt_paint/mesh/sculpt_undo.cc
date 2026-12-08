@@ -45,6 +45,7 @@
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
 #include "DNA_screen_types.h"
+#include "DNA_userdef_types.h"
 
 #include "BKE_attribute.hh"
 #include "BKE_attribute_legacy_convert.hh"
@@ -302,9 +303,13 @@ struct StepData {
 
 namespace compression {
 
+constexpr std::byte kPayloadTagRaw{0x00};
+constexpr std::byte kPayloadTagZstd{0x01};
+
 /**
  * Compress a span, using a prefiltering step that can improve compression speed and ratios for
- * certain float data types.
+ * certain float data types. Falls back to tagged raw storage if Zstd compression fails so an undo
+ * buffer is never silently dropped.
  */
 template<typename T>
 void filter_compress(const Span<T> src,
@@ -312,6 +317,11 @@ void filter_compress(const Span<T> src,
                      Vector<std::byte> &compress_buffer)
 {
   PRF_scope(ProfileCategory::Editor);
+  if (src.is_empty()) {
+    compress_buffer.clear();
+    return;
+  }
+
   filter_buffer.resize(src.size_in_bytes());
   filter_transpose_delta(reinterpret_cast<const uint8_t *>(src.data()),
                          reinterpret_cast<uint8_t *>(filter_buffer.data()),
@@ -321,33 +331,65 @@ void filter_compress(const Span<T> src,
   /* Level 3 gives a good balance of compression performance and ratio, and is also used elsewhere
    * across Blender for calls to #ZSTD_compress. */
   constexpr int zstd_level = 3;
-  compress_buffer.resize(ZSTD_compressBound(src.size_in_bytes()));
-  const size_t dst_size = ZSTD_compress(compress_buffer.data(),
-                                        compress_buffer.size(),
+  const size_t max_compressed = ZSTD_compressBound(src.size_in_bytes());
+  compress_buffer.resize(1 + max_compressed);
+  const size_t dst_size = ZSTD_compress(compress_buffer.data() + 1,
+                                        max_compressed,
                                         filter_buffer.data(),
                                         filter_buffer.size(),
                                         zstd_level);
   if (ZSTD_isError(dst_size)) {
-    compress_buffer.clear();
+    /* Fallback to tagged raw bytes so undo data is preserved even if Zstd fails. */
+    compress_buffer.resize(1 + src.size_in_bytes());
+    compress_buffer[0] = kPayloadTagRaw;
+    std::memcpy(compress_buffer.data() + 1, src.data(), src.size_in_bytes());
     return;
   }
 
-  compress_buffer.resize(dst_size);
+  compress_buffer[0] = kPayloadTagZstd;
+  compress_buffer.resize(1 + dst_size);
 }
 
 template<typename T>
 void filter_decompress(const Span<std::byte> src, Vector<std::byte> &buffer, Vector<T> &dst)
 {
   PRF_scope(ProfileCategory::Editor);
-  const unsigned long long dst_size_in_bytes = ZSTD_getFrameContentSize(src.data(), src.size());
-  if (ELEM(dst_size_in_bytes, ZSTD_CONTENTSIZE_ERROR, ZSTD_CONTENTSIZE_UNKNOWN)) {
+  if (src.is_empty()) {
+    dst.clear();
+    return;
+  }
+
+  const std::byte tag = src[0];
+  const Span<std::byte> payload = src.drop_front(1);
+  if (tag == kPayloadTagRaw) {
+    if (payload.size() % sizeof(T) != 0) {
+      dst.clear();
+      return;
+    }
+    dst.resize(payload.size() / sizeof(T));
+    if (!payload.is_empty()) {
+      std::memcpy(dst.data(), payload.data(), payload.size());
+    }
+    return;
+  }
+  if (tag != kPayloadTagZstd) {
+    dst.clear();
+    return;
+  }
+
+  const unsigned long long dst_size_in_bytes = ZSTD_getFrameContentSize(payload.data(),
+                                                                        payload.size());
+  if (ELEM(dst_size_in_bytes, ZSTD_CONTENTSIZE_ERROR, ZSTD_CONTENTSIZE_UNKNOWN) ||
+      (dst_size_in_bytes % sizeof(T)) != 0)
+  {
     dst.clear();
     return;
   }
 
   buffer.resize(dst_size_in_bytes);
-  const size_t result = ZSTD_decompress(buffer.data(), buffer.size(), src.data(), src.size());
-  if (ZSTD_isError(result)) {
+  const size_t result = ZSTD_decompress(
+      buffer.data(), buffer.size(), payload.data(), payload.size());
+  if (ZSTD_isError(result) || result != dst_size_in_bytes) {
     dst.clear();
     return;
   }
@@ -382,6 +424,10 @@ struct PositionUndoStorage : NonMovable {
   TaskPool *compression_task_pool;
   std::atomic<bool> compression_ready = false;
   std::atomic<bool> compression_started = false;
+  /** Immutable uncompressed byte estimate captured before launching background compression. */
+  size_t uncompressed_size_estimate = 0;
+  /** Main-thread-only flag tracking whether exact compressed size has been published. */
+  bool size_reconciled = false;
 
   explicit PositionUndoStorage(StepData &step_data) : nodes_to_compress(std::move(step_data.nodes))
   {
@@ -393,6 +439,27 @@ struct PositionUndoStorage : NonMovable {
       }
     }
 
+    size_t uncompressed_bytes = 0;
+    for (std::unique_ptr<Node> &node : this->nodes_to_compress) {
+      if (!node->orig_position.is_empty()) {
+        /* Drop unused deformed `position` array immediately so pending compression does not
+         * retain both position buffers when deform modifiers are active. */
+        node->position = {};
+      }
+      if (this->multires_undo) {
+        node->vert_indices = {};
+      }
+      else {
+        node->grids = {};
+      }
+      const Span<int> indices = this->multires_undo ? node->grids : node->vert_indices;
+      const Span<float3> positions = !node->orig_position.is_empty() ? node->orig_position :
+                                                                       node->position;
+      uncompressed_bytes += indices.size_in_bytes();
+      uncompressed_bytes += positions.size_in_bytes();
+    }
+    this->uncompressed_size_estimate = uncompressed_bytes;
+
     this->compression_task_pool = BLI_task_pool_create_background(this, TASK_PRIORITY_LOW);
     this->compression_started = true;
 
@@ -401,16 +468,21 @@ struct PositionUndoStorage : NonMovable {
 
   ~PositionUndoStorage()
   {
-    if (compression_started.load() && compression_task_pool) {
+    if (compression_started.load() && compression_task_pool != nullptr) {
       BLI_task_pool_work_and_wait(compression_task_pool);
       BLI_task_pool_free(compression_task_pool);
+      compression_task_pool = nullptr;
     }
   }
 
   void ensure_compression_complete()
   {
-    if (!compression_ready.load(std::memory_order_acquire)) {
+    /* Join and free the background task pool on the owning main thread once compression completes
+     * so `-t 1` fallback pools never leave idle worker threads behind between strokes. */
+    if (compression_task_pool != nullptr) {
       BLI_task_pool_work_and_wait(compression_task_pool);
+      BLI_task_pool_free(compression_task_pool);
+      compression_task_pool = nullptr;
     }
   }
 
@@ -422,7 +494,27 @@ struct PositionUndoStorage : NonMovable {
       memory_size += compressed_indices[i].as_span().size_in_bytes();
       memory_size += compressed_positions[i].as_span().size_in_bytes();
     }
+    this->size_reconciled = true;
     return memory_size;
+  }
+
+  size_t memory_size_nonblocking_get()
+  {
+    if (!compression_ready.load(std::memory_order_acquire)) {
+      return this->uncompressed_size_estimate;
+    }
+    return this->memory_size_get();
+  }
+
+  bool needs_size_reconcile() const
+  {
+    return (!this->size_reconciled || this->compression_task_pool != nullptr) &&
+           compression_ready.load(std::memory_order_acquire);
+  }
+
+  bool has_pending_size() const
+  {
+    return !this->size_reconciled;
   }
 
   static void compress_fn(TaskPool * /*pool*/, void *task_data)
@@ -513,6 +605,89 @@ static size_t step_data_memory_size_get(StepData &data)
     size += step_data_memory_size_get(*data.angelo_mask_undo);
   }
   return size;
+}
+
+static size_t step_data_memory_size_nonblocking_get(StepData &data)
+{
+  size_t size = data.undo_size;
+  if (data.position_step_storage) {
+    size = data.position_step_storage->memory_size_nonblocking_get();
+  }
+  if (data.angelo_mask_undo) {
+    size += step_data_memory_size_nonblocking_get(*data.angelo_mask_undo);
+  }
+  return size;
+}
+
+static bool step_data_needs_size_reconcile(const StepData &data)
+{
+  if (data.position_step_storage && data.position_step_storage->needs_size_reconcile()) {
+    return true;
+  }
+  if (data.angelo_mask_undo && step_data_needs_size_reconcile(*data.angelo_mask_undo)) {
+    return true;
+  }
+  return false;
+}
+
+static bool step_data_has_pending_size(const StepData &data)
+{
+  if (data.position_step_storage && data.position_step_storage->has_pending_size()) {
+    return true;
+  }
+  if (data.angelo_mask_undo && step_data_has_pending_size(*data.angelo_mask_undo)) {
+    return true;
+  }
+  return false;
+}
+
+static void reconcile_completed_step_sizes(UndoStack *ustack)
+{
+  if (ustack == nullptr) {
+    return;
+  }
+  for (UndoStep &step : ustack->steps) {
+    if (step.type != BKE_UNDOSYS_TYPE_SCULPT) {
+      continue;
+    }
+    SculptUndoStep &sculpt_step = reinterpret_cast<SculptUndoStep &>(step);
+    if (step_data_needs_size_reconcile(sculpt_step.data)) {
+      step.data_size = step_data_memory_size_nonblocking_get(sculpt_step.data);
+    }
+  }
+}
+
+void reconcile_step_sizes_for_memory_limit(UndoStack *ustack, const size_t memory_limit)
+{
+  if (ustack == nullptr) {
+    return;
+  }
+  reconcile_completed_step_sizes(ustack);
+  if (memory_limit == 0) {
+    return;
+  }
+  size_t total_size = 0;
+  bool any_pending = false;
+  for (const UndoStep &step : ustack->steps) {
+    total_size += step.data_size;
+    if (step.type == BKE_UNDOSYS_TYPE_SCULPT &&
+        step_data_has_pending_size(reinterpret_cast<const SculptUndoStep &>(step).data))
+    {
+      any_pending = true;
+    }
+  }
+  if (!any_pending || total_size <= memory_limit) {
+    return;
+  }
+  for (UndoStep &step : ustack->steps) {
+    if (step.type != BKE_UNDOSYS_TYPE_SCULPT) {
+      continue;
+    }
+    SculptUndoStep &sculpt_step = reinterpret_cast<SculptUndoStep &>(step);
+    if (step_data_has_pending_size(sculpt_step.data)) {
+      step.data_size = step_data_memory_size_get(sculpt_step.data);
+    }
+  }
 }
 
 size_t step_memory_size_get(UndoStep *step)
@@ -629,10 +804,14 @@ static void restore_position_mesh(Object &object,
       compression::filter_decompress<int>(
           undo_data.compressed_indices[i], tls.compress_buffer, tls.indices);
       const int unique_verts_num = undo_data.unique_verts_nums[i];
-      const Span<int> verts = tls.indices.as_span().take_front(unique_verts_num);
-
       compression::filter_decompress<float3>(
           undo_data.compressed_positions[i], tls.compress_buffer, tls.positions);
+      if (unique_verts_num <= 0 || tls.indices.size() < unique_verts_num ||
+          tls.positions.size() < unique_verts_num)
+      {
+        continue;
+      }
+      const Span<int> verts = tls.indices.as_span().take_front(unique_verts_num);
       MutableSpan undo_positions = tls.positions.as_mutable_span();
 
       if (!ss.deform_modifiers_active && !shape_key_data) {
@@ -704,6 +883,9 @@ static void restore_position_grids(const MutableSpan<float3> positions,
 
       compression::filter_decompress<float3>(
           undo_data.compressed_positions[i], tls.compress_buffer, tls.positions);
+      if (grids.is_empty() || tls.positions.size() < grids.size() * key.grid_area) {
+        continue;
+      }
       MutableSpan node_positions = tls.positions.as_mutable_span();
 
       for (const int i : grids.index_range()) {
@@ -1892,9 +2074,18 @@ BLI_NOINLINE static void bmesh_push(const Object &object,
  * Add an undo node for the bke::pbvh::Tree node to the step's storage. If the node was
  * newly created and needs to be filled with data, set \a r_new to true.
  */
-static Node *ensure_node(StepData &step_data, const bke::pbvh::Node &node, bool &r_new)
+static Node *ensure_node(StepData &step_data,
+                         const bke::pbvh::Node &node,
+                         const Type type,
+                         SculptSession *ss,
+                         bool &r_new)
 {
   std::scoped_lock lock(step_data.nodes_mutex);
+  BLI_assert(ELEM(step_data.type, Type::None, type));
+  step_data.type = type;
+  if (ss != nullptr) {
+    ss->needs_flush_to_id = true;
+  }
   r_new = false;
   std::unique_ptr<Node> &unode = step_data.undo_nodes_by_pbvh_node.lookup_or_add_cb(&node, [&]() {
     std::unique_ptr<Node> new_unode = std::make_unique<Node>();
@@ -1947,12 +2138,11 @@ static void push_node_to_step(const Depsgraph &depsgraph,
                               const Object &object,
                               const bke::pbvh::Node &node,
                               const Type type,
-                              StepData &step_data)
+                              StepData &step_data,
+                              SculptSession *ss)
 {
-  BLI_assert(ELEM(step_data.type, Type::None, type));
-  step_data.type = type;
   bool newly_added;
-  Node *unode = ensure_node(step_data, node, newly_added);
+  Node *unode = ensure_node(step_data, node, type, ss, newly_added);
   if (!newly_added) {
     return;
   }
@@ -1982,10 +2172,9 @@ void push_node(const Depsgraph &depsgraph,
   }
 
   StepData *step_data = get_step_data();
-  ss.needs_flush_to_id = true;
-  push_node_to_step(depsgraph, object, *node, type, angelo_undo_branch(*step_data, type));
+  push_node_to_step(depsgraph, object, *node, type, angelo_undo_branch(*step_data, type), &ss);
   if (step_data->angelo_stroke_original) {
-    push_node_to_step(depsgraph, object, *node, type, *step_data->angelo_stroke_original);
+    push_node_to_step(depsgraph, object, *node, type, *step_data->angelo_stroke_original, nullptr);
   }
 }
 
@@ -2005,7 +2194,7 @@ static void push_nodes_to_step(const Depsgraph &depsgraph,
       Vector<std::pair<const bke::pbvh::MeshNode *, Node *>, 32> nodes_to_fill;
       node_mask.foreach_index([&](const int i) {
         bool newly_added;
-        Node *unode = ensure_node(step_data, nodes[i], newly_added);
+        Node *unode = ensure_node(step_data, nodes[i], type, nullptr, newly_added);
         if (newly_added) {
           nodes_to_fill.append({&nodes[i], unode});
         }
@@ -2022,7 +2211,7 @@ static void push_nodes_to_step(const Depsgraph &depsgraph,
       Vector<std::pair<const bke::pbvh::GridsNode *, Node *>, 32> nodes_to_fill;
       node_mask.foreach_index([&](const int i) {
         bool newly_added;
-        Node *unode = ensure_node(step_data, nodes[i], newly_added);
+        Node *unode = ensure_node(step_data, nodes[i], type, nullptr, newly_added);
         if (newly_added) {
           nodes_to_fill.append({&nodes[i], unode});
         }
@@ -2337,11 +2526,19 @@ static bool step_encode(bContext * /*C*/, Main *bmain, UndoStep *us_p)
   /* Dummy, encoding is done along the way by adding tiles
    * to the current 'SculptUndoStep' added by encode_init. */
   SculptUndoStep *us = reinterpret_cast<SculptUndoStep *>(us_p);
-  /* The stack prunes immediately using this cached size. Join any unfinished compression here,
-   * rather than racing a background write or permanently encoding zero bytes. This can wait for
-   * work proportional to the captured geometry at operator completion; it is not a latency bound.
-   */
-  us->step.data_size = step_data_memory_size_get(us->data);
+  /* Reconcile any earlier sculpt steps whose background compression has completed so memory
+   * limits use exact compressed sizes without stalling interactive stroke completion. */
+  reconcile_completed_step_sizes(ED_undo_stack_get());
+  if (us->data.angelo_program || U.undomemory != 0) {
+    /* Transactional sculpt programs and active undo memory limits require exact compressed byte
+     * accounting before eviction runs so uncompressed estimates never prune valid history. */
+    us->step.data_size = step_data_memory_size_get(us->data);
+  }
+  else {
+    /* Interactive strokes report the exact compressed size if already finished, or the
+     * uncompressed estimate while background compression runs asynchronously. */
+    us->step.data_size = step_data_memory_size_nonblocking_get(us->data);
+  }
   CLOG_DEBUG(&LOG, "Encoded sculpt undo storage: %zu bytes", us->step.data_size);
 
   if (us->data.type == Type::DyntopoEnd) {

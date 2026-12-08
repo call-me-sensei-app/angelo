@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "bpy_angelo_guard_confine_intern.hh"
+#include "bpy_angelo_guard_confine_native_init.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
 
 namespace blender::angelo_guard {
@@ -313,9 +314,10 @@ static PyObject *guarded_imp(Original which, PyObject *args, PyObject *kwargs)
         confine_ask_always();
       }
     }
-    extension_initializing++;
+    const std::string name = PyTuple_GET_SIZE(args) ? spec_text(PyTuple_GET_ITEM(args, 0), "name") : "";
+    const NativeInit outer = native_init_begin(name);
     PyObject *made = call_original(which, args, kwargs);
-    extension_initializing--;
+    native_init_end(outer);
     return made;
   }
   std::string text;
@@ -356,9 +358,9 @@ static PyObject *guarded_imp(Original which, PyObject *args, PyObject *kwargs)
   for (Py_ssize_t i = 1; i < PyTuple_GET_SIZE(args); i++) {
     PyTuple_SET_ITEM(steady_args, i, Py_NewRef(PyTuple_GET_ITEM(args, i)));
   }
-  extension_initializing++;
+  const NativeInit outer = native_init_begin(text);
   PyObject *made = call_original(which, steady_args, kwargs);
-  extension_initializing--;
+  native_init_end(outer);
   Py_DECREF(steady_args);
   return made;
 }
@@ -374,7 +376,6 @@ static PyObject *guarded_imp(Original which, PyObject *args, PyObject *kwargs)
  * \{ */
 
 thread_local PyObject *defining_namespace = nullptr;
-thread_local int extension_initializing = 0;
 /** Modules confined `create_*` calls made on this thread and not yet executed (weak references). */
 static thread_local std::vector<PyObject *> *fresh_modules = nullptr;
 
@@ -449,16 +450,16 @@ static PyObject *exec_defining(Original which, PyObject *args, PyObject *kwargs)
   }
   PyObject *module = PyTuple_GET_SIZE(args) > 0 ? PyTuple_GET_ITEM(args, 0) : nullptr;
   if (module == nullptr || !PyModule_Check(module) || !confined_now() || !take_fresh(module)) {
-    extension_initializing++;
+    const NativeInit outer = native_init_begin(exec_module_name(args));
     PyObject *result = call_original(which, args, kwargs);
-    extension_initializing--;
+    native_init_end(outer);
     return result;
   }
   PyObject *previous = defining_namespace;
   defining_namespace = PyModule_GetDict(module); /* Borrowed; the module lives through the call. */
-  extension_initializing++;
+  const NativeInit outer = native_init_begin(exec_module_name(args));
   PyObject *result = call_original(which, args, kwargs);
-  extension_initializing--;
+  native_init_end(outer);
   defining_namespace = previous;
   return result;
 }

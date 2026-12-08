@@ -8,6 +8,8 @@
  * The shadow module manages shadow update tagging & shadow rendering.
  */
 
+#include <cstdlib>
+
 #include "BLI_math_matrix.hh"
 #include "GPU_batch_utils.hh"
 #include "GPU_capabilities.hh"
@@ -246,8 +248,38 @@ void ShadowPunctual::end_sync(Light &light)
     tilemaps_.append(tilemap_pool.acquire());
   }
 
-  float near = int_as_float(light.clip_near);
-  float far = int_as_float(light.clip_far);
+  const float req_near = int_as_float(light.clip_near);
+  const float req_far = int_as_float(light.clip_far);
+  float near = req_near;
+  float far = req_far;
+  if (shadows_.use_viewport_shadow_cache() && !light.custom_attenuation && req_far > 0.0f &&
+      !tilemaps_.is_empty())
+  {
+    /* Interactive viewport clip-range hysteresis with zero initial frustum bloat and independent
+     * near/far containment:
+     * - Newly created / static / custom-attenuation lights keep their exact [req_near, req_far].
+     * - Reuse cached [prev_near, prev_far] ONLY while it strictly encloses [req_near, req_far]
+     *   (`prev_near <= req_near && prev_far >= req_far`) and stays above 50% of cached far so
+     *   near-light casters are never clipped when energy decreases.
+     * - When `req_far` grows past `prev_far`, add 25% far headroom while keeping
+     *   `near = min(req_near, prev_near)` so near casters remain covered. */
+    const float prev_near = tilemaps_[0]->clip_near;
+    const float prev_far = tilemaps_[0]->clip_far;
+    const bool prev_valid = (tilemaps_[0]->projection_type == SHADOW_PROJECTION_CUBEFACE) &&
+                            (prev_near > 0.0f) && (prev_far > prev_near);
+    if (prev_valid) {
+      if (prev_near <= req_near && prev_far >= req_far && req_far >= prev_far * 0.5f) {
+        near = prev_near;
+        far = prev_far;
+      }
+      else if (req_far > prev_far) {
+        far = req_far * 1.25f;
+        near = min_ff(req_near, prev_near);
+      }
+      light.clip_far = float_as_int(far);
+      light.clip_near = float_as_int(near);
+    }
+  }
   for (int i : tilemaps_.index_range()) {
     eCubeFace face = eCubeFace(Z_NEG + i);
     tilemaps_[face]->sync_cubeface(
@@ -538,6 +570,13 @@ void ShadowDirectional::end_sync(Light &light, const Camera &camera)
     for (int64_t i = 0; i < after_range; i++) {
       tilemaps_.append(tilemap_pool.acquire());
     }
+    if (shadows_.use_viewport_shadow_cache() && (before_range > 0 || after_range > 0)) {
+      /* Ensure newly acquired LOD tilemaps share the exact same directional Z-clip hysteresis
+       * envelope as surviving LODs of this directional light. */
+      for (ShadowTileMap *tm : tilemaps_) {
+        tm->set_dirty();
+      }
+    }
     levels_range = levels_new;
   }
 
@@ -569,6 +608,25 @@ ShadowModule::ShadowModule(Instance &inst, ShadowSceneData &data) : inst_(inst),
   }
 }
 
+void ShadowModule::reset_viewport_shadow_cache(bool clear_stats_ring)
+{
+  vp_static_cache_valid_ = false;
+  vp_clean_streak_ = 0;
+  vp_this_frame_clean_ = false;
+  vp_renders_prev_sample_ = 0;
+  for (int i = 0; i < 5; i++) {
+    /* Always invalidate pending clean markers from the previous scene state so pre-edit
+     * zero-update stats can never validate the post-edit cache. */
+    vp_stats_slot_clean_[i] = false;
+    if (clear_stats_ring) {
+      vp_stats_slot_written_[i] = false;
+    }
+  }
+  if (clear_stats_ring) {
+    vp_pool_overflowed_ = false;
+  }
+}
+
 void ShadowModule::init()
 {
   blender::Scene &scene = *inst_.scene;
@@ -591,6 +649,15 @@ void ShadowModule::init()
     for (Light &light : inst_.lights.light_map_.values()) {
       light.initialized = false;
     }
+  }
+
+  bool vp_cache_env = true;
+  if (const char *env = std::getenv("ANGELO_EEVEE_VP_SHADOW_CACHE")) {
+    vp_cache_env = (std::atoi(env) != 0);
+  }
+  use_vp_shadow_cache_ = vp_cache_env && inst_.is_viewport() && enabled_ && !inst_.is_baking();
+  if (!use_vp_shadow_cache_ || do_full_update_ || update_lights) {
+    reset_viewport_shadow_cache(true);
   }
 
   if (enabled_) {
@@ -617,6 +684,7 @@ void ShadowModule::init()
   if (atlas_tx_.ensure_2d_array(atlas_type, atlas_extent, atlas_layers, tex_usage)) {
     /* Global update. */
     do_full_update_ = true;
+    reset_viewport_shadow_cache(true);
   }
 
   /* Make allocation safe. Avoids crash later on. */
@@ -627,28 +695,53 @@ void ShadowModule::init()
   }
 
   /* Read end of the swap-chain to avoid stall. */
-  if (inst_.is_viewport()) {
-    if (inst_.sampling.finished_viewport()) {
-      /* Swap enough to read the last one. */
-      for (int i = 0; i < statistics_buf_.size(); i++) {
-        statistics_buf_.swap();
-      }
-    }
-    else {
+  if (inst_.is_viewport() && enabled_) {
+    const int swaps = inst_.sampling.finished_viewport() ? int(statistics_buf_.size()) : 1;
+    for (int s = 0; s < swaps; s++) {
       statistics_buf_.swap();
+      const bool w0 = vp_stats_slot_written_[0];
+      const bool c0 = vp_stats_slot_clean_[0];
+      for (int i = 0; i < 4; i++) {
+        vp_stats_slot_written_[i] = vp_stats_slot_written_[i + 1];
+        vp_stats_slot_clean_[i] = vp_stats_slot_clean_[i + 1];
+      }
+      vp_stats_slot_written_[4] = w0;
+      vp_stats_slot_clean_[4] = c0;
     }
-    statistics_buf_.current().read();
-    ShadowStatistics stats = statistics_buf_.current();
 
-    if (stats.page_used_count > shadow_page_len_ && enabled_) {
-      inst_.info_append_i18n(
-          "Error: Shadow buffer full, may result in missing shadows and lower "
-          "performance. ({} / {})",
-          stats.page_used_count,
-          shadow_page_len_);
-    }
-    if (stats.view_needed_count > SHADOW_VIEW_MAX && enabled_) {
-      inst_.info_append_i18n("Error: Too many shadow updates, some shadows might be incorrect.");
+    if (!use_vp_shadow_cache_ || vp_stats_slot_written_[0]) {
+      const bool slot_was_clean = vp_stats_slot_clean_[0];
+      vp_stats_slot_written_[0] = false;
+      vp_stats_slot_clean_[0] = false;
+      statistics_buf_.current().read();
+      ShadowStatistics stats = statistics_buf_.current();
+
+      bool has_error = false;
+      if (stats.page_used_count > shadow_page_len_) {
+        has_error = true;
+        vp_pool_overflowed_ = true;
+        inst_.info_append_i18n(
+            "Error: Shadow buffer full, may result in missing shadows and lower "
+            "performance. ({} / {})",
+            stats.page_used_count,
+            shadow_page_len_);
+      }
+      else {
+        vp_pool_overflowed_ = false;
+      }
+      if (stats.view_needed_count > SHADOW_VIEW_MAX) {
+        has_error = true;
+        inst_.info_append_i18n("Error: Too many shadow updates, some shadows might be incorrect.");
+      }
+
+      if (use_vp_shadow_cache_) {
+        if (has_error || stats.view_needed_count > 0) {
+          vp_static_cache_valid_ = false;
+        }
+        else if (slot_was_clean && vp_clean_streak_ >= 5) {
+          vp_static_cache_valid_ = true;
+        }
+      }
     }
   }
 
@@ -665,6 +758,32 @@ void ShadowModule::init()
     multi_viewports_[i][2] = size_in_tile * shadow_page_size_;
     multi_viewports_[i][3] = size_in_tile * shadow_page_size_;
   }
+
+  /* Stage 2C-2: Static-frame Halton-stratified VSM shadow striding (phase-locked to GBuffer). */
+  static_stride_ = 2;
+  static_warmup_ = 18;
+  if (const char *env = std::getenv("ANGELO_EEVEE_SHADOW_STRIDE")) {
+    static_stride_ = clamp_i(std::atoi(env), 1, 16);
+  }
+  if (const char *env = std::getenv("ANGELO_EEVEE_SHADOW_WARMUP")) {
+    static_warmup_ = clamp_i(std::atoi(env), 0, 64);
+  }
+  if (const char *env = std::getenv("ANGELO_EEVEE_SHADOW_CACHE")) {
+    if (std::atoi(env) == 0) {
+      static_stride_ = 1;
+    }
+  }
+  static_sample_counter_ = 0;
+  use_static_stride_ = false;
+  is_static_reusing_ = false;
+  static_cache_valid_ = false;
+  is_main_view_active_ = false;
+  shadow_pool_overflowed_ = false;
+  layer_rendered_this_sample_ = false;
+  for (bool &unread : stats_slot_unread_) {
+    unread = false;
+  }
+  cached_extent_ = int2(0);
 }
 
 void ShadowModule::begin_sync()
@@ -808,20 +927,24 @@ void ShadowModule::end_sync()
 
   /* Allocate new tile-maps and fill shadow data of the lights. */
   tilemap_pool.tilemaps_data.clear();
+  bool any_light_uses_jitter = false;
   for (Light &light : inst_.lights.light_map_.values()) {
     if (enabled_ == false) {
       light.tilemap_index = LIGHT_NO_SHADOW;
     }
     else if (light.directional != nullptr) {
       light.directional->end_sync(light, inst_.camera);
+      any_light_uses_jitter |= (light.flags & LIGHT_USE_SHADOW_JITTER) != 0;
     }
     else if (light.punctual != nullptr) {
       light.punctual->end_sync(light);
+      any_light_uses_jitter |= (light.flags & LIGHT_USE_SHADOW_JITTER) != 0;
     }
     else {
       light.tilemap_index = LIGHT_NO_SHADOW;
     }
   }
+  any_light_uses_jitter_ = any_light_uses_jitter;
   tilemap_pool.end_sync(*this);
 
   /* Search for deleted or updated shadow casters */
@@ -845,8 +968,10 @@ void ShadowModule::end_sync()
 
   curr_casters_.push_update();
 
+  const bool did_full_update = do_full_update_;
   if (do_full_update_) {
     do_full_update_ = false;
+    reset_viewport_shadow_cache(true);
     /* Put all pages in the free heap. */
     for (uint i : IndexRange(shadow_page_len_)) {
       uint3 page = {i % SHADOW_PAGE_PER_ROW,
@@ -916,6 +1041,7 @@ void ShadowModule::end_sync()
         PassSimple::Sub &sub = pass.sub("Init");
         sub.shader_set(inst_.shaders.static_shader_get(SHADOW_TILEMAP_INIT));
         sub.push_constant("reset_used_flag", &run_tagging_);
+        sub.push_constant("use_viewport_clip_hysteresis", bool(use_vp_shadow_cache_));
         sub.bind_ssbo("tilemaps_buf", tilemap_pool.tilemaps_data);
         sub.bind_ssbo("tilemaps_clip_buf", tilemap_pool.tilemaps_clip);
         sub.bind_ssbo("tiles_buf", tilemap_pool.tiles_data);
@@ -992,8 +1118,9 @@ void ShadowModule::end_sync()
     /* Non volume usage tagging happens between these two steps.
      * (Setup at begin_sync) */
 
+    tilemap_usage_volume_ps_.init();
     if (inst_.volume.needs_shadow_tagging() && !inst_.is_baking()) {
-      PassMain::Sub &sub = tilemap_usage_ps_.sub("World Volume");
+      PassSimple &sub = tilemap_usage_volume_ps_;
       sub.shader_set(inst_.shaders.static_shader_get(SHADOW_TILEMAP_TAG_USAGE_VOLUME));
       sub.bind_ssbo("tilemaps_buf", &tilemap_pool.tilemaps_data);
       sub.bind_ssbo("tiles_buf", &tilemap_pool.tiles_data);
@@ -1017,6 +1144,9 @@ void ShadowModule::end_sync()
         sub.push_constant("max_view_per_tilemap", &max_view_per_tilemap_);
         sub.bind_ssbo("tilemaps_buf", tilemap_pool.tilemaps_data);
         sub.bind_ssbo("tiles_buf", tilemap_pool.tiles_data);
+        /* Ensure SHADOW_IS_USED writes from opaque, transparent, and volume usage tagging are
+         * visible to MaskLod (required on OpenGL). */
+        sub.barrier(GPU_BARRIER_SHADER_STORAGE);
         sub.dispatch(int3(1, 1, tilemap_pool.tilemaps_data.size()));
         sub.barrier(GPU_BARRIER_SHADER_STORAGE);
       }
@@ -1101,11 +1231,12 @@ void ShadowModule::end_sync()
         sub.shader_set(inst_.shaders.static_shader_get(SHADOW_TILEMAP_AMEND));
         sub.bind_image("tilemaps_img", tilemap_pool.tilemap_tx);
         sub.bind_ssbo("tilemaps_buf", tilemap_pool.tilemaps_data);
+        sub.bind_ssbo("tilemaps_clip_buf", tilemap_pool.tilemaps_clip);
         sub.bind_resources(inst_.lights);
         /* Bind again using a writable binding. */
         sub.bind_ssbo("light_buf_write", &inst_.lights.culling_light_buf_);
         sub.dispatch(int3(1));
-        sub.barrier(GPU_BARRIER_TEXTURE_FETCH);
+        sub.barrier(GPU_BARRIER_TEXTURE_FETCH | GPU_BARRIER_SHADER_STORAGE);
       }
 
       {
@@ -1124,6 +1255,100 @@ void ShadowModule::end_sync()
   }
 
   debug_end_sync();
+
+  static_sample_counter_ = 0;
+  is_static_reusing_ = false;
+  static_cache_valid_ = false;
+  is_main_view_active_ = false;
+  shadow_pool_overflowed_ = false;
+  layer_rendered_this_sample_ = false;
+  for (bool &unread : stats_slot_unread_) {
+    unread = false;
+  }
+  cached_extent_ = int2(0);
+  main_view_sample_index_ = 0;
+  single_loop_zero_streak_ = 0;
+  single_loop_ineligible_ = false;
+  single_loop_safe_ = false;
+  last_update_completed_ = false;
+  max_possible_view_count_ = 0;
+  for (auto i : IndexRange(tilemap_pool.tilemaps_data.size())) {
+    max_possible_view_count_ += (tilemap_pool.tilemaps_data[i].projection_type ==
+                                 SHADOW_PROJECTION_CUBEFACE) ?
+                                    (SHADOW_TILEMAP_LOD + 1) :
+                                    1;
+  }
+  const bool effective_shadow_jitter = data_.use_jitter && any_light_uses_jitter_;
+  const bool static_f12_eligible =
+      enabled_ && inst_.is_image_render && !inst_.is_viewport() && !inst_.is_baking() &&
+      !inst_.camera.is_panoramic() && (inst_.scene->r.mode & R_MBLUR) == 0 &&
+      !inst_.motion_blur.enabled() && !inst_.motion_blur.postfx_enabled() &&
+      !inst_.depth_of_field.enabled() && !inst_.planar_probes.enabled() &&
+      jittered_transparent_casters_.is_empty();
+  /* Only allow speculative single-loop completion when shadow lights are non-jittered; jittered
+   * lights can push view demand over 64 on any later sample and must use exact counts when
+   * `max_possible_view_count_ > SHADOW_VIEW_MAX`. */
+  can_arm_single_loop_ = static_f12_eligible && !effective_shadow_jitter;
+  use_static_stride_ =
+      static_f12_eligible && static_stride_ > 1 &&
+      ((inst_.pipelines.deferred.closure_bits_get() & CLOSURE_SSS) == 0) &&
+      !ELEM(inst_.debug_mode,
+            eDebugMode::DEBUG_SHADOW_TILEMAPS,
+            eDebugMode::DEBUG_SHADOW_VALUES,
+            eDebugMode::DEBUG_SHADOW_TILE_RANDOM_COLOR,
+            eDebugMode::DEBUG_SHADOW_TILEMAP_RANDOM_COLOR,
+            eDebugMode::DEBUG_SHADOW_ATOMIC_COST,
+            eDebugMode::DEBUG_LIGHT_CULLING) &&
+      (static_stride_ <= int(inst_.sampling.sample_count()) / 4);
+
+  vp_image_render_static_eligible_ = false;
+  if (use_vp_shadow_cache_) {
+    const int tilemap_count = int(tilemap_pool.tilemaps_data.size());
+    bool any_tilemap_changed = (tilemap_count != vp_prev_tilemap_count_) ||
+                               !tilemap_pool.tilemaps_unused.is_empty();
+    if (!any_tilemap_changed) {
+      for (int i : IndexRange(tilemap_count)) {
+        const ShadowTileMapData &tm = tilemap_pool.tilemaps_data[i];
+        if (tm.is_dirty || tm.grid_shift != int2(0)) {
+          any_tilemap_changed = true;
+          break;
+        }
+      }
+    }
+    vp_prev_tilemap_count_ = tilemap_count;
+
+    const bool common_static_ok = !effective_shadow_jitter &&
+                                  !inst_.camera.is_panoramic() &&
+                                  jittered_transparent_casters_.is_empty() &&
+                                  (inst_.debug_mode == eDebugMode::DEBUG_NONE) &&
+                                  !inst_.planar_probes.enabled() &&
+                                  !(inst_.volume.enabled() && inst_.volume.needs_shadow_tagging());
+    vp_image_render_static_eligible_ = inst_.is_viewport_image_render && common_static_ok &&
+                                       !inst_.depth_of_field.enabled();
+
+    /* Include `!inst_.sampling.is_reset()` before `sampling.end_sync()` consumes the reset so
+     * moved non-casting receivers, visibility changes, and world-sun edits invalidate reuse. */
+    const bool clean_sync = !did_full_update && !vp_lights_dirty_ && !any_tilemap_changed &&
+                            !inst_.sampling.is_reset() && past_casters_updated_.is_empty() &&
+                            curr_casters_updated_.is_empty() &&
+                            (inst_.sampling.sample_index() >= 1) && common_static_ok &&
+                            !inst_.is_navigating && !inst_.is_transforming && !inst_.is_playback &&
+                            !inst_.is_painting && !inst_.is_image_render &&
+                            !inst_.is_viewport_image_render;
+    vp_lights_dirty_ = false;
+    if (clean_sync) {
+      vp_this_frame_clean_ = true;
+      vp_clean_streak_ = min_ii(vp_clean_streak_ + 1, 64);
+    }
+    else {
+      reset_viewport_shadow_cache(inst_.is_viewport_image_render);
+    }
+  }
+  else {
+    vp_lights_dirty_ = false;
+    vp_prev_tilemap_count_ = -1;
+    reset_viewport_shadow_cache(false);
+  }
 }
 
 void ShadowModule::debug_end_sync()
@@ -1173,9 +1398,30 @@ void ShadowModule::debug_end_sync()
   debug_draw_ps_.draw_procedural(GPU_PRIM_TRIS, 1, 3);
 }
 
+void ShadowModule::check_shadow_pool_overflow(const ShadowStatistics &stats)
+{
+  if (stats.page_used_count > shadow_page_len_) {
+    if (!shadow_pool_overflowed_) {
+      shadow_pool_overflowed_ = true;
+      use_static_stride_ = false;
+      is_static_reusing_ = false;
+      static_cache_valid_ = false;
+      single_loop_ineligible_ = true;
+      single_loop_safe_ = false;
+    }
+    inst_.info_append_i18n(
+        "Error: Shadow buffer full, may result in missing shadows and lower "
+        "performance. ({} / {})",
+        stats.page_used_count,
+        shadow_page_len_);
+  }
+}
+
 bool ShadowModule::shadow_update_finished(int loop_count)
 {
-  if (loop_count >= (SHADOW_MAX_TILEMAP * SHADOW_TILEMAP_LOD) / SHADOW_VIEW_MAX) {
+  if (loop_count >=
+      int(divide_ceil_u(SHADOW_MAX_TILEMAP * (SHADOW_TILEMAP_LOD + 1), SHADOW_VIEW_MAX)))
+  {
     /* We have reach the maximum theoretical number of updates.
      * This can indicate a problem in the statistic buffer read-back or update tagging. */
     inst_.info_append_i18n("Error: Reached max shadow updates.");
@@ -1188,7 +1434,16 @@ bool ShadowModule::shadow_update_finished(int loop_count)
     return true;
   }
 
-  int max_updated_view_count = tilemap_pool.tilemaps_data.size() * SHADOW_TILEMAP_LOD;
+  /* Compute exact upper bound on views that `tilemap_finalize_main` can emit:
+   * directional tilemaps only ever evaluate LOD 0 (at most 1 view), while cubeface tilemaps
+   * evaluate LODs 0..SHADOW_TILEMAP_LOD inclusive (at most SHADOW_TILEMAP_LOD + 1 views). */
+  int max_updated_view_count = 0;
+  for (auto i : IndexRange(tilemap_pool.tilemaps_data.size())) {
+    max_updated_view_count += (tilemap_pool.tilemaps_data[i].projection_type ==
+                               SHADOW_PROJECTION_CUBEFACE) ?
+                                  (SHADOW_TILEMAP_LOD + 1) :
+                                  1;
+  }
   if (max_updated_view_count <= SHADOW_VIEW_MAX * loop_count) {
     /* There is enough shadow views to cover all tile-map updates.
      * No read-back needed as it is guaranteed that all of them will be updated. */
@@ -1196,25 +1451,54 @@ bool ShadowModule::shadow_update_finished(int loop_count)
   }
 
   if (loop_count == 1) {
-    /* Do not read-back for only 1 loop iter. It's cheaper to just resubmit. */
-    return false;
-  }
+    if (single_loop_safe_ && is_main_view_active_) {
+      /* Verified zero outstanding views across two consecutive post-warmup samples on a static
+       * non-jittered view and continuously checked by the 5-slot pipelined async readback: finish
+       * in 1 loop without a synchronous GPU stall. */
+      return true;
+    }
 
-  if (loop_count == 2) {
-    /* Read back and check if there is still tile-map to update. */
-    /* TODO: Only the first loop should call `async_flush_to_host()`, but we need to fix the VK and
-     * Metal implementations first. */
-    statistics_buf_.current().async_flush_to_host();
+    if (!can_arm_single_loop_ || single_loop_ineligible_ || !is_main_view_active_) {
+      /* Do not synchronously stall on loop 1 when single-loop speculation cannot be armed (e.g.,
+       * jittered shadow lights). For the common case `max_updated_view_count <= 2 *
+       * SHADOW_VIEW_MAX`, resubmitting loop 2 exits via the exact upper bound with zero GPU
+       * readback stalls. */
+      return false;
+    }
+
+    /* Non-jittered static F12 warmup: `statistics_buf_.current().async_flush_to_host()` was
+     * already issued after `tilemap_update_ps_` in loop 0. Read it to confirm view demand and arm
+     * `single_loop_safe_` once two consecutive post-warmup samples report zero updates. */
+    did_loop1_readback_ = true;
     statistics_buf_.current().read();
+    stats_slot_unread_[0] = false;
     ShadowStatistics stats = statistics_buf_.current();
 
-    if (stats.page_used_count > shadow_page_len_) {
-      inst_.info_append_i18n(
-          "Error: Shadow buffer full, may result in missing shadows and lower "
-          "performance. ({} / {})",
-          stats.page_used_count,
-          shadow_page_len_);
+    check_shadow_pool_overflow(stats);
+
+    if (shadow_pool_overflowed_ || stats.view_needed_count > SHADOW_VIEW_MAX - 8) {
+      single_loop_ineligible_ = true;
+      single_loop_safe_ = false;
+      single_loop_zero_streak_ = 0;
     }
+    else if (stats.view_needed_count > 0) {
+      single_loop_zero_streak_ = 0;
+    }
+    else if (main_view_sample_index_ >= 2 && !layer_rendered_this_sample_) {
+      single_loop_zero_streak_++;
+    }
+
+    needed_views_ = stats.view_needed_count;
+  }
+
+  if (loop_count == 2 && !did_loop1_readback_) {
+    /* Read back loop 1's flushed statistics when `max_updated_view_count > 2 * SHADOW_VIEW_MAX`
+     * to check whether additional iterations beyond loop 2 are still required. */
+    statistics_buf_.current().read();
+    stats_slot_unread_[0] = false;
+    ShadowStatistics stats = statistics_buf_.current();
+
+    check_shadow_pool_overflow(stats);
 
     needed_views_ = stats.view_needed_count;
   }
@@ -1291,16 +1575,132 @@ void ShadowModule::ShadowView::compute_visibility(ObjectBoundsBuf &bounds,
   GPU_debug_group_end();
 }
 
-void ShadowModule::set_view(View &view, int2 extent)
+uint64_t ShadowModule::static_halton_index(uint64_t sample) const
+{
+  if (!use_static_stride_ || shadow_pool_overflowed_ || static_stride_ <= 1 ||
+      !inst_.main_view.gbuf_reuse_enabled())
+  {
+    return sample;
+  }
+  /* Phase-lock shadow jitter Halton stratification strictly to ShadingView's GBuffer reuse
+   * schedule so reused shadow samples share identical camera, depth, and HiZ state. */
+  return inst_.main_view.gbuf_halton_index(sample);
+}
+
+void ShadowModule::set_view(View &view,
+                            int2 extent,
+                            bool is_main_shading_view,
+                            bool gbuffer_reused)
 {
   data_.film_pixel_radius = view.screen_pixel_radius(extent);
+  layer_rendered_this_sample_ = false;
+  last_update_completed_ = false;
+  is_main_view_active_ = is_main_shading_view;
+
+  if (is_main_shading_view) {
+    main_view_sample_index_++;
+    single_loop_safe_ = can_arm_single_loop_ && !single_loop_ineligible_ &&
+                        !shadow_pool_overflowed_ && (single_loop_zero_streak_ >= 2);
+  }
+  else {
+    single_loop_safe_ = false;
+    if (use_vp_shadow_cache_) {
+      /* A probe or secondary view overwrites `culling_light_buf_` and `tilemaps_img`. */
+      reset_viewport_shadow_cache(false);
+    }
+  }
+
+  if (use_vp_shadow_cache_ && is_main_shading_view) {
+    if (vp_renders_this_sample_ > 0) {
+      vp_renders_prev_sample_ = vp_renders_this_sample_;
+      vp_renders_this_sample_ = 0;
+    }
+    const CameraData &cam = inst_.camera.data_get();
+    const bool cam_changed = !equals_m4m4(vp_cached_viewmat_.ptr(), cam.viewmat.ptr()) ||
+                             !equals_m4m4(vp_cached_winmat_.ptr(), cam.winmat.ptr()) ||
+                             (extent != vp_cached_extent_);
+    if (cam_changed) {
+      vp_cached_viewmat_ = cam.viewmat;
+      vp_cached_winmat_ = cam.winmat;
+      vp_cached_extent_ = extent;
+      reset_viewport_shadow_cache(false);
+    }
+    const bool reuse_interactive = vp_this_frame_clean_ && vp_static_cache_valid_ &&
+                                   !vp_pool_overflowed_ && !inst_.camera.is_panoramic() &&
+                                   (vp_renders_prev_sample_ == 1) &&
+                                   (inst_.sampling.sample_index() >= 2);
+    const bool reuse_vp_render = vp_image_render_static_eligible_ && vp_static_cache_valid_ &&
+                                 !shadow_pool_overflowed_ && !vp_pool_overflowed_ &&
+                                 (vp_renders_prev_sample_ == 1) && (main_view_sample_index_ >= 3);
+    if (reuse_interactive || reuse_vp_render) {
+      is_static_reusing_ = true;
+      return;
+    }
+    is_static_reusing_ = false;
+    return;
+  }
+
+  if (!is_main_shading_view || !use_static_stride_ || shadow_pool_overflowed_ ||
+      inst_.planar_probes.enabled() || !inst_.main_view.gbuf_reuse_enabled())
+  {
+    is_static_reusing_ = false;
+    static_cache_valid_ = false;
+    return;
+  }
+
+  if (extent != cached_extent_) {
+    static_sample_counter_ = 0;
+    static_cache_valid_ = false;
+    cached_extent_ = extent;
+  }
+
+  static_sample_counter_++;
+  const bool volume_needs_update = inst_.volume.enabled() &&
+                                   inst_.volume.needs_shadow_tagging() &&
+                                   !inst_.volume.is_static_cached();
+  /* Only skip light culling and receiver tagging when GBuffer (and thus camera projection, depth,
+   * and HiZ) is reused verbatim from the preceding update sample. Multi-layer scenes with per-
+   * sample AA jitter run current-view culling & tagging and natively reuse valid physical pages. */
+  if (gbuffer_reused && static_cache_valid_ && !volume_needs_update) {
+    is_static_reusing_ = true;
+  }
+  else {
+    is_static_reusing_ = false;
+    static_cache_valid_ = false;
+  }
 }
 
 void ShadowModule::render(View &view, int2 extent)
 {
   if (enabled_ == false) {
     /* All lights have been tagged to have no shadow. */
+    last_update_completed_ = true;
     return;
+  }
+
+  if (tilemap_pool.tilemaps_data.is_empty() && tilemap_pool.tilemaps_unused.is_empty()) {
+    /* No shadow-casting tilemaps to update or free: in viewport mode, clear & flush statistics so
+     * ShadowModule::init() readback never stalls or observes stale overflow warnings. Always
+     * preserve HiZ update guarantee for callers. */
+    last_update_completed_ = true;
+    if (inst_.is_viewport()) {
+      statistics_buf_.current().clear_to_zero();
+      statistics_buf_.current().async_flush_to_host();
+      vp_stats_slot_written_[0] = true;
+      vp_stats_slot_clean_[0] = false;
+    }
+    inst_.hiz_buffer.update();
+    return;
+  }
+
+  if (is_static_reusing_) {
+    last_update_completed_ = true;
+    inst_.hiz_buffer.update();
+    return;
+  }
+
+  if (use_vp_shadow_cache_ && is_main_view_active_) {
+    vp_renders_this_sample_++;
   }
 
   input_depth_extent_ = extent;
@@ -1322,6 +1722,7 @@ void ShadowModule::render(View &view, int2 extent)
   inst_.hiz_buffer.update();
 
   needed_views_ = 0;
+  did_loop1_readback_ = false;
   int loop_count = 0;
   do {
     GPU_debug_group_begin("Shadow");
@@ -1342,12 +1743,24 @@ void ShadowModule::render(View &view, int2 extent)
         inst_.manager->submit(jittered_transparent_caster_update_ps_, view);
         inst_.manager->submit(update_propagate_ps_, view);
         inst_.manager->submit(tilemap_usage_ps_, view);
+        if (!inst_.volume.is_static_cached()) {
+          inst_.manager->submit(tilemap_usage_volume_ps_, view);
+        }
       }
       inst_.manager->submit(tilemap_update_ps_, view);
 
       shadow_multi_view_.compute_procedural_bounds();
 
       statistics_buf_.current().async_flush_to_host();
+      if (inst_.is_viewport()) {
+        vp_stats_slot_written_[0] = true;
+        vp_stats_slot_clean_[0] = inst_.is_viewport_image_render ?
+                                      vp_image_render_static_eligible_ :
+                                      vp_this_frame_clean_;
+      }
+      else if (!inst_.is_baking()) {
+        stats_slot_unread_[0] = true;
+      }
 
       /* Flush every loop as these passes are very heavy. */
       bool use_flush = loop_count != 0;
@@ -1386,6 +1799,76 @@ void ShadowModule::render(View &view, int2 extent)
     loop_count++;
 
   } while (!shadow_update_finished(loop_count));
+
+  last_update_completed_ = (inst_.is_image_render || inst_.is_light_bake) ||
+                           ((max_view_per_tilemap_ >= SHADOW_TILEMAP_LOD) &&
+                            (max_possible_view_count_ <= SHADOW_VIEW_MAX));
+
+  /* Pipelined zero-stall overflow & completion check for F12 renders (detects shadow pool
+   * exhaustion or view-demand spikes even when max_updated_view_count <= SHADOW_VIEW_MAX or
+   * single_loop_safe_ avoids the synchronous loop_count == 1 read). */
+  if (!inst_.is_viewport() && !inst_.is_baking()) {
+    statistics_buf_.swap();
+    const bool prev_unread = stats_slot_unread_[0];
+    for (int i = 0; i < 4; i++) {
+      stats_slot_unread_[i] = stats_slot_unread_[i + 1];
+    }
+    stats_slot_unread_[4] = prev_unread;
+    if (stats_slot_unread_[0]) {
+      statistics_buf_.current().read();
+      stats_slot_unread_[0] = false;
+      const ShadowStatistics &stats = statistics_buf_.current();
+      check_shadow_pool_overflow(stats);
+      if (stats.view_needed_count > 0) {
+        single_loop_zero_streak_ = 0;
+        if (stats.view_needed_count > SHADOW_VIEW_MAX - 8) {
+          single_loop_ineligible_ = true;
+        }
+        single_loop_safe_ = false;
+      }
+    }
+  }
+  else if (inst_.is_viewport_image_render && !inst_.is_baking()) {
+    /* Viewport Render Image loops multiple samples without calling init()/end_sync(): verify
+     * zero outstanding shadow views and no pool overflow via the 5-slot ring before arming
+     * `vp_static_cache_valid_` for reuse. */
+    statistics_buf_.swap();
+    const bool w0 = vp_stats_slot_written_[0];
+    const bool c0 = vp_stats_slot_clean_[0];
+    for (int i = 0; i < 4; i++) {
+      vp_stats_slot_written_[i] = vp_stats_slot_written_[i + 1];
+      vp_stats_slot_clean_[i] = vp_stats_slot_clean_[i + 1];
+    }
+    vp_stats_slot_written_[4] = w0;
+    vp_stats_slot_clean_[4] = c0;
+    if (vp_stats_slot_written_[0]) {
+      const bool slot_clean = vp_stats_slot_clean_[0];
+      vp_stats_slot_written_[0] = false;
+      vp_stats_slot_clean_[0] = false;
+      statistics_buf_.current().read();
+      const ShadowStatistics &stats = statistics_buf_.current();
+      check_shadow_pool_overflow(stats);
+      if (stats.page_used_count > shadow_page_len_) {
+        vp_pool_overflowed_ = true;
+        vp_static_cache_valid_ = false;
+      }
+      else if (stats.view_needed_count > 0) {
+        vp_static_cache_valid_ = false;
+      }
+      else if (slot_clean && !shadow_pool_overflowed_ && !vp_pool_overflowed_ &&
+               vp_renders_this_sample_ == 1)
+      {
+        vp_static_cache_valid_ = true;
+      }
+    }
+  }
+
+  if (is_main_view_active_) {
+    layer_rendered_this_sample_ = true;
+  }
+  if (use_static_stride_ && is_main_view_active_ && !shadow_pool_overflowed_) {
+    static_cache_valid_ = true;
+  }
 
   if (prev_fb) {
     GPU_framebuffer_bind(prev_fb);

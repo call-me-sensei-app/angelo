@@ -638,7 +638,7 @@ def traffic(chat):
 
 
 def after_a_refused_program(chat):
-    """A staged program the worker refused (object_join of objects the program made) leaves the worker's scene to be
+    """A staged program the worker refused (joining a mesh to a non-mesh) leaves the worker's scene to be
     evaluated; a background worker evaluates it only at the next operator, the approve click's own. Every binding is
     taken from a settled scene, so the cards after it run (pa-p1's planter: every one was STALE_REVISION)."""
     seed(chat, "QA Refused Base")
@@ -646,11 +646,13 @@ def after_a_refused_program(chat):
     def refused():
         chat.new_request()
         key, answers = chat.request("angelo_scene_program", program([
-            primitive("CUBE", "QA Join A", "a", size=1), primitive("CUBE", "QA Join B", "b", size=1, location=[2, 0, 0]),
+            primitive("CUBE", "QA Join A", "a", size=1),
+            {"kind": "create_object", "target": None, "parameters": {"type": "EMPTY", "name": "QA Join Empty", "alias": "b"}},
             {"kind": "object_join", "target": "$a", "parameters": {"sources": ["$b"]}}]))
         approve(chat, chat.wait_for_approval(key, answers), review=False)
         result = chat.wait(answers)
         check("the_program_is_refused_with_nothing_changed", result.get("error_code") == "VALIDATION"
+              and "joins mesh objects only" in str(result.get("error"))
               and result.get("scene_changed") is False, result)
     refused()
     chat.new_request()

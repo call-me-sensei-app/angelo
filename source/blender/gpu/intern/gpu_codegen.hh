@@ -12,6 +12,7 @@
 
 #include "BLI_hash_mm2a.hh"
 #include "BLI_listbase.hh"
+#include "BLI_map.hh"
 #include "BLI_set.hh"
 #include "BLI_vector.hh"
 
@@ -70,6 +71,21 @@ class GPUCodegen {
   uint textures_total_ = 0;
   uint uniforms_total_ = 0;
 
+  /* Shared derivative function fusion (e.g. chained Bump nodes sharing procedural subgraphs). */
+  struct FusedDFGroup {
+    int group_id = 0;
+    float filter_width = 0.0f;
+    const GPUNode *emit_before_node = nullptr;
+    Vector<GPUNodeGraphFunctionLink *> funcs;
+  };
+  struct FusedDFSlot {
+    int group_id = 0;
+    int component = 0;
+  };
+  Vector<FusedDFGroup> fused_df_groups_;
+  Map<const GPUInput *, FusedDFSlot> fused_df_input_map_;
+  Set<const GPUNodeGraphFunctionLink *> fused_df_suppressed_funcs_;
+
  public:
   GPUCodegen(GPUMaterial *mat_, GPUNodeGraph *graph_, const char *debug_name);
   ~GPUCodegen();
@@ -96,14 +112,20 @@ class GPUCodegen {
 
  private:
   void set_unique_ids();
+  void prepare_fused_df_groups();
+  Set<const GPUOutput *> collect_live_outputs(GPUNodeTag tree_tag,
+                                              Span<GPUNodeLink *> extra_outlinks) const;
 
   void node_serialize(Set<StringRefNull> &used_libraries,
                       std::stringstream &eval_ss,
-                      const GPUNode *node);
+                      const GPUNode *node,
+                      const Set<const GPUOutput *> *live_outputs = nullptr,
+                      bool use_fused_df = false);
   GPUGraphOutput graph_serialize(GPUNodeTag tree_tag,
                                  GPUNodeLink *output_link,
                                  const char *output_default = nullptr);
   GPUGraphOutput graph_serialize(GPUNodeTag tree_tag);
+  GPUGraphOutput graph_serialize_fused_df(Span<GPUNodeGraphFunctionLink *> funcs);
 };
 
 }  // namespace blender::gpu::shader

@@ -21,6 +21,8 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 from picture_fakes import imbuf_module, png_bytes
+import itertools  # noqa: E402
+_WINDOW_UIDS = itertools.count(1)   # Window stand-ins' session numbers (input_policy keys by them).
 
 
 class FakeID:
@@ -241,7 +243,7 @@ class Blender:
         self.preferences = SimpleNamespace(
             view=SimpleNamespace(render_display_type="WINDOW"), is_dirty=False,
             bl_rna=SimpleNamespace(properties={"is_dirty": SimpleNamespace(is_readonly=False)}))
-        self.window = SimpleNamespace(scene=self.scene, view_layer=SimpleNamespace(update=lambda: None),
+        self.window = SimpleNamespace(session_uid=next(_WINDOW_UIDS), scene=self.scene, view_layer=SimpleNamespace(update=lambda: None, angelo_lifetime="layer"),
                                       screen=SimpleNamespace(areas=[]), modal_operators=[])
         self.bpy, self.native, self.imbuf = self._bpy(), self._native(), imbuf_module()
         self.saved = []  # (image, settings snapshot) of each Image.save_render.

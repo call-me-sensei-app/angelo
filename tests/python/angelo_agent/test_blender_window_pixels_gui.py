@@ -220,7 +220,7 @@ def current_screenshot(label, window, changed):
     So the reference is a frame that two screenshots a tick apart agree on and that differs from the previous step's
     (each step changes what the window shows); without one in ``REFERENCE_WAIT``, the step is reported, not judged."""
     import numpy
-    key = window.as_pointer()
+    key = window.session_uid
     previous = _last_seen.get(key)
     seen, current = screenshot(window), False
     deadline = time.monotonic() + REFERENCE_WAIT

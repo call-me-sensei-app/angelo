@@ -13,7 +13,8 @@ import threading
 
 from . import ui_text
 from .chat_settings import carried_effort, stored_options
-from .provider_registry import is_coding_mode
+from .model_profiles import migrate_model
+from .provider_registry import is_coding_mode, uses_key
 from .routing import TOOLSET_VERSION, route_key
 
 DEFERRED_CHOICE = ui_text.n_("Your new choice takes over from your next message; this turn finishes as it started.")
@@ -69,16 +70,17 @@ class ConnectionChoice:
             or settings.get("connection_id") != self.settings.get("connection_id")
             or settings.get("auth_directory") != self.settings.get("auth_directory")
             or settings.get("native_profile") != self.settings.get("native_profile"))
-        key_changed = provider.endswith("_api") and api_key != self.api_key
+        key_changed = uses_key(provider) and api_key != self.api_key
         if changed:
             self._epoch += 1
             self._runtime_context = None
             self.models_loading = False
+            self.models_error = ""   # The previous route's list error is not this one's (r10).
             self._items.clear()
             if new_key == old_key and (profile_changed or key_changed):
                 self._drop_contexts(new_key)
             saved = self.state["runtime_sessions"].get(new_key, {})
-            self.state["context_slot"], self._context_model = None, saved.get("model")
+            self.state["context_slot"], self._context_model = None, migrate_model(saved.get("model"), provider)
             self.state["native_id"] = saved.get("native_id")
             self.state["toolset_version"] = saved.get("toolset_version", TOOLSET_VERSION)
             self.models = list(models if models is not None else self._route_models.get(new_key, []))
@@ -104,7 +106,7 @@ class ConnectionChoice:
         options = stored_options(self.state.get("options"))
         changed = connection_id != self.selection_connection_id or provider != self.selection_provider
         self.state["options"] = stored_options(options | {"model": model, "effort": carried_effort(options, selected),
-            "fast": not changed and options["fast"] and bool(selected and selected["fast_tier"])})
+            "fast": not changed and options["fast"] and bool(selected and selected["fast_tier"])}, provider)
         running = self.turn_running()
         if running:
             deferred = self._defer_binding(provider, settings, api_key, connection_id, choices)

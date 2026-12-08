@@ -255,7 +255,8 @@ static void action_foreach_id(ID *id, LibraryForeachIDData *data)
    * NOTE: early-returns by BKE_LIB_FOREACHID_PROCESS_... macros are forbidden in non-readonly
    * cases (see #IDWALK_RET_STOP_ITER documentation). */
 
-  constexpr LibraryForeachIDCallbackFlag idwalk_flags = IDWALK_CB_NEVER_SELF | IDWALK_CB_LOOPBACK;
+  constexpr LibraryForeachIDCallbackFlag idwalk_flags = IDWALK_CB_NEVER_SELF | IDWALK_CB_LOOPBACK |
+                                                        IDWALK_CB_DIRECT_WEAK_LINK;
 
   /* Note that `bmain` can be `nullptr`. An example is in
    * `deg_eval_copy_on_write.cc`, function `deg_expand_eval_copy_datablock`. */
@@ -270,17 +271,39 @@ static void action_foreach_id(ID *id, LibraryForeachIDData *data)
   const bool slot_user_cache_is_known_clean = bmain && !bmain->is_action_slot_to_id_map_dirty;
 
   if (slot_user_cache_is_known_clean) {
+#ifndef NDEBUG
+    /* IDWALK_NO_ORIG_POINTERS_ACCESS should only be set when reading from blend files, and at that
+     * time the is_action_slot_to_id_map_dirty flag should be set already. */
+    const bool may_access_pointers = (BKE_lib_query_foreachid_process_flags_get(data) &
+                                      IDWALK_NO_ORIG_POINTERS_ACCESS) == 0;
+    BLI_assert(may_access_pointers);
+#endif
+
     bool should_invalidate = false;
     for (animrig::Slot *slot : action.slots()) {
       for (ID *&slot_user : slot->runtime_users()) {
         ID *const old_pointer = slot_user;
-        BKE_LIB_FOREACHID_PROCESS_ID(data, slot_user, idwalk_flags);
+
+        /* Angelo: the user's own flag. `id` is this Action, never embedded, so upstream's
+         * `id->flag` (1e972ac693f) never marked an embedded user (a World's node tree) as a weak,
+         * non-owning pointer to embedded data. Its owner (the World) is reported below. */
+        const bool is_embedded = slot_user && (slot_user->flag & ID_FLAG_EMBEDDED_DATA);
+        BKE_LIB_FOREACHID_PROCESS_ID(data,
+                                     slot_user,
+                                     is_embedded ? idwalk_flags | IDWALK_CB_EMBEDDED_NOT_OWNING :
+                                                   idwalk_flags);
+
         /* If slot_user changed, the cache should be invalidated. Not all pointer changes are
          * semantically correct for our use. For example, when ID-remapping is used to replace
          * MECube with MESuzanne. If MECube is animated by some slot before the remap, it will
          * remain animated by that slot after the remap, even when all `object->data` pointers now
          * reference MESuzanne instead. */
         should_invalidate |= (slot_user != old_pointer);
+      }
+      for (ID *&slot_owner : slot->runtime_owners()) {
+        ID *const old_pointer = slot_owner;
+        BKE_LIB_FOREACHID_PROCESS_ID(data, slot_owner, idwalk_flags);
+        should_invalidate |= (slot_owner != old_pointer);
       }
     }
 
@@ -528,7 +551,13 @@ static void action_blend_write(BlendWriter *writer, ID *id, const void *id_addre
      * forward-compat legacy data is also written, and vice-versa. Both have
      * pointers to each other that won't resolve properly when loaded in older
      * Blender versions if only one is written. */
-    animrig::Channelbag *bag = channelbag_for_action_slot(action, first_slot.handle);
+    /* Angelo: the bottom layer's channels (the animation's base), never the active layer's. */
+    animrig::Layer *bottom = action.layers().is_empty() ? nullptr : action.layer(0);
+    animrig::Channelbag *bag = (bottom && !bottom->strips().is_empty()) ?
+                                   bottom->strip(0)
+                                       ->data<animrig::StripKeyframeData>(action)
+                                       .channelbag_for_slot(first_slot.handle) :
+                                   nullptr;
     if (bag) {
       action_blend_write_make_legacy_fcurves_listbase(action.curves, bag->fcurves());
       action_blend_write_make_legacy_channel_groups_listbase(action.groups, bag->channel_groups());
@@ -685,6 +714,11 @@ static void action_blend_read_data(BlendDataReader *reader, ID *id)
   read_strip_keyframe_data_array(reader, action);
   read_layers(reader, action);
   read_slots(reader, action);
+  /* Strip data no strip uses, left by files written before Action::layer_remove freed it. Swept
+   * in memory for every Action read, a linked one too (as versioning normalizes linked data): an
+   * appended Action is read linked and then made local, and the pose library writes into an asset
+   * Action read from its own file, so each must hold only the data its strips use. */
+  action.strip_keyframe_data_remove_unused();
 
   if (animrig::versioning::action_is_layered(action)) {
     /* Clear the forward-compatible storage (see action_blend_write_data()). */
@@ -1490,6 +1524,7 @@ void BKE_pose_channel_copy_data(bPoseChannel *pchan, const bPoseChannel *pchan_f
 
   /* constraints */
   BKE_constraints_copy(&pchan->constraints, &pchan_from->constraints, true);
+  BKE_constraints_clear_feature_marks(&pchan->constraints); /* Angelo: without their drivers. */
 
   /* id-properties */
   if (pchan->prop) {

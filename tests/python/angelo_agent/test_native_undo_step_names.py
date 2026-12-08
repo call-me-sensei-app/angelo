@@ -81,13 +81,27 @@ def judged(argument):
     return None
 
 
-def findings(files):
-    """Every Angelo undo-step name that would show untranslated: ``(where, problem, text)``."""
+def blender_translated():
+    """``(msgctxt, msgid)`` keys Blender's own catalogues already translate, matching ``extract_pot.blender_reference``
+    (the two most complete references, with context kept and a non-empty translation required)."""
+    known = set()
+    for name in ("zh_HANS", "ja"):
+        _, entries = po.read(str(ROOT / "locale/po" / f"{name}.po"))
+        known.update(entry.key for entry in entries if not entry.obsolete and entry.str)
+    return known
+
+
+def findings(files, *, blender=None):
+    """Every Angelo undo-step name that would show untranslated: ``(where, problem, text)``. A name Blender's reference
+    catalogues (``blender_translated``: zh_HANS and ja) translate under its exact ``Operator`` key is exempt: that
+    proves an inherited Blender name has Blender's own translation, not that every language has it (Dutch lacks the
+    ``Operator`` entry for "Rename Data-Block" in both domains), so coverage of such names is partial (ag1-0322 NIT)."""
     template = {entry.key for entry in po.read(str(sources.POT))[1] if not entry.obsolete}
     catalogues = {language.po: {entry.key: entry.str for entry in
                                 po.read(str(sources.LOCALE_DIR / "po" / f"{language.po}.po"))[1] if not entry.obsolete}
                   for language in languages.LANGUAGES}
     extracted = set(sources.CPP_FILES)
+    blender = blender_translated() if blender is None else blender
     out = []
     for path in files:
         for line, argument in undo_names(path.read_text(encoding="utf-8", errors="replace")):
@@ -99,6 +113,8 @@ def findings(files):
                 out.append((where, "not CTX_N_(BLT_I18NCONTEXT_OPERATOR_DEFAULT, ...)", text))
             elif path not in extracted:
                 out.append((where, "file not in sources.CPP_FILES, so the extractor drops it", text))
+            elif (OPERATOR, text) in blender:
+                continue
             elif (OPERATOR, text) not in template:
                 out.append((where, "not in angelo.pot with msgctxt Operator", text))
             else:
@@ -134,8 +150,31 @@ class UndoStepNameTests(unittest.TestCase):
         self.assertNotIn("source/blender/editors/undo/ed_undo.cc", names)
         found = findings(files)
         self.assertEqual([], found, "Store the name as CTX_N_(BLT_I18NCONTEXT_OPERATOR_DEFAULT, \"...\"), list the file "
-                                    "in sources.CPP_FILES and translate it in angelo.pot and every catalogue:\n"
+                                    "in sources.CPP_FILES and translate it in angelo.pot and every catalogue (a name "
+                                    "Blender's reference catalogues translate in Operator is exempt):\n"
                          + "\n".join("%s %s: %r" % item for item in found))
+
+    def test_blender_catalogue_exemption_requires_operator_context_and_mark(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as folder:
+            sample = Path(folder) / "sample.cc"
+            sample.write_text(
+                'void f(bContext *C) {\n'
+                '  ED_undo_push(C, CTX_N_(BLT_I18NCONTEXT_OPERATOR_DEFAULT, "Op Known"));\n'
+                '  ED_undo_push(C, CTX_N_(BLT_I18NCONTEXT_OPERATOR_DEFAULT, "Default Only"));\n'
+                '  ED_undo_push(C, "Op Known");\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            fake_blender = {(OPERATOR, "Op Known"), ("", "Default Only")}
+            with mock.patch.object(sources, "CPP_FILES", [sample]), \
+                 mock.patch.object(sys.modules[__name__], "ROOT", Path(folder)):
+                found = findings([sample], blender=fake_blender)
+        self.assertEqual(found, [
+            ("sample.cc:3", "not in angelo.pot with msgctxt Operator", "Default Only"),
+            ("sample.cc:4", "not CTX_N_(BLT_I18NCONTEXT_OPERATOR_DEFAULT, ...)", "Op Known"),
+        ])
 
 
 if __name__ == "__main__":

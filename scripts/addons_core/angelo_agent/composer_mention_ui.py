@@ -15,6 +15,7 @@ from .ui_text import iface_, n_
 KIND_LABELS = {"OBJECT": n_("Object"), "COLLECTION": n_("Collection"), "MATERIAL": n_("Material")}
 ROW = 26
 ACTION = "mention_pick"
+KEYS = frozenset({'UP_ARROW', 'DOWN_ARROW', 'RET', 'NUMPAD_ENTER', 'TAB', 'ESC'})   # The open list's own (``key``).
 
 
 def _scene(controller):
@@ -75,6 +76,14 @@ def key(event, state, line, controller, insert):
     return False
 
 
+def rect(state, left, bottom, width):
+    """Where the open list lies (``draw``), or None: a cover over the transcript known before it draws (chat_covers)."""
+    mention = state.get("mention")
+    if not mention:
+        return None
+    return left, bottom, min(320, width - left - 16), ROW * len(mention["rows"]) + 8
+
+
 def draw(view, state, left, bottom, width):
     """The list above the composer's top-left (``bottom``), newest match nearest the draft. Hits: ``ACTION``."""
     from . import ui_tokens as tk
@@ -82,10 +91,11 @@ def draw(view, state, left, bottom, width):
     if not mention:
         return
     rows = mention["rows"]
-    w = min(320, width - left - 16)
-    h = ROW * len(rows) + 8
+    _x, _y, w, h = rect(state, left, bottom, width)
+    from .chat_covers import cover
     view.shape(left, bottom, w, h, tk.HIGHLIGHT, 9)
     view.shape(left + 1, bottom + 1, w - 2, h - 2, tk.MENU, 8)
+    picks = []
     for index, (kind, name, _) in enumerate(rows):
         y = bottom + h - 4 - ROW * (index + 1)
         if index == mention["cursor"]:
@@ -94,4 +104,7 @@ def draw(view, state, left, bottom, width):
         kind_w = view.measure(kind_label, 11)
         view.text(view.elide(name, w - kind_w - 36, 12.5), left + 12, y + 8, 12.5, tk.TEXT, shaped=False)
         view.text(kind_label, left + w - 12 - kind_w, y + 8, 11, tk.MUTED)
-        state["hits"].append(((left + 4, y, w - 8, ROW), ACTION, index))
+        picks.append(((left + 4, y, w - 8, ROW), ACTION, index))
+    # Over the transcript and the pills (Changes): the list takes every press, hover and wheel inside it, and nothing
+    # beneath it is a hit or a C consent region (chat_covers).
+    cover(state, (left, bottom, w, h), own=picks)

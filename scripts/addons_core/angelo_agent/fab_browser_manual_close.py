@@ -1,9 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Angelo Contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Manual-only native quit and presence proof. No generic marker relaxation or helper signal authority."""
+"""Manual-only native quit and presence proof. No helper signal authority beyond the kernel-fact proofs."""
 import hashlib
 import os
-import re
 import signal
 import stat
 import time
@@ -31,7 +30,7 @@ def _bound(browser):
             lease._browser is not browser or owner.leader != browser._pid or
             owner.profile != str(lease.path) or browser.profile != lease.path or
             browser._profile_identity != lease.identity or
-            owner.known.get(owner.leader) != browser._leader_identity or
+            owner.spawned != browser._leader_identity or
             pinned != (owner.leader, pinned[1], browser._program)):
         raise _refused('MANUAL_LEASE_UNPROVED')
     try:
@@ -44,19 +43,19 @@ def _bound(browser):
 def _leader(browser, deadline):
     """Original physical identity + exact unique typed private-profile argument, never a substring grant."""
     owner, lease = _bound(browser)
-    row = ownership.snapshot(deadline).get(owner.leader)
+    row = ownership.process(owner.leader, deadline)
     if row is None or row['zombie']:
         return None
-    if ownership.identity(row) != browser._leader_identity or row['group'] != owner.leader:
+    if (ownership.identity(row) != browser._leader_identity or row['group'] != owner.leader or
+            row['parent'] != os.getpid()):
         raise ownership.OwnershipUnavailable('Refusing reused browser PID')
-    raw = ownership._run(['/bin/ps', '-p', str(owner.leader), '-o', 'command='], deadline)
-    if (len(re.findall(r'(?:^|\s)--user-data-dir=', raw)) != 1 or
-            not re.search(r'(?:^|\s)--user-data-dir=' + re.escape(str(lease.path)) + r'(?=\s--|$)', raw)):
+    if ownership.profile_argument(owner.leader, str(lease.path), deadline) is not True:
         raise _refused('MANUAL_PROFILE_ARGUMENT_UNPROVED')
-    fresh = ownership.snapshot(deadline).get(owner.leader)
+    fresh = ownership.process(owner.leader, deadline)
     if fresh is None or fresh['zombie']:
         return None
-    if ownership.identity(fresh) != browser._leader_identity:
+    if (ownership.identity(fresh) != browser._leader_identity or fresh['group'] != owner.leader or
+            fresh['parent'] != os.getpid()):
         raise ownership.OwnershipUnavailable('Refusing reused browser PID')
     return fresh
 
@@ -64,12 +63,16 @@ def _leader(browser, deadline):
 def _presence(browser, deadline):
     """Remember original-group identities only to block cleanup while live, never to signal a helper."""
     owner, _lease = _bound(browser)
+    from .fab_browser_ownership_linux import _foreign
     while True:
         rows = ownership.snapshot(deadline)
-        selected = [row for row in rows.values() if row['group'] == owner.leader and not row['zombie']]
+        # Linux: a readable program from outside the installation is something the browser launched, not the
+        # browser (fab_browser_ownership's module docstring): it neither joins nor blocks the inventory.
+        selected = [row for row in rows.values() if row['group'] == owner.leader and not row['zombie']
+                    and not (ownership._linux() and _foreign(owner, row))]
         if len(selected) > ownership.MAX_CANDIDATES:
             raise ownership.OwnershipUnavailable('Browser process limit')
-        outside = any(not row['program'].startswith(owner.bundle) for row in selected)
+        outside = any(not (row['program'] or '').startswith(owner.bundle) for row in selected)
         changed = any(row['pid'] in owner.known and owner.known[row['pid']] != ownership.identity(row)
                       for row in selected)
         if not outside and not changed:
@@ -101,7 +104,7 @@ def _passive_observe(owner, deadline):
     """Manual quit only: an identity refusal can wait, never signal or substitute an empty proof."""
     while True:
         try:
-            return owner._observe(deadline)
+            return owner._observe(deadline) or list(owner.waiting)   # Waited for, never signaled.
         except ownership.OwnershipUnavailable as error:
             if error.code not in ('TRACKED_IDENTITY_CHANGED', 'IDENTITY_CHANGED'):
                 raise
@@ -123,6 +126,16 @@ def _leader_after_quit(browser, deadline):
 
 def drain_manual(browser, *, retain):
     """One eight-second native quit/drain recipe. Done never uses signal/force fallback."""
+    try:
+        return _drain_manual(browser, retain=retain)
+    finally:
+        owner = getattr(browser, '_owner', None)
+        if ownership._linux() and owner is not None:   # Helpers' exact descriptors live only as long as one drain.
+            from . import fab_browser_ownership_linux
+            fab_browser_ownership_linux.release(owner)
+
+
+def _drain_manual(browser, *, retain):
     deadline = time.monotonic() + 8
     owner, lease = _bound(browser)
     if retain and (getattr(browser, '_manual_retention_revoked', False) or
@@ -137,8 +150,12 @@ def drain_manual(browser, *, retain):
     row = _leader(browser, deadline)
     if row is not None:
         try:
-            with _application_api() as operations:
-                requested = operations[1](owner.leader)
+            if ownership._linux():   # Chrome's own quit on SIGTERM, to the pinned leader proved by _leader just now.
+                owner.signal_leader(row, signal.SIGTERM, deadline)
+                requested = True
+            else:
+                with _application_api() as operations:
+                    requested = operations[1](owner.leader)
         except Exception:
             if retain and _leader(browser, deadline) is not None:
                 raise _refused('MANUAL_NORMAL_QUIT_REFUSED') from None
@@ -155,11 +172,8 @@ def drain_manual(browser, *, retain):
             live = _leader_after_quit(browser, deadline)
             if live is not None:
                 browser._manual_cancel_signal_used = True  # Set BEFORE uncertain native signal delivery.
-                try:
-                    os.kill(owner.leader, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass  # Complete helper observations and waitpid proof are still mandatory.
-    # Existing marker/known-identity observations stay fail-closed. No helper/group signal occurs here.
+                owner.signal_leader(live, signal.SIGTERM, deadline)
+    # Kernel-fact/known-identity observations stay fail-closed. No helper/group signal occurs here.
     while time.monotonic() < deadline:
         if not _passive_observe(owner, deadline) and not _passive_observe(owner, deadline):
             browser._manual_helper_drained = True

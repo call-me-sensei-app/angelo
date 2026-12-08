@@ -190,4 +190,12 @@ float evaluate_driver(struct PathResolvedRNA *anim_rna,
                       struct ChannelDriver *driver_orig,
                       const struct AnimationEvalContext *anim_eval_context);
 
+/**
+ * Angelo: while set, the scripted drivers that need Python keep their current value in the evaluation of
+ * `depsgraph` instead of running their expression (their simple expressions and every other driver type still
+ * evaluate). For a graph built only to read what a render would evaluate, before anything approved running the
+ * scene's Python (ViewLayer.angelo_render_materials). Main thread only; null clears it.
+ */
+void BKE_angelo_driver_python_hold(const struct Depsgraph *depsgraph);
+
 }  // namespace blender

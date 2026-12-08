@@ -39,7 +39,7 @@ IMAGE_SOURCE = "_angelo_image_source_uid"
 
 
 def _live(collection, uid, owned):
-    return next((block for block in collection if int(block.session_uid) == uid and block.as_pointer() not in owned), None)
+    return next((block for block in collection if int(block.session_uid) == uid and int(block.session_uid) not in owned), None)
 
 
 def other_users(block, allowed, owned, users=None, extra=0):
@@ -48,7 +48,7 @@ def other_users(block, allowed, owned, users=None, extra=0):
         import bpy
         users = bpy.data.user_map(subset={block}).get(block, set())
     others = [user for user in sharing.affected(users)
-              if user.as_pointer() not in owned and not any(user == item for item in allowed)]
+              if int(user.session_uid) not in owned and not any(user == item for item in allowed)]
     count = len(others) + int(bool(block.use_fake_user)) + extra
     names = [user.name[:48] for user in others[:4]] + (["fake user"] if block.use_fake_user else [])
     return count, ", ".join(names)
@@ -67,7 +67,8 @@ def _groups_in(tree):
 
 # Material kinds that edit a material of their target in place when they name it (action_nodes), and
 # their schema default names, which always make a new material (Blender suffixes a colliding one).
-MATERIAL_KINDS = {"material_principled": DEFAULT_MATERIAL_NAME, "shader_nodes": DEFAULT_SHADER_NAME}
+MATERIAL_KINDS = {"material_principled": DEFAULT_MATERIAL_NAME, "shader_nodes": DEFAULT_SHADER_NAME,
+                  "material_pbr_preset": None}
 
 
 def edits_in_place(operation):
@@ -83,8 +84,8 @@ def prepare(backend, stage):
     """
     import bpy
     operations = [op for op in stage.binding["program"]["operations"] if op["kind"] == "node_edit" or edits_in_place(op)]
-    owned = {block.as_pointer() for block in stage.owned_ids}
-    candidates = {}  # (live block pointer, handle) -> (block, handle, allowed, extra users, data shared)
+    owned = {int(block.session_uid) for block in stage.owned_ids}
+    candidates = {}  # (live block session number, handle) -> (block, handle, allowed, extra users, data shared)
     for operation in operations:
         handle = operation["target"]
         if operation["kind"] in MATERIAL_KINDS:
@@ -93,12 +94,12 @@ def prepare(backend, stage):
                      if slot.material is not None and slot.material.name == operation["parameters"]["name"]]
             if named:
                 allowed, shared_data = _material_rule(obj)
-                candidates[(named[0].as_pointer(), handle)] = (named[0], handle, allowed, 0, shared_data is not None and any(
+                candidates[(int(named[0].session_uid), handle)] = (named[0], handle, allowed, 0, shared_data is not None and any(
                     item.link == "DATA" and item.material == named[0] for item in obj.material_slots))
             continue
         if operation["parameters"]["world"]:
             world = _stage_world(backend, stage)
-            candidates[(world.as_pointer(), handle)] = (world, handle, [backend.scene], 0, False)
+            candidates[(int(world.session_uid), handle)] = (world, handle, [backend.scene], 0, False)
             continue
         obj = stage.originals.get(handle)
         if obj is None:
@@ -109,16 +110,16 @@ def prepare(backend, stage):
             if material is None or material.node_tree is None:
                 continue
             # A DATA-linked slot on mesh data other objects share cannot be isolated for this object alone.
-            candidates[(material.as_pointer(), handle)] = (material, handle, allowed, 0, shared_data is not None and any(
+            candidates[(int(material.session_uid), handle)] = (material, handle, allowed, 0, shared_data is not None and any(
                 item.link == "DATA" and item.material == material for item in obj.material_slots))
             for node in _groups_in(material.node_tree):
                 count = sum(1 for item in _groups_in(material.node_tree) if item.node_tree == node.node_tree)
-                candidates[(node.node_tree.as_pointer(), handle)] = (node.node_tree, handle, [material], int(count > 1), False)
+                candidates[(int(node.node_tree.session_uid), handle)] = (node.node_tree, handle, [material], int(count > 1), False)
         for modifier in obj.modifiers:
             group = getattr(modifier, "node_group", None)
             if group is not None:
                 count = sum(1 for item in obj.modifiers if getattr(item, "node_group", None) == group)
-                candidates[(group.as_pointer(), handle)] = (group, handle, [obj], int(count > 1), False)
+                candidates[(int(group.session_uid), handle)] = (group, handle, [obj], int(count > 1), False)
     if not candidates:
         return
     users = bpy.data.user_map(subset={entry[0] for entry in candidates.values()})
@@ -171,9 +172,9 @@ def private_world(backend, stage, world):
 
 def _strip_images(tree, seen):
     """Images stay out of the stage bundle: each image node keeps the live image's session UID instead."""
-    if tree.as_pointer() in seen:
+    if int(tree.session_uid) in seen:
         return
-    seen.add(tree.as_pointer())
+    seen.add(int(tree.session_uid))
     for node in tree.nodes:
         image = getattr(node, "image", None)
         if image is not None:
@@ -214,7 +215,7 @@ class _SlotBack:
 
 
 def _owned(stage):
-    return {block.as_pointer() for block in list(stage.owned_ids) + list(stage.context.created_ids)}
+    return {int(block.session_uid) for block in list(stage.owned_ids) + list(stage.context.created_ids)}
 
 
 def finish(tree, stage, owned, seen=None, *, record_transfer=None):
@@ -227,7 +228,7 @@ def finish(tree, stage, owned, seen=None, *, record_transfer=None):
     from .action_node_graphs import IMAGE_MARKER
     from .action_world import resolve_image
     seen = set() if seen is None else seen
-    seen.add(tree.as_pointer())
+    seen.add(int(tree.session_uid))
     for node in tree.nodes:
         group = getattr(node, "node_tree", None)
         if group is not None and SOURCE in group.keys():  # A nested group clone nobody edited: the live group.
@@ -236,17 +237,17 @@ def finish(tree, stage, owned, seen=None, *, record_transfer=None):
                 node.node_tree = live
                 if record_transfer is not None:
                     record_transfer(group, node.node_tree, "nested_source_restored",
-                                    "node_tree:%s/node:%s/node_tree" % (tree.as_pointer(), node.as_pointer()))
+                                    "node_tree:%s/node:%s/node_tree" % (int(tree.session_uid), node.name))
             else:
                 if record_transfer is not None:
                     record_transfer(group, group, "nested_source_retained",
-                                    "node_tree:%s/node:%s/node_tree" % (tree.as_pointer(), node.as_pointer()))
+                                    "node_tree:%s/node:%s/node_tree" % (int(tree.session_uid), node.name))
                 del group[SOURCE]
-        elif group is not None and group.as_pointer() in owned and group.as_pointer() not in seen:
+        elif group is not None and int(group.session_uid) in owned and int(group.session_uid) not in seen:
             finish(group, stage, owned, seen, record_transfer=record_transfer)  # An edited or new group this tree carries.
             if record_transfer is not None:
                 record_transfer(group, group, "node_tree_retained",
-                                "node_tree:%s/node:%s/node_tree" % (tree.as_pointer(), node.as_pointer()))
+                                "node_tree:%s/node:%s/node_tree" % (int(tree.session_uid), node.name))
             _unmark(group)
         if IMAGE_MARKER in node.keys():
             try:
@@ -319,7 +320,7 @@ def transfer_trees(original, staged, stage, old_data, journal, replaced, isolate
         if material is not None and material.node_tree is not None:
             if is_edited(material) and all(material != item for item, _, _ in roots):
                 roots.append((material, None, index))
-            nested.update({node.node_tree.as_pointer(): (node.node_tree, material, node)
+            nested.update({int(node.node_tree.session_uid): (node.node_tree, material, node)
                            for node in _groups_in(material.node_tree) if is_edited(node.node_tree)})
     for modifier in staged.modifiers:
         group = getattr(modifier, "node_group", None)
@@ -340,7 +341,7 @@ def transfer_trees(original, staged, stage, old_data, journal, replaced, isolate
             raise ProgramError("node_edit NODE_TREE_SHARED: %r gained other users before commit (%s); observe again "
                                "and edit it with shared ISOLATE" % (root.name[:64], who), code='STALE_DEPENDENCY')
         count = sum(1 for node in _groups_in(root.node_tree) if node.node_tree == live)
-        occurrence = ("node_tree:%s/node:%s/node_tree" % (material.node_tree.as_pointer(), node.as_pointer())
+        occurrence = ("node_tree:%s/node:%s/node_tree" % (int(material.node_tree.session_uid), node.name)
                       if record_transfer is not None else "")
         _transfer(group, live, [root], int(count > 1), None, journal, replaced, isolated, owned,
                   record_transfer=record_transfer, occurrence=occurrence)
@@ -365,13 +366,13 @@ def transfer_trees(original, staged, stage, old_data, journal, replaced, isolate
                         original.material_slots[index].material = block
                         if record_transfer is not None:
                             _record_transfer(block, original.material_slots[index].material, "node_tree_assigned",
-                                             "object:%s/material_slots/%s" % (original.as_pointer(), index), record_transfer)
+                                             "object:%s/material_slots/%s" % (int(original.session_uid), index), record_transfer)
                     elif record_transfer is not None and slot.material == block:
                         # A preceding data swap can already have carried this edited material into its live slot.
                         _record_transfer(block, slot.material, "node_tree_retained",
-                                         "object:%s/material_slots/%s" % (original.as_pointer(), index), record_transfer)
+                                         "object:%s/material_slots/%s" % (int(original.session_uid), index), record_transfer)
 
-            occurrence = ("object:%s/material_slots/%s" % (original.as_pointer(), slot_index)
+            occurrence = ("object:%s/material_slots/%s" % (int(original.session_uid), slot_index)
                           if record_transfer is not None else "")
             _transfer(block, live, allowed, 0, assign, journal, replaced, isolated, owned, stage,
                       record_transfer=record_transfer, occurrence=occurrence)
@@ -390,9 +391,9 @@ def transfer_trees(original, staged, stage, old_data, journal, replaced, isolate
                 if record_transfer is not None:
                     _record_transfer(block, modifier.node_group, "node_tree_assigned",
                                      "object:%s/modifier:%s/node_group" %
-                                     (original.as_pointer(), modifier.as_pointer()), record_transfer)
+                                     (int(original.session_uid), modifier.persistent_uid), record_transfer)
 
-            occurrence = ("object:%s/modifier:%s/node_group" % (original.as_pointer(), modifier.as_pointer())
+            occurrence = ("object:%s/modifier:%s/node_group" % (int(original.session_uid), modifier.persistent_uid)
                           if record_transfer is not None else "")
             _transfer(block, live, [original], int(count > 1), assign, journal, replaced, isolated, owned,
                       record_transfer=record_transfer, occurrence=occurrence)
@@ -418,9 +419,9 @@ def transfer_world(scene, stage, journal, replaced, isolated, *, record_transfer
         journal.append((scene, "world", live))
         scene.world = world
         if record_transfer is not None:
-            _record_transfer(world, scene.world, "node_tree_assigned", "scene:%s/world" % scene.as_pointer(), record_transfer)
+            _record_transfer(world, scene.world, "node_tree_assigned", "scene:%s/world" % int(scene.session_uid), record_transfer)
 
-    occurrence = "scene:%s/world" % scene.as_pointer() if record_transfer is not None else ""
+    occurrence = "scene:%s/world" % int(scene.session_uid) if record_transfer is not None else ""
     _transfer(world, live, [scene], 0, assign, journal, replaced, isolated, owned,
               record_transfer=record_transfer, occurrence=occurrence)
     finish(world.node_tree, stage, owned, record_transfer=record_transfer)

@@ -28,6 +28,7 @@ structs from their callers, so host tests use stand-ins.
 """
 
 from .refusal_codes import refusal_code, refusal_details
+from .rna_fields import property_declarations
 
 import math
 import re
@@ -68,6 +69,8 @@ _FILE_WORDS = ("filepath", "file_path", "directory", "filename", "dirpath")
 _SCRIPT_WORDS = ("driver", "expression", "script", "python", "text_block")
 DENIED_STRUCTS = frozenset({"ToolSettings", "AnimData", "Library", "IDOverrideLibrary", "AssetMetaData",
                             "ImagePreview", "SequenceEditor", "View3DCursor", "RigidBodyWorld", "PointCache",
+                            # An image Empty's data is an Image. Its writable RNA includes pixel buffers.
+                            "Image",
                             "Preferences", "AddonPreferences", "KeyingSet", "TimelineMarker",
                             # Another bone (B-Bone custom handles, custom-shape transforms): a
                             # bone_set path writes only the bone it names.
@@ -199,39 +202,15 @@ def _is_id(value):
     return value is not None and hasattr(value, "users") and hasattr(value, "session_uid") and hasattr(value, "is_evaluated")
 
 
-def _struct_name(value):
-    rna = getattr(value, "bl_rna", None)
-    return getattr(rna, "identifier", type(value).__name__)
-
-
-def resolve(owner, path, owner_kind=None):
+def resolve(owner, path, owner_kind=None, *, allocate=True):
     """Walk ``path`` from ``owner`` to (holder struct, leaf RNA property), applying the deny-list."""
-    screen_path(path, struct=owner_kind == "STRUCT")
-    owner_kind = owner_kind or owner_of(path)
-    *parents, name = path.split(".")
-    holder = owner
-    for index, segment in enumerate(parents):
-        if getattr(holder, "bl_rna", None) is None:  # A plain test stand-in: attribute access only.
-            holder = getattr(holder, segment)
-            continue
-        prop = holder.bl_rna.properties.get(segment)
-        if prop is None:
-            raise PropertyPathError("PROPERTY_MISSING_IN_BUILD", path, "%s has no %s" % (_struct_name(holder), segment))
-        if prop.type != "POINTER":
-            raise PropertyPathError("NOT_A_SETTING", path, "%s is not a settings struct" % segment)
-        if getattr(prop, "is_runtime", False) and path not in ADMITTED_RUNTIME:
-            raise PropertyPathError("RUNTIME_PROPERTY", path, "Python-defined settings may run Python callbacks")
-        child = getattr(holder, segment)
-        if child is None:
-            raise PropertyPathError("PROPERTY_MISSING_IN_BUILD", path, "the owner has no " + segment)
-        if _is_id(child) and not (index == 0 and (owner_kind, segment) in ID_HOPS):
-            raise PropertyPathError("ID_POINTER", path, "only an object's data and active material and the scene's World are reachable")
-        if _struct_name(child) in DENIED_STRUCTS:
-            raise PropertyPathError("NOT_ALLOWED", path, "%s settings are not written natively" % _struct_name(child))
-        holder = child
-    prop = holder.bl_rna.properties.get(name)
+    from .action_properties import settings_holder
+    holder, rna = settings_holder(owner, path, owner_kind, allocate=allocate)
+    name = path.rpartition(".")[2]
+    prop = property_declarations(rna).get(name) if rna is not None else None
     if prop is None:
-        raise PropertyPathError("PROPERTY_MISSING_IN_BUILD", path, "%s has no %s" % (_struct_name(holder), name))
+        raise PropertyPathError("PROPERTY_MISSING_IN_BUILD", path,
+                                "%s has no %s" % (getattr(rna, "identifier", type(holder).__name__), name))
     problem = leaf_problem(holder, prop, path)
     if problem:
         raise PropertyPathError(*problem)
@@ -421,7 +400,7 @@ def writable_groups(rna, roots, skip=frozenset(), prefix=(), out=None):
     """
     out = [] if out is None else out
     leaves = []
-    for prop in rna.properties:
+    for prop in property_declarations(rna).values():
         if not prefix and prop.identifier not in roots or getattr(prop, "is_runtime", False):
             continue
         segments = prefix + (prop.identifier,)
@@ -451,7 +430,7 @@ def writable_settings(rna, prefix="", depth=0, max_depth=3, out=None, limit=600,
     if struct is None:  # An object's (or a pose bone's) transform channels have kinds of their own; a struct's do not.
         struct = ("NODE" if any(getattr(base, "identifier", "") == "Node" for base in _bases(rna))
                   else getattr(rna, "identifier", "") not in ("Object", "PoseBone"))
-    for prop in rna.properties:
+    for prop in property_declarations(rna).values():
         if len(out) >= limit:
             break
         path = prefix + prop.identifier

@@ -91,6 +91,11 @@ class FlowError(RefusalError):
         super().__init__(message, code=code, details=details)
 
 
+class FlowBindingChanged(FlowError):
+    """A step's generation connection now binds another key or account than the one its run was approved with
+    (``flow_host.binding_scopes``): nothing is sent with it and the run starts nothing more."""
+
+
 def _name(value, what="node"):
     if not isinstance(value, str) or not _NAME.fullmatch(value):
         raise FlowError(f"Use a {what} name of 1-63 printable characters without leading or trailing spaces")

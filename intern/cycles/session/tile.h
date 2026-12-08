@@ -100,6 +100,17 @@ class TileManager {
     return write_state_.num_tiles_written != 0;
   }
 
+  /* Angelo: whether a file finished since #clear_placeholder_tiles held tiles no render wrote (written as zeros so
+   * the file is complete): a bake reading such a file back must not take those zeros for results. */
+  bool wrote_placeholder_tiles() const
+  {
+    return wrote_placeholder_tiles_;
+  }
+  void clear_placeholder_tiles()
+  {
+    wrote_placeholder_tiles_ = false;
+  }
+
   /* Read full frame render buffer from tiles file on disk.
    *
    * Returns true on success. */
@@ -176,6 +187,8 @@ class TileManager {
 
     int num_tiles_written = 0;
   } write_state_;
+
+  bool wrote_placeholder_tiles_ = false;
 };
 
 CCL_NAMESPACE_END

@@ -58,7 +58,7 @@ def chat_state():
 
 def place():
     from angelo_agent import chat_launcher
-    return chat_launcher._places.get(window().as_pointer()) if window().as_pointer() in chat_launcher._shown else None
+    return chat_launcher._places.get(window().session_uid) if window().session_uid in chat_launcher._shown else None
 
 
 def drawn_since(count):
@@ -111,7 +111,7 @@ def _read_chat_region():
     width, height = region.width, region.height
     pixels = gpu.state.active_framebuffer_get().read_color(0, 0, width, height, 4, 0, 'UBYTE')
     pixels.dimensions = width * height * 4
-    _drawn[area.as_pointer()] = numpy.frombuffer(pixels, dtype=numpy.uint8).reshape(height, width, 4)[:, :, :3].copy()
+    _drawn[area.session_uid] = numpy.frombuffer(pixels, dtype=numpy.uint8).reshape(height, width, 4)[:, :, :3].copy()
 
 
 def judge_drawn(rgb):
@@ -154,7 +154,7 @@ def chat_in_pixels(phase, shot):
         return False
     capture(shot)
     region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
-    held = _drawn.get(area.as_pointer()) if area else None
+    held = _drawn.get(area.session_uid) if area else None
     drawn = judge_drawn(held) if held is not None else None
     shown = 0
     if region and drawn:
@@ -243,7 +243,7 @@ def hide_and_find(phase, shot, next_phase):
 
     def in_the_shown_view():   # Angelo drawn in this tab's own 3D view, not a place left from the tab before.
         view = max((a for a in window().screen.areas if a.type == 'VIEW_3D'), key=lambda a: a.width * a.height)
-        return place() is not None and place()[0] == view.as_pointer()
+        return place() is not None and place()[0] == view.session_uid
     if not wait(phase, lambda: chat_state() == "hidden" and in_the_shown_view() and chat_launcher.draws > state["mark"]):
         return False
     tries = state.setdefault("picture_tries", {})
@@ -309,7 +309,7 @@ def tick():
             from angelo_agent import canvas_controls
             canvas_controls.last_tip = None
             capture("launcher-2-hover-tooltip.png")
-            checks["the_pointer_over_angelo_shows_the_tooltip"] = (window().as_pointer() in chat_launcher._hover
+            checks["the_pointer_over_angelo_shows_the_tooltip"] = (window().session_uid in chat_launcher._hover
                                                                    and canvas_controls.last_tip is not None)
             state["blinks_before"], state["decided_from"] = chat_launcher.blinks, len(decisions)
             state["phase"] = "blinking"

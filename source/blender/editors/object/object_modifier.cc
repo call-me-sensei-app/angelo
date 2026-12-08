@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <tuple>
 
 #include "CLG_log.h"
 
@@ -66,6 +67,7 @@
 #include "BKE_modifier.hh"
 #include "BKE_multires.hh"
 #include "BKE_object.hh"
+#include "BKE_object_angelo_frame.hh"
 #include "BKE_object_deform.h"
 #include "BKE_object_types.hh"
 #include "BKE_ocean.h"
@@ -586,14 +588,152 @@ bool modifier_move_to_index(ReportList *reports,
   return true;
 }
 
-void modifier_link(bContext *C, Object *ob_dst, Object *ob_src)
+bool modifier_angelo_frame_copy_check(ReportList *reports,
+                                      Object *ob_src,
+                                      Span<ModifierData *> mods,
+                                      Object *ob_dst,
+                                      Depsgraph *depsgraph,
+                                      float4x4 &r_world)
 {
+  if (ID_IS_LINKED(ob_dst)) {
+    return true; /* No copy will be made: a linked destination takes none. */
+  }
+  const ModifierData *refused = nullptr;
+  bool any = false;
+  for (ModifierData *md : mods) {
+    if (!BKE_object_angelo_frame_is_panels(*ob_src, *md)) {
+      continue;
+    }
+    any = true;
+    /* A panels modifier whose frame inputs cannot be read as constant axes, whose selected-faces mask the
+     * destination's mesh does not have, or onto an object that is no mesh (no frame is kept there) would arrive
+     * wrong: refused, never copied silently. */
+    if (ob_dst->type != OB_MESH || !BKE_object_angelo_frame_is_usable(*ob_src, *md) ||
+        !BKE_object_angelo_frame_mask_transfers(*ob_src, *md, *ob_dst))
+    {
+      refused = md;
+      break;
+    }
+  }
+  if (!any) {
+    return true;
+  }
+  if (refused == nullptr) {
+    bool placed = BKE_object_angelo_frame_eligible(*ob_dst);
+    if (placed) {
+      /* The destination's pose in the scene the copy is made for: its evaluated object in \a depsgraph
+       * (evaluated once by the caller before its first copy), or, for a destination shown in another scene or not
+       * evaluated there, only a world matrix no evaluation decides. */
+      const Object *ob_eval = depsgraph ? DEG_get_evaluated(depsgraph, ob_dst) : nullptr;
+      if (ob_eval != nullptr && ob_eval != ob_dst) {
+        r_world = ob_eval->object_to_world();
+      }
+      else {
+        placed = BKE_object_angelo_frame_world_static(*ob_dst, r_world);
+      }
+      placed = placed && BKE_object_angelo_frame_world_admissible(r_world);
+    }
+    if (placed) {
+      return true;
+    }
+    for (ModifierData *md : mods) {
+      if (BKE_object_angelo_frame_is_panels(*ob_src, *md)) {
+        refused = md;
+        break;
+      }
+    }
+  }
+  BKE_reportf(reports,
+              RPT_WARNING,
+              "Copying modifier '%s' to object '%s' failed",
+              refused->name,
+              ob_dst->id.name + 2);
+  return false;
+}
+
+void modifier_angelo_frame_enroll_copies(Object *ob_dst, Span<ModifierData *> copies, const float4x4 &world)
+{
+  for (ModifierData *md : copies) {
+    if (md != nullptr && BKE_object_angelo_frame_is_panels(*ob_dst, *md)) {
+      BKE_object_angelo_frame_enroll(*ob_dst, *md, world);
+    }
+  }
+}
+
+bool modifier_angelo_frame_place_pending(Main *bmain,
+                                         Depsgraph *depsgraph,
+                                         Span<Object *> objects,
+                                         ModifierData *md_only,
+                                         ReportList *reports,
+                                         const bool commit)
+{
+  /* Every pending entry the operation will consume is resolved first; only when all can be placed is any of them
+   * written, so a refusal leaves every object as it was. */
+  Vector<std::tuple<Object *, ModifierData *, float4x4>> placements;
+  for (Object *ob : objects) {
+    for (ModifierData &md : ob->modifiers) {
+      if ((md_only && &md != md_only) || !BKE_object_angelo_frame_pending(*ob, md)) {
+        continue;
+      }
+      const Object *ob_eval = depsgraph ? DEG_get_evaluated(depsgraph, ob) : nullptr;
+      float4x4 world;
+      bool placed = ob_eval != nullptr && ob_eval != ob;
+      if (placed) {
+        world = ob_eval->object_to_world();
+      }
+      else {
+        placed = BKE_object_angelo_frame_world_static(*ob, world);
+      }
+      if (!placed || !BKE_object_angelo_frame_world_admissible(world) ||
+          !BKE_object_angelo_frame_is_usable(*ob, md))
+      {
+        /* Baking it now would bake the group's default axes for good: refused, the entry kept pending. */
+        BKE_report(reports, RPT_ERROR, "Modifier is disabled or returned error, skipping apply");
+        return false;
+      }
+      placements.append({ob, &md, world});
+    }
+  }
+  if (!commit) {
+    return true; /* Admission only: the consumer places them after its own checks, right before it bakes. */
+  }
+  for (const auto &[ob, md, world] : placements) {
+    BKE_object_angelo_frame_enroll(*ob, *md, world);
+    DEG_id_tag_update(&ob->id, ID_RECALC_GEOMETRY);
+  }
+  if (!placements.is_empty() && depsgraph) {
+    BKE_scene_graph_evaluated_ensure(depsgraph, bmain);
+  }
+  return true;
+}
+
+static Vector<ModifierData *> modifier_list(Object *ob)
+{
+  Vector<ModifierData *> mods;
+  for (ModifierData &md : ob->modifiers) {
+    mods.append(&md);
+  }
+  return mods;
+}
+
+bool modifier_link(
+    bContext *C, ReportList *reports, Object *ob_dst, Object *ob_src, Depsgraph *depsgraph)
+{
+  /* Angelo: Native frame. A panels modifier's frame is placed for the destination, or the link refused. */
+  float4x4 world;
+  if (!modifier_angelo_frame_copy_check(
+          reports, ob_src, modifier_list(ob_src), ob_dst, depsgraph, world))
+  {
+    return false;
+  }
   BKE_object_link_modifiers(ob_dst, ob_src);
+  modifier_angelo_frame_enroll_copies(ob_dst, modifier_list(ob_dst), world);
   WM_event_add_notifier(C, NC_OBJECT | ND_MODIFIER, ob_dst);
   DEG_id_tag_update(&ob_dst->id, ID_RECALC_TRANSFORM | ID_RECALC_GEOMETRY | ID_RECALC_ANIMATION);
 
   Main *bmain = CTX_data_main(C);
   DEG_relations_tag_update(bmain);
+  return true;
 }
 
 ModifierData *modifier_copy_to_object(Main *bmain,
@@ -853,7 +993,20 @@ static Mesh *create_applied_mesh_for_modifier(Depsgraph *depsgraph,
   Mesh *result = nullptr;
   if (mti->type == ModifierTypeType::OnlyDeform) {
     result = mesh_temp;
+    /* Angelo: Flesh leaves the mesh as it came when it cannot deform (an unusable rest shape) and
+     * says why in its error: the bake's own error decides, never a diagnostic cached by an earlier
+     * evaluation (a viewport-disabled Flesh has none), so an unchanged mesh is never applied. */
+    const bool bake_reports_error = md_eval->type == eModifierType_Flesh;
+    if (bake_reports_error && md_eval->error != nullptr) {
+      MEM_delete(md_eval->error);
+      md_eval->error = nullptr;
+    }
     mti->deform_verts(md_eval, &mectx, result, deformedVerts);
+    if (bake_reports_error && md_eval->error != nullptr) {
+      BKE_report(reports, RPT_ERROR, md_eval->error);
+      BKE_id_free(nullptr, result);
+      return nullptr;
+    }
     result->tag_positions_changed();
 
     if (build_shapekey_layers) {
@@ -884,6 +1037,98 @@ static Mesh *create_applied_mesh_for_modifier(Depsgraph *depsgraph,
   }
 
   return result;
+}
+
+/** Angelo: the evaluated object and modifier an Apply reads, exactly as #modifier_apply picks them:
+ * the given graph's, or a local graph without visibility optimization for a hidden object or a
+ * modifier disabled in the viewport (its mode forced on, as the Apply forces it). Admission before
+ * the single-user copy reads this same state, so it never disagrees with the Apply itself (an
+ * animated value can differ between the original and an evaluated scene). */
+struct ModifierApplyEval {
+  Depsgraph *depsgraph = nullptr;
+  Depsgraph *local_depsgraph = nullptr;
+  Object *ob_eval = nullptr;
+  ModifierData *md_eval = nullptr;
+};
+
+static ModifierApplyEval modifier_apply_eval_begin(
+    Main *bmain, Depsgraph *depsgraph, Scene *scene, Object *ob, ModifierData *md)
+{
+  ModifierApplyEval eval;
+  eval.depsgraph = depsgraph;
+  eval.ob_eval = DEG_get_evaluated(depsgraph, ob);
+  eval.md_eval = eval.ob_eval ? BKE_modifiers_findby_name(eval.ob_eval, md->name) : nullptr;
+  if (eval.ob_eval == nullptr || eval.md_eval == nullptr ||
+      (eval.ob_eval->base_flag & BASE_ENABLED_VIEWPORT) == 0 ||
+      (eval.md_eval->mode & eModifierMode_Realtime) == 0)
+  {
+    eval.local_depsgraph = DEG_graph_new(
+        bmain, scene, DEG_get_input_view_layer(depsgraph), DAG_EVAL_VIEWPORT);
+    DEG_disable_visibility_optimization(eval.local_depsgraph);
+    DEG_graph_build_from_ids(eval.local_depsgraph, {&ob->id});
+    /* The time source tagged, then refreshed: a refresh alone with the frame unchanged leaves the
+     * time source idle, so animation would keep the values copied from the original (which another
+     * scene's evaluation may have written), not this scene's; the refresh reads the scene's own
+     * time (frame, subframe and remapping), which an explicit frame change would count twice. */
+    DEG_graph_time_tag_update(eval.local_depsgraph);
+    DEG_evaluate_on_refresh(eval.local_depsgraph);
+    eval.depsgraph = eval.local_depsgraph;
+    eval.ob_eval = DEG_get_evaluated(eval.local_depsgraph, ob);
+    eval.md_eval = BKE_modifiers_findby_name(eval.ob_eval, md->name);
+    eval.md_eval->mode |= eModifierMode_Realtime;
+  }
+  return eval;
+}
+
+static void modifier_apply_eval_end(ModifierApplyEval &eval)
+{
+  if (eval.local_depsgraph != nullptr) {
+    DEG_graph_free(eval.local_depsgraph);
+    eval.local_depsgraph = nullptr;
+  }
+}
+
+/** Angelo: whether Flesh's own bake would refuse (its error is reported): the same bake as
+ * #modifier_apply on the same evaluated state (#modifier_apply_eval_begin), discarded, so a
+ * refusal is known before anything changes. */
+static bool modifier_apply_flesh_bake_refused(const Object &ob,
+                                              const ModifierApplyEval &eval,
+                                              ReportList *reports)
+{
+  if (eval.md_eval->type != eModifierType_Flesh || ob.type != OB_MESH) {
+    return false;
+  }
+  Mesh *baked = create_applied_mesh_for_modifier(eval.depsgraph,
+                                                 DEG_get_evaluated_scene(eval.depsgraph),
+                                                 eval.ob_eval,
+                                                 eval.md_eval,
+                                                 false,
+                                                 false,
+                                                 reports);
+  const bool refused = baked == nullptr;
+  if (baked != nullptr) {
+    BKE_id_free(nullptr, baked);
+  }
+  return refused;
+}
+
+/** Angelo: Flesh deforms from the pose the modifiers above it make. Applied when not first,
+ * Blender's rule for every modifier evaluates it alone on the cage, so it would bake none of that
+ * and be gone: refused with the way to bake the posed result (doc/angelo/flesh.rst, Limits). The
+ * operators ask before anything changes (the single-user copy included). A Flesh that cannot
+ * deform is refused by the bake itself (#create_applied_mesh_for_modifier). */
+static bool modifier_apply_flesh_refused(const Object &ob,
+                                         const ModifierData &md,
+                                         ReportList *reports)
+{
+  if (md.type == eModifierType_Flesh && &md != ob.modifiers.first_) {
+    BKE_report(
+        reports,
+        RPT_ERROR,
+        "Flesh is not first in the stack: bake the posed flesh with Object > Convert > Mesh");
+    return true;
+  }
+  return false;
 }
 
 static bool modifier_apply_shape(Main *bmain,
@@ -1074,6 +1319,29 @@ static bool apply_grease_pencil_for_modifier_all_keyframes(Depsgraph *depsgraph,
   return changed;
 }
 
+/** Angelo: the refusals of #modifier_apply_obdata that read only the object, its data and the
+ * modifier. #object_modifier_apply_exec asks them before it makes shared data single-user, so a
+ * refused Apply changes nothing (no copy, no duplicated shape key actions, no other mesh's texture
+ * space source redirected); #modifier_apply_obdata asks the same function, so the two never drift. */
+static bool modifier_apply_obdata_admitted(Scene *scene,
+                                           const Object &ob,
+                                           ModifierData &md,
+                                           ReportList *reports)
+{
+  const ModifierTypeInfo *mti = BKE_modifier_get_info(ModifierType(md.type));
+  if (mti->is_disabled && mti->is_disabled(scene, &md, false)) {
+    BKE_report(reports, RPT_ERROR, "Modifier is disabled, skipping apply");
+    return false;
+  }
+  if (ob.type == OB_MESH && id_cast<const Mesh *>(ob.data)->key &&
+      mti->type != ModifierTypeType::NonGeometrical)
+  {
+    BKE_report(reports, RPT_ERROR, "Modifier cannot be applied to a mesh with shape keys");
+    return false;
+  }
+  return true;
+}
+
 static bool modifier_apply_obdata(ReportList *reports,
                                   Depsgraph *depsgraph,
                                   Scene *scene,
@@ -1083,19 +1351,14 @@ static bool modifier_apply_obdata(ReportList *reports,
 {
   const ModifierTypeInfo *mti = BKE_modifier_get_info(md_eval->type);
 
-  if (mti->is_disabled && mti->is_disabled(scene, md_eval, false)) {
-    BKE_report(reports, RPT_ERROR, "Modifier is disabled, skipping apply");
+  /* Angelo: on the evaluated scene, as the bake reads it (an animated Simplify level). */
+  if (!modifier_apply_obdata_admitted(DEG_get_evaluated_scene(depsgraph), *ob, *md_eval, reports)) {
     return false;
   }
 
   if (ob->type == OB_MESH) {
     Mesh *mesh = id_cast<Mesh *>(ob->data);
     MultiresModifierData *mmd = find_multires_modifier_before(scene, md_eval);
-
-    if (mesh->key && mti->type != ModifierTypeType::NonGeometrical) {
-      BKE_report(reports, RPT_ERROR, "Modifier cannot be applied to a mesh with shape keys");
-      return false;
-    }
 
     /* Multires: ensure that recent sculpting is applied */
     if (md_eval->type == eModifierType_Multires) {
@@ -1292,6 +1555,7 @@ bool modifier_apply(Main *bmain,
                     bool keep_modifier,
                     const bool do_all_keyframes)
 {
+  const bool is_flesh = md->type == eModifierType_Flesh; /* Angelo: `md` may be freed below. */
   if (BKE_object_is_in_editmode(ob)) {
     BKE_report(reports, RPT_ERROR, "Modifiers cannot be applied in edit mode");
     return false;
@@ -1316,44 +1580,31 @@ bool modifier_apply(Main *bmain,
     return false;
   }
 
+  if (modifier_apply_flesh_refused(*ob, *md, reports)) {
+    return false;
+  }
+
   if (md != ob->modifiers.first_) {
     BKE_report(reports, RPT_INFO, "Applied modifier was not first, result may not be as expected");
   }
 
-  /* Get evaluated modifier, so object links pointer to evaluated data,
-   * but still use original object it is applied to the original mesh. */
-  Object *ob_eval = DEG_get_evaluated(depsgraph, ob);
-  ModifierData *md_eval = (ob_eval) ? BKE_modifiers_findby_name(ob_eval, md->name) : md;
-
-  Depsgraph *apply_depsgraph = depsgraph;
-  Depsgraph *local_depsgraph = nullptr;
-
-  /* If the object is hidden or the modifier is not enabled for the viewport is disabled a special
-   * handling is required. This is because the viewport dependency graph optimizes out evaluation
-   * of objects which are used by hidden objects and disabled modifiers.
-   *
-   * The idea is to create a dependency graph which does not perform those optimizations. */
-  if ((ob_eval->base_flag & BASE_ENABLED_VIEWPORT) == 0 ||
-      (md_eval->mode & eModifierMode_Realtime) == 0)
-  {
-    ViewLayer *view_layer = DEG_get_input_view_layer(depsgraph);
-
-    local_depsgraph = DEG_graph_new(bmain, scene, view_layer, DAG_EVAL_VIEWPORT);
-    DEG_disable_visibility_optimization(local_depsgraph);
-
-    DEG_graph_build_from_ids(local_depsgraph, {&ob->id});
-    DEG_evaluate_on_refresh(local_depsgraph);
-
-    apply_depsgraph = local_depsgraph;
-
-    /* The evaluated object and modifier are now from the different dependency graph. */
-    ob_eval = DEG_get_evaluated(local_depsgraph, ob);
-    md_eval = BKE_modifiers_findby_name(ob_eval, md->name);
-
-    /* Force mode on the evaluated modifier, enforcing the modifier evaluation in the apply()
-     * functions. */
-    md_eval->mode |= eModifierMode_Realtime;
+  /* Angelo: Native frame. A panels modifier whose group was assigned where no placement could be resolved
+   * takes this scene's pose before its output is baked, as the add-on would have given it, or is refused. */
+  AngeloFrameRestore *angelo_restore = BKE_object_angelo_frame_restore_point(*ob, *md);
+  if (!modifier_angelo_frame_place_pending(bmain, depsgraph, {ob}, md, reports)) {
+    BKE_object_angelo_frame_restore_free(angelo_restore);
+    return false;
   }
+
+  /* Get evaluated modifier, so object links pointer to evaluated data,
+   * but still use original object it is applied to the original mesh. A hidden object or a
+   * modifier disabled in the viewport is evaluated in a local graph without the viewport's
+   * optimizations (Angelo: #modifier_apply_eval_begin, which the admission before a single-user
+   * copy reads too). */
+  ModifierApplyEval eval = modifier_apply_eval_begin(bmain, depsgraph, scene, ob, md);
+  ModifierData *md_eval = eval.md_eval;
+  Depsgraph *apply_depsgraph = eval.depsgraph;
+  Depsgraph *local_depsgraph = eval.local_depsgraph;
 
   bool did_apply = false;
   if (mode == MODIFIER_APPLY_SHAPE) {
@@ -1365,18 +1616,26 @@ bool modifier_apply(Main *bmain,
   }
 
   if (did_apply) {
+    BKE_object_angelo_frame_restore_free(angelo_restore);
     if (!keep_modifier) {
       BKE_modifier_remove_from_list(ob, md);
       BKE_modifier_free(md);
     }
     BKE_object_free_derived_caches(ob);
   }
+  else {
+    /* Angelo: Native frame. No bake (a shape-key or other refusal): the pending frame placed for it goes back. */
+    BKE_object_angelo_frame_restore(angelo_restore);
+    DEG_id_tag_update(&ob->id, ID_RECALC_GEOMETRY);
+  }
 
   if (local_depsgraph != nullptr) {
     DEG_graph_free(local_depsgraph);
   }
 
-  return true;
+  /* Angelo: a Flesh bake that did not apply (its own error reported) is no change: the operator
+   * cancels and pushes no Undo step. Every other modifier keeps Blender's own status. */
+  return did_apply || !is_flesh;
 }
 
 bool modifier_copy(
@@ -1398,6 +1657,7 @@ bool modifier_copy(
   BKE_modifier_unique_name(&ob->modifiers, nmd);
   BKE_modifiers_persistent_uid_init(*ob, *nmd);
   BKE_object_modifier_set_active(ob, nmd);
+  BKE_object_angelo_frame_duplicated(*ob, *md, *nmd); /* Angelo: Native frame. */
 
   nmd->flag |= eModifierFlag_OverrideLibrary_Local;
 
@@ -2059,7 +2319,36 @@ static wmOperatorStatus modifier_apply_exec_ex(bContext *C,
 
     const ModifierTypeInfo *mti = BKE_modifier_get_info(md->type);
 
+    /* Angelo: Native frame. A pending panels modifier that could not be placed refuses the apply before its data
+     * is isolated (admission only, nothing written); modifier_apply places it after its own refusals, right
+     * before the bake, so a multi-user or edit-mode refusal changes nothing either. */
+    if (!modifier_angelo_frame_place_pending(bmain, depsgraph, {ob}, md, op->reports, false)) {
+      continue;
+    }
+    if (modifier_apply_flesh_refused(*ob, *md, op->reports)) {
+      continue;
+    }
+
     if (do_single_user && ID_REAL_USERS(ob->data) > 1) {
+      /* Angelo: every refusal that can be known without changing anything is asked before the data
+       * is made single-user, so a refused Apply leaves nothing behind (the copy, its shape keys'
+       * actions, other meshes' texture space source): the edit-mode refusal of #modifier_apply,
+       * the data refusals of #modifier_apply_obdata, and a Flesh whose own bake would refuse. */
+      if (BKE_object_is_in_editmode(ob)) {
+        BKE_report(op->reports, RPT_ERROR, "Modifiers cannot be applied in edit mode");
+        continue;
+      }
+      ModifierApplyEval eval = modifier_apply_eval_begin(bmain, depsgraph, scene, ob, md);
+      const bool refused = (apply_as == MODIFIER_APPLY_DATA &&
+                            !modifier_apply_obdata_admitted(DEG_get_evaluated_scene(eval.depsgraph),
+                                                            *ob,
+                                                            *eval.md_eval,
+                                                            op->reports)) ||
+                           modifier_apply_flesh_bake_refused(*ob, eval, op->reports);
+      modifier_apply_eval_end(eval);
+      if (refused) {
+        continue;
+      }
       single_obdata_user_make(bmain, scene, ob);
       BKE_main_id_newptr_and_tag_clear(bmain);
       WM_event_add_notifier(C, NC_WINDOW, nullptr);
@@ -2413,6 +2702,8 @@ static wmOperatorStatus modifier_copy_to_selected_exec(bContext *C, wmOperator *
   }
 
   int num_copied = 0;
+  /* Angelo: Native frame. Every destination is placed from one evaluation, before the first copy. */
+  Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
 
   Vector<PointerRNA> selected_objects;
   CTX_data_selected_objects(C, &selected_objects);
@@ -2423,8 +2714,13 @@ static wmOperatorStatus modifier_copy_to_selected_exec(bContext *C, wmOperator *
     if (!ID_IS_EDITABLE(ob)) {
       continue;
     }
+    float4x4 world; /* Angelo: Native frame. */
+    if (!modifier_angelo_frame_copy_check(op->reports, obact, {md}, ob, depsgraph, world)) {
+      continue;
+    }
     ModifierData *md_dst = modifier_copy_to_object(bmain, scene, obact, md, ob, op->reports);
     if (md_dst) {
+      modifier_angelo_frame_enroll_copies(ob, {md_dst}, world);
       BKE_object_modifier_set_active(ob, md_dst);
       WM_event_add_notifier(C, NC_OBJECT | ND_MODIFIER | NA_ADDED, ob);
       num_copied++;
@@ -2527,6 +2823,9 @@ static wmOperatorStatus object_modifiers_copy_exec(bContext *C, wmOperator *op)
   Main *bmain = CTX_data_main(C);
   const Scene *scene = CTX_data_scene(C);
   Object *active_object = context_active_object(C);
+  int num_copied = 0;
+  /* Angelo: Native frame. Every destination is placed from one evaluation, before the first copy. */
+  Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
 
   Vector<PointerRNA> selected_objects;
   CTX_data_selected_objects(C, &selected_objects);
@@ -2534,20 +2833,38 @@ static wmOperatorStatus object_modifiers_copy_exec(bContext *C, wmOperator *op)
     if (object == active_object) {
       continue;
     }
+    if (!ID_IS_EDITABLE(object)) {
+      continue; /* Angelo: as the single-modifier route; a linked destination takes no copy. */
+    }
+    Vector<ModifierData *> mods; /* Angelo: Native frame. */
+    for (ModifierData &md : active_object->modifiers) {
+      mods.append(&md);
+    }
+    float4x4 world;
+    if (!modifier_angelo_frame_copy_check(
+            op->reports, active_object, mods, object, depsgraph, world))
+    {
+      continue;
+    }
     for (const ModifierData &md : active_object->modifiers) {
       ModifierData *md_dst = modifier_copy_to_object(
           bmain, scene, active_object, &md, object, op->reports);
       if (md_dst) {
+        modifier_angelo_frame_enroll_copies(object, {md_dst}, world);
         WM_event_add_notifier(C, NC_OBJECT | ND_MODIFIER | NA_ADDED, object);
         if (md.flag & eModifierFlag_Active) {
           BKE_object_modifier_set_active(object, md_dst);
         }
+        num_copied++;
       }
     }
   }
   CTX_DATA_END;
 
-  return OPERATOR_FINISHED;
+  /* Angelo: a copy that changed no stack (every destination refused) is no edit and leaves no Undo step. */
+  if (num_copied == 0) {
+    return OPERATOR_CANCELLED;
+  }
 
   DEG_relations_tag_update(bmain);
 
@@ -3237,16 +3554,18 @@ static void oceanbake_startjob(void *customdata, wmJobWorkerStatus *worker_statu
 
   G.is_break = false; /* XXX shared with render - replace with job 'stop' switch */
 
+  angelo_writers::RefusalScope writes;
   {
     /* Angelo: what the baked frames' paths are built from (BLI_angelo_writers.hh): the modifier's cache folder. */
     const angelo_writers::Input inputs[] = {
-        {oj->owner ? &oj->owner->id : nullptr, oj->omd, "OceanModifier", "filepath"}};
+        {angelo_writers::InputKind::Location, oj->owner ? &oj->owner->id : nullptr, oj->omd, angelo_writers::Property::OceanModifier_filepath}};
     const angelo_writers::InputScope scope(inputs);
     BKE_ocean_bake(oj->ocean, oj->och, oceanbake_update, static_cast<void *>(oj));
   }
+  writes.report();
 
   worker_status->do_update = true;
-  worker_status->stop = false;
+  worker_status->stop = !oj->och->baked;
 }
 
 static void oceanbake_endjob(void *customdata)
@@ -3258,6 +3577,10 @@ static void oceanbake_endjob(void *customdata)
     oj->ocean = nullptr;
   }
 
+  if (!oj->och->baked) {
+    BKE_ocean_free_cache(oj->och);
+    return;
+  }
   oj->omd->oceancache = oj->och;
   oj->omd->cached = true;
 

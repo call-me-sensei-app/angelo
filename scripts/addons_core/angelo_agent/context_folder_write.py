@@ -261,7 +261,6 @@ def run(controller, call):
 # What the person sees ---------------------------------------------------------------------------------------------
 
 TITLES = (n_("Wrote “{name}”"), n_("Writing “{name}”"), n_("Write “{name}”"))
-CHIP = n_("Working folder")   # Its card's chip (approval_families.approval_kind): a note changes no scene.
 
 
 def file_name(arguments):

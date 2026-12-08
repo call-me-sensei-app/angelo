@@ -40,22 +40,24 @@ TOP_LEVEL = ("attach", "goal", "markup", "plan", "media_studio", "photo_to_3d", 
 VIDEO_GROUP, RENDER_GROUP, INSPECT_GROUP, MODEL_GROUP = "video_tools", "render_tools", "inspect", "model"
 RIG_GROUP = "rig"   # 2.1.0 (v210-features, 2026-11-18): hands and the rigging tools share the hands tile's place.
 GROUPS = (VIDEO_GROUP, RENDER_GROUP, INSPECT_GROUP, MODEL_GROUP, RIG_GROUP)
-PARENTS = {"video": VIDEO_GROUP, "shot_to_video": VIDEO_GROUP, "shot_motion": VIDEO_GROUP,
-           "ai_render": RENDER_GROUP, "render_region": RENDER_GROUP, "bake_maps": RENDER_GROUP,
-           "camera_look": RENDER_GROUP,
-           "select_through": INSPECT_GROUP, "tension_map": INSPECT_GROUP, "uv_checker": INSPECT_GROUP,
-           "engine_skeleton": INSPECT_GROUP,
-           "splat_mesh": MODEL_GROUP, "collision_hulls": MODEL_GROUP,   # 2.1.0 v210-features (splats, colliders).
-           "retopology": MODEL_GROUP}   # 2.1.0 v210-retopo.
-PARENTS["shape_cut"] = MODEL_GROUP   # Shape Cut (shape_cut_tool).
-PARENTS["uv_layout"] = MODEL_GROUP   # UV Layout (uv_layout_ui).
-PARENTS["hands"] = RIG_GROUP
-PARENTS["rig_retarget"] = RIG_GROUP   # Rigging (rigging_ops; doc/angelo/rigging.rst).
-PARENTS["rig_game_rig"] = RIG_GROUP
-PARENTS["rig_root_motion"] = RIG_GROUP
-PARENTS["rig_clips"] = RIG_GROUP
-PARENTS["rig_ik_controls"] = RIG_GROUP
-PARENTS["rig_ik_fk"] = RIG_GROUP
+PARENTS = {
+    "video": VIDEO_GROUP, "shot_to_video": VIDEO_GROUP, "shot_motion": VIDEO_GROUP,
+    "ai_render": RENDER_GROUP, "render_region": RENDER_GROUP, "bake_maps": RENDER_GROUP,
+    "camera_look": RENDER_GROUP, "camera_autofocus": RENDER_GROUP, "camera_autofocus_bake": RENDER_GROUP,
+    "sky": RENDER_GROUP, "light_place": RENDER_GROUP, "light_list": RENDER_GROUP, "anime_toolkit": RENDER_GROUP,
+    "select_through": INSPECT_GROUP, "tension_map": INSPECT_GROUP, "uv_checker": INSPECT_GROUP,
+    "uv_inspect": INSPECT_GROUP, "engine_skeleton": INSPECT_GROUP, "engine_export": INSPECT_GROUP,
+    "splat_mesh": MODEL_GROUP, "collision_hulls": MODEL_GROUP, "retopology": MODEL_GROUP,
+    "shape_cut": MODEL_GROUP, "bevel_edit": MODEL_GROUP, "insert_detail": MODEL_GROUP,
+    "uv_layout": MODEL_GROUP, "detail_kit": MODEL_GROUP, "decals": MODEL_GROUP,
+    "helpers": MODEL_GROUP, "pixel_art": MODEL_GROUP,
+    "hands": RIG_GROUP, "rig_auto": RIG_GROUP, "rig_pose_body": RIG_GROUP, "rig_retarget": RIG_GROUP,
+    "rig_game_rig": RIG_GROUP, "rig_root_motion": RIG_GROUP, "rig_clips": RIG_GROUP,
+    "rig_ik_controls": RIG_GROUP, "rig_ik_fk": RIG_GROUP, "rig_twist": RIG_GROUP,
+    "ai_motion": RIG_GROUP, "ai_inbetween": RIG_GROUP,
+    "face_expressions": RIG_GROUP, "face_controls": RIG_GROUP, "face_capture": RIG_GROUP, "face_live": RIG_GROUP,
+    "hand_grab": RIG_GROUP, "shape_keys": RIG_GROUP, "rig_flesh": RIG_GROUP, "anim_layers": RIG_GROUP,
+}
 # The most rows of grid tiles the top level shows without scrolling at a 1280 x 800 screen in every language
 # (test_native_chat_add_layout keeps it exact). Rows, not tiles: the grid has two columns, so a tile joining a section
 # with an odd count fills its half-row for free. A tool past it goes into a group.
@@ -68,6 +70,24 @@ CREATE = n_("Create")
 TOOLS = n_("Tools")   # The heading over the Model and Inspect groups (2.1.0).
 START_FROM = n_("Start from")
 PLACEMENTS = ("grid", "bar", "footer")
+# The first surface a row's click reaches (it runs INVOKE_DEFAULT), declared by every Angelo row (``Feature.opens``,
+# ``leaf(opens=)``) so the paths Angelo tells people are checked against it (test_native_feature_reach_paths): "card"
+# (an Angelo card or overlay: card_host, the library, the rules sheet), "dialog" (a popup that asks first: a props
+# dialog or popup menu), "files" (a file or folder browser), "tool" (a modal tool in the view), "window" (a window or
+# workspace: Media Studio, a flow, Preferences, the render window), "sidebar" (an editor's sidebar tab), "web" (a page
+# in the system browser) or "done" (the click does or starts the job, and reports). A state-dependent row declares the
+# tuple of them; a group's click shows its page: "". "" on a row means undeclared: accepted at run time (an add-on
+# outside Angelo), refused for Angelo's own rows by the host test, which reads every call.
+OPENS = ("card", "dialog", "files", "tool", "window", "sidebar", "web", "done")
+
+
+def valid_opens(opens, group=False):
+    """Whether ``opens`` is a valid declaration: a group's "", a row's "", one of OPENS, or a tuple of distinct ones."""
+    if group or opens == "":
+        return opens == ""
+    if isinstance(opens, tuple):
+        return len(opens) > 1 and len(set(opens)) == len(opens) and all(kind in OPENS for kind in opens)
+    return opens in OPENS
 
 
 @dataclass(frozen=True)
@@ -85,6 +105,7 @@ class Feature:
     lead_only: bool = False    # A tool performed at Send on Angelo's own scene: never offered in a worker's chat.
     placement: str = "grid"    # Where the launcher draws it: a grid tile, beside search ("bar") or in the footer.
     owner: str = field(default="", compare=False)   # The registering module, for the coverage test.
+    opens: object = ""         # A row: its click's first surface (OPENS, or a tuple when it depends). A group: "".
 
 
 _features = {}
@@ -96,6 +117,8 @@ def register(feature):
         raise ValueError("A feature is one row with an operator or action, or a group with children")
     if feature.placement not in PLACEMENTS or (feature.placement != "grid" and feature.children is not None):
         raise ValueError("A group is a grid tile; a feature is placed in the grid, the bar or the footer")
+    if not valid_opens(feature.opens, group=feature.children is not None):
+        raise ValueError("A row opens one of %s (or a tuple of them); a group opens its page" % (OPENS,))
     _features[feature.id] = feature
 
 
@@ -114,7 +137,7 @@ def feature(feature_id):
 def _row(item):
     return {"kind": "row", "action": item.action or "popup_add_open", "value": item.id, "label": item.title,
             "subtitle": item.why, "glyph": item.glyph, "feature": item.id, "operator": item.operator,
-            "properties": item.properties, "placement": item.placement}
+            "properties": item.properties, "placement": item.placement, "opens": item.opens}
 
 
 def _offered(item, worker):
@@ -138,13 +161,32 @@ def shown(worker=False):
                  if not (feature_id in GROUPS and not members(feature_id, worker)))
 
 
-def entries(worker=False):
+# The composer's toolbar controls a chat too narrow for them folds away (chat_composer.footer_fit), in the order they
+# fold, as rows at the top of the menu: each opens what its toolbar control opens, its line naming the current choice
+# (2.2.0, uiux CW-6: at 1024 x 700 and Resolution Scale 2 the model chip covered + and the approval control).
+THIS_CHAT = n_("This chat")
+FOLDED = {"approval": n_("Approvals"), "voice": n_("Voice"), "model": n_("AI Model"),
+          "send": n_("Send")}   # A turn's typed message, where its arrow has no room beside Stop (review C-S1).
+FOLD_PREFIX = "composer_"
+
+
+def folded_rows(folded, send_value=None):
+    """Folded toolbar rows carry the value their toolbar action would have had on this draw."""
+    return [{"kind": "row", "action": "popup_add_composer", "label": FOLDED[control],
+             "value": (control, send_value) if control == "send" and send_value is not None else control,
+             "subtitle": shown, "shown_subtitle": True, "glyph": FOLD_PREFIX + control, "feature": FOLD_PREFIX + control,
+             "operator": "", "properties": (), "placement": "grid", "section": THIS_CHAT, "lead": True,
+             "value_line": True}
+            for control, shown in folded if control in FOLDED]
+
+
+def entries(worker=False, folded=(), *, send_value=None):
     """The menu's top level, in order: one dict per feature (a row, or a ``group`` whose rows ``group_rows`` gives),
     each with the ``section`` heading it is drawn under (a feature with none stays under the one before it). A
     worker's chat (``worker``) works on its worker's document, so it is offered no ``lead_only`` tool: Send would not
     run it. A built-in group with no member to offer is left out; a member whose group is not registered is a row of
-    its own, so no feature is ever hidden."""
-    found, section = [], ""
+    its own, so no feature is ever hidden. The composer's ``folded`` controls come first (``folded_rows``)."""
+    found, section = folded_rows(folded, send_value), ""
     for item in features():
         if not _offered(item, worker) or PARENTS.get(item.id) in _features:
             continue
@@ -161,9 +203,42 @@ def entries(worker=False):
     return found
 
 
-def group_rows(group_id, chosen=(), fit_target="", worker=False):
+# A section the top level shows as one tile (chat_add_layout.fit: a window too small for its tiles) opens as a page
+# whose id is this prefix and the section's name; its rows are the section's own tiles.
+SECTION_PAGE = "section:"
+MORE_PAGE = "more"   # The footer's links folded into one (chat_add_layout.fit): its page lists them.
+MORE, MORE_TITLE = n_("More…"), n_("More")
+
+
+def section_page(section):
+    return SECTION_PAGE + section
+
+
+def section_rows(page, worker=False, folded=()):
+    """A collapsed section's page: its tiles as rows (a group's row opens that group's page); the More page: the
+    footer's links."""
+    if page == MORE_PAGE:
+        return [dict(entry, open=False) for entry in entries(worker, folded) if entry.get("placement") == "footer"]
+    section = page[len(SECTION_PAGE):]   # A grid section's tiles, or the bar's buttons (Attach) when it is a tile.
+    return [dict(entry, open=False) for entry in entries(worker, folded)
+            if entry.get("placement", "grid") != "footer" and entry["section"] == section]
+
+
+def page_title(page):
+    """The page's heading: its group's title, or a collapsed section's name (``n_`` constants, translated where drawn)."""
+    if page.startswith(SECTION_PAGE):
+        return page[len(SECTION_PAGE):]
+    if page == MORE_PAGE:
+        return MORE_TITLE
+    item = _features.get(page)
+    return item.title if item else ""
+
+
+def group_rows(group_id, chosen=(), fit_target="", worker=False, folded=()):
     """The rows of one group's page (``children``), each knowing its feature: a built-in group's members are features
-    of their own, any other group's rows belong to the group."""
+    of their own, any other group's rows belong to the group; a collapsed section's are its tiles."""
+    if group_id.startswith(SECTION_PAGE) or group_id == MORE_PAGE:
+        return section_rows(group_id, worker, folded)
     item = _features.get(group_id)
     if item is None or item.children is None or not _offered(item, worker):
         return []
@@ -193,28 +268,33 @@ def menu_rows(chosen=(), fit_target="", open_groups=(), worker=False):
 # The built-in groups (PARENTS), registered with the registry itself.
 register(Feature("video_tools", n_("Video"), n_("Generate a clip, or make one from a camera's shot or move"),
                  glyph="video", order=15, section=CREATE, children=_members_of(VIDEO_GROUP), owner="chat_destinations"))
-register(Feature("render_tools", n_("Render"), n_("AI render, a region over the last render, or every map at once"),
-                 glyph="region", order=22, section=CREATE, children=_members_of(RENDER_GROUP),
+register(Feature("render_tools", n_("Render"),
+                 n_("AI render, a region over the last render, every map at once, or a camera's look"),
+                 glyph="render_tools", order=22, section=CREATE, children=_members_of(RENDER_GROUP),
                  owner="chat_destinations"))
-register(Feature("rig", n_("Rig"), n_("Hands, retarget, game rigs, root motion, clips and IK"), glyph="skeleton",
+register(Feature("rig", n_("Rig"), n_("Hands, retarget, game rigs, root motion, clips, IK and flesh"), glyph="rig_tools",
                  order=45, children=_members_of(RIG_GROUP), owner="chat_destinations"))   # Where hands was.
-register(Feature("model", n_("Model"), n_("Cut shapes into surfaces and lay out UVs for a texture"), glyph="base_mesh",
+register(Feature("model", n_("Model"), n_("Cut shapes into surfaces and lay out UVs for a texture"), glyph="model_tools",
                  order=46, section=TOOLS, children=_members_of(MODEL_GROUP), owner="chat_destinations"))
-register(Feature("inspect", n_("Inspect"), n_("Select through, see stretch, check UVs or a rig for a game engine"),
-                 glyph="select", order=48, section=TOOLS, children=_members_of(INSPECT_GROUP),
+register(Feature("inspect", n_("Inspect"),
+                 n_("Select through, see stretch, check UVs, check or export for a game engine"),
+                 glyph="inspect_tools", order=48, section=TOOLS, children=_members_of(INSPECT_GROUP),
                  owner="chat_destinations"))
 
 
-def leaf(feature_id, row_id, title, subtitle="", glyph="dot", operator="", properties=(), translate=True):
-    """One row inside a group that runs an operator (a flow, a template); ``row_id`` is unique in the menu."""
+def leaf(feature_id, row_id, title, subtitle="", glyph="dot", operator="", properties=(), translate=True, opens=""):
+    """A group's row running an operator (a flow, a template); ``row_id`` unique in the menu; ``opens`` as a Feature's."""
+    if not valid_opens(opens):
+        raise ValueError("A row opens one of %s (or a tuple of them)" % (OPENS,))
     return {"kind": "row", "action": "popup_add_open", "value": row_id, "label": title, "subtitle": subtitle,
             "glyph": glyph, "operator": operator, "properties": tuple(properties), "translate": translate,
-            "feature": feature_id}
+            "feature": feature_id, "opens": opens}
 
 
 def _attach_feature():
     return Feature("attach", n_("Image or file…"), n_("Show the agent a reference picture or model"), glyph="attach",
-                   order=0, section=ATTACH, action="popup_add_attach", placement="bar", owner="chat_destinations")
+                   order=0, section=ATTACH, action="popup_add_attach", placement="bar", owner="chat_destinations",
+                   opens="files")
 
 
 def _base_mesh_feature():
@@ -227,22 +307,22 @@ def _base_mesh_feature():
 def _hands_feature():
     from . import chosen_tools
     item = chosen_tools.tool("hands")
-    return Feature("hands", item.title, item.why, glyph="base_mesh", order=45, action="popup_add_choose",
-                   lead_only=True, owner="chosen_tools")
+    return Feature("hands", item.title, item.why, glyph="hand", order=45, action="popup_add_choose",
+                   lead_only=True, owner="chosen_tools", opens="done")
 
 
 # Apps and settings (1.0.10): connecting an AI app to Angelo, team sign-in and the snapshot settings were reachable
 # only from Preferences, the status bar and the chat header's settings menu. One Share tile (it fills Share's empty
 # half-row, so the menu grows by nothing) opens their rows; each row shows the state its click changes.
 APPS_SETTINGS = n_("Apps and settings")
-APPS_SETTINGS_WHY = n_("Connect Claude Code or Codex, sign in to your Angelo team, or change snapshot settings")
+APPS_SETTINGS_WHY = n_("Connect Claude Code or Codex, sign in to your team, and set AI providers, approvals and "
+                       "snapshots")
 CONNECT_APP = n_("Connect {app}")   # The AI Providers card's button.
 CONNECT_APP_WHY = n_("{app} can then read and edit your scene; you approve its changes")
 APP_CONNECTED = n_("{app} is connected")
 APP_CONNECTED_WHY = n_("Disconnect it, or see the script files it may run, in AI Providers")
 APP_MISSING_WHY = n_("Not found on this computer; AI Providers has its setup to copy")
-NOT_ON_WINDOWS = n_("Coming to Windows in a later update.")   # The AI Providers card's words (external_ui gate).
-TEAM_SIGN_IN = n_("Sign in to Angelo Team")   # The sign-in operator's own label (team_account_ui).
+TEAM_SIGN_IN = n_("Sign In to Angelo Team")   # The sign-in operator's own label (team_account_ui), word for word.
 TEAM_SIGN_IN_WHY = n_("Use the AI providers and library your organization shares")
 PROVIDERS = n_("AI Providers…")
 PROVIDERS_WHY = n_("See what is connected, and change it")
@@ -262,16 +342,21 @@ _registry_seen = {}   # The apps' states (``_app_states``), kept between draws.
 _INSTALL_CHECK = 2.0
 
 
-def _team_sign_in_offered():
-    """Whether the person is signed out of their Angelo team, the one state its sign-in button is offered in (the
-    status bar's rule: not while signed in, waiting for the browser, restoring or offline)."""
+def _team_sign_in_label():
+    """The team sign-in row's label while the person is signed out of their Angelo team, the one state its sign-in
+    button is offered in (not while signed in, waiting for the browser, restoring or offline), else "". Unlike the
+    status bar, which shows no team item on a first launch, the + menu offers it then too: the + menu is where every
+    feature is found. After an end the same account can't come back from, it offers another (audit TS-3)."""
     try:
-        from . import team_account_ui
+        from . import team_account_ui, team_connections
         from .team_view import SIGNED_OUT
     except ImportError:   # Outside Blender (host tests): no team account.
-        return False
+        return ""
     account = team_account_ui.account()
-    return account is not None and account.view().status == SIGNED_OUT
+    view = account.view() if account is not None else None
+    if view is None or view.status != SIGNED_OUT:
+        return ""
+    return team_connections.SIGN_IN_OTHER if team_connections.other_account(view) else TEAM_SIGN_IN
 
 
 def _app_states(now=None):
@@ -319,46 +404,43 @@ def _app_states(now=None):
     return {app: (_registry_seen["states"][app], external_ui.results.get(app)) for app in CONNECTED_APPS}
 
 
-def _app_row(app, state, result, windows):
+def _app_row(app, state, result):
     from .external_clients import APP_NAMES
     name = {"app": APP_NAMES[app]}
     failed = (result[1], result[2]) if result and not result[0] else None   # Why its settings were not changed.
     row_id, label = "connect_" + app, (CONNECT_APP, name)
-    if windows:   # No named pipe yet: the card is off there, and the click gives the same reason.
-        return leaf("apps_settings", row_id, label, NOT_ON_WINDOWS, glyph="apps",
-                    operator="angelo.external_app_connect", properties=(("app", app),))
     if state == "connected":   # Disconnecting, and the setup to copy after a failure, are on its card.
         return leaf("apps_settings", row_id, (APP_CONNECTED, name), failed or APP_CONNECTED_WHY, glyph="apps",
-                    operator="angelo.settings")
+                    operator="angelo.settings", opens="window")
     if state == "missing":
-        return leaf("apps_settings", row_id, label, APP_MISSING_WHY, glyph="apps", operator="angelo.settings")
-    return leaf("apps_settings", row_id, label, failed or (CONNECT_APP_WHY, name), glyph="apps",
-                operator="angelo.external_app_connect", properties=(("app", app),))
+        return leaf("apps_settings", row_id, label, APP_MISSING_WHY, glyph="apps", operator="angelo.settings",
+                    opens="window")
+    return leaf("apps_settings", row_id, label, failed or (CONNECT_APP_WHY, name), glyph="apps",   # Set up in the
+                operator="angelo.external_app_connect", properties=(("app", app),), opens="done")    # background.
 
 
 def _apps_settings_rows(chosen, fit_target, platform=None, states=None):
     """Connect Claude Code / Codex (or, once connected, where to disconnect), team sign-in while signed out, AI
     Providers (where each connection's details show), the chat's approval policy (and Trust scripts for this chat),
     Forget Agent Changes in a Folder, then the snapshot settings and their review."""
-    import sys
-    windows = (platform or sys.platform) == "win32"
-    if states is None:   # Windows needs no state: its rows only say the connection is coming.
-        states = {app: ("", None) for app in CONNECTED_APPS} if windows else _app_states()
-    rows = [_app_row(app, *states[app], windows) for app in CONNECTED_APPS]
-    if _team_sign_in_offered():
-        rows.append(leaf("apps_settings", "team_sign_in", TEAM_SIGN_IN, TEAM_SIGN_IN_WHY, glyph="apps",
+    if states is None:   # Every platform's (Windows connects over its named pipe since 2.2.0, external_cli.rst).
+        states = _app_states()
+    rows = [_app_row(app, *states[app]) for app in CONNECTED_APPS]
+    team_sign_in = _team_sign_in_label()
+    if team_sign_in:
+        rows.append(leaf("apps_settings", "team_sign_in", team_sign_in, TEAM_SIGN_IN_WHY, glyph="team", opens="web",
                          operator="angelo.team_sign_in"))
-    rows.append(leaf("apps_settings", "ai_providers", PROVIDERS, PROVIDERS_WHY, glyph="apps",
+    rows.append(leaf("apps_settings", "ai_providers", PROVIDERS, PROVIDERS_WHY, glyph="providers", opens="window",
                      operator="angelo.settings"))
-    rows.append(leaf("apps_settings", "approval_policy", APPROVAL_POLICY, APPROVAL_POLICY_WHY, glyph="apps",
-                     operator="angelo.approval_policy"))
+    rows.append(leaf("apps_settings", "approval_policy", APPROVAL_POLICY, APPROVAL_POLICY_WHY, glyph="approval",
+                     operator="angelo.approval_policy", opens="dialog"))   # Its popup menu.
     # Forget Agent Changes (a grant: the click on this row is the person's, grant_guard.clicked in chat_add_nav).
-    rows.append(leaf("apps_settings", "forget_agent_changes", FORGET_CHANGES, FORGET_CHANGES_DOES, glyph="apps",
-                     operator="angelo.forget_agent_changes"))
-    rows.append(leaf("apps_settings", "snapshot_settings", SNAPSHOT_SETTINGS, SNAPSHOT_SETTINGS_WHY,
-                     operator="angelo.checkpoint_settings"))
-    rows.append(leaf("apps_settings", "snapshot_review", SNAPSHOT_REVIEW, SNAPSHOT_REVIEW_WHY,
-                     operator="angelo.checkpoint_retention"))
+    rows.append(leaf("apps_settings", "forget_agent_changes", FORGET_CHANGES, FORGET_CHANGES_DOES, glyph="forget",
+                     operator="angelo.forget_agent_changes", opens="files"))
+    rows.append(leaf("apps_settings", "snapshot_settings", SNAPSHOT_SETTINGS, SNAPSHOT_SETTINGS_WHY, opens="dialog",
+                     glyph="snapshot_settings", operator="angelo.checkpoint_settings"))
+    rows.append(leaf("apps_settings", "snapshot_review", SNAPSHOT_REVIEW, SNAPSHOT_REVIEW_WHY, glyph="snapshot_review",
+                     operator="angelo.checkpoint_retention", opens=("dialog", "done")))   # Nothing to remove: done.
     return rows
 
 
@@ -367,7 +449,7 @@ def _goal_feature():
     Beside Attach (both are added to the message), so the grid gains no row in any language (chat_add_layout)."""
     return Feature("goal", n_("Goal", "Angelo"), n_("Keep going until it's done: measured after every turn"), glyph="goal",
                    order=1, section=ATTACH, action="popup_add_goal", placement="bar", lead_only=True,
-                   owner="goal_loop")
+                   owner="goal_loop", opens="done")
 
 
 def _plan_feature():
@@ -375,11 +457,11 @@ def _plan_feature():
     Attach and Goal (each shapes what the next message does), so the grid gains no row in any language."""
     from .planning_text import MENU_TITLE, MENU_WHY
     return Feature("plan", MENU_TITLE, MENU_WHY, glyph="plan", order=2, section=ATTACH, action="popup_add_plan",
-                   placement="bar", lead_only=True, owner="planning_controls")
+                   placement="bar", lead_only=True, owner="planning_controls", opens="done")
 
 
 def _apps_settings_feature():
-    return Feature("apps_settings", APPS_SETTINGS, APPS_SETTINGS_WHY, glyph="apps", order=53, section=n_("Share"),
+    return Feature("apps_settings", APPS_SETTINGS, APPS_SETTINGS_WHY, glyph="app_settings", order=53, section=n_("Share"),
                    children=_apps_settings_rows, owner="chat_destinations")
 
 

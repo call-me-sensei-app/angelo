@@ -2,10 +2,15 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <cstdint>
+
 #include "BKE_attribute_math.hh"
 
 #include "BLI_array.hh"
+#include "BLI_array_utils.hh"
 #include "BLI_generic_virtual_array.hh"
+#include "BLI_offset_indices.hh"
+#include "BLI_task.hh"
 #include "BLI_virtual_array.hh"
 
 #include "NOD_rna_define.hh"
@@ -171,6 +176,10 @@ template<typename T> struct AccumulationInfo {
     if constexpr (std::is_same_v<T, float4x4>) {
       return a * b;
     }
+    else if constexpr (std::is_same_v<T, int>) {
+      /* Perform 32-bit two's-complement wraparound via unsigned arithmetic to avoid UB. */
+      return int(uint32_t(a) + uint32_t(b));
+    }
     else {
       return a + b;
     }
@@ -217,42 +226,92 @@ class AccumulateFieldInput final : public bke::GeometryFieldInput {
     GVArray g_output;
 
     g_values.type().to_static_type<int, float, float3, float4x4>([&]<typename T>() {
-      Array<T> outputs(domain_size);
-      const VArray<T> values = g_values.typed<T>();
+      Array<T> outputs(domain_size, NoInitialization());
+      const VArray<T> values_varray = g_values.typed<T>();
 
-      if (group_indices.is_single()) {
-        T accumulation = AccumulationInfo<T>::initial_value;
+      auto compute_with_accessor = [&](const auto &get_value) {
+        if (group_indices.is_single()) {
+          T accumulation = AccumulationInfo<T>::initial_value;
+          if (accumulation_mode_ == AccumulationMode::Leading) {
+            for (const int64_t i : IndexRange(domain_size)) {
+              accumulation = AccumulationInfo<T>::accumulate(accumulation, get_value(i));
+              outputs[i] = accumulation;
+            }
+          }
+          else {
+            for (const int64_t i : IndexRange(domain_size)) {
+              outputs[i] = accumulation;
+              accumulation = AccumulationInfo<T>::accumulate(accumulation, get_value(i));
+            }
+          }
+          return;
+        }
+
+        const VArraySpan<int> group_ids_span(group_indices);
+        Array<int> dense_groups(domain_size, NoInitialization());
+        const int groups_num = array_utils::group_ids_to_indices(
+            group_ids_span, IndexMask(domain_size), dense_groups);
+
+        if constexpr (std::is_same_v<T, float4x4>) {
+          if (groups_num >= 8 && domain_size >= 4096) {
+            Array<int> offset_data;
+            Array<int> index_data;
+            const GroupedSpan<int> indices_by_group = offset_indices::build_groups_from_indices(
+                dense_groups, groups_num, offset_data, index_data);
+            threading::parallel_for(
+                IndexRange(groups_num),
+                16,
+                [&](const IndexRange range) {
+                  for (const int64_t group : range) {
+                    T accumulation = AccumulationInfo<T>::initial_value;
+                    if (accumulation_mode_ == AccumulationMode::Leading) {
+                      for (const int elem_i : indices_by_group[group]) {
+                        accumulation = AccumulationInfo<T>::accumulate(accumulation,
+                                                                       get_value(elem_i));
+                        outputs[elem_i] = accumulation;
+                      }
+                    }
+                    else {
+                      for (const int elem_i : indices_by_group[group]) {
+                        outputs[elem_i] = accumulation;
+                        accumulation = AccumulationInfo<T>::accumulate(accumulation,
+                                                                       get_value(elem_i));
+                      }
+                    }
+                  }
+                },
+                threading::accumulated_task_sizes([&](const IndexRange range) {
+                  return indices_by_group.offsets[range].size();
+                }));
+            return;
+          }
+        }
+
+        Array<T> accumulations(groups_num, AccumulationInfo<T>::initial_value);
         if (accumulation_mode_ == AccumulationMode::Leading) {
-          for (const int i : values.index_range()) {
-            accumulation = AccumulationInfo<T>::accumulate(accumulation, values[i]);
-            outputs[i] = accumulation;
+          for (const int64_t i : IndexRange(domain_size)) {
+            T &accumulation_value = accumulations[dense_groups[i]];
+            accumulation_value = AccumulationInfo<T>::accumulate(accumulation_value, get_value(i));
+            outputs[i] = accumulation_value;
           }
         }
         else {
-          for (const int i : values.index_range()) {
-            outputs[i] = accumulation;
-            accumulation = AccumulationInfo<T>::accumulate(accumulation, values[i]);
+          for (const int64_t i : IndexRange(domain_size)) {
+            T &accumulation_value = accumulations[dense_groups[i]];
+            outputs[i] = accumulation_value;
+            accumulation_value = AccumulationInfo<T>::accumulate(accumulation_value, get_value(i));
           }
         }
+      };
+
+      /* Avoid materializing a domain-sized temporary buffer for constant (Single) fields. */
+      if (values_varray.is_single()) {
+        const T single_value = values_varray.get_internal_single();
+        compute_with_accessor([&](const int64_t /*i*/) -> const T & { return single_value; });
       }
       else {
-        Map<int, T> accumulations;
-        if (accumulation_mode_ == AccumulationMode::Leading) {
-          for (const int i : values.index_range()) {
-            T &accumulation_value = accumulations.lookup_or_add(
-                group_indices[i], AccumulationInfo<T>::initial_value);
-            accumulation_value = AccumulationInfo<T>::accumulate(accumulation_value, values[i]);
-            outputs[i] = accumulation_value;
-          }
-        }
-        else {
-          for (const int i : values.index_range()) {
-            T &accumulation_value = accumulations.lookup_or_add(
-                group_indices[i], AccumulationInfo<T>::initial_value);
-            outputs[i] = accumulation_value;
-            accumulation_value = AccumulationInfo<T>::accumulate(accumulation_value, values[i]);
-          }
-        }
+        const VArraySpan<T> values(values_varray);
+        compute_with_accessor([&](const int64_t i) -> const T & { return values[i]; });
       }
 
       g_output = VArray<T>::from_container(std::move(outputs));
@@ -319,26 +378,78 @@ class TotalFieldInput final : public bke::GeometryFieldInput {
     GVArray g_outputs;
 
     g_values.type().to_static_type<int, float, float3, float4x4>([&]<typename T>() {
-      const VArray<T> values = g_values.typed<T>();
-      if (group_indices.is_single()) {
-        T accumulation = AccumulationInfo<T>::initial_value;
-        for (const int i : values.index_range()) {
-          accumulation = AccumulationInfo<T>::accumulate(accumulation, values[i]);
+      const VArray<T> values_varray = g_values.typed<T>();
+
+      auto compute_total = [&](const auto &get_value) {
+        if (group_indices.is_single()) {
+          T accumulation = AccumulationInfo<T>::initial_value;
+          for (const int64_t i : IndexRange(domain_size)) {
+            accumulation = AccumulationInfo<T>::accumulate(accumulation, get_value(i));
+          }
+          g_outputs = VArray<T>::from_single(accumulation, domain_size);
+          return;
         }
-        g_outputs = VArray<T>::from_single(accumulation, domain_size);
+
+        const VArraySpan<int> group_ids_span(group_indices);
+        Array<int> dense_groups(domain_size, NoInitialization());
+        const int groups_num = array_utils::group_ids_to_indices(
+            group_ids_span, IndexMask(domain_size), dense_groups);
+
+        Array<T> accumulations(groups_num, AccumulationInfo<T>::initial_value);
+        if constexpr (std::is_same_v<T, float4x4>) {
+          if (groups_num >= 8 && domain_size >= 4096) {
+            Array<int> offset_data;
+            Array<int> index_data;
+            const GroupedSpan<int> indices_by_group = offset_indices::build_groups_from_indices(
+                dense_groups, groups_num, offset_data, index_data);
+            threading::parallel_for(
+                IndexRange(groups_num),
+                16,
+                [&](const IndexRange range) {
+                  for (const int64_t group : range) {
+                    T accumulation = AccumulationInfo<T>::initial_value;
+                    for (const int elem_i : indices_by_group[group]) {
+                      accumulation = AccumulationInfo<T>::accumulate(accumulation,
+                                                                     get_value(elem_i));
+                    }
+                    accumulations[group] = accumulation;
+                  }
+                },
+                threading::accumulated_task_sizes([&](const IndexRange range) {
+                  return indices_by_group.offsets[range].size();
+                }));
+          }
+          else {
+            for (const int64_t i : IndexRange(domain_size)) {
+              T &value = accumulations[dense_groups[i]];
+              value = AccumulationInfo<T>::accumulate(value, get_value(i));
+            }
+          }
+        }
+        else {
+          for (const int64_t i : IndexRange(domain_size)) {
+            T &value = accumulations[dense_groups[i]];
+            value = AccumulationInfo<T>::accumulate(value, get_value(i));
+          }
+        }
+
+        Array<T> outputs(domain_size, NoInitialization());
+        threading::parallel_for(IndexRange(domain_size), 4096, [&](const IndexRange range) {
+          for (const int64_t i : range) {
+            outputs[i] = accumulations[dense_groups[i]];
+          }
+        });
+        g_outputs = VArray<T>::from_container(std::move(outputs));
+      };
+
+      /* Avoid materializing a domain-sized temporary buffer for constant (Single) fields. */
+      if (values_varray.is_single()) {
+        const T single_value = values_varray.get_internal_single();
+        compute_total([&](const int64_t /*i*/) -> const T & { return single_value; });
       }
       else {
-        Map<int, T> accumulations;
-        for (const int i : values.index_range()) {
-          T &value = accumulations.lookup_or_add(group_indices[i],
-                                                 AccumulationInfo<T>::initial_value);
-          value = AccumulationInfo<T>::accumulate(value, values[i]);
-        }
-        Array<T> outputs(domain_size);
-        for (const int i : values.index_range()) {
-          outputs[i] = accumulations.lookup(group_indices[i]);
-        }
-        g_outputs = VArray<T>::from_container(std::move(outputs));
+        const VArraySpan<T> values(values_varray);
+        compute_total([&](const int64_t i) -> const T & { return values[i]; });
       }
     });
 

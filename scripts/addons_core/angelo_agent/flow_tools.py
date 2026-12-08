@@ -26,15 +26,20 @@ MAX_RUN_SECONDS = 4 * 3600
 class FlowReview:
     """A run's precondition: the plan the card shows. Equal when the plan is unchanged."""
 
-    def __init__(self, tree_name, flow, run_plan):
+    def __init__(self, tree_name, flow, run_plan, scopes=None):
         self.tree_name, self.flow, self.plan = tree_name, flow, run_plan
         self.digest = run_plan["digest"]
+        # A fresh review needs its own draw even when it compares equal for the controller's recheck.
+        self.disclosure_token = object()
+        # Each generating step's binding scope when the card was made (runtime only): equal plans with a key replaced
+        # on a connection since are not the approved run (as the Studio precondition), and the run checks each submit.
+        self.scopes = dict(scopes or {})
 
     def __eq__(self, other):
-        return isinstance(other, FlowReview) and other.digest == self.digest
+        return isinstance(other, FlowReview) and other.digest == self.digest and other.scopes == self.scopes
 
     def __hash__(self):
-        return hash(self.digest)
+        return hash((self.digest, tuple(sorted(self.scopes.items(), key=lambda item: item[0]))))
 
     def selection(self, choices=None):
         choices = choices or {}
@@ -88,7 +93,8 @@ def _estimate(flow, states):
     run_plan = plan(flow, states, price=flow_prices.price)
     selection = select(run_plan, flow, stops={})
     later = select(run_plan, flow, stops={line["node"]: False for line in run_plan["lines"]})
-    return {"paid_generations": later["count"], "estimate": flow_prices.describe(later["total"], later["unknown_prices"]),
+    return {"paid_generations": later["count"], "estimate": flow_prices.describe(later["total"], later["unknown_prices"],
+                                                                          flow_prices.prices_as_of(later["now"])),
             "first_card": selection["count"]}
 
 
@@ -109,7 +115,8 @@ def precondition(window, name, arguments):
         return current, args["asset_id"]
     from .flow_ui import build_plan
     flow, run_plan = build_plan(tree, window, args["scope"], args.get("node"))
-    review = FlowReview(tree.name, flow, run_plan)
+    review = FlowReview(tree.name, flow, run_plan,
+                        flow_host.binding_scopes([l for l in run_plan["lines"] if l["action"] == "GENERATE"]))
     check_selection(review.selection())
     return review
 
@@ -167,7 +174,7 @@ def execute(controller, window, name, arguments):
         raise FlowError("A flow run needs the approval card from this chat; nothing ran")
     selection = review.selection(getattr(call, "flow_selection", None))
     check_selection(selection)
-    run = flow_host.start_run(tree, selection, owner="chat:" + call.id)
+    run = flow_host.start_run(tree, selection, owner="chat:" + call.id, scopes=review.scopes)
     return FlowPending(run, _run_timeout(selection["now"]))
 
 

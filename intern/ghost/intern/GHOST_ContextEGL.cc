@@ -288,6 +288,22 @@ EGLContext GHOST_ContextEGL::getContext() const
   return context_;
 }
 
+bool GHOST_ContextEGL::surfaceSizeGet(int32_t r_size[2]) const
+{
+  if (surface_ == EGL_NO_SURFACE) {
+    return false;
+  }
+  EGLint width = 0, height = 0;
+  if (!::eglQuerySurface(display_, surface_, EGL_WIDTH, &width) ||
+      !::eglQuerySurface(display_, surface_, EGL_HEIGHT, &height))
+  {
+    return false;
+  }
+  r_size[0] = width;
+  r_size[1] = height;
+  return true;
+}
+
 GHOST_TSuccess GHOST_ContextEGL::activateDrawingContext()
 {
   if (display_) {

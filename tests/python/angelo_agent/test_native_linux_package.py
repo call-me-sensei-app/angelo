@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import struct
 import sys
 import tarfile
@@ -186,7 +187,8 @@ class ElfChecks(unittest.TestCase):
             self.assertIn("glibc 2.34", problems[0])
 
     def test_newer_libstdcxx_is_refused_unless_bundled(self):
-        newer = make_elf(needed=["libstdc++.so.6"], version_needs={"libstdc++.so.6": ["GLIBCXX_3.4.30", "CXXABI_1.3.13"]})
+        newer = make_elf(needed=["libstdc++.so.6"], runpath="$ORIGIN/lib",   # as the executable ships
+                         version_needs={"libstdc++.so.6": ["GLIBCXX_3.4.30", "CXXABI_1.3.13"]})
         problems = self.check({"blender": newer})
         self.assertEqual(len(problems), 2)
         self.assertEqual(self.check({"blender": newer, "lib/libstdc++.so.6": make_elf()}), [])
@@ -337,6 +339,18 @@ class Staging(unittest.TestCase):
         with self.assertRaisesRegex(linux_package.PackageError, "holds the top entries"):
             linux_package_checks.unpack(renamed, self.scratch / "unpacked2")
 
+    def test_the_check_unpacks_with_the_packages_folder_modes_whatever_the_umask(self):
+        receipt = self.stage()
+        FakeSigner.sign(self.scratch / "stage" / receipt["package"])
+        packed = self.pack()
+        previous = os.umask(0o002)   # Ubuntu's default for a user with a private group
+        try:
+            top = linux_package_checks.unpack(self.scratch / "dist" / packed["tarball"], self.scratch / "unpacked-002")
+        finally:
+            os.umask(previous)
+        self.assertEqual(stat.S_IMODE(os.stat(top).st_mode), 0o755)
+        self.assertEqual(linux_package_checks.manifest_problems(top, verify=FakeSigner.verify), [])
+
     def test_layout_names_a_desktop_icon_the_package_lacks(self):
         receipt = self.stage()
         top = self.scratch / "stage" / receipt["package"]
@@ -394,6 +408,37 @@ class ShippedFiles(unittest.TestCase):
         desktop = (ROOT / "release/freedesktop/blender.desktop").read_text().splitlines()
         self.assertIn("Icon=angelo", desktop)
         self.assertIn("Exec=blender %f", desktop)   # freedesktop.py's register rewrites exactly this line
+
+    def test_desktop_entry_text_is_angelos_own_in_every_interface_language(self):
+        """The launcher shows Angelo's description, found by what people type (UI audit LN-1, LN-2).
+
+        GenericName, Comment and Keywords exist in English and in exactly the languages Angelo's interface is
+        translated into (none of Blender's descriptions in other languages), "blender" finds Angelo in every
+        language, and no value repeats "3D" (Blender's Arabic text read "3D the three-dimensional modeler").
+        """
+        desktop = (ROOT / "release/freedesktop/blender.desktop").read_text(encoding="utf-8")
+        keys = {}
+        for line in desktop.splitlines():
+            if line and not line.startswith(("#", "[")):
+                key, _, value = line.partition("=")
+                self.assertNotIn(key, keys, "duplicate key " + key)
+                keys[key] = value
+        desktop_locale = {"zh_HANS": "zh_CN", "zh_HANT": "zh_TW"}
+        languages = {desktop_locale.get(p.stem, p.stem) for p in (ROOT / "locale/angelo/po").glob("*.po")}
+        self.assertGreaterEqual(len(languages), 20)
+        for field in ("GenericName", "Comment", "Keywords"):
+            localized = {k[len(field) + 1:-1] for k in keys if k.startswith(field + "[")}
+            self.assertEqual(localized, languages, field)
+            for key in [field] + ["%s[%s]" % (field, lang) for lang in sorted(languages)]:
+                value = keys[key]
+                self.assertTrue(value.strip(), key)
+                if field == "Keywords":
+                    terms = value.split(";")
+                    self.assertEqual(terms[-1], "", key + " must end with ;")
+                    self.assertIn("blender", terms, key)
+                    self.assertEqual(len(terms), len(set(terms)), key + " repeats a term")
+                else:
+                    self.assertLessEqual(value.upper().count("3D"), 1, key)
 
 
 class GpuToolkits(unittest.TestCase):
@@ -554,7 +599,11 @@ class DesktopRegistration(unittest.TestCase):
         entry = (self.data / "thumbnailers/angelo.thumbnailer").read_text()
         self.assertIn("angelo-thumbnailer", entry) if shutil.which("bwrap") else self.assertIn(str(self.app), entry)
         desktop = (self.data / "applications/angelo.desktop").read_text()
-        self.assertIn("Exec=%s %%f" % (self.app / "blender"), desktop)
+        # The entry starts the launcher (4532021762b), and TryExec hides it once the folder is gone.
+        # Expected lines are built with the writer's own escaping (a folder name with a space or a quote).
+        launcher = str(self.app / "angelo")
+        self.assertIn("\nTryExec=%s\n" % self.module.desktop_entry_string(launcher), desktop)
+        self.assertIn("\nExec=%s %%f\n" % self.module.desktop_exec_argument(launcher), desktop)
         self.run_handlers(False)
         self.assertFalse((self.bin_dir / "angelo").exists())
         for path, text in self.stock.items():

@@ -24,13 +24,14 @@ UI_PATH = ROOT / "scripts/addons_core/angelo_agent/ui.py"
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 from angelo_agent import display_text, document_identity, document_scene, native_suggestions as suggest, provider_registry, ui_text
 from angelo_agent.connections import ConnectionStore, MODES
-from angelo_agent import connection_access, saved_keys_ui
+from angelo_agent import connection_access, connection_form, saved_keys_ui
 from angelo_agent.provider_registry import CODING
 
 UI_NAMES = {"iface_": ui_text.iface_, "n_": ui_text.n_, "notice": ui_text.notice, "rpt_": ui_text.rpt_,
             "Text": display_text.Text, "shown": display_text.shown,
             "document_identity": document_identity, "document_scene": document_scene,
-            "mode_key_usable": connection_access.mode_key_usable}  # What ui.py imports at module level.
+            "mode_key_usable": connection_access.mode_key_usable,
+            "report_refusal": connection_access.report_refusal}  # What ui.py imports at module level.
 
 SIGNED_IN = {"codex_subscription": "Connected to ChatGPT", "claude_subscription": "Connected to Claude",
              "codex_api": "Native API credential configured"}
@@ -177,12 +178,13 @@ class ExistingDataTests(StoreCase):
         self.store.path.write_text(json.dumps({"version": 3, "active": legacy["id"], "connections": [legacy],
                                                "ignored_native_modes": []}))
         store = self.reloaded()
-        # Kept unchanged: every value it had; a field added later (key_from, shared_keys) reads as None, as
+        # Kept unchanged: every value it had; fields added later (key_from, extended_context_1m) read as defaults, as
         # native_profile did when it came.
-        self.assertEqual(store.records[legacy["id"]], dict(legacy, key_from=None))
+        expected = dict(legacy, key_from=None, extended_context_1m=False)
+        self.assertEqual(store.records[legacy["id"]], expected)
         self.assertEqual(self.offered(store), ["claude_subscription"])
         store.dismiss_native("claude_subscription")
-        self.assertEqual(self.reloaded().records, {legacy["id"]: dict(legacy, key_from=None)})   # As above.
+        self.assertEqual(self.reloaded().records, {legacy["id"]: expected})   # As above.
         self.assertEqual(self.reloaded().active, legacy["id"])
 
     def test_isolated_store_with_every_mode_ignored_offers_and_creates_nothing(self):
@@ -211,11 +213,12 @@ class PrefilledFormTests(StoreCase):
     def form_class(self, status=SIGNED_IN):
         self.logins = []
         return ui_definition("ANGELO_OT_new_connection", {
-            "GROUPS": provider_registry.GROUPS, "CODING": CODING, "new_connection_group_changed": None,
-            "new_connection_providers": None, "new_connection_provider_changed": None,
+            "GROUPS": provider_registry.GROUPS, "CODING": CODING, "connection_form": connection_form,
+            "new_connection_providers": None,
             "connections": lambda: self.store, "methods": provider_registry.methods, "spec_for": provider_registry.spec_for,
             "MODE_BY_CONNECTION": provider_registry.MODE_BY_CONNECTION,
             "is_coding": provider_registry.is_coding, "runtime_kind": provider_registry.runtime_kind,
+            "is_native_signin": provider_registry.is_native_signin, "uses_key": provider_registry.uses_key,
             "HTTP_MODES": provider_registry.HTTP_MODES, "preferences": lambda: None,
             "preferences_ui": SimpleNamespace(redraw=lambda: None),
             "_authentication": SimpleNamespace(status=dict(status), start=lambda *a, **k: self.logins.append((a, k))),
@@ -265,6 +268,50 @@ class PrefilledFormTests(StoreCase):
         (record,) = self.store.records.values()
         self.assertFalse(record["reuse_native"])
         self.assertEqual(len(self.logins), 1)
+
+    def test_new_connection_operator_rejects_mismatched_minimax_keys_and_drops_stray_subscription_key(self):
+        from angelo_agent.api_connections import clean_key
+        reports = []
+        replaced = []
+        form_class = ui_definition("ANGELO_OT_new_connection", {
+            "GROUPS": provider_registry.GROUPS, "CODING": CODING, "connection_form": connection_form,
+            "new_connection_providers": None,
+            "connections": lambda: self.store, "methods": provider_registry.methods, "spec_for": provider_registry.spec_for,
+            "MODE_BY_CONNECTION": provider_registry.MODE_BY_CONNECTION,
+            "is_coding": provider_registry.is_coding, "runtime_kind": provider_registry.runtime_kind,
+            "is_native_signin": provider_registry.is_native_signin, "uses_key": provider_registry.uses_key,
+            "HTTP_MODES": provider_registry.HTTP_MODES, "preferences": lambda: None,
+            "preferences_ui": SimpleNamespace(redraw=lambda: None),
+            "_authentication": SimpleNamespace(status={"codex_subscription": "Not connected"},
+                                               start=lambda *a, **k: self.logins.append((a, k))),
+            "connection_settings": lambda *a, **k: {}, "state_directory": lambda: self.directory.name,
+            "saved_keys_ui": saved_keys_ui, "shared_keys_ui": NO_SHARED_KEYS,
+            "clean_key": clean_key, "error_message": str,
+            "replace_connection_key": lambda r, s: replaced.append((r["mode"], s)),
+        })
+        self.logins = []
+        # 1. Native subscription ignores and clears any stray api_key without storing or validating it.
+        op = self.form("codex_subscription", api_key="AIzaSy-stray-gemini-key",
+                       report=lambda lvl, msg: reports.append((lvl, msg)))
+        self.assertEqual(form_class.execute(op, None), {'FINISHED'})
+        self.assertEqual(op.api_key, "")
+        self.assertEqual(replaced, [])
+        self.assertEqual(reports, [])
+        # 2. Mismatched MiniMax keys are refused in BOTH directions before saving any record.
+        for provider, method, bad_key, hint in (
+            ("MINIMAX", "API_KEY", "sk-cp-plan-key-rejected", "Subscription"),
+            ("MINIMAX", "SUBSCRIPTION", "sk-api-payg-key-rejected", "sk-cp-"),
+        ):
+            reports.clear()
+            before = dict(self.store.records)
+            bad = SimpleNamespace(connection_id="", connection_name="", group=CODING, provider=provider,
+                                  method=method, api_key=bad_key, remember_key=True, model="",
+                                  runtime_path="", advanced=False, reuse_existing=False,
+                                  report=lambda lvl, msg: reports.append((lvl, msg)))
+            self.assertEqual(form_class.execute(bad, None), {'CANCELLED'})
+            self.assertEqual(bad.api_key, "")
+            self.assertEqual(self.store.records, before)
+            self.assertTrue(reports and hint in reports[0][1], (method, reports))
 
 
 class UnboundChatTests(StoreCase):

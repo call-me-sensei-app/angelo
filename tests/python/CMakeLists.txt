@@ -68,6 +68,41 @@ add_blender_test_impl(
 )
 set_tests_properties(angelo_native_editor_core PROPERTIES LABELS "angelo;native-editor" TIMEOUT 60)
 
+# Angelo: a collection is never put inside what it shows through nested instancers (data API, operators,
+# rigid-body constraints, remapping); the process used to stop evaluating the cycle. No fixtures.
+add_blender_test_impl(
+  angelo_collection_instancing_cycles
+  ""
+  "${TEST_BLENDER_EXE}"
+  ${TEST_BLENDER_EXE_PARAMS}
+  "${TEST_BLENDER_EXE_PARAMS_NO_THUMB}"
+  --python "${CMAKE_CURRENT_LIST_DIR}/bl_collection_instancing_cycles.py"
+)
+set_tests_properties(angelo_collection_instancing_cycles PROPERTIES LABELS "angelo;blenkernel" TIMEOUT 120)
+# Angelo: Make Instances Real places a copy whose source instances a kit showing the destination, and the copies
+# survive Undo and Redo. No fixtures.
+add_blender_test_impl(
+  angelo_collection_instancing_cycles_more
+  ""
+  "${TEST_BLENDER_EXE}"
+  ${TEST_BLENDER_EXE_PARAMS}
+  "${TEST_BLENDER_EXE_PARAMS_NO_THUMB}"
+  --python "${CMAKE_CURRENT_LIST_DIR}/bl_collection_instancing_cycles_more.py"
+)
+set_tests_properties(angelo_collection_instancing_cycles_more PROPERTIES LABELS "angelo;blenkernel" TIMEOUT 120)
+
+# Angelo (upstream 0cb6498d8a0, #163647): pasting into the file the copied objects' dependencies were linked from
+# resolves them to that file's own data; pasted data never lands inside what it shows. No fixtures.
+add_blender_test_impl(
+  angelo_copybuffer_circular
+  ""
+  "${TEST_BLENDER_EXE}"
+  ${TEST_BLENDER_EXE_PARAMS}
+  "${TEST_BLENDER_EXE_PARAMS_NO_THUMB}"
+  --python "${CMAKE_CURRENT_LIST_DIR}/bl_blendfile_copybuffer_circular.py"
+)
+set_tests_properties(angelo_copybuffer_circular PROPERTIES LABELS "angelo;blendfile" TIMEOUT 120)
+
 function(add_blender_test_allow_error testname)
   # Remove `--debug-exit-on-error` since errors are printed on e.g. meshes with
   # invalid data or failed image loading, but sometimes we want to test those.
@@ -1494,6 +1529,12 @@ if(TEST_SRC_DIR_EXISTS)
     --outdir "${TEST_OUT_DIR}/io_gltf_export"
   )
 endif()
+
+# The native mesh extractor writes the stock exporter's files byte for byte (and is on by default).
+add_blender_test_allow_error(
+  io_gltf_fast_parity
+  --python ${CMAKE_CURRENT_LIST_DIR}/io_gltf_fast_parity_test.py
+)
 
 if(WITH_IO_WAVEFRONT_OBJ AND TEST_SRC_DIR_EXISTS)
   add_blender_test_allow_error(

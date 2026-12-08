@@ -24,6 +24,8 @@ One dependency walk could later serve both questions.
 from .program_frames import FRAME_INDEPENDENT_MODIFIERS, FRAME_INDEPENDENT_TYPES, _animated, _graph_frame_independent
 from .program_frames import MAX_FRAME_SCAN_NODES
 from .object_dependencies import object_pointers
+from .program_custom_values import _uid
+from .rna_fields import read_optional
 
 # Objects one answer may visit (the object, its parent chain and the objects its modifiers read).
 MAX_FRAME_SCAN_OBJECTS = 64
@@ -50,21 +52,21 @@ def still_in_pass(obj, memo):
     """``still(obj)``, remembered for the rest of one observation pass (``ReadBudget.shared``).
 
     Only the object asked about is remembered: one reached inside a cycle was judged provisionally (a cycle
-    counts as still until its own checks run). Node groups are remembered by pointer, so a group many objects
+    counts as still until its own checks run). Node groups are remembered by session number, so a group many objects
     share is scanned once a pass (otherwise 2,000 props on one 300-node group took 3.9 times as long).
     """
-    pointer = obj.as_pointer() if hasattr(obj, "as_pointer") else id(obj)
-    found = memo.get(("still", pointer))
+    key = ("still", _uid(obj))
+    found = memo.get(key)
     if found is None:
-        found = memo[("still", pointer)] = still(obj, groups=memo)
+        found = memo[key] = still(obj, groups=memo)
     return found
 
 
 def _group_still(tree, groups):
-    """``_graph_frame_independent`` with a fresh node budget for each group, remembered by pointer in ``groups``."""
+    """``_graph_frame_independent`` with a fresh node budget for each group, keyed by its session number."""
     if groups is None or tree is None:
         return _graph_frame_independent(tree, set(), [MAX_FRAME_SCAN_NODES])
-    key = ("still_group", tree.as_pointer() if hasattr(tree, "as_pointer") else id(tree))
+    key = ("still_group", _uid(tree))
     if key not in groups:
         groups[key] = _graph_frame_independent(tree, set(), [MAX_FRAME_SCAN_NODES])
     return groups[key]
@@ -87,8 +89,7 @@ def still(obj, _visited=None, groups=None, followed=False):
     dependent, as does visiting more than ``MAX_FRAME_SCAN_OBJECTS`` objects.
     """
     visited = set() if _visited is None else _visited
-    pointer = getattr(obj, "as_pointer", None)
-    key = pointer() if callable(pointer) else id(obj)  # One Blender object may have several Python wrappers.
+    key = _uid(obj)
     if key in visited:  # A cycle adds no time of its own: each object's own check decides.
         return True
     visited.add(key)
@@ -108,15 +109,15 @@ def still(obj, _visited=None, groups=None, followed=False):
     if not all(still(item, visited, groups, followed=True) for item in _read_objects(obj)):
         return False
     data = obj.data
-    if _animated(getattr(data, "node_tree", None)):  # A light's own nodes (its strength, colour) keyed or driven.
+    if _animated(read_optional(data, "node_tree")):  # A light's own nodes (its strength, colour) keyed or driven.
         return False
-    return not any(_animated(block) for block in (obj, data, getattr(data, "shape_keys", None)))
+    return not any(_animated(block) for block in (obj, data, read_optional(data, "shape_keys")))
 
 
 def _pose_constrained(obj, groups):
     """Whether any pose bone of an armature has a constraint, remembered per armature for the pass (``groups``): a
     rig many meshes follow is scanned once."""
-    key = ("pose_constrained", obj.as_pointer() if hasattr(obj, "as_pointer") else id(obj))
+    key = ("pose_constrained", _uid(obj))
     if groups is not None and key in groups:
         return groups[key]
     pose = getattr(obj, "pose", None)

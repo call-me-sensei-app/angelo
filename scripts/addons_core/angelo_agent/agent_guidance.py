@@ -164,7 +164,8 @@ degrees and the fingers curl askew. Default limits: knuckle 90 forward (100 litt
 curl toward the thumb's base, not in parallel planes; nothing twists.
 A fist is every joint folded to its limit from the knuckle out until skin meets skin, never through it: fingertips
 on the palm, fingers pressed side by side, the thumb outside across the index and middle fingers' middle segments.
-angelo_rig_hand_fist solves exactly that; don't pick fist angles yourself. Any other hand pose (a finger curled,
+angelo_rig_hand_fist solves exactly that; don't pick fist angles yourself. For prop/body finger wrapping (incl.
+animation), use angelo_rig_hand_grab or hand_grab_prop instead of guessing angles. Any other hand pose (a finger curled,
 pointing, relaxed): give angelo_rig_hand_pose its joint angles and apply the operations it returns. Never write a
 finger bone's rotation yourself: a bone's own axes follow its roll, and rotations about them bend fingers sideways.
 Weights fade, never cut: a cut folds the skin when the joint turns. Finger weight stays in front of the knuckle.

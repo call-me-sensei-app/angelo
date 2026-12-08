@@ -40,6 +40,9 @@ import bpy
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # eval_addon_source, beside this script.
+import eval_addon_source  # noqa: E402  The add-on this app imports: the checkout's, or on another app its own.
+eval_addon_source.install()
 
 UI_MODULES = frozenset({"wm", "screen", "ui", "view2d", "file", "text", "text_editor", "console", "info",
                         "preferences", "extensions", "buttons", "uilist", "spreadsheet", "gizmogroup",

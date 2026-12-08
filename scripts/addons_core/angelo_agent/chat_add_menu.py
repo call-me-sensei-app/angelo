@@ -12,14 +12,18 @@ are elided, and the list's arrow keys. Strings are translated here, at display t
 
 import math
 
-from . import ui_tokens
+from . import chat_add_layout, chat_band_overflow, scissor_rect, ui_tokens
 from .ui_text import iface_
 
 HEIGHTS = {"section": 28, "note": 22, "toggle": 36, "row": 46, "group": 46}
 LINE = 14   # A why line too long for one line wraps to a second, and its row grows by this much.
 INDENT = 14   # A row inside a group, in a list that shows the group's header above it.
 TEXT_X = 50   # A row's title column, beside its tile; a row with no glyph (a template, a flow) keeps the column, no tile.
+BARE_TEXT_X = 12   # The title column of a row in a list too narrow for a word beside its picture (wrap_subtitles).
 ACTIONABLE = ("row", "toggle", "group")
+# The composer controls a narrow chat folds into the menu (chat_destinations.folded_rows), drawn with their own icons.
+COMPOSER_ICONS = {"composer_approval": "approval", "composer_voice": "mic", "composer_model": "model",
+                  "composer_send": "arrow"}   # The model's spark, as on its chip (a bare chevron read as expand).
 TOKEN_NAMES = {"TILE_FILL": "HIGHLIGHT"}   # The + tile's fill, by its old name (base_mesh_thumbs reads it).
 __getattr__ = ui_tokens.forward(TOKEN_NAMES, __name__)
 
@@ -48,12 +52,23 @@ def _shown(row, key):
 
 def draw_glyph(view, glyph, tx, ty):
     """A row's 32 px tile: attach (+), base_mesh (a head on shoulders), studio (a framed spark), flow (three linked
-    nodes), new (+ in teal), web (a globe), region (a frame with a teal quarter), link (two chain links), apps (a plug), video (a film
-    frame around a play mark), library (a magnifier over tiles), bake_maps (a 2 x 2 grid of maps), tension (a spring),
-    feedback (a speech bubble), select (a dashed marquee), goal (a target), plan (a checklist), scatter (three trees), look (a lens),
-    anything else a dot. Shapes and strokes only: no icon font, nothing mirrored."""
-    from . import render_glyphs
-    if render_glyphs.draw_tile(view, glyph, tx, ty):   # AI render and the engines (render_glyphs).
+    nodes), new (+ in teal), web (a globe), region (a frame with a teal quarter), link (two chain links), apps (a
+    plug), video (a film frame around a play mark), library (a magnifier over tiles), bake_maps (a 2 x 2 grid of
+    maps), tension (a spring), feedback (a speech bubble), select (a dashed marquee), goal (a target), plan (a
+    checklist), scatter (three trees), look (a lens), bevel (a rounded corner), detail (a block set into an arc),
+    shape_cut (a block with a bite), uv_layout (packed islands),
+    retopology (a quad grid), splat_mesh (splats to a triangle), collision_hulls (a U in three convex pieces),
+    rig_check (a figure and a check), hand (a hand), decal (a sticker on a curve), helpers (a wheel), pixel_art (a sprite of
+    square texels), layers (three stacked sheets), more (three dots), a folded composer control (its toolbar icon,
+    COMPOSER_ICONS); scene_glyphs draws sky, light_place, light_list, autofocus and decal; plus_glyphs draws markup, photo_3d, workflow,
+    web_preview, folder, rules, bug and idea; anything else a dot. Shapes and strokes only: no icon font, nothing
+    mirrored."""
+    from . import plus_glyphs, render_glyphs, scene_glyphs, w3_card_glyphs
+    if render_glyphs.draw_tile(view, glyph, tx, ty) or w3_card_glyphs.draw_tile(view, glyph, tx, ty):
+        return
+    if scene_glyphs.draw_tile(view, glyph, tx, ty):   # Sky and Sun, the light tools, Autofocus, Decals.
+        return
+    if plus_glyphs.draw_tile(view, glyph, tx, ty):   # Drawn at both sizes: the bar's and footer's marks too.
         return
     if glyph == "add":   # New Flow: a 16 px ADD glyph, no tile (studio_entry_points.rst, section 2).
         view.stroke(tx + 9, ty + 16, tx + 23, ty + 16, ui_tokens.TEAL, 1.8)
@@ -63,16 +78,13 @@ def draw_glyph(view, glyph, tx, ty):
         view.shape(tx, ty, 32, 32, ui_tokens.HIGHLIGHT, 8)
         view.icon("plus", tx + 16, ty + 16, ui_tokens.TEXT)
         return
+    if glyph in COMPOSER_ICONS:   # A composer control folded into the menu: its toolbar icon on a plain tile.
+        view.shape(tx, ty, 32, 32, ui_tokens.HIGHLIGHT, 8)
+        view.icon(COMPOSER_ICONS[glyph], tx + 16, ty + 16, ui_tokens.TEXT)
+        return
     view.shape(tx, ty, 32, 32, ui_tokens.TEAL_SOFT, 8)
     teal = ui_tokens.TEAL
-    if glyph == "markup":   # A picture frame with a ring drawn on it (markup_ui).
-        view.shape(tx + 7, ty + 9, 18, 14, teal, 3)
-        view.shape(tx + 8.6, ty + 10.6, 14.8, 10.8, opening(), 2)
-        for step in range(16):
-            a0, a1 = math.tau * step / 16, math.tau * (step + 1) / 16
-            view.stroke(tx + 19 + 4.5 * math.cos(a0), ty + 18 + 3.5 * math.sin(a0), tx + 19 + 4.5 * math.cos(a1),
-                        ty + 18 + 3.5 * math.sin(a1), teal, 1.6)
-    elif glyph == "base_mesh":
+    if glyph == "base_mesh":
         view.shape(tx + 11, ty + 13, 10, 12, teal, 5)
         view.shape(tx + 7, ty + 5, 18, 7, teal, 3)
     elif glyph == "studio":
@@ -130,9 +142,19 @@ def draw_glyph(view, glyph, tx, ty):
         for (ax, ay), (bx, by) in (((8, 8), (24, 8)), ((24, 8), (24, 24)), ((24, 24), (8, 24)), ((8, 24), (8, 8))):
             view.stroke(tx + ax, ty + ay, tx + bx, ty + by, teal, 1.4)
         view.shape(tx + 16, ty + 16, 8, 8, teal, 1.5)
+    elif glyph == "motion":   # A figure mid-stride with speed lines behind it: Motion from Words (motion_card).
+        view.shape(tx + 17, ty + 22, 4.4, 4.4, teal, 2.2)
+        for (ax, ay), (bx, by) in (((18.6, 21), (16.6, 14)), ((16.6, 14), (20.5, 7.5)), ((16.6, 14), (12.8, 8.2)),
+                                   ((18, 19), (22.4, 15.6)), ((18, 19), (13.8, 16.8))):
+            view.stroke(tx + ax, ty + ay, tx + bx, ty + by, teal, 1.8)
+        for x0, x1, y in ((5, 10, 18), (6, 11, 14), (5, 9, 10)):
+            view.stroke(tx + x0, ty + y, tx + x1, ty + y, teal, 1.4)
     elif glyph == "skeleton":   # A figure of joints and bones: the rig check for game engines.
         from .skeleton_menu import draw_glyph as skeleton
         skeleton(view, tx, ty, 32, teal)
+    elif glyph == "engine_export":   # A crate with an arrow leaving it: the export for a game engine.
+        from .engine_export_menu import draw_glyph as engine_export
+        engine_export(view, tx, ty, 32, teal)
     elif glyph == "learn":   # An open book, two pages at the spine with their lines: Learn.
         for x in (6, 16.8):
             view.shape(tx + x, ty + 9, 9.2, 14, teal, 2)
@@ -172,11 +194,78 @@ def draw_glyph(view, glyph, tx, ty):
         for x, top, radius in ((9.5, 15, 3), (16.5, 19.5, 4.5), (23.5, 16, 3.5)):
             view.stroke(tx + x, ty + 8, tx + x, ty + top - radius, teal, 1.5)
             view.shape(tx + x - radius, ty + top - radius, radius * 2, radius * 2, teal, radius)
+    elif glyph == "bevel":   # A corner rounded off, the sharp corner it replaced a dot: Edit Bevels.
+        view.stroke(tx + 8, ty + 25, tx + 8, ty + 16, teal, 1.8)
+        for step in range(8):
+            a0, a1 = math.pi * (1.0 + 0.5 * step / 8), math.pi * (1.0 + 0.5 * (step + 1) / 8)
+            view.stroke(tx + 17 + 9 * math.cos(a0), ty + 16 + 9 * math.sin(a0), tx + 17 + 9 * math.cos(a1),
+                        ty + 16 + 9 * math.sin(a1), teal, 1.8)
+        view.stroke(tx + 17, ty + 7, tx + 25, ty + 7, teal, 1.8)
+        view.shape(tx + 6.5, ty + 5.5, 3, 3, ui_tokens.TEXT, 1.5)
+    elif glyph == "detail":   # A detail set into a curved surface: an arc with a small block standing on it.
+        for step in range(10):
+            a0, a1 = math.pi * (0.15 + 0.7 * step / 10), math.pi * (0.15 + 0.7 * (step + 1) / 10)
+            view.stroke(tx + 16 + 14 * math.cos(a0), ty - 2 + 14 * math.sin(a0), tx + 16 + 14 * math.cos(a1),
+                        ty - 2 + 14 * math.sin(a1), teal, 1.8)
+        view.shape(tx + 12, ty + 12, 8, 7, teal, 2)
     elif glyph == "look":   # A lens: its rim, the glass and a highlight across it: Camera Look.
         view.shape(tx + 6, ty + 6, 20, 20, teal, 10)
         view.shape(tx + 9, ty + 9, 14, 14, opening(), 7)
         view.shape(tx + 12, ty + 12, 8, 8, teal, 4)
         view.stroke(tx + 11, ty + 20, tx + 15, ty + 23, ui_tokens.TEXT, 1.4)
+    elif glyph == "shape_cut":   # A block with a round cut at its corner, the cutter's ring in it: Shape Cut. The cut
+        view.shape(tx + 5, ty + 5, 22, 22, teal, 3)   # stays inside the block (2.2.0: half of it lay on the tile and
+        view.shape(tx + 15, ty + 15, 12, 12, opening(), 6)   # drew nothing; qa_plus_menu.invisible).
+        for step in range(20):
+            a0, a1 = math.tau * step / 20, math.tau * (step + 1) / 20
+            view.stroke(tx + 21 + 3.8 * math.cos(a0), ty + 21 + 3.8 * math.sin(a0), tx + 21 + 3.8 * math.cos(a1),
+                        ty + 21 + 3.8 * math.sin(a1), teal, 1.4)
+    elif glyph == "uv_layout":   # Islands packed in a square, one of each size: UV Layout.
+        for (ax, ay), (bx, by) in (((6, 6), (26, 6)), ((26, 6), (26, 26)), ((26, 26), (6, 26)), ((6, 26), (6, 6))):
+            view.stroke(tx + ax, ty + ay, tx + bx, ty + by, teal, 1.4)
+        for x, y, w, h in ((8.5, 8.5, 9, 6), (19.5, 8.5, 4.5, 9.5), (8.5, 16.5, 9, 7), (19.5, 19.5, 4.5, 4.5)):
+            view.shape(tx + x, ty + y, w, h, teal, 1.2)
+    elif glyph == "uv_inspect":   # Two islands in a tile overlapping, their overlap filled: UV Inspection.
+        for (ax, ay), (bx, by) in (((6, 6), (26, 6)), ((26, 6), (26, 26)), ((26, 26), (6, 26)), ((6, 26), (6, 6))):
+            view.stroke(tx + ax, ty + ay, tx + bx, ty + by, teal, 1.4)
+        for x, y in ((9, 9), (15, 15)):
+            for (ax, ay), (bx, by) in (((0, 0), (8, 0)), ((8, 0), (8, 8)), ((8, 8), (0, 8)), ((0, 8), (0, 0))):
+                view.stroke(tx + x + ax, ty + y + ay, tx + x + bx, ty + y + by, teal, 1.2)
+        view.shape(tx + 15, ty + 15, 2, 2, ui_tokens.TEXT, 0.5)
+    elif glyph == "retopology":   # A clean quad grid with one quad filled: even, flowing quads.
+        view.shape(tx + 16.7, ty + 16.7, 6.6, 6.6, teal, 1)
+        for k in (8, 16, 24):
+            view.stroke(tx + 8, ty + k, tx + 24, ty + k, teal, 1.4)
+            view.stroke(tx + k, ty + 8, tx + k, ty + 24, teal, 1.4)
+    elif glyph == "detail_kit":   # Two raised panels joined by a hanging cable.
+        for x in (6, 18):
+            view.shape(tx + x, ty + 13, 8, 11, teal, 2)
+            view.shape(tx + x + 2, ty + 18, 4, 3, opening(), 1)
+        cable = ((10, 14), (12, 9), (16, 7), (20, 9), (22, 14))
+        for (ax, ay), (bx, by) in zip(cable, cable[1:]):
+            view.stroke(tx + ax, ty + ay, tx + bx, ty + by, teal, 1.6)
+    elif glyph == "splat_mesh":   # Soft splats on the left become a triangle on the right: Splats to mesh.
+        for x, y, r in ((9, 20, 3.6), (12.5, 12, 2.8), (6.5, 12.5, 1.8)):
+            view.shape(tx + x - r, ty + y - r, 2 * r, 2 * r, teal, r)
+        for (ax, ay), (bx, by) in (((17, 9), (27, 9)), ((27, 9), (22, 23)), ((22, 23), (17, 9))):
+            view.stroke(tx + ax, ty + ay, tx + bx, ty + by, teal, 1.6)
+    elif glyph == "collision_hulls":   # A U split into three convex pieces, its hollow kept open: Collision hulls.
+        view.shape(tx + 7, ty + 13.5, 5, 11.5, teal, 1.5)
+        view.shape(tx + 20, ty + 13.5, 5, 11.5, teal, 1.5)
+        view.shape(tx + 7, ty + 7, 18, 5, teal, 1.5)
+    elif glyph == "rig_check":   # The rig's figure with a check beside it: a rig checked for a game engine.
+        from .skeleton_menu import draw_glyph as skeleton
+        skeleton(view, tx - 0.5, ty + 3, 24, teal)
+        view.stroke(tx + 18.5, ty + 10, tx + 21.5, ty + 7, teal, 2.0)
+        view.stroke(tx + 21.5, ty + 7, tx + 27, ty + 13, teal, 2.0)
+    elif glyph == "hand":   # A hand: the palm, four fingers and the thumb: Work on hands.
+        view.shape(tx + 9.5, ty + 6, 12, 11, teal, 3)
+        for x, top in ((11, 24), (14.5, 26), (18, 25), (21, 22)):
+            view.stroke(tx + x, ty + 15, tx + x, ty + top, teal, 2.4)
+        view.stroke(tx + 10, ty + 11, tx + 6, ty + 16, teal, 2.4)
+    elif glyph == "more":   # Three dots in a row: More, the footer's links as a tile (chat_add_layout.fit).
+        for dx in (8, 14.5, 21):
+            view.shape(tx + dx, ty + 14, 4, 4, teal, 2)
     else:
         view.shape(tx + 12, ty + 12, 8, 8, teal, 4)
 
@@ -184,26 +273,37 @@ def draw_glyph(view, glyph, tx, ty):
 TITLE_LINE = 15   # A row title's second line, when it takes two (the + menu's pages: never cut).
 
 
-def wrap_subtitles(view, rows, list_width, whole=False):
+def wrap_subtitles(view, rows, list_width, whole=False, max_height=None):
     """Each row's why line as drawn (``subtitle_lines``) and the row's height to hold it: a why line wraps to a second
     line before it is elided. ``whole`` (the + menu's pages and search results): nothing is cut; the title takes
-    two balanced lines when it must (``title_lines``) and the why line every line it needs."""
+    two balanced lines when it must (``title_lines``) and the why line every line it needs. In a list too narrow for
+    some title's word beside its picture, the rows drop their pictures (``bare``: the title at ``BARE_TEXT_X``)."""
     from . import text_layout
+    listed = [row for row in rows if row["kind"] in {"row", "group"}]
+    bare = whole and any(text_layout.longest_word(_shown(row, "label"), lambda part: view.measure(part, 13))
+                         > list_width - (INDENT if row.get("depth") else 0) - TEXT_X - 24 for row in listed)
     for row in rows:
         if row["kind"] in {"row", "group"}:
-            avail = list_width - (INDENT if row.get("depth") else 0) - 74
+            row.pop("inline_identify", None)
+            text_x = BARE_TEXT_X if bare else TEXT_X
+            end = 24 if not bare or row["kind"] == "group" or row.get("selected") else 8
+            row["text_x"], row["bare"] = text_x, bare
+            avail = list_width - (INDENT if row.get("depth") else 0) - text_x - end
             text = _shown(row, "subtitle")
-            if whole:
-                row["subtitle_lines"] = [(line[0] if isinstance(line, tuple) else line).rstrip()
-                                         for line in view._flow_wrap(text, avail, 11.5)] if text else []
-                title, room = _shown(row, "label"), list_width - (INDENT if row.get("depth") else 0) - TEXT_X - 24
-                row["title_lines"] = (text_layout.two_lines(title, lambda part: view.measure(part, 13), room) or
-                                      [(line[0] if isinstance(line, tuple) else line).rstrip()
-                                       for line in view._flow_wrap(title, room, 13)])
+            if whole:   # Broken between words only; a word wider than the row shortened (text_layout.word_lines).
+                measure_sub = lambda part: view.measure(part, 11.5)   # noqa: E731
+                row["subtitle_lines"], row["subtitle_elided"] = text_layout.word_lines(
+                    text, measure_sub, avail) if text else ([], False)
+                title = _shown(row, "label")
+                measure = lambda part: view.measure(part, 13)   # noqa: E731
+                lines = text_layout.two_lines(title, measure, avail)
+                row["title_lines"], row["elided"] = (lines, False) if lines else text_layout.word_lines(title, measure, avail)
             else:
                 row["subtitle_lines"] = subtitle_lines(view, text, avail)
             extra = TITLE_LINE * max(0, len(row.get("title_lines") or [1]) - 1)
             row["height"] = HEIGHTS[row["kind"]] + LINE * max(0, len(row["subtitle_lines"]) - 1) + extra
+            if whole and max_height is not None and row.get("identify") and row["height"] > max_height + 0.5:
+                chat_band_overflow.compact_search_row(row, title, text, measure, measure_sub, avail, max_height, HEIGHTS[row["kind"]])
 
 
 def draw_row(view, row, rect, glyphs=None):
@@ -212,24 +312,22 @@ def draw_row(view, row, rect, glyphs=None):
     with it too, so the two menus' rows never drift apart."""
     rx, ry, rw, rh = rect
     glyph, thumbnail = row.get("glyph", "dot"), row.get("thumbnail")
-    tx = rx + TEXT_X
-    if glyph or thumbnail:   # A tile is a picture: never mirrored in a right-to-left language, only placed (P7).
+    tx = rx + row.get("text_x", TEXT_X)
+    if (glyph or thumbnail) and not row.get("bare"):   # A list too narrow for a word beside it: the title alone.   # A tile is a picture: never mirrored in a right-to-left language, only placed (P7).
         from . import base_mesh_thumbs, canvas_rtl
         with canvas_rtl.upright(rx + 8, 32) as gx:
             # A row with its own picture (a base mesh's preview, SD3) shows it; else its drawn glyph.
             if not (thumbnail and base_mesh_thumbs.draw(view, thumbnail, gx, ry + (rh - 32) / 2)) and glyph:
                 (glyphs or draw_glyph)(view, glyph, gx, ry + (rh - 32) / 2)
     lines, titles = row.get("subtitle_lines", []), row.get("title_lines")
+    title_top, sub_top, *_ = chat_band_overflow.row_text_y(rh, len(titles) if titles else 1, len(lines), TITLE_LINE, LINE)
     if titles:   # Wrapped whole (wrap_subtitles' ``whole``): the title's lines, then the why lines under them.
-        top = ry + rh - 21 if lines else ry + rh / 2 + (len(titles) - 1) * TITLE_LINE / 2 - 5
         for n, line in enumerate(titles):
-            view.text(line, tx, top - TITLE_LINE * n, 13)
-        below = TITLE_LINE * (len(titles) - 1)
+            view.text(line, tx, ry + title_top - TITLE_LINE * n, 13)
     else:
-        view.text(view.elide(_shown(row, "label"), rx + rw - 24 - tx, 13), tx, ry + (rh - 21 if lines else 17), 13)
-        below = 0
+        view.text(view.elide(_shown(row, "label"), rx + rw - 24 - tx, 13), tx, ry + (title_top if lines else 17), 13)
     for n, line in enumerate(lines):
-        view.text(line, tx, ry + rh - 37 - below - LINE * n, 11.5, ui_tokens.MUTED)
+        view.text(line, tx, ry + sub_top - LINE * n, 11.5, ui_tokens.MUTED)
     if row["kind"] == "group":   # Open: the chevron points down at its rows; closed: it points on.
         view.icon("chevron" if row.get("open") else "next", rx + rw - 16, ry + rh / 2, ui_tokens.MUTED)
     elif row.get("selected"):   # The shared check: a symbol, so it reads the same in a mirrored (right-to-left) draw.
@@ -261,14 +359,20 @@ def draw_rows(view, state, popup, rows, rects, area, width, height, first=0, pin
     """A list's rows (a + menu group's page, its search results): sections, notes, the fit toggle and rows with their
     hover or keyboard highlight and hits, clipped to ``area``. Returns the keyboard's stops, in order: ``first`` is
     the first row's index in the whole list; a ``pinned`` row's stop has no rect (it never scrolls into view)."""
-    import gpu
+    with scissor_rect.clip(*view._scissor(*area)):   # Inside the popup's chrome; its scissor put back after.
+        found, tip = _rows(view, state, popup, rows, rects, area, width, height, first, pinned)
+    if tip:   # A shortened row's whole title: drawn last of all, outside every clip (chat_add_draw.draw).
+        popup["tip_due"] = tip
+    return found
+
+
+def _rows(view, state, popup, rows, rects, area, width, height, first, pinned):
+    from . import chat_add_draw
     lx, ly, lw, lh = area
-    old_scissor = gpu.state.scissor_get()
-    gpu.state.scissor_set(*view._scissor(lx, ly, lw, lh))
     stops = popup.get("stops") or []
     cursor = popup.get("cursor") if popup.get("keyboard") else None
     pointed = tuple(stops[cursor][:2]) if cursor is not None and cursor < len(stops) else None
-    found = []
+    found, tip = [], None
     for i, (row, rect) in enumerate(zip(rows, rects), first):
         rx, ry, rw, rh = rect
         if ry + rh <= ly or ry >= ly + lh:   # Out of view: not drawn, still a keyboard stop (the list scrolls to it).
@@ -299,17 +403,35 @@ def draw_rows(view, state, popup, rows, rects, area, width, height, first=0, pin
         else:
             draw_row(view, row, (rx, ry, rw, rh))
         bottom_y, top_y = max(ly, ry), min(ly + lh, ry + rh)
-        _hit(view, state, (rx, bottom_y, rw, top_y - bottom_y), row["action"], row["value"], width, height)
+        shown = not row.get("identify") or chat_add_draw.row_identified(row, (rx, ry, rw, rh), area, width, height)
+        if shown:
+            _hit(view, state, (rx, bottom_y, rw, top_y - bottom_y), row["action"], row["value"], width, height)
+        popup.setdefault("names", {})[target] = _shown(row, "label")   # Its accessible name: the whole title.
+        if shown and (row.get("elided") or row.get("subtitle_elided")) and (popup.get("hover") == target or pointed == target):
+            title = _shown(row, "label")
+            tip = ((rx, bottom_y, rw, top_y - bottom_y), chat_add_layout.joined(title, _shown(row, "subtitle"))
+                   if row.get("subtitle_elided") else title)
         found.append((row["action"], row["value"], i, 0) if pinned else (row["action"], row["value"], i, 0, rect))
-    gpu.state.scissor_set(*old_scissor)
-    return found
+    return found, tip
 
 
 def draw_scrollbar(view, popup, area):
-    """The thin thumb beside a list that scrolls (``popup["layout"]["max_scroll"]``)."""
+    """The thin thumb beside a list that scrolls (``popup["layout"]["max_scroll"]``), and its fold cue: a badge on the
+    edge with more beyond it, its chevron pointing that way (``chat_add_layout.fold_cue``; 2.2.0: a top level too big
+    for its window scrolls, and the thumb alone did not say so)."""
     geometry = popup.get("layout") or {}
     if not geometry.get("max_scroll"):
         return
+    from . import chat_add_layout
+    cues = chat_add_layout.fold_cue(area, popup.get("scroll", 0), geometry["max_scroll"])
+    for side, rect in cues.items() if geometry.get("cue", True) else ():   # No band kept (too little room): the thumb.
+        if rect is None:
+            continue
+        cx, cy, cw, ch = rect
+        view.shape(cx, cy, cw, ch, ui_tokens.HIGHLIGHT, ch / 2)
+        mx, my, dy = cx + cw / 2, cy + ch / 2, (-4 if side == "below" else 4)
+        view.stroke(mx - 5, my - dy / 2, mx, my + dy / 2, ui_tokens.TEXT, 1.6)
+        view.stroke(mx, my + dy / 2, mx + 5, my - dy / 2, ui_tokens.TEXT, 1.6)
     lx, ly, lw, lh = area
     content = lh + geometry["max_scroll"]
     thumb_h = max(22, lh * lh / content)
@@ -329,26 +451,26 @@ def draw(view, state, controller, width, height, window_fit_target):
     from . import chat_add_draw
     chat_add_draw.draw(view, state, controller, width, height, window_fit_target)
 
-
 def dispatch(context, controller, state, action, value):
     """A click (or Return) on one of the + menu's tiles, rows, buttons or links (``chat_add_nav``)."""
     from . import chat_add_nav
     chat_add_nav.dispatch(context, controller, state, action, value)
-
 
 def key(popup, event):
     """A key press in an open menu. The + menu (``kind`` "add") is the launcher's (``chat_add_nav.key``: typing
     searches, arrows move in the grid). A plain list (the Flows popup): the arrow keys move over the actionable rows;
     returns the row to activate on Return, else None."""
     if popup.get("kind") == "add":
-        from . import chat_add_nav
-        try:
-            import bpy
-            clipboard = bpy.context.window_manager.clipboard
-        except (ImportError, AttributeError):
-            clipboard = ""
+        from . import chat_add_nav, composer_keys
+        clipboard = ""
+        if composer_keys.clipboard_action(event) == "paste":
+            try:
+                import bpy
+                clipboard = bpy.context.window_manager.clipboard
+            except (ImportError, AttributeError):
+                pass
         from .ui_text import is_rtl
-        return chat_add_nav.key(popup, event, clipboard if getattr(event, "type", "") == 'V' else "", rtl=is_rtl())
+        return chat_add_nav.key(popup, event, clipboard, rtl=is_rtl())
     rows = popup.get("rows") or []
     stops = actionable(rows)
     if not stops:
@@ -362,7 +484,7 @@ def key(popup, event):
         else:
             index = stops.index(cursor) + (-1 if event.type == 'UP_ARROW' else 1)
             cursor = stops[max(0, min(len(stops) - 1, index))]
-        popup.update(cursor=cursor, keyboard=True, hover=None)
+        popup.update(cursor=cursor, keyboard=True, hover=None, cursor_key=None)   # Its own row numbers (not chat_add_nav's).
         geometry = popup.get("layout")
         if geometry:   # Keep the cursor's row in view.
             _, ry, _, rh = geometry["rows"][cursor]

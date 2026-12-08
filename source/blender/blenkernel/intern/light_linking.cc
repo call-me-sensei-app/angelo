@@ -233,7 +233,8 @@ static CollectionLightLinking *light_linking_collection_add_object(Main *bmain,
   CollectionObject *collection_object = find_collection_object(collection, object);
 
   if (!collection_object) {
-    BLI_assert_msg(0, "Object was not found after added to the light linking collection");
+    /* Angelo: refused for a dependency cycle (the object instances what shows the collection);
+     * nothing is linked. */
     return nullptr;
   }
 
@@ -254,14 +255,16 @@ static CollectionLightLinking *light_linking_collection_add_collection(Main *bma
   CollectionChild *collection_child = find_collection_child(collection, child);
 
   if (!collection_child) {
-    BLI_assert_msg(0, "Collection was not found after added to the light linking collection");
+    /* Angelo: refused for a dependency cycle (it shows the collection); nothing is linked. */
     return nullptr;
   }
 
   return &collection_child->light_linking;
 }
 
-static void light_linking_add_receiver_to_collection(Main *bmain,
+/* Angelo: returns whether `receiver` is in `collection` afterwards: not when it is no receiver,
+ * or when the add is refused for a dependency cycle. */
+static bool light_linking_add_receiver_to_collection(Main *bmain,
                                                      Collection *collection,
                                                      ID *receiver,
                                                      const eCollectionLightLinkingState link_state,
@@ -279,11 +282,11 @@ static void light_linking_add_receiver_to_collection(Main *bmain,
         if (!BKE_collection_contains_geometry_recursive(object->instance_collection) &&
             !DEG_object_has_geometry_component(object))
         {
-          return;
+          return false;
         }
       }
       else if (!DEG_object_has_geometry_component(object)) {
-        return;
+        return false;
       }
     }
 
@@ -294,11 +297,11 @@ static void light_linking_add_receiver_to_collection(Main *bmain,
         bmain, collection, reinterpret_cast<Collection *>(receiver));
   }
   else {
-    return;
+    return false;
   }
 
   if (!collection_light_linking) {
-    return;
+    return false;
   }
 
   collection_light_linking->link_state = link_state;
@@ -307,14 +310,15 @@ static void light_linking_add_receiver_to_collection(Main *bmain,
   DEG_id_tag_update(receiver, ID_RECALC_SHADING);
 
   DEG_relations_tag_update(bmain);
+  return true;
 }
 
-void BKE_light_linking_add_receiver_to_collection(Main *bmain,
+bool BKE_light_linking_add_receiver_to_collection(Main *bmain,
                                                   Collection *collection,
                                                   ID *receiver,
                                                   const eCollectionLightLinkingState link_state)
 {
-  light_linking_add_receiver_to_collection(bmain, collection, receiver, link_state, false);
+  return light_linking_add_receiver_to_collection(bmain, collection, receiver, link_state, false);
 }
 
 static void order_collection_receiver_before(Collection *collection,
@@ -445,7 +449,7 @@ static void order_object_receiver_after(Collection *collection, Object *receiver
   BLI_insertlinkafter(&collection->gobject, after_collection_object, receiver_collection_object);
 }
 
-void BKE_light_linking_add_receiver_to_collection_before(
+bool BKE_light_linking_add_receiver_to_collection_before(
     Main *bmain,
     Collection *collection,
     ID *receiver,
@@ -454,10 +458,13 @@ void BKE_light_linking_add_receiver_to_collection_before(
 {
   BLI_assert(before);
 
-  light_linking_add_receiver_to_collection(bmain, collection, receiver, link_state, true);
+  /* Angelo: a receiver refused for a dependency cycle is not there to order. */
+  if (!light_linking_add_receiver_to_collection(bmain, collection, receiver, link_state, true)) {
+    return false;
+  }
 
   if (!before) {
-    return;
+    return true;
   }
 
   const ID_Type id_type = GS(receiver->name);
@@ -467,9 +474,10 @@ void BKE_light_linking_add_receiver_to_collection_before(
   else if (id_type == ID_GR) {
     order_collection_receiver_before(collection, reinterpret_cast<Collection *>(receiver), before);
   }
+  return true;
 }
 
-void BKE_light_linking_add_receiver_to_collection_after(
+bool BKE_light_linking_add_receiver_to_collection_after(
     Main *bmain,
     Collection *collection,
     ID *receiver,
@@ -478,10 +486,13 @@ void BKE_light_linking_add_receiver_to_collection_after(
 {
   BLI_assert(after);
 
-  light_linking_add_receiver_to_collection(bmain, collection, receiver, link_state, true);
+  /* Angelo: a receiver refused for a dependency cycle is not there to order. */
+  if (!light_linking_add_receiver_to_collection(bmain, collection, receiver, link_state, true)) {
+    return false;
+  }
 
   if (!after) {
-    return;
+    return true;
   }
 
   const ID_Type id_type = GS(receiver->name);
@@ -491,6 +502,7 @@ void BKE_light_linking_add_receiver_to_collection_after(
   else if (id_type == ID_GR) {
     order_collection_receiver_after(collection, reinterpret_cast<Collection *>(receiver), after);
   }
+  return true;
 }
 
 bool BKE_light_linking_unlink_id_from_collection(Main *bmain,

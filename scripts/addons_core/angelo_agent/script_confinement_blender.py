@@ -21,6 +21,7 @@ import sys
 
 from . import script_confinement
 from .script_confinement import GRANT, OPERATOR, ScriptConfined
+from .script_confinement_startup import os_startup
 
 # Operators a script may never run: they open another program, install code, save or reset preferences, or reload
 # the add-ons (read_factory_settings, and read_homefile naming an app template: ``operator_refusal``).
@@ -61,20 +62,32 @@ def shared_libraries(local):
     return os.path.join(os.path.dirname(os.path.normpath(local)), name)
 
 
+LATE_ORDER = "ANGELO_QA_LATE_ORDER"
+
+
+def late_order_for_qa():
+    """With ``ANGELO_QA_LATE_ORDER`` set (a QA run's switch), the process answers from here on as after a script
+    region: C judges Angelo's own writes by its records, as in the field once the agent ran a script. A writer whose
+    folder was never named (a fixed folder missing from ``fixed_folders.ENTRIES``) is then refused wherever a suite
+    uses it, not only in the fixed-folder suite (the review of 9533c52a698, SHOULD-2). Stricter only: it opens
+    nothing."""
+    if not os.environ.get(LATE_ORDER):
+        return
+    # Stricter only, but a stray variable outside QA changes when Angelo may first name a folder: say so once.
+    print("Angelo: %s is set: this process judges Angelo's own writes as after a script region" % LATE_ORDER)
+    from . import script_confinement
+    guard = getattr(script_confinement, "_guard", None)
+    began = getattr(guard, "late_order", None)
+    if began is not None:
+        began()
+
+
 def register_fixed_folders():
-    """Blender's and the environment's folders Angelo's own code writes into, named for C before any script region
-    began (after one, C refuses: a script could have chosen them): the cache's updates folder, a library folder the
-    environment names. Each module registers its own as it resolves it."""
-    for resolve in (_updates_folder, _library_folder):
-        try:
-            resolve()
-        except Exception:   # noqa: BLE001 - not set up in this build or environment: nothing to register.
-            pass
-
-
-def _library_folder():
-    from . import studio_state
-    return studio_state.library_directory()
+    """Blender's and the environment's folders Angelo's own code writes into outside its private folders, named for C
+    before any script region began (after one, C refuses: a script could have chosen them): every entry of the one
+    registry (``fixed_folders``)."""
+    from . import fixed_folders
+    fixed_folders.register_all()
 
 
 def _updates_folder():
@@ -115,11 +128,29 @@ def app_folders(bpy):
         write_only.append(sys.pycache_prefix)
         trusted.extend(pycache_mirrors(trusted))
     write_only.extend(os_startup())   # Never trusted: what is there is the person's, not installed code.
+    # The running executable's own folder: what the person's next launch runs (Linux: the package's top, with the
+    # ``angelo`` launcher, upstream's ``blender-launcher`` and the executable; Windows: the install folder; macOS:
+    # Contents/MacOS). A script that wrote there would choose the program the next launch starts outside its
+    # confinement (break-it-linux-launch-path MUST-2, SHOULD-1). Write-only, never trusted: Angelo starts its own
+    # children as the executable itself (app_launch), nothing else from there.
+    write_only.append(program_folder(bpy.app.binary_path))
     # Never trusted either: what Restart to update runs is staged there (the helper script sh/cmd read as they run,
     # the Windows installer, ready.json), so a script that wrote there would choose what the next update runs
     # (p10c-1-update).
     write_only.append(_updates_folder())
+    # Nor the motion folder: the private motion runtime runs Python from it (motion_install, ai_motion.rst).
+    try:
+        from . import motion_install
+        write_only.append(str(motion_install.root() or ""))
+    except Exception:   # noqa: BLE001 - no motion support in this build.
+        pass
     return private, [path for path in write_only if path], families, [path for path in trusted if path]
+
+
+def program_folder(binary_path):
+    """The folder holding the running executable, as written and resolved the same way C resolves a path (a link to
+    the package keeps its target's folder)."""
+    return os.path.dirname(os.path.realpath(binary_path)) if binary_path else ""
 
 
 def pycache_mirrors(folders):
@@ -137,50 +168,6 @@ def pycache_mirrors(folders):
             mirror = os.path.dirname(importlib.util.cache_from_source(os.path.join(spelling, "mirror.py")))
             if mirror not in found:
                 found.append(mirror)
-    return found
-
-
-def os_startup(environ=None, platform=None, home=None):
-    """What the operating system or a shell runs later on its own, so a script that writes there starts a program
-    outside its confinement: login items, autostart entries, shell startup files and the user's Python
-    site-packages (``usercustomize`` and ``.pth`` files run in every Python). Also the audio stack's per-user
-    configuration, read when Angelo opens a sound device: an ALSA ``~/.asoundrc`` can load a library or pipe to a
-    command, OpenAL Soft's can redirect the stream to any file, PulseAudio's and PipeWire's can connect out or load
-    modules, JACK's ``~/.jackdrc`` names a server to start (BREAKIT break-it-confine-fixes-b31e34840ca MUST-3), with
-    the other places the same libraries read (alsa-lib's ``$XDG_CONFIG_HOME/alsa/asoundrc``, libpulse's legacy
-    ``~/.pulse``; review-confine-fixes-3cb71ae002d S-4). Read, never changed. The list names the places these
-    libraries read today; an environment variable pointing one elsewhere is set before Angelo starts, by the person.
-    A library's places are the same on every platform outside Windows, resolved the same way (``$XDG_CONFIG_HOME``,
-    else ``~/.config``): OpenAL Soft reads ``$XDG_CONFIG_HOME/alsoft.conf`` on macOS as on Linux (its
-    ``alconfig.cpp``), and macOS once listed only the libraries' home-folder files (iso-mac's macOS run of
-    7181095e954's suite: a write to ``$XDG_CONFIG_HOME/alsoft.conf`` went through)."""
-    environ = os.environ if environ is None else environ
-    platform = platform or sys.platform
-    home = home or os.path.expanduser("~")
-    found = [os.path.join(home, name) for name in (".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc",
-                                                    ".zprofile", ".zshenv", ".zlogin", ".config/fish")]
-    if platform != "win32":
-        config = environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
-        found.extend(os.path.join(home, name) for name in (".asoundrc", ".asoundrc.asoundconf", ".alsoftrc",
-                                                           ".jackdrc", ".pulse"))
-        # Each name written out: the grant inventory classifies the names path arguments spell (alsa, pulse, ...).
-        found.extend([os.path.join(config, "alsoft.conf"), os.path.join(config, "pulse"),
-                      os.path.join(config, "pipewire"), os.path.join(config, "alsa")])
-    if platform == "darwin":
-        found.append(os.path.join(home, "Library", "LaunchAgents"))
-        found.append(os.path.join(home, "Library", "Preferences", "alsoft.conf"))
-    elif platform == "win32":
-        appdata = environ.get("APPDATA")
-        if appdata:
-            found.append(os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs", "Startup"))
-            found.append(os.path.join(appdata, "alsoft.ini"))
-    else:
-        found.extend([os.path.join(config, "autostart"), os.path.join(config, "systemd", "user")])
-    try:
-        import site
-        found.append(site.getusersitepackages())
-    except (ImportError, AttributeError):
-        pass
     return found
 
 
@@ -209,6 +196,19 @@ def _bytecode_loaders():
     return found
 
 
+def _colour_audit():
+    """``({id: signature digests}, {module: version})`` a confined script may call unjudged (colour_audit.py)."""
+    import json
+    try:
+        with open(os.path.join(os.path.dirname(__file__), "assets", "colour_audited.json"), encoding="utf-8") as file:
+            audit = json.load(file)
+        return ({ident: [d for d in digests if type(d) is str] for ident, digests in audit["allowed"].items()
+                 if type(ident) is str and type(digests) is list},
+                {module: version for module, version in audit["versions"].items() if type(version) is str})
+    except Exception:   # noqa: BLE001  No usable audit: every unjudged colour-library call is refused (fail closed).
+        return {}, {}
+
+
 def install_app(bpy):
     """Install the confinement for this app, before any agent script (``__init__.register``, the worker and headless
     mains). Later calls add the folders known now (a connection added since, a worker's folder)."""
@@ -219,8 +219,9 @@ def install_app(bpy):
     private, write_only, families, trusted = app_folders(bpy)
     if guard is not None:   # The C confinement: it gates operators and registration points itself.
         guard.add_roots(private, write_only, families, trusted, tool_output_folders(bpy))
-        from . import owned_paths, ui
+        from . import chat_workspace, owned_paths, ui
         owned_paths.name_store(os.path.join(ui.state_directory(), "writable-paths"))   # Vouched paths, kept by C.
+        chat_workspace.register(ui.state_directory())   # Before the first region: each chat's own folder's parent.
         if not _native_installed:
             _native_installed.append(True)
             guard.install_wrappers()
@@ -293,6 +294,8 @@ def install_sweeps(bpy, package=None):
     if guard is not None:   # Namespaces are journaled in C; the Python sweep covers the rest.
         from .script_confinement_sweep import STANDARD
         guard.watch_modules([package or __package__] + list(STANDARD))
+        if hasattr(guard, "pipeline_audited"):   # The colour libraries' audited calls; the rest refused while confined.
+            guard.pipeline_audited(*_colour_audit())
         if hasattr(guard, "angelo_package"):
             guard.angelo_package(package or __package__)   # Angelo's frames: what a script's can't read (opaque.cc).
         set_sweep(*script_confinement_sweep.native_python_sweep(package or __package__, installed_file))

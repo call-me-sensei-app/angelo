@@ -54,6 +54,23 @@ class FieldState:
         return len(self.text) if self.cursor is None else max(0, min(self.cursor, len(self.text)))
 
 
+class WatchedField(FieldState):
+    """``FieldState`` subclass invoking ``on_text(new_text)`` on every change to ``text``."""
+
+    def __init__(self, *args, on_text=None, **kwargs):
+        object.__setattr__(self, "_on_text", None)
+        super().__init__(*args, **kwargs)
+        object.__setattr__(self, "_on_text", on_text)
+
+    def __setattr__(self, name, value):
+        previous = self.__dict__.get("text") if name == "text" else None
+        super().__setattr__(name, value)
+        if name == "text" and value != previous:
+            callback = self.__dict__.get("_on_text")
+            if callback is not None:
+                callback(value)
+
+
 def masked(fs):
     return BULLET * len(fs.text) if fs.secret and not fs.revealed else fs.text
 

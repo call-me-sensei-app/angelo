@@ -18,7 +18,7 @@ CASES = ('cold', 'key', 'size', 'expiry', 'unrequested', 'pixels')
 CHECKS = CASES + ('cleanup', 'deadline', 'accounting', 'outer_deadline')
 KEY_FIELDS = ('width', 'height', 'scale', 'font', 'rtl', 'session', 'version', 'status', 'attachments',
               'scroll', 'history_start', 'draft', 'font_size', 'input_serial', 'hover', 'pressed', 'focus', 'focused',
-              'selection', 'scrollbar', 'composer_scroll', 'jobs', 'hero_size', 'clock')
+              'selection', 'scrollbar', 'composer_scroll', 'jobs', 'hero_size', 'tooltip', 'clock')
 
 
 def assert_inactive():
@@ -107,9 +107,9 @@ class Observer:
         r['reuse_calls'] += 1
         if self.inside is not None:
             r['errors'].append('nested reuse')
-        entry = self.frames._kept.get(area.as_pointer())
+        entry = self.frames._kept.get(area.session_uid)
         kept = entry.get('key') if entry is not None else None
-        e = dict(asked=area.as_pointer() in self.frames._requested, entry=entry is not None,
+        e = dict(asked=area.session_uid in self.frames._requested, entry=entry is not None,
                  size=entry is not None and entry['size'] == (region.width, region.height),
                  at=entry.get('at') if entry is not None else None, key_called=False, wait_exists=False, wait_called=False)
         previous, self.inside = self.inside, e
@@ -148,7 +148,7 @@ class Observer:
         r, self.record = self.record, None
         r['delta'] = contract.delta(self.before, self.frames.stats)
         r['chat_draws'] = self.chat.draw_count - self.before_draws
-        entry = self.frames._kept.get(self.area.as_pointer())
+        entry = self.frames._kept.get(self.area.session_uid)
         r['cache_empty'] = entry is None
         r['entry_valid'] = entry is not None and entry['size'] == (self.region.width, self.region.height) and entry['key'] is not None
         r['entry_size'] = None if entry is None else entry['size']
@@ -165,7 +165,7 @@ class Driver:
         self.observer, self.paint, self.quiet = observer, paint, quiet
         self.read_draft, self.write_draft, self.deadline, self.clock = read_draft, write_draft, deadline, clock
         self.frames, self.host, self.region = observer.frames, observer.host, observer.region
-        self.pointer, self.draws, self.seeds = observer.area.as_pointer(), 0, []
+        self.pointer, self.draws, self.seeds = observer.area.session_uid, 0, []
         self.alive = alive
         self.case_results = dict.fromkeys(CASES, False)
         self.secondary_errors = []

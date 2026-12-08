@@ -25,6 +25,8 @@ placed ones, and a copy that lands in neither its placed pose nor its keys' own 
 
 import math
 
+from .id_session import original_id
+
 
 def constrained(obj):
     return any(not c.mute and c.influence > 0 and getattr(c, "is_valid", True) for c in obj.constraints)
@@ -147,15 +149,19 @@ def chain(obj, cache):
     return cache[obj]
 
 
-def evaluated(view_layer):
-    """Blender evaluates ``view_layer`` now; its depsgraph (an object is evaluated when it has a copy there)."""
+def evaluated(view_layer, revalidate=None):
+    """Evaluate the view layer, then revalidate it before reading its dependency graph."""
     view_layer.update()
+    if revalidate is not None:
+        view_layer = revalidate()
     return view_layer.depsgraph
 
 
 def _evaluated_world(obj, depsgraph):
-    copy = obj.evaluated_get(depsgraph) if depsgraph is not None else obj
-    return copy.matrix_world.copy() if copy.as_pointer() != obj.as_pointer() else None
+    if depsgraph is None:
+        return None
+    copy = original_id(obj).evaluated_get(depsgraph)
+    return copy.matrix_world.copy() if copy.is_evaluated else None
 
 
 AIM_ONLY = frozenset({"TRACK_TO", "DAMPED_TRACK", "LOCKED_TRACK", "COPY_ROTATION"})   # Read a direction, not a place.
@@ -252,8 +258,8 @@ def _drivers_explain(obj, copy, expected, worlds, depsgraph, inside, reach, tran
     its basis must be able to hold the placement; for a child it is its link to its placed parent, as built."""
     if not driven_transform(obj) or obj.rigid_body is not None or obj not in worlds or depsgraph is None:
         return False
-    evaluated = copy.evaluated_get(depsgraph)
-    if evaluated.as_pointer() == copy.as_pointer():
+    evaluated = original_id(copy).evaluated_get(depsgraph)
+    if not evaluated.is_evaluated:
         return False
     from mathutils import Matrix
     try:

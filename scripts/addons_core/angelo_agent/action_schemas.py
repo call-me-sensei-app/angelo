@@ -14,26 +14,30 @@ from .action_schema_types import (
     COLOR, ANGLES, SCALE, NULLABLE_POINTER, POINTER, number, integer, enum, boolean, text, array, vector,
     nullable, obj, stated,
 )
+from . import (
+    action_bones_spec as _bones_s, action_boolean_spec as _bool_s, action_spatial_spec as _spatial_s,
+    action_w4_registry as _w4, action_world_spec as _world_s, anim_spec as _anim_s, anim_structure_spec as _anim_st,
+    batch_spec as _batch_s, generic_settings as _gen_s, hand_grab_spec as _hand_s,
+    material_rules as _mat_r, node_edit_spec as _node_s, particle_rules as _part_r,
+    rna_rules as _rna_r, shape_key_spec as _sk_s,
+)
 from .action_camera_light_spec import CAMERA_LIGHT_SCHEMAS, CAMERA_LIGHT_CREATE_KINDS, CAMERA_LIGHT_CAPABILITIES
 from .action_properties import (PROPERTY_SET_SCHEMA, PROPERTY_PATHS, OBJECT as _OBJECT_OWNER, SCENE as _SCENE_OWNER,
                                 values_schema, VALUE as PROPERTY_VALUE)
-from .action_world_spec import WORLD_CONFIGURE_SCHEMA, IMAGE_ID
-from .rna_rules import PATH_PATTERN
-from .generic_settings import TYPE_PATTERN as GENERIC_TYPE_PATTERN
-from .action_bones_spec import BONE_SET_SCHEMA
-from .particle_rules import PARTICLE_SET_SCHEMA
 from .action_operator_spec import OPERATOR_RUN_SCHEMA, OPERATOR_CAPABILITIES
-from .anim_spec import KEY_SCHEMAS, INTERPOLATIONS
-from .anim_structure_spec import STRUCTURE_SCHEMAS
-from .node_edit_spec import NODE_EDIT_SCHEMA
-from .batch_spec import BATCH_SCHEMA
-from .material_rules import ALSO
-
-
+from .action_ergonomics import PATTERN_LINEAR_SCHEMA, PATTERN_RADIAL_SCHEMA, PIPE_FIELDS
+from .action_anime_spec import ANIME_CAPABILITIES, ANIME_CREATE_KINDS, ANIME_MUTATIONS, ANIME_SCHEMAS
+from .action_flesh_schema import FLESH_ALSO, FLESH_SETTINGS
+WORLD_CONFIGURE_SCHEMA, IMAGE_ID = _world_s.WORLD_CONFIGURE_SCHEMA, _world_s.IMAGE_ID
+PATH_PATTERN, GENERIC_TYPE_PATTERN = _rna_r.PATH_PATTERN, _gen_s.TYPE_PATTERN
+BONE_SET_SCHEMA, HAND_GRAB_PROP_SCHEMA = _bones_s.BONE_SET_SCHEMA, _hand_s.HAND_GRAB_PROP_SCHEMA
+PARTICLE_SET_SCHEMA, ALSO = _part_r.PARTICLE_SET_SCHEMA, _mat_r.ALSO
+KEY_SCHEMAS, INTERPOLATIONS, STRUCTURE_SCHEMAS = _anim_s.KEY_SCHEMAS, _anim_s.INTERPOLATIONS, _anim_st.STRUCTURE_SCHEMAS
+NODE_EDIT_SCHEMA, BATCH_SCHEMA = _node_s.NODE_EDIT_SCHEMA, _batch_s.BATCH_SCHEMA
+OBJECT_ALIGN_SCHEMA, MESH_BOOLEAN_SCHEMA = _spatial_s.OBJECT_ALIGN_SCHEMA, _bool_s.MESH_BOOLEAN_SCHEMA
+SHAPE_KEY_SCHEMAS, SHAPE_KEY_MUTATIONS = _sk_s.SHAPE_KEY_SCHEMAS, _sk_s.SHAPE_KEY_MUTATIONS
 _create_common = {'name': text(default='Angelo Primitive'), 'alias': ALIAS,
                   'location': vector([0, 0, 0]), 'rotation': ANGLES, 'scale': SCALE}
-
-
 def _object_common(name):
     return dict(_create_common, name=text(default=name))
 _primitive_fields = {
@@ -50,9 +54,9 @@ _primitive_fields = {
              'y_segments': integer(1, 128, 10)},
     'CIRCLE': {'radius': number(0.000001, 1000, 1), 'segments': integer(3, 128, 32),
                'fill': boolean(False)},
-    # Blender's Add > Torus defaults. Without it a donut went to operator_run and failed.
     'TORUS': {'major_radius': number(0.000001, 1000, 1), 'minor_radius': number(0.000001, 1000, .25),
               'major_segments': integer(3, 128, 48), 'minor_segments': integer(3, 64, 12)},
+    'PIPE': PIPE_FIELDS,
 }
 
 BOOL = {'type': 'boolean'}
@@ -118,6 +122,7 @@ MODIFIER_SETTINGS = {
                   'use_normal_flip': BOOL, 'use_smooth_shade': BOOL}, default={}),
     'CURVE': obj({'object': POINTER, 'deform_axis': enum(['POS_X', 'POS_Y', 'POS_Z', 'NEG_X', 'NEG_Y', 'NEG_Z'])},
                  ['object']),
+    'FLESH': FLESH_SETTINGS,   # Angelo's own (action_flesh_schema).
 }
 MODIFIER_SETTINGS = {kind: stated(settings) for kind, settings in MODIFIER_SETTINGS.items()}  # Nulls too: none filled.
 # Settings that name another staged object (declared read dependencies).
@@ -127,9 +132,9 @@ MODIFIER_OPERANDS = {'BOOLEAN': 'operand', 'SHRINKWRAP': 'target', 'CURVE': 'obj
 # every time). Every other setting is its RNA name. test_native_typed_review pins these to the kernel's assignments.
 MODIFIER_RNA_NAMES = {'BEVEL': {'clamp_overlap': 'use_clamp_overlap'},
                       'MIRROR': {'axes': 'use_axis', 'use_merge_vertices': 'use_mirror_merge', 'clear': None},
-                      'BOOLEAN': {'operand': 'object'}, 'SUBSURF': {'adaptive': None}}
-MODIFIER_ALSO_WRITES = {'BOOLEAN': ('operand', ('operand_type',)), 'ARRAY': (None, ('fit_type',))}
-
+                      'BOOLEAN': {'operand': 'object'}, 'SUBSURF': {'adaptive': None}, 'FLESH': {'colliders': None}}
+MODIFIER_ALSO_WRITES = {'BOOLEAN': ('operand', ('operand_type',)), 'ARRAY': (None, ('fit_type',)), 'FLESH': FLESH_ALSO}
+MODIFIER_NULL_CLEARS = {'FLESH': (FLESH_ALSO[0],)}
 
 def also_writes(kind, settings):
     """The properties a typed modifier's canonical ``settings`` also write: a Boolean's operand type with its operand,
@@ -142,14 +147,9 @@ ANIMATED_PROPERTIES = ('location', 'rotation_euler', 'scale')
 from .action_node_types import (_principled_inputs, SHADER_NODE_TYPES, GEOMETRY_NODE_TYPES,  # noqa: F401
                                 _extra_inputs, _node_schema, LINK)
 
+from .action_selectors import FACE_SELECTOR, EDGE_SELECTOR
 # A material kind naming a material its target already has edits it: for this object alone, or for every user.
 MATERIAL_SHARED = enum(['REFUSE', 'ALL_USERS'], 'REFUSE')
-FACE_SELECTOR = nullable(obj({'normal': nullable(vector(limit=1)), 'normal_angle': number(0, math.pi, math.pi / 6),
-                               'material_index': nullable(integer(0, 31)), 'face_set': nullable(integer(0, 1000000)),
-                               'area_min': number(0, 10000000000, 0), 'area_max': number(0, 10000000000, 10000000000)}))
-EDGE_SELECTOR = nullable(obj({'angle_min': number(0, math.pi, 0), 'angle_max': number(0, math.pi, math.pi),
-                               'boundary': enum(['ANY', 'ONLY', 'EXCLUDE'], 'ANY'),
-                               'sharp': nullable({'type': 'boolean'})}))
 
 CONSTRAINT_SETTINGS = {
     'COPY_LOCATION': obj({'axes': array(BOOL, 3, 3), 'invert': array(BOOL, 3, 3), 'use_offset': BOOL}, default={}),
@@ -205,25 +205,17 @@ PARAMETER_SCHEMAS = {
                                   for kind, fields in _primitive_fields.items()]},
     'transform': obj({'mode': enum(['SET', 'DELTA'], 'SET'), 'location': nullable(vector()),
                        'rotation': nullable(vector(limit=2 * math.pi)), 'scale': nullable(vector(limit=1000))}),
-    'mesh_extrude': obj({'face_indices': INDICES, 'translation': vector(),
-                         'use_normal_flip': boolean(False)}, ['face_indices', 'translation']),
-    'mesh_inset': obj({'face_indices': INDICES, 'thickness': number(.000001, 100, .1),
-                       'depth': number(-100, 100, 0), 'individual': boolean(False),
-                       'use_even_offset': boolean(True)}, ['face_indices']),
-    'mesh_bevel': obj({'edge_indices': INDICES, 'offset': number(.000001, 100, .05),
-                       'segments': integer(1, 8, 1), 'profile': number(0, 1, .5),
-                       'clamp_overlap': boolean(True)}, ['edge_indices']),
+    'mesh_extrude': obj({'face_indices': INDICES, 'translation': vector(), 'use_normal_flip': boolean(False)},
+                        ['face_indices', 'translation']),
+    'mesh_inset': obj({'face_indices': INDICES, 'thickness': number(.000001, 100, .1), 'depth': number(-100, 100, 0),
+                       'individual': boolean(False), 'use_even_offset': boolean(True)}, ['face_indices']),
+    'mesh_bevel': obj({'edge_indices': INDICES, 'offset': number(.000001, 100, .05), 'segments': integer(1, 8, 1),
+                       'profile': number(0, 1, .5), 'clamp_overlap': boolean(True)}, ['edge_indices']),
     'mesh_merge_by_distance': obj({'vertex_indices': INDICES, 'distance': number(.000001, 1, .0001)}, ['vertex_indices']),
-    'mesh_subdivide': obj({'face_indices': INDICES, 'cuts': integer(1, 6, 1), 'smoothness': number(0, 1, 0)},
-                          ['face_indices']),
-    'mesh_delete': obj({'face_indices': INDICES,
-                        'mode': enum(['FACES', 'FACES_ONLY', 'FACES_KEEP_BOUNDARY'], 'FACES')}, ['face_indices']),
+    'mesh_subdivide': obj({'face_indices': INDICES, 'cuts': integer(1, 6, 1), 'smoothness': number(0, 1, 0)}, ['face_indices']),
+    'mesh_delete': obj({'face_indices': INDICES, 'mode': enum(['FACES', 'FACES_ONLY', 'FACES_KEEP_BOUNDARY'], 'FACES')}, ['face_indices']),
     'mesh_recalculate_normals': obj({'face_indices': dict(INDICES, minItems=0, default=[]),
                                      'topology_digest': nullable(text(64, pattern=r'^[a-f0-9]{64}$'))}),
-    # The whole mesh bowed along one of its axes, ends and length kept (BEND_NOTE; action_mesh._bend). An arched deck
-    # or rail, a sagging span or a bench curved in plan in one program: in recorded arched-footbridge one-shots
-    # GPT-6.1-Sol wrote the arch as a reviewed script every time, five model requests against one for the flat
-    # footbridge (doc/angelo/performance.rst, "One-shot rounds").
     'mesh_bend': obj({'rise': number(-1000, 1000), 'axis': nullable(enum(['X', 'Y', 'Z'])),
                       'up': enum(['X', 'Y', 'Z'], 'Z'), 'segments': integer(1, 64, 16)}, ['rise']),
     'modifier_add': _modifier_parameters(),
@@ -327,26 +319,16 @@ PARAMETER_SCHEMAS = {
                            'name': nullable(text()), 'keep_original': boolean(True)}, ['source', 'alias']),
     # Join merges declared source meshes into the target and deletes them; separate splits the target.
     'object_join': obj({'sources': dict(array(POINTER, 1, 16), uniqueItems=True)}, ['sources']),
-    'mesh_separate': obj({'mode': enum(['LOOSE', 'MATERIAL', 'SELECTION'], 'LOOSE'),
-                          'face_indices': dict(INDICES, minItems=0, default=[])}),
+    'mesh_separate': obj({'mode': enum(['LOOSE', 'MATERIAL', 'SELECTION'], 'LOOSE'), 'face_indices': dict(INDICES, minItems=0, default=[])}),
     'transform_apply': obj({'location': boolean(False), 'rotation': boolean(False), 'scale': boolean(False)}),
-    'origin_set': obj({'mode': enum(list(ORIGIN_FIELDS), 'BOUNDS_CENTER'),
-                       'point': nullable(vector())}),
-    # Collections of the bound scene by exact name; MOVE leaves only the named collection.
-    'collection_link': obj({'collection': text(), 'mode': enum(['LINK', 'MOVE', 'UNLINK'], 'LINK'),
-                            'create': boolean(False)}, ['collection']),
-    # Animation edits through the object's own Action slot (channelbag), never Action.fcurves.
-    # property_set's allow-listed numeric/boolean object and data settings, set and keyed at one frame.
-    'property_keyframe': obj({'values': values_schema(), 'frame': integer(-10000, 100000),
-                              'interpolation': nullable(enum(INTERPOLATIONS))}, ['values', 'frame']),
-    'keyframe_delete': obj({'property': enum(ANIMATED_PROPERTIES), 'frame': integer(-10000, 100000),
-                            'index': integer(-1, 2, -1)}, ['property', 'frame']),
-    # Keys of any channel of the object's slot (anim_spec), and the Action, NLA and marker kinds.
+    'origin_set': obj({'mode': enum(list(ORIGIN_FIELDS), 'BOUNDS_CENTER'), 'point': nullable(vector())}),
+    'collection_link': obj({'collection': text(), 'mode': enum(['LINK', 'MOVE', 'UNLINK'], 'LINK'), 'create': boolean(False)}, ['collection']),
+    'property_keyframe': obj({'values': values_schema(), 'frame': integer(-10000, 100000), 'interpolation': nullable(enum(INTERPOLATIONS))}, ['values', 'frame']),
+    'keyframe_delete': obj({'property': enum(ANIMATED_PROPERTIES), 'frame': integer(-10000, 100000), 'index': integer(-1, 2, -1)}, ['property', 'frame']),
     **KEY_SCHEMAS, **STRUCTURE_SCHEMAS,
-    'shape_key_add': obj({'name': text(), 'value': number(0, 1, 0), 'slider_min': number(-10, 10, 0),
-                          'slider_max': number(-10, 10, 1)}, ['name']),
-    'shape_key_value': obj({'name': text(), 'value': number(-10, 10), 'frame': nullable(integer(-10000, 100000))},
-                           ['name', 'value']),
+    'shape_key_add': obj({'name': text(), 'value': number(0, 1, 0), 'slider_min': number(-10, 10, 0), 'slider_max': number(-10, 10, 1)}, ['name']),
+    'shape_key_value': obj({'name': text(), 'value': number(-10, 10), 'frame': nullable(integer(-10000, 100000))}, ['name', 'value']),
+    **SHAPE_KEY_SCHEMAS,
     'nla_push_down': obj({'track': nullable(text())}),
     # Non-mesh objects: empties, text and simple Bezier curves (shaped later with property_set).
     'create_object': {'oneOf': [
@@ -365,7 +347,7 @@ PARAMETER_SCHEMAS = {
         obj(dict(_object_common('Angelo Grease Pencil'), type={'const': 'GREASEPENCIL'}, layer=text(64, default='Layer')),
             ['type'])]},
     # One bone of an armature: rest geometry (staged Edit mode), Bone and PoseBone settings by RNA path, pose.
-    'bone_set': BONE_SET_SCHEMA,
+    'bone_set': BONE_SET_SCHEMA, 'hand_grab_prop': HAND_GRAB_PROP_SCHEMA,
     # ParticleSettings of one PARTICLE_SYSTEM modifier by RNA path, on its private staged copy.
     'particle_set': PARTICLE_SET_SCHEMA,
     # One allow-listed Blender C operator on the staged target (action_operator_spec).
@@ -374,13 +356,15 @@ PARAMETER_SCHEMAS = {
     'node_edit': NODE_EDIT_SCHEMA,
     # One unit of objects repeated as a pattern: one operation, bounded copies (batch_spec).
     'batch': BATCH_SCHEMA,
+    'object_align': OBJECT_ALIGN_SCHEMA, 'mesh_boolean': MESH_BOOLEAN_SCHEMA,
+    'pattern_linear': PATTERN_LINEAR_SCHEMA, 'pattern_radial': PATTERN_RADIAL_SCHEMA,
+    **ANIME_SCHEMAS, **_w4.W4_SCHEMAS,
 }
-
 INDEXED_KINDS = frozenset({'mesh_extrude', 'mesh_inset', 'mesh_bevel', 'mesh_merge_by_distance', 'mesh_subdivide', 'mesh_delete',
                            'mesh_recalculate_normals', 'material_principled', 'shader_nodes', 'material_assign', 'uv_project',
-                           'uv_unwrap', 'uv_smart_project', 'uv_pack', 'armature_bind', 'mesh_separate'})
+                           'uv_unwrap', 'uv_smart_project', 'uv_pack', 'armature_bind', 'mesh_separate'}) | _w4.W4_INDEXED_KINDS
 TOPOLOGY_KINDS = frozenset({'mesh_extrude', 'mesh_inset', 'mesh_bevel', 'mesh_merge_by_distance', 'mesh_subdivide',
-                            'mesh_delete', 'mesh_bend'})
+                            'mesh_delete', 'mesh_bend', 'mesh_boolean', 'pattern_linear', 'pattern_radial'}) | _w4.W4_TOPOLOGY_KINDS
 # What mesh_bend's schema cannot say (TypeScript and JSON Schema drop descriptions): one line for the Codex program
 # reference and the kind's lookup (action_catalog.catalog).
 BEND_NOTE = ("mesh_bend: bows the whole mesh along axis (default its longest): each vertex moves along up by "
@@ -400,8 +384,8 @@ for _kind in INDEXED_KINDS:
         _parameters['properties']['edge_indices'] = dict(INDICES, minItems=0, default=[])
         _parameters['required'].remove('edge_indices')
 
-CREATE_KINDS = frozenset({'create_primitive', 'armature_create', 'object_duplicate', 'create_object',
-                          'object_convert', 'batch'}) | CAMERA_LIGHT_CREATE_KINDS
+CREATE_KINDS = (frozenset({'create_primitive', 'armature_create', 'object_duplicate', 'create_object',
+                           'object_convert', 'batch'}) | CAMERA_LIGHT_CREATE_KINDS | ANIME_CREATE_KINDS | _w4.W4_CREATE_KINDS)
 # Public values are parameter schemas: program_spec wraps these in operations.
 ACTION_SCHEMAS = PARAMETER_SCHEMAS
 OPERATION_SCHEMAS = {
@@ -409,7 +393,6 @@ OPERATION_SCHEMAS = {
                'parameters': schema}, ['kind', 'target', 'parameters'])
     for kind, schema in PARAMETER_SCHEMAS.items()
 }
-VALIDATED_OPERATIONS = read_only.frozen(OPERATION_SCHEMAS)   # What validation reads: as registered, read only.
 
 _mutations = {
     'create_primitive': ('object', 'mesh'), 'armature_create': ('object', 'armature'),
@@ -417,8 +400,7 @@ _mutations = {
     'constraint_configure': ('object',),
     'keyframe_insert': ('object', 'animation'), 'modifier_add': ('object', 'modifiers'),
     'modifier_configure': ('object', 'modifiers'), 'material_principled': ('object', 'mesh', 'materials'),
-    'material_assign': ('object', 'mesh', 'materials'),
-    'shader_nodes': ('object', 'mesh', 'materials', 'node_groups'),
+    'material_assign': ('object', 'mesh', 'materials'), 'shader_nodes': ('object', 'mesh', 'materials', 'node_groups'),
     'geometry_nodes': ('object', 'modifiers', 'node_groups'),
     'armature_bind': ('object', 'mesh', 'modifiers', 'vertex_groups'),
     # Configure kinds list every family they may change; resource_dependencies
@@ -438,21 +420,28 @@ _mutations = {
     'keyframe_delete': ('object', 'animation'), 'keyframe_configure': ('object', 'animation', 'data'),
     'keyframe_edit': ('object', 'animation', 'data'), 'fcurve_modifier': ('object', 'animation', 'data'),
     'keyframe_copy': ('object', 'animation'), 'action_set': ('object', 'animation', 'nla_stack'),
-    'nla_edit': ('object', 'nla_stack'), 'marker_edit': ('scene', 'markers'),
+    'nla_edit': ('object', 'nla_stack'), 'marker_edit': ('scene', 'markers'), 'anim_layer': ('object', 'animation'),
     'property_keyframe': ('object', 'properties', 'animation', 'data'),
-    'shape_key_add': ('object', 'mesh'), 'shape_key_value': ('object', 'mesh'),
+    'shape_key_add': ('object', 'mesh'), 'shape_key_value': ('object', 'mesh'), **SHAPE_KEY_MUTATIONS,
     'nla_push_down': ('object', 'animation', 'nla'),
     'create_object': ('object', 'curve'),
-    'bone_set': ('object', 'armature', 'pose'),
+    'bone_set': ('object', 'armature', 'pose'), 'hand_grab_prop': ('object', 'pose', 'animation'),
     'particle_set': ('object', 'particles'),
     'operator_run': ('object', 'data'),
     'node_edit': ('object', 'node_trees', 'world_nodes'),
-    'batch': ('object', 'transforms'),
+    'batch': ('object', 'transforms'), 'object_align': ('object', 'transforms'),
+    'pattern_linear': ('object', 'mesh'), 'pattern_radial': ('object', 'mesh'), **ANIME_MUTATIONS, **_w4.W4_MUTATIONS,
 }
 for _kind in PARAMETER_SCHEMAS:
-    if _kind.startswith('mesh_') or _kind.startswith('uv_'):
+    if (_kind.startswith('mesh_') or _kind.startswith('uv_')) and _kind not in _mutations:
         _mutations[_kind] = ('object', 'mesh')
 
+# The program's own kinds and families; the agent's wrapped kinds register against them, then join them (deferred,
+# validated and run by their own modules: wrapped_op_kinds, wrapped_op_runner).
+NATIVE_KINDS, NATIVE_MUTATIONS = frozenset(PARAMETER_SCHEMAS), {kind: tuple(fam) for kind, fam in _mutations.items()}
+from . import wrapped_op_kinds  # noqa: E402  After the native tables it registers against.
+WRAPPED_KINDS = wrapped_op_kinds.extend(PARAMETER_SCHEMAS, OPERATION_SCHEMAS, _mutations, obj, HANDLE)
+VALIDATED_OPERATIONS = read_only.frozen(OPERATION_SCHEMAS)   # What validation reads: as registered, read only.
 CAPABILITIES = {
     'version': 1, 'max_operations': MAX_OPERATIONS, 'kinds': list(ACTION_SCHEMAS),
     'primitives': list(_primitive_fields), 'modifiers': list(MODIFIER_SETTINGS),
@@ -464,8 +453,8 @@ CAPABILITIES = {
                        'CURRENT must name the exact topology_step after preceding base topology edits. '
                        'Each extrude/inset/bevel/merge increments the generation. Selectors recompute on the current base mesh. '
                        'A planned post-merge normal selection also binds exact base topology_digest before using CURRENT IDs.',
-    'face_selectors': ['normal_and_angle', 'material_index', 'face_set', 'area_range'],
-    'edge_selectors': ['dihedral_angle_range', 'boundary', 'sharp'],
+    'face_selectors': ['normal_and_angle', 'material_index', 'face_set', 'area_range', 'preset', 'coord_range'],
+    'edge_selectors': ['dihedral_angle_range', 'boundary', 'sharp', 'preset', 'between_faces'],
     'runtime_requirements': {'SUBSURF_nonzero_levels': 'Blender OpenSubdiv build feature',
                              'SUBDIVIDE_MESH_nonzero_level': 'Blender OpenSubdiv build feature'},
     'camera_light': CAMERA_LIGHT_CAPABILITIES,
@@ -492,7 +481,6 @@ CAPABILITIES = {
                            '(scene handle); group edits inside a group node of a material',
                   'nodes': 'by exact name, as observed (angelo_scene_object MATERIALS or MODIFIERS, angelo_scene_settings '
                            'world_graph)', 'shared': 'a tree with other users is refused unless shared ISOLATE'},
-    'unsupported': ['arbitrary_python', 'arbitrary_rna', 'join_separate', 'export',
-                    'external_assets', 'drivers', 'simulation', 'automatic_weights', 'instance_nodes',
-                    'custom_world_node_graphs', 'panoramic_or_custom_cameras', 'custom_light_node_graphs'],
+    'anime': ANIME_CAPABILITIES,
+    'unsupported': ['arbitrary_python', 'arbitrary_rna', 'join_separate', 'export', 'external_assets', 'drivers', 'simulation', 'automatic_weights', 'instance_nodes', 'custom_world_node_graphs', 'panoramic_or_custom_cameras', 'custom_light_node_graphs'],
 }

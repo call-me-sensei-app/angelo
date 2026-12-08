@@ -291,6 +291,19 @@ class GHOST_WindowWin32 : public GHOST_Window {
 
   uint16_t getDPIHint() override;
 
+  /**
+   * Angelo: show a window created hidden (#GHOST_SystemWin32::isHiddenStart) in the state Blender
+   * last asked for, and bring it to the front. Also shows a window hidden by other means.
+   * \return Whether the window is visible now.
+   */
+  bool revealHidden();
+
+  /** Angelo: the window was shown; from now on it follows Blender's state and order calls. */
+  void endHiddenStart()
+  {
+    hidden_show_cmd_ = 0;
+  }
+
   /** True if the mouse is either over or captured by the window. */
   bool mouse_present_;
 
@@ -412,6 +425,10 @@ class GHOST_WindowWin32 : public GHOST_Window {
   HWND parent_window_hwnd_;
 
   GHOST_DirectManipulationHelper *direct_manipulation_helper_;
+
+  /** Angelo: while non-zero the window was created hidden and stays so; the #ShowWindow command
+   * Blender last asked for, applied by #revealHidden. */
+  int hidden_show_cmd_ = 0;
 
 #ifdef WITH_INPUT_IME
   /** Handle input method editors event */

@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[3]
 ADDON = ROOT / "scripts/addons_core/angelo_agent"
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 from angelo_agent import card_kit as kit, photo_drop_choices as choices  # noqa: E402
+from addon_registration import registration  # noqa: E402  At once or in a deferred stage.
 
 MESHY = {"id": "meshy-7", "mode": "meshy_api", "name": "Meshy 7", "account": "My Meshy", "connection": "c-meshy",
          "ready": True, "team": False, "verified": True}
@@ -32,7 +33,8 @@ UNREADY = dict(MESHY, connection="c-old", ready=False)
 
 
 def facts(**changes):
-    values = dict(name="chair.jpg", model_photo=True, models=[MESHY], model=MESHY, chat_busy=False, target="Table")
+    values = dict(name="chair.jpg", model_photo=True, models=[MESHY], model=MESHY, chat_busy=False, target="Table",
+                  decal_target="Table")
     values.update(changes)
     return choices.Facts(**values)
 
@@ -42,9 +44,10 @@ def by_action(rows):
 
 
 class RowTests(unittest.TestCase):
-    def test_a_photo_on_an_object_offers_all_four(self):
+    def test_a_photo_on_an_object_offers_all_five(self):
         rows = choices.rows(facts())
-        self.assertEqual([r.action for r in rows], [choices.MAKE_3D, choices.REFERENCE, choices.MATERIAL, choices.PICTURE])
+        self.assertEqual([r.action for r in rows],
+                         [choices.MAKE_3D, choices.REFERENCE, choices.MATERIAL, choices.DECAL, choices.PICTURE])
         self.assertTrue(all(r.enabled for r in rows))
         make = rows[0]
         self.assertEqual(make.subtitle, choices.MODEL_LINE)
@@ -116,7 +119,8 @@ class RowTests(unittest.TestCase):
     def test_every_row_text_is_a_translatable_constant(self):
         source = (ADDON / "photo_drop_choices.py").read_text(encoding="utf-8")
         for name in ("NOT_A_PHOTO_3D", "NOT_A_PHOTO_CHAT", "CONNECT_FIRST", "MODEL_LINE", "TEAM_LINE", "UNCHECKED_LINE", "CHAT_BUSY",
-                     "CHAT_LINE", "MATERIAL_ON", "NO_TARGET", "PICTURE_LINE", "PRICE", "PRICE_UNKNOWN"):
+                     "CHAT_LINE", "MATERIAL_ON", "NO_TARGET", "PICTURE_LINE", "PRICE", "PRICE_UNKNOWN", "DECAL_ON",
+                     "DECALS_ON", "NO_DECAL_TARGET", "NOT_A_DECAL_PICTURE"):
             self.assertRegex(source, r"\n%s = n_\(" % name)
 
 
@@ -194,8 +198,10 @@ class CardTests(unittest.TestCase):
             self.assertGreaterEqual(y, 0)
             self.assertLessEqual(y + h, region[1])
             self.assertFalse(x <= point[0] <= x + w and y <= point[1] <= y + h, "the card covers the drop point")
-            shapes = [op for op in plan.ops if op[0] == "shape" and op[2] == kit.TEAL_SOFT]
-            self.assertEqual(len(shapes), 1)   # The marker, centred on the point.
+            # The marker, centred on the point, drawn where it is in every language (a "screen" op, card_room).
+            shapes = [op[1] for op in plan.ops
+                      if op[0] == "screen" and op[1][0] == "shape" and op[1][2] == kit.TEAL_SOFT]
+            self.assertEqual(len(shapes), 1)
             disc = shapes[0][1]
             self.assertAlmostEqual(disc[0] + disc[2] / 2, point[0])
 
@@ -210,6 +216,7 @@ class CardTests(unittest.TestCase):
 
     def test_choices_run_once_and_an_error_keeps_the_card_open(self):
         card, host = self.card(), self.host()
+        card.layout(FakeView(), 1600, 900, 1.0, kit.UiState())   # Drawn, as it is before any press reaches it.
         self.answer = "Use up to four references"
         card.act(choices.MAKE_3D, None, host)
         self.assertEqual((self.calls, host.closed, card.error), ([choices.MAKE_3D], [], "Use up to four references"))
@@ -253,11 +260,37 @@ class WiringTests(unittest.TestCase):
         self.assertIn("class VIEW3D_FH_empty_image(FileHandler):", stock)   # The name register() looks up.
 
     def test_registered_by_the_addon_and_in_the_plus_menu(self):
-        init = (ADDON / "__init__.py").read_text(encoding="utf-8")
-        self.assertIn("photo_drop.register()", init)
-        self.assertIn("photo_drop.unregister()", init)
+        self.assertEqual(registration((ADDON / "__init__.py").read_text(encoding="utf-8"), "photo_drop"), (True, True))
         from angelo_agent import chat_destinations
         self.assertIn("photo_to_3d", chat_destinations.TOP_LEVEL)
+
+    def test_the_drop_holds_its_scene_by_identity_and_checks_it_before_billing(self):
+        """The scene is held by its session uid (its address changes with Undo), and Make a 3D model checks that the
+        drop's view still shows that scene before anything is billed or started (2.2.0 audit)."""
+        jobs = (ADDON / "photo_drop_jobs.py").read_text(encoding="utf-8")
+        for source in (self.source, jobs):
+            self.assertNotIn("scene.as_pointer()", source)
+        self.assertIn("scene.session_uid", self.source)
+        self.assertIn("session_uid == placement.scene_uid", jobs)
+        tree = ast.parse(self.source)
+        drop = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Drop")
+        make = next(n for n in drop.body if isinstance(n, ast.FunctionDef) and n.name == "make_model")
+        body = ast.get_source_segment(self.source, make)
+        self.assertLess(body.index("self._drop_view()"), body.index("studio.library()"))
+        self.assertLess(body.index("self._drop_view()"), body.index("start_job("))
+
+    def test_a_switched_or_deleted_scene_is_said_as_such(self):
+        tree = ast.parse(self.source)
+        drop = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Drop")
+        view = ast.get_source_segment(self.source, next(n for n in drop.body if getattr(n, "name", "") == "_drop_view"))
+        self.assertIn("card_scene.SCENE_CHANGED, scene=self.scene_name", view)
+        self.assertIn("card_scene.SCENE_GONE", view)
+        self.assertLess(view.index("region is None"), view.index("has closed"))   # Closed only for a closed view.
+
+    def test_the_cards_scene_writing_choices(self):
+        from angelo_agent.photo_drop_card import PhotoDropCard
+        self.assertEqual(PhotoDropCard.scene_actions,
+                         {choices.MAKE_3D, choices.MATERIAL, choices.PICTURE, choices.DECAL})
 
     def test_choices_in_the_scene_push_an_undo_step(self):
         for source in (self.source, (ADDON / "photo_drop_jobs.py").read_text(encoding="utf-8")):

@@ -4,19 +4,15 @@
 
 Public begin/precondition/job/preview APIs are stable. Private graph isolation,
 prospective checks, bundle ownership and atomic live writes have separate owners
-(program_objects, program_storage, program_commit, program_dependencies).
+(program_objects, program_storage, program_cleanup, program_commit, program_dependencies).
 Timers poll stages but NEVER commit; the host invokes commit_job in one normal
 UNDO-enabled operator. Durable pre-request checkpoints remain the baseline."""
 
-import copy
-import sys
-import threading
-import uuid
-import weakref
-import contextlib
+import contextlib, copy, sys, threading, uuid, weakref  # noqa: E401
 
-from . import camera_guards, exact_fence, live_target, live_windows
+from . import camera_guards, exact_fence, live_target, live_windows, program_flesh, stage_recheck
 from .program_refusals import check_deletions, check_frame_move, check_dependency_limit
+from .program_memberships import check_planned_collections
 from .program_jobs import ProgramError, ProgramJob, PREVIEWS, WRITER
 from .program_job_state import bound_revision
 from .refusal_codes import RefusalError, refusal_code
@@ -28,38 +24,36 @@ from .program_material_facts import resolve_binding, binding_change_message
 from .program_obligation_lifecycle import assert_preview, bound_obligations
 from .program_dependencies import (
     Stage, SuspendedStage, MAX_TOTAL_VERTICES, MAX_STAGE_IDS, MAX_FINGERPRINT_ITEMS, fingerprint_budget as new_fingerprint_budget,
-    _bpy, _uid, _main_ids, _rna_values, _embedded_links, _mutable_dependencies, _fingerprint,
+    _bpy, _main_ids, _rna_values, _embedded_links, _mutable_dependencies, _fingerprint, _uid,
 )
 from .program_objects import ProgramObjectsMixin
 from .legacy_names import PROGRAM_STAGE, read_property
-from .program_admission import (admit_input, assert_still_admitted, assert_supported_custom_links, declared_handles, observed_binding, read_revision,
+from .program_admission import (admit_input, admitted_modes, assert_existing_evaluation_budget, assert_still_admitted,
+                                assert_supported_custom_links, declared_handles, observed_binding, read_revision,
                                 undeclared_dependencies)
-from .program_storage import ProgramStorageMixin, cleanup_pending, has_pending_cleanup, require_cleanup_complete
+from .program_cleanup import cleanup_pending, has_pending_cleanup, require_cleanup_complete
+from .program_storage import ProgramStorageMixin
 from .stage_borrowing import borrows_any
 from .program_commit import ProgramCommitMixin, _set_settings
 from .program_verification import ProgramVerificationMixin
-from .program_frames import FRAME_INDEPENDENT_MODIFIERS, FRAME_INDEPENDENT_TYPES, TIME_DEPENDENT_NODES, MAX_FRAME_SCAN_NODES, _animated, _graph_frame_independent, frame_independent, writes_frame  # noqa: F401 (re-exported)
+from .program_preimages import capture_binding, check_binding
+from .program_frames import timeline, FRAME_INDEPENDENT_MODIFIERS, FRAME_INDEPENDENT_TYPES, TIME_DEPENDENT_NODES, MAX_FRAME_SCAN_NODES, _animated, _graph_frame_independent, frame_independent, writes_frame  # noqa: F401 (re-exported)
 
 _jobs = weakref.WeakValueDictionary()
-_generation = 0
-_registered = False
+_generation, _registered = 0, False
 NativeProgramJob = ProgramJob
 
 class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, ProgramStorageMixin, ProgramCommitMixin):
     prepared_stage_ready = True  # create_stage isolates/remaps the complete graph before returning.
-    coalesce_operations = True  # One action-only quantum: <=8 operations or 4 ms, always >=1.
-    fuse_phases = True  # One hydration per poll serves several units within 16 ms of work.
+    coalesce_operations = fuse_phases = True  # Reuse each hydration across several bounded units of work.
     window = live_target.WindowAttribute()   # Live at each poll; the scene is only read once check_context matched.
     def __init__(self, window, store=None, controller=None):
         self.window, self.store, self.controller = window, store, controller
-        self.scene = window.scene
-        self.view_layer = window.view_layer
+        self.scene, self.view_layer = window.scene, window.view_layer
         self.generation = _generation
-        self.scene_uid, self.view_uid = _uid(self.scene), int(self.view_layer.as_pointer())
-        self.frame = (self.scene.frame_current, self.scene.frame_subframe)
-        self.filepath = _bpy().data.filepath
-        self.mutation_started = False
-
+        self.scene_uid, self.view_uid = int(self.scene.session_uid), self.view_layer.angelo_lifetime   # Never addresses.
+        self.frame, self.timeline = (self.scene.frame_current, self.scene.frame_subframe), timeline(self.scene)
+        self.filepath, self.mutation_started = _bpy().data.filepath, False
     def ensure_main_thread(self):
         if threading.current_thread() is not threading.main_thread():
             raise ProgramError("Native program jobs must run on Blender's main thread", code="INTERNAL_ERROR")
@@ -81,7 +75,7 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
         self.ensure_main_thread()
         try:
             window = self.window   # None once a load or a close freed it (live_target).
-            if self.generation != _generation or window is None or _uid(window.scene) != self.scene_uid or window.view_layer.as_pointer() != self.view_uid:
+            if self.generation != _generation or window is None or int(window.scene.session_uid) != self.scene_uid or window.view_layer.angelo_lifetime != self.view_uid:
                 raise ProgramError("The document, scene or view layer changed; discard and observe a fresh program", code="STALE_CONTEXT")
             if _bpy().data.filepath != self.filepath:
                 raise ProgramError("The document path changed; the staged result no longer has its exact context", code="STALE_CONTEXT")
@@ -90,6 +84,8 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
                 # Distinct from the failures above: the controller may rebind an
                 # unchanged program once at the new frame (program_context).
                 raise ProgramFrameChanged(self.frame, frame)
+            if timeline(self.scene) != self.timeline:   # The stage samples it (program_frames.timeline).
+                raise ProgramError("The scene's frame range or frame rate changed; discard and observe a fresh program", code="STALE_CONTEXT")
             if self.controller is not None and getattr(self.controller, "closed", False):
                 raise ProgramError("The originating conversation is no longer active", code="OWNERSHIP")
         except ReferenceError as error:
@@ -108,12 +104,12 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
             return resolver(handle)
 
     def _revision(self, obj, handle):
-        """The exact current object revision; the scene reader's is read once per exact fence (exact_fence)."""
+        """Read an original object's exact revision once per fence."""
         revision = getattr(self.store, "object_revision", None)
         queries = sys.modules.get(__package__ + ".scene_queries")
         if exact_fence.current() is None or revision not in (None, getattr(queries, "object_revision", None)):
             return read_revision(self.window, obj, revision)  # Another store's reader is never shared.
-        key = (self.window.as_pointer(), obj.as_pointer())
+        key = (self.window.session_uid, _uid(obj))
         return exact_fence.check("revision", key, lambda: read_revision(self.window, obj, revision))
 
     @exact_fence.reads_only
@@ -122,10 +118,10 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
         require_cleanup_complete()
         from .action_catalog import MAX_VERTICES, MAX_EDGES, MAX_FACES
         entries = {entry["handle"]: entry["revision"] for key in ("read_set", "write_set") for entry in program[key]}
-        originals, revisions, fingerprints = {}, {}, {}
+        originals, revisions, fingerprints, detach_revisions = {}, {}, {}, {}
         fingerprint_budget = new_fingerprint_budget()
         vertices = 0
-        scene_binding = None
+        scene_binding, modes = None, admitted_modes(program)  # One mode policy at bind and verify.
         current_scene = self._scene_handle()
         for handle, expected in entries.items():
             if handle == current_scene:
@@ -139,18 +135,23 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
             obj = self._resolve(handle)
             if obj is None or obj not in list(self.scene.objects):
                 raise ProgramError("A declared input is no longer in the bound scene", code="STALE_REVISION", details={"handles": [handle]})
-            vertices += admit_input(obj, (MAX_VERTICES, MAX_EDGES, MAX_FACES), handle=handle)
-            actual = self._revision(obj, handle)
-            if actual != expected:
+            vertices += admit_input(obj, (MAX_VERTICES, MAX_EDGES, MAX_FACES), handle=handle, modes=modes)
+            originals[handle] = obj
+        detached = program_flesh.initial_detachments(originals, program["operations"])
+        for handle, obj in originals.items():
+            actual, scope = program_flesh.bind_revision(self, obj, handle, entries[handle], detached.get(obj, ()))
+            if actual != entries[handle]:
                 raise ProgramError("An exact object revision changed; inspect the target before retrying", code="STALE_REVISION", details={"handles": [handle]})
-            originals[handle], revisions[handle], fingerprints[handle] = obj, actual, _fingerprint(obj, fingerprint_budget)
+            revisions[handle], fingerprints[handle] = actual, _fingerprint(obj, fingerprint_budget)
+            if scope:
+                detach_revisions[handle] = scope
         # Inferred dependencies bind to the last observed revision, never the live one.
         dependencies, inferred = undeclared_dependencies(list(originals.values())), []
         while dependencies:
             obj = dependencies.pop(0)
             check_dependency_limit(len(originals), len(entries) - int(scene_binding is not None), self.controller)
             handle, expected = observed_binding(self.controller, obj, self.scene)
-            vertices += admit_input(obj, (MAX_VERTICES, MAX_EDGES, MAX_FACES), dependency=True, handle=handle)
+            vertices += admit_input(obj, (MAX_VERTICES, MAX_EDGES, MAX_FACES), dependency=True, handle=handle, modes=modes)
             if self._revision(obj, handle) != expected:
                 raise ProgramError("A dependency (%s) changed since your latest observation; observe it again "
                                    "and declare it in the read set" % handle, code="STALE_DEPENDENCY", details={"handles": [handle]})
@@ -162,15 +163,18 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
                                "fewer inputs" % (format(vertices, ","), format(MAX_TOTAL_VERTICES, ",")),
                                code="LIMIT_EXCEEDED")
         check_deletions(self.scene, current_scene, originals, program)  # What only commit could refuse, now.
+        check_planned_collections(self.scene, originals, program)
         check_frame_move(self.scene, originals, program)
-        self._preflight_existing(originals)
+        colliders = program_flesh.bind(self.scene, originals, program, fingerprint_budget, detached)
+        assert_existing_evaluation_budget(originals, colliders)
         objects = tuple(handle for handle in entries if handle in originals) + tuple(inferred)
         binding = {"handles": objects, "revisions": revisions, "fingerprints": fingerprints, "scene": scene_binding,
-                "originals": originals,
+                "originals": originals, "colliders": colliders, "detach_revisions": detach_revisions,
                 "writes": tuple(entry["handle"] for entry in program["write_set"] if entry["handle"] in originals),
                 "generation": self.generation, "scene_uid": self.scene_uid, "frame": self.frame,
                 "view_uid": self.view_uid, "program": copy.deepcopy(program)}
         binding["obligations"] = resolve_binding(self, binding, fingerprint_budget)
+        capture_binding(self, binding)
         return binding
 
     def _scene_handle(self):
@@ -184,18 +188,26 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
     @exact_fence.reads_only
     def verify(self, binding):
         self.check_context(binding)
-        scene = binding.get("scene")
+        check_binding(self, binding)
+        program_flesh.verify(binding.get("colliders"), geometry=True)
+        scene, modes = binding.get("scene"), admitted_modes(binding.get("program"))
         if scene is not None and (self._scene_handle() != scene["handle"] or self._scene_revision() != scene["revision"]):
             raise ProgramError("The scene settings changed; the staged program was discarded, not applied", code="STALE_SETTING", details={"handles": [scene["handle"]]})
         for handle in binding["handles"]:
             obj = self._resolve(handle)
             if obj != binding["originals"][handle]:
                 raise ProgramError("The exact target changed; the staged program was discarded, not applied", code="STALE_REVISION", details={"handles": [handle]})
-            assert_still_admitted(obj, handle, handle not in declared_handles(binding))
+            assert_still_admitted(obj, handle, handle not in declared_handles(binding), modes)
             # A new unsupported link in a readonly serialized dependency must also invalidate a preview, not escape
             # the original fingerprint's closed mutable families or be silently replaced by the bundle.
             assert_supported_custom_links(obj)
-            if bound_revision(lambda: self._revision(obj, handle), handle) != binding["revisions"][handle]:
+            scope = binding.get("detach_revisions", {}).get(handle)
+            if scope:
+                from .scene_queries import object_revision
+                read = lambda: object_revision(self.window, obj, detaching=scope)
+            else:
+                read = lambda: self._revision(obj, handle)
+            if bound_revision(read, handle) != binding["revisions"][handle]:
                 raise ProgramError("The exact target or a mutable dependency changed; the staged program was discarded, not applied",
                                    code="STALE_REVISION", details={"handles": [handle]})
             if _fingerprint(obj) != binding["fingerprints"][handle]:
@@ -212,32 +224,6 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
             raise ProgramError(binding_change_message(binding["obligations"], current),
                                code="STALE_DEPENDENCY", details={"handles": list(binding["handles"]), "opaque": True})
 
-    def _preflight_existing(self, objects):
-        from .action_kernels import assert_evaluation_budget
-
-        class ReadOnlyBounds:
-            def __init__(self):
-                self.node_bounds, self.node_graphs = {}, {}
-                self.owned_ids = {block for obj in objects.values() for block in _mutable_dependencies(obj)}
-
-            def assert_staged(self, obj):
-                if obj not in objects.values():
-                    raise ProgramError("Modifier dependencies must be explicitly declared", code="VALIDATION")
-                return obj
-
-            def require_private(self, block):
-                # _modifier_bound is an exclusively read-only count/settings
-                # function. Shared source data will be cloned before kernels.
-                return block
-
-            def resolve(self, reference):
-                return self.assert_staged(objects[reference])
-
-        bounds = ReadOnlyBounds()
-        for index, obj in enumerate(objects.values()):
-            # No depsgraph/evaluated geometry; the driver scan reads every owned ID, so once for all of them.
-            assert_evaluation_budget(bounds, obj, drivers=not index)
-
     def _apply_settings(self, value, settings, mapping):
         """Explicit commit callback; the facade retains its diagnostic test hook."""
         return _set_settings(value, settings, mapping)
@@ -249,7 +235,7 @@ def _owner(controller, window):
             state = getattr(controller, "state", {})
             identity = state.get("id") if isinstance(state, dict) else None
         return ("chat", str(identity)) if identity else ("controller", id(controller))
-    return ("window", int(window.as_pointer()))
+    return ("window", int(window.session_uid))
 
 def precondition(window, name, args, store=None, controller=None):
     args = validate_program(name, args)
@@ -259,13 +245,13 @@ def precondition(window, name, args, store=None, controller=None):
         require_cleanup_complete()
     if name == "angelo_scene_program":
         binding = backend.bind(args)
-        scene = binding.get("scene")
+        scene, colliders = binding.get("scene"), binding.get("colliders")
         obligations = bound_obligations(args, binding)
         return ProgramBinding(binding["generation"], binding["scene_uid"], binding["frame"], binding["view_uid"],
                               tuple((handle, binding["revisions"][handle], binding["fingerprints"][handle])
                                     for handle in binding["handles"]),
                               (scene["handle"], scene["revision"]) if scene else None,
-                              obligations.checks_digest, obligations)
+                              obligations.checks_digest, obligations, colliders.digest if colliders else "")
     record = PREVIEWS.get(args["preview_id"], _owner(controller, window))
     if name != "angelo_discard_preview":
         try:
@@ -289,7 +275,7 @@ def rebind(window, name, args, approved, store=None, controller=None):
     approved = program_binding(approved)
     if approved is None:
         return None
-    generation, scene_uid, frame, view_uid, inputs, settings, approved_checks, obligations = approved
+    generation, scene_uid, frame, view_uid, inputs, settings, approved_checks, obligations, colliders = approved
     if obligations is not None:
         obligations.assert_integrity(args)
     backend = BlenderProgramBackend(window, store, controller)
@@ -325,6 +311,8 @@ def rebind(window, name, args, approved, store=None, controller=None):
                 return {"refused": reason + " and a declared object changed too", "error_code": "STALE_REVISION"}
             entry["revision"] = backend._revision(obj, handle)
     current = precondition(window, name, program, store, controller)
+    if current.colliders != colliders:
+        return {"refused": program_flesh.STALE, "error_code": "STALE_DEPENDENCY"}
     if (current.checks_digest != approved_checks or obligations is not None and
             verification_identity(current.obligations) != verification_identity(obligations)):
         return {"refused": "The program's required verification changed; review and stage the program again"}
@@ -372,7 +360,7 @@ def begin(window, name, args, controller=None, store=None, *, approved_obligatio
         for key in ("views", "preview_note"):
             if key in record["delta"]:
                 result[key] = copy.deepcopy(record["delta"][key])
-        return result
+        return stage_recheck.report_kept(result, record["stage"])
     _jobs[job.id] = job
     return job
 
@@ -384,7 +372,7 @@ def job_for_id(identity):
 
 def commit_job(identity, window=None, controller=None):
     job = job_for_id(identity)
-    if window is not None and job.backend.window.as_pointer() != window.as_pointer():
+    if window is not None and job.backend.window.session_uid != window.session_uid:
         raise ProgramError("Commit belongs to a different Blender window", code="OWNERSHIP")
     if controller is not None and job.owner != _owner(controller, job.backend.window):
         raise ProgramError("Commit belongs to a different conversation", code="OWNERSHIP")
@@ -473,7 +461,6 @@ def _before_save(*_args):
                 job.suspend()
             except Exception:
                 job.cancel()
-
 def _handlers():
     from .commit_orphans import history_changed   # Undo/Redo: observed handles expire (commit_orphans).
     return (("load_pre", cleanup_all), ("undo_pre", cleanup_all), ("redo_pre", cleanup_all), ("save_pre", _before_save),
@@ -489,7 +476,6 @@ def register():
         if callback not in handlers:
             handlers.append(callback)
     _registered = True
-
 def unregister():
     global _registered
     cleanup_all()

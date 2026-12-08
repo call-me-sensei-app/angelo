@@ -101,7 +101,7 @@ def self_outline(targets, camera, label, cut_out=False):
     record."""
     view_cache.clear()
     handles = [scene_queries.object_handle(obj) for obj in targets]
-    drawn = yield from ctx["wrapped"].view({"views": [dict(camera)], "targets": handles}, label=label + " picture")
+    drawn = yield from ctx["wrapped"].view({"views": [dict(camera)], "targets": handles, "resolution": 512}, label=label + " picture")
     rows = decode(drawn["views"][0]["path"])
     alpha = np.where(np.abs(rows - rows[0, 0]).max(axis=2) > 3, 255, 255 if not cut_out else 0)
     reference = attach(ctx["refs"], OUT, label + ".png", np.concatenate([rows, alpha[..., None]], axis=2))
@@ -127,7 +127,9 @@ def setup():
     executor = BlenderExecutor(window)
     executor.observation_store = ctx["refs"]
     ctx["wrapped"] = Wrapped(window, executor)
-    check("checkout_modules_loaded", str(ROOT) in scene_queries.__file__)
+    from eval_addon_source import verified_module_origin
+    check("checkout_modules_loaded",
+          bool(verified_module_origin(scene_queries, require_checkout_match=True)))
 
 
 def surfaces():
@@ -159,6 +161,22 @@ def surfaces():
     only(trunk)
     found = yield from self_outline([trunk], FRONT, "instances")
     check("geometry_nodes_instances_match_themselves", same(found, SURFACE_P95))
+
+
+def shared_mesh_batches():
+    bpy.ops.mesh.primitive_cube_add(size=0.5)
+    original = bpy.context.active_object
+    modified = link(original.copy())
+    array = modified.modifiers.new("Copies", "ARRAY")
+    array.count = 3
+    only(original, modified)
+    items, _facts = view_silhouette.geometry(ctx["window"], [original, modified])
+    triangles = len(original.data.loop_triangles)
+    check("shared_source_has_distinct_batches_for_distinct_evaluated_meshes",
+          sorted(len(item[2]) for item in items) == [triangles, 3 * triangles]
+          and len({item[-1] for item in items}) == 2)
+    check("unmodified_mesh_batch_carries_the_original_data_uid",
+          any(len(item[2]) == triangles and item[-1][0] == original.data.session_uid for item in items))
 
 
 def strands():
@@ -287,7 +305,7 @@ def read_only():
           len(ctx["wrapped"].calls) >= 15 and not report["measurements"]["changed_calls"])
 
 
-STEPS = [setup, surfaces, strands, depth, delivery, gpu_state, clip_planes, read_only]
+STEPS = [setup, surfaces, shared_mesh_batches, strands, depth, delivery, gpu_state, clip_planes, read_only]
 
 
 def run():

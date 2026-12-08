@@ -5,6 +5,9 @@
 A program staged at one frame stays valid at another only when nothing it
 binds is animated or time-dependent; these helpers decide that conservatively."""
 
+from .program_custom_values import _uid
+from .rna_fields import read_optional
+
 # Modifier types whose result reads only their settings, the owner and the Objects they point at, never the scene
 # time or another ID (a texture, a collection, a cache). Anything else (Wave, Build, Ocean, Displace, Boolean,
 # simulations...) may, so its object is not rebound. Each Object such a modifier points at must itself be still
@@ -36,29 +39,32 @@ ID_SOCKET_TYPES = frozenset({"OBJECT", "COLLECTION", "IMAGE"})
 
 def _reads_another_id(node):
     """An input of such a type that is linked or holds a datablock (an empty, unlinked one reads nothing)."""
-    return any(getattr(socket, "type", None) in ID_SOCKET_TYPES
-               and (getattr(socket, "is_linked", True) or getattr(socket, "default_value", True) is not None)
-               for socket in getattr(node, "inputs", ()))
+    return any(read_optional(socket, "type") in ID_SOCKET_TYPES
+               and (read_optional(socket, "is_linked", True) or read_optional(socket, "default_value", True) is not None)
+               for socket in read_optional(node, "inputs", ()))
 
 
 def _animated(block):
-    animation = getattr(block, "animation_data", None) if block is not None else None
+    animation = read_optional(block, "animation_data")
     return animation is not None and (animation.action is not None or len(animation.drivers) > 0
                                       or len(animation.nla_tracks) > 0)
 
 
 def _graph_frame_independent(tree, seen, budget):
     """No time-reading node and no keyed or driven value anywhere in a node group (bounded)."""
-    if tree is None or tree in seen:
-        return tree is not None
-    seen.add(tree)
+    if tree is None:
+        return False
+    uid = _uid(tree)
+    if uid in seen:
+        return True
+    seen.add(uid)
     if _animated(tree):
         return False
     for node in tree.nodes:
         budget[0] -= 1
         if budget[0] < 0 or node.bl_idname in TIME_DEPENDENT_NODES or _reads_another_id(node):
             return False
-        group = getattr(node, "node_tree", None)
+        group = read_optional(node, "node_tree")
         if group is not None and not _graph_frame_independent(group, seen, budget):
             return False
     return True
@@ -189,8 +195,13 @@ def unkeyed_writes(operation, current_mode=None):
                  + ("scale",) * (params["scale"] is not None))
     elif kind == "transform_apply":
         paths = ("location",) * params["location"] + _ROTATION * params["rotation"] + ("scale",) * params["scale"]
-    elif kind == "origin_set":
+    elif kind in ("origin_set", "object_align"):
         paths = ("location",)
+    elif kind == "object_place_on_surface":
+        paths = ("location",) + _ROTATION if params["align_normal"] else ("location",)
+    elif kind == "object_arrange":
+        from .action_placement_spec import arrange_written_sources
+        return [(source, path) for source in arrange_written_sources(params) for path in _TRANSFORM]
     elif kind == "parent_set":
         # Only unparenting that keeps the world transform writes channels (action_object.parent_set): a new parent
         # keeps it through the parent inverse.
@@ -208,3 +219,11 @@ def animated_path(block, path):
     staging applies (``validation_properties._animated``), ``data.``, ``active_material.`` and ``world.`` included."""
     from .validation_properties import _animated as staged_check
     return staged_check(block, path)
+
+
+def timeline(scene):
+    """The scene's frame range and frame rate: what a program's private stage scene carries over from the person's
+    (program_objects), so a kernel samples the person's frames; a program bound with one timeline is stale with
+    another (native_programs.check_context; anim-layers v7 review: a merge previewed in a 1-48 scene, accepted after
+    the end moved to 96, stopped at frame 49)."""
+    return scene.frame_start, scene.frame_end, scene.render.fps, scene.render.fps_base

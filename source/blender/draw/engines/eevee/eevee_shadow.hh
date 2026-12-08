@@ -216,6 +216,7 @@ class ShadowModule {
 
   PassSimple tilemap_setup_ps_ = {"TilemapSetup"};
   PassMain tilemap_usage_ps_ = {"TagUsage"};
+  PassSimple tilemap_usage_volume_ps_ = {"TagUsageVolume"};
   PassSimple tilemap_update_ps_ = {"TilemapUpdate"};
 
   PassMain::Sub *tilemap_usage_transparent_ps_ = nullptr;
@@ -336,6 +337,53 @@ class ShadowModule {
   /** Global switch. */
   bool enabled_ = true;
 
+  /* Stage 2C-2: Static-frame Halton-stratified VSM shadow striding (phase-locked to GBuffer). */
+  int static_stride_ = 2;
+  int static_warmup_ = 18;
+  int static_sample_counter_ = 0;
+  bool use_static_stride_ = false;
+  bool is_static_reusing_ = false;
+  bool static_cache_valid_ = false;
+  bool is_main_view_active_ = false;
+  bool shadow_pool_overflowed_ = false;
+  bool layer_rendered_this_sample_ = false;
+  bool stats_slot_unread_[5] = {false, false, false, false, false};
+  int2 cached_extent_ = int2(0);
+
+  /* Wave 2: Single-loop speculative shadow completion for static non-jittered F12 views.
+   * After two consecutive post-warmup samples observe `view_needed_count == 0` with no shadow
+   * pool overflow, subsequent static samples finish in 1 loop without a synchronous GPU readback
+   * while the 5-slot pipelined async `statistics_buf_` ring buffer keeps monitoring. */
+  int main_view_sample_index_ = 0;
+  int single_loop_zero_streak_ = 0;
+  int max_possible_view_count_ = 0;
+  bool can_arm_single_loop_ = false;
+  bool single_loop_ineligible_ = false;
+  bool single_loop_safe_ = false;
+  bool did_loop1_readback_ = false;
+  bool last_update_completed_ = false;
+
+  /* Wave 2: Interactive viewport static-light shadow-page caching & static TAA reuse.
+   * Preserves unaffected static-light VSM pages across interactive object/light edits and skips
+   * redundant shadow & light-culling GPU dispatches once viewport TAA convergence is confirmed
+   * clean (`view_needed_count == 0` via the 5-slot zero-stall `statistics_buf_` ring). */
+  bool use_vp_shadow_cache_ = false;
+  bool any_light_uses_jitter_ = false;
+  bool vp_image_render_static_eligible_ = false;
+  bool vp_lights_dirty_ = true;
+  bool vp_this_frame_clean_ = false;
+  bool vp_static_cache_valid_ = false;
+  bool vp_pool_overflowed_ = false;
+  int vp_clean_streak_ = 0;
+  int vp_prev_tilemap_count_ = -1;
+  int vp_renders_this_sample_ = 0;
+  int vp_renders_prev_sample_ = 0;
+  bool vp_stats_slot_written_[5] = {false, false, false, false, false};
+  bool vp_stats_slot_clean_[5] = {false, false, false, false, false};
+  float4x4 vp_cached_viewmat_ = float4x4::identity();
+  float4x4 vp_cached_winmat_ = float4x4::identity();
+  int2 vp_cached_extent_ = int2(0);
+
  public:
   ShadowModule(Instance &inst, ShadowSceneData &data);
 
@@ -357,7 +405,27 @@ class ShadowModule {
 
   void set_lights_data();
 
-  void set_view(View &view, int2 extent);
+  void set_view(View &view,
+                int2 extent,
+                bool is_main_shading_view = false,
+                bool gbuffer_reused = false);
+
+  bool is_static_reusing() const
+  {
+    return is_static_reusing_;
+  }
+
+  bool last_update_completed() const
+  {
+    return last_update_completed_;
+  }
+
+  int static_stride_get() const
+  {
+    return use_static_stride_ ? static_stride_ : 1;
+  }
+
+  uint64_t static_halton_index(uint64_t sample) const;
 
   /* Update all shadow regions visible inside the view.
    * If called multiple time for the same view, it will only do the depth buffer scanning
@@ -390,9 +458,22 @@ class ShadowModule {
     do_full_update_ = true;
   }
 
+  bool use_viewport_shadow_cache() const
+  {
+    return use_vp_shadow_cache_;
+  }
+
+  void mark_viewport_lights_dirty()
+  {
+    vp_lights_dirty_ = true;
+    reset_viewport_shadow_cache(false);
+  }
+
  private:
+  void reset_viewport_shadow_cache(bool clear_stats_ring = false);
   void remove_unused();
   bool shadow_update_finished(int loop_count);
+  void check_shadow_pool_overflow(const ShadowStatistics &stats);
 
   /** Compute approximate punctual shadow pixel world space radius, 1 unit away of the light. */
   float tilemap_pixel_radius();

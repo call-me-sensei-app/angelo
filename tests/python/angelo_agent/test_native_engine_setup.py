@@ -392,7 +392,7 @@ class StatusTests(unittest.TestCase):
         self.assertIsNone(engine_status.row_note("other_addon"))
 
     def host(self, called):
-        window = SimpleNamespace(screen=SimpleNamespace(areas=[]), scene=None, as_pointer=lambda: 1)
+        window = SimpleNamespace(screen=SimpleNamespace(areas=[]), scene=None, as_pointer=lambda: 1, session_uid=1)
         return SimpleNamespace(redraw=lambda: None, close=lambda how: called.append(("closed", how)),
                                window=lambda: window)
 
@@ -443,11 +443,13 @@ class StatusTests(unittest.TestCase):
         self.vendor.answers = False
         row = {"module": "lux_addon", "name": "Lux", "source": "/v/lux_addon"}
         shown = []
-        with mock.patch.object(engine_status, "show", lambda module, engine, pending=None: shown.append(pending) or True):
-            self.assertTrue(engine_status.hold_set_up(row), "not checked yet: held, never turned on unchecked")
+        scope = object()   # The launch's (card_scene.resolve): a held set-up is always bound to it (W-20 r2).
+        with mock.patch.object(engine_status, "show",
+                               lambda module, engine, pending=None, *, scope: shown.append((pending, scope)) or True):
+            self.assertTrue(engine_status.hold_set_up(row, scope), "not checked yet: held, never turned on unchecked")
             engine_status.settle()
-            self.assertTrue(engine_status.hold_set_up(row), "not answering: held")
-        self.assertEqual(shown, [row, row])
+            self.assertTrue(engine_status.hold_set_up(row, scope), "not answering: held")
+        self.assertEqual(shown, [(row, scope), (row, scope)])
         card = engine_status.EngineStatusCard("lux_addon", "Lux", pending=row)
         card.refresh(self.host(called))
         self.assertEqual(card.shown[0], engine_status.SERVICE)
@@ -463,7 +465,7 @@ class StatusTests(unittest.TestCase):
             card.refresh(self.host(called))
         self.assertEqual(set_up, [("lux_addon", "Lux", "/v/lux_addon")])
         self.assertIsNone(card.pending)
-        self.assertFalse(engine_status.hold_set_up(row), "answered just now: the set-up goes straight on")
+        self.assertFalse(engine_status.hold_set_up(row, scope), "answered just now: the set-up goes straight on")
 
 
 class SwitcherTests(unittest.TestCase):

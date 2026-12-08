@@ -11,16 +11,26 @@
 #include "CLG_log.h"
 
 #include "BLI_array.hh"
+#include "BLI_listbase.hh"
+#include "BLI_set.hh"
+#include "BLI_string_utils.hh"
+#include "BLI_threads.hh"
+#include "BLI_vector.hh"
 #include "BLI_utildefines.hh"
+
+#include "WM_types.hh"
 
 #include "DNA_collection_types.h"
 #include "DNA_object_types.h"
+#include "DNA_windowmanager_types.h"
 
 #include "BKE_armature.hh"
 #include "BKE_collection.hh"
 #include "BKE_curve.hh"
+#include "BKE_global.hh"
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
+#include "BKE_lib_override.hh"
 #include "BKE_lib_query.hh"
 #include "BKE_lib_remap.hh"
 #include "BKE_main.hh"
@@ -31,6 +41,7 @@
 #include "BKE_node.hh"
 #include "BKE_node_tree_update.hh"
 #include "BKE_object.hh"
+#include "BKE_wm_runtime.hh"
 
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_build.hh"
@@ -48,6 +59,13 @@ BKE_library_free_notifier_reference_cb free_notifier_reference_cb = nullptr;
 void BKE_library_callback_free_notifier_reference_set(BKE_library_free_notifier_reference_cb func)
 {
   free_notifier_reference_cb = func;
+}
+
+BKE_library_free_notifier_references_cb free_notifier_references_cb = nullptr;
+
+void BKE_library_callback_free_notifier_references_set(BKE_library_free_notifier_references_cb func)
+{
+  free_notifier_references_cb = func;
 }
 
 BKE_library_remap_editor_id_reference_cb remap_editor_id_reference_cb = nullptr;
@@ -70,6 +88,22 @@ struct IDRemap {
 };
 
 /* IDRemap->flag enums defined in BKE_lib.h */
+
+/** Angelo: the collection and object links the current remap rewrote (#CollectionLinks), for the
+ * instancing-cycle repair it runs after: a cycle loses one of these, never a link the remap did
+ * not touch. Main thread only; every remap entry point starts it empty. */
+static CollectionLinks &remap_changed_links()
+{
+  static CollectionLinks links;
+  return links;
+}
+
+static void remap_changed_links_clear()
+{
+  if (BLI_thread_is_main()) {
+    remap_changed_links().clear();
+  }
+}
 
 static void foreach_libblock_remap_callback_skip(const ID * /*id_owner*/,
                                                  ID **id_ptr,
@@ -142,6 +176,24 @@ static void foreach_libblock_remap_callback_apply(ID *id_owner,
    * pointer otherwise the incorrect users are decreased and increased on the same instance. */
   ID *new_id = violates_never_null ? nullptr : *id_ptr;
 
+  /* Angelo: a collection's child or object link, or an object's instance collection, rewritten:
+   * the cycle repair after this remap removes one of these if they close a cycle. Only those
+   * fields count: a collection's child and object links are the only pointers its walk marks as
+   * hierarchy (#IDWALK_CB_OVERRIDE_LIBRARY_HIERARCHY_DEFAULT); its runtime parents and owner are
+   * loop-back pointers, its custom properties no link (review r12), and an object's other
+   * collection and object pointers (parent, effector or rigid-body collections) are no edge of the
+   * instancing graph. Recording them would name an unchanged edge as the rewritten one. Stated
+   * limit: a remapped link landing on a link already there records the same pair as that link
+   * (the graph gains no edge then, so it closes no cycle by itself). */
+  if (new_id != nullptr && new_id != old_id && BLI_thread_is_main() &&
+      ELEM(GS(new_id->name), ID_GR, ID_OB) &&
+      ((GS(id_self->name) == ID_GR && (cb_flag & IDWALK_CB_OVERRIDE_LIBRARY_HIERARCHY_DEFAULT)) ||
+       (GS(id_self->name) == ID_OB &&
+        id_ptr == reinterpret_cast<ID **>(&id_cast<Object *>(id_self)->instance_collection))))
+  {
+    remap_changed_links().add({id_self, new_id});
+  }
+
   /* Angelo: a pointer changed in place, with or without an undo step of its own; memfile undo
    * reads the owner again rather than reuse it as the step it comes from stored it. Cleaning up
    * an ID's pointers as it is freed records not that ID but the owner it points back at (a shape
@@ -208,6 +260,15 @@ static int foreach_libblock_remap_callback(LibraryIDLinkCallbackData *cb_data)
       (cb_flag & (IDWALK_CB_EMBEDDED_NOT_OWNING | IDWALK_CB_READFILE_IGNORE)) == 0)
   {
     return IDWALK_RET_NOP;
+  }
+
+  if ((id_remap_data->flag & ID_REMAP_SKIP_LOOPBACK_AND_RUNTIME_IO_IGNORE) != 0) {
+    if ((cb_flag & IDWALK_CB_LOOPBACK) != 0 ||
+        (cb_flag & (IDWALK_CB_READFILE_IGNORE | IDWALK_CB_WRITEFILE_IGNORE)) ==
+            (IDWALK_CB_READFILE_IGNORE | IDWALK_CB_WRITEFILE_IGNORE))
+    {
+      return IDWALK_RET_NOP;
+    }
   }
 
   const bool is_self_embedded = (id_self->flag & ID_FLAG_EMBEDDED_DATA) != 0;
@@ -316,6 +377,17 @@ static int foreach_libblock_remap_callback(LibraryIDLinkCallbackData *cb_data)
                                          is_obj_editmode);
   }
   else {
+    /* Angelo: a collection's child link remapped to the collection itself is removed (a self-link
+     * is never kept), the one cycle a remap closes without the repair seeing it; say so. */
+    if (id_remap_data->type == ID_REMAP_TYPE_REMAP && GS(id_self->name) == ID_GR &&
+        (cb_flag & IDWALK_CB_NEVER_SELF) != 0 && (cb_flag & IDWALK_CB_LOOPBACK) == 0 &&
+        GS((*id_p)->name) == ID_GR &&
+        expected_mapping_result == ID_REMAP_RESULT_SOURCE_UNASSIGNED &&
+        id_remapper.get_mapping_result(*id_p, ID_REMAP_APPLY_DEFAULT, id_self) ==
+            ID_REMAP_RESULT_SOURCE_REMAPPED)
+    {
+      BKE_collection_self_link_removed_report(id_cast<Collection *>(id_self), *id_p);
+    }
     foreach_libblock_remap_callback_apply(id_owner,
                                           id_self,
                                           id_p,
@@ -379,49 +451,124 @@ static void libblock_remap_data_preprocess(ID *id_owner,
 }
 
 /**
+ * Angelo: how the collection repairs after a remap treat the user a freed link held: the
+ * remapping's own user-count rule (#foreach_libblock_remap_callback_apply), so a duplicate the
+ * remap made gives back the user it counted for it.
+ */
+static CollectionRepairUsers collection_repair_users(const int remap_flags)
+{
+  if (remap_flags & ID_REMAP_SKIP_USER_REFCOUNT) {
+    return CollectionRepairUsers::Keep;
+  }
+  if (remap_flags & ID_REMAP_FORCE_USER_REFCOUNT) {
+    return CollectionRepairUsers::GiveBackForced;
+  }
+  return CollectionRepairUsers::GiveBack;
+}
+
+/**
  * Can be called with both old_ob and new_ob being nullptr,
  * this means we have to check whole Main database then.
  */
 static void libblock_remap_data_postprocess_object_update(Main *bmain,
                                                           Object *old_ob,
-                                                          Object * /*new_ob*/,
-                                                          const bool do_sync_collection)
+                                                          Object *new_ob,
+                                                          const CollectionRepairUsers repair_users,
+                                                          const bool do_sync_collection,
+                                                          const bool do_collection_cleanup = true,
+                                                          const bool scan_mball_basis = true)
 {
-  /* Will only effectively process collections that have been tagged with
-   * #COLLECTION_TAG_COLLECTION_OBJECT_DIRTY. See #collection_foreach_id callback. */
-  BKE_collections_object_remove_invalids(bmain);
+  if (do_collection_cleanup && new_ob != nullptr) {
+    /* Angelo: the replacement may instance what shows a collection the old object was in (an
+     * instancing cycle no add would accept); users follow the remap's rule, and a link this remap
+     * rewrote is the one that goes. Batches do it once. */
+    if (!BKE_lib_override_library_update_cycle_check_defer()) {
+      BKE_main_collections_instancing_cycles_fix(
+          bmain, repair_users != CollectionRepairUsers::Keep, &remap_changed_links());
+    }
+  }
+  if (do_collection_cleanup) {
+    /* Will only effectively process collections that have been tagged with
+     * #COLLECTION_TAG_COLLECTION_OBJECT_DIRTY. See #collection_foreach_id callback. */
+    BKE_collections_object_remove_invalids(bmain, repair_users);
+  }
 
   if (do_sync_collection) {
     BKE_main_collection_sync_remap(bmain);
   }
 
-  if (old_ob == nullptr) {
-    for (Object *ob = bmain->objects.first(); ob != nullptr;
-         ob = static_cast<Object *>(ob->id.next))
-    {
-      if (ob->type == OB_MBALL && BKE_mball_is_basis(ob)) {
-        DEG_id_tag_update(&ob->id, ID_RECALC_GEOMETRY);
+  /* O(1) skip in scenes with zero metaballs in Main; when metaballs exist, single-object or
+   * non-batched remaps scan for matching basis objects (preserving stock name-family rules). */
+  if (!bmain->metaballs.is_empty()) {
+    if (old_ob == nullptr) {
+      for (Object *ob = bmain->objects.first(); ob != nullptr;
+           ob = static_cast<Object *>(ob->id.next))
+      {
+        if (ob->type == OB_MBALL && BKE_mball_is_basis(ob)) {
+          DEG_id_tag_update(&ob->id, ID_RECALC_GEOMETRY);
+        }
+      }
+    }
+    else if (scan_mball_basis) {
+      for (Object *ob = bmain->objects.first(); ob != nullptr;
+           ob = static_cast<Object *>(ob->id.next))
+      {
+        if (ob->type == OB_MBALL && BKE_mball_is_basis_for(ob, old_ob)) {
+          DEG_id_tag_update(&ob->id, ID_RECALC_GEOMETRY);
+          break; /* There is only one basis... */
+        }
       }
     }
   }
-  else {
-    for (Object *ob = bmain->objects.first(); ob != nullptr;
-         ob = static_cast<Object *>(ob->id.next))
-    {
-      if (ob->type == OB_MBALL && BKE_mball_is_basis_for(ob, old_ob)) {
-        DEG_id_tag_update(&ob->id, ID_RECALC_GEOMETRY);
-        break; /* There is only one basis... */
-      }
+}
+
+/** The meta-ball family #BKE_mball_is_same_group compares: the name's first character and its name without a
+ * trailing `.NNN` number. */
+static std::string mball_family(const Object &ob)
+{
+  char base[MAX_ID_NAME];
+  int number;
+  BLI_string_split_name_number(ob.id.name + 2, '.', base, &number);
+  return std::string(1, ob.id.name[2]) + base;
+}
+
+/**
+ * Angelo: the meta-ball basis update of #libblock_remap_data_postprocess_object_update for every removed object of
+ * a batch deletion at once. Per removed object, that update tags the first basis in Main of the object's family (by
+ * name only, whatever the removed object's type); here the removed objects' families are collected once and Main is
+ * scanned once, tagging the first basis of each, so a batch is O(removed + objects) rather than their product (4,000
+ * removed among 8,000 objects spent 94% of its time in that scan). Nothing between the pairs of a deletion adds or
+ * renames objects, so the tagged set is the same.
+ */
+static void libblock_remap_data_postprocess_mball_bases(Main *bmain, const Span<const Object *> removed)
+{
+  if (removed.is_empty() || bmain->metaballs.is_empty()) {
+    return;
+  }
+  /* The families whose first basis is still to be found: each is tagged once, and the scan ends when none is left
+   * (as the per-object scan stopped at its basis). */
+  Set<std::string> pending;
+  for (const Object *ob : removed) {
+    pending.add(mball_family(*ob));
+  }
+  for (Object *ob = bmain->objects.first(); ob != nullptr && !pending.is_empty();
+       ob = static_cast<Object *>(ob->id.next))
+  {
+    if (ob->type == OB_MBALL && BKE_mball_is_basis(ob) && pending.remove(mball_family(*ob))) {
+      DEG_id_tag_update(&ob->id, ID_RECALC_GEOMETRY);
     }
   }
 }
 
 /* Can be called with both old_collection and new_collection being nullptr,
  * this means we have to check whole Main database then. */
-static void libblock_remap_data_postprocess_collection_update(Main *bmain,
-                                                              Collection *owner_collection,
-                                                              Collection * /*old_collection*/,
-                                                              Collection *new_collection)
+static void libblock_remap_data_postprocess_collection_update(
+    Main *bmain,
+    Collection *owner_collection,
+    Collection * /*old_collection*/,
+    Collection *new_collection,
+    const CollectionRepairUsers repair_users,
+    const bool do_sync_collection = true)
 {
   if (new_collection == nullptr) {
     /* XXX Complex cases can lead to nullptr pointers in other collections than old_collection,
@@ -434,15 +581,26 @@ static void libblock_remap_data_postprocess_collection_update(Main *bmain,
     /* Temp safe fix, but a "tad" brute force... We should probably be able to use parents from
      * old_collection instead? */
     /* NOTE: Also takes care of duplicated child collections that remapping may have created. */
-    BKE_main_collections_parent_relations_rebuild(bmain);
+    /* Angelo: a remap can close an instancing cycle no add would accept (an object's instance
+     * collection or a child link now pointing back up); users follow the remap's rule. A link
+     * this remap rewrote goes, never one inside a kit others share. */
+    if (!BKE_lib_override_library_update_cycle_check_defer()) {
+      BKE_main_collections_instancing_cycles_fix(
+          bmain, repair_users != CollectionRepairUsers::Keep, &remap_changed_links());
+    }
+    BKE_main_collections_parent_relations_rebuild(bmain, repair_users);
   }
 
-  BKE_main_collection_sync_remap(bmain);
+  if (do_sync_collection) {
+    BKE_main_collection_sync_remap(bmain);
+  }
 }
 
 static void libblock_remap_data_postprocess_obdata_relink(Main *bmain, Object *ob, ID *new_id)
 {
-  if (ob->data == new_id) {
+  /* Do not do anything if obdata has been set to null (remapping to nullptr with
+   * `ID_REMAP_FORCE_NEVER_NULL_USAGE`). */
+  if (ob->data && ob->data == new_id) {
     switch (GS(new_id->name)) {
       case ID_ME:
         multires_force_sculpt_rebuild(ob);
@@ -583,9 +741,19 @@ static void libblock_remap_data(
   id_remapper.iter([&](ID *old_id, ID *new_id) {
     libblock_remap_data_update_tags(old_id, new_id, &id_remap_data);
   });
+
+  /* Angelo: every remap and relink comes through here and may rewrite any object's instance
+   * collection (#CollectionRuntime::shown). */
+  BKE_collection_instancing_changed();
 }
 
-static void libblock_remap_foreach_idpair(ID *old_id, ID *new_id, Main *bmain, int remap_flags)
+static void libblock_remap_foreach_idpair(ID *old_id,
+                                          ID *new_id,
+                                          Main *bmain,
+                                          int remap_flags,
+                                          const bool batch_synced,
+                                          const bool notifiers_cleared = false,
+                                          const bool mball_bases_batched = false)
 {
   if (old_id == new_id) {
     return;
@@ -595,7 +763,8 @@ static void libblock_remap_foreach_idpair(ID *old_id, ID *new_id, Main *bmain, i
   BLI_assert((new_id == nullptr) || remap_flags & ID_REMAP_ALLOW_IDTYPE_MISMATCH ||
              GS(old_id->name) == GS(new_id->name));
 
-  if (free_notifier_reference_cb) {
+  /* Angelo: unless the caller clears every deleted/remapped ID's notifiers in one pass. */
+  if (free_notifier_reference_cb && !notifiers_cleared) {
     free_notifier_reference_cb(old_id);
   }
 
@@ -632,16 +801,26 @@ static void libblock_remap_foreach_idpair(ID *old_id, ID *new_id, Main *bmain, i
   }
 
   /* Some after-process updates.
-   * This is a bit ugly, but cannot see a way to avoid it.
-   * Maybe we should do a per-ID callback for this instead? */
+   * When called from a batched remap (`batch_synced`), collection cleanup/sync and depsgraph
+   * relation tagging are executed once for the entire batch rather than repeated per ID. */
   switch (GS(old_id->name)) {
     case ID_OB:
-      libblock_remap_data_postprocess_object_update(
-          bmain, id_cast<Object *>(old_id), id_cast<Object *>(new_id), true);
+      libblock_remap_data_postprocess_object_update(bmain,
+                                                    id_cast<Object *>(old_id),
+                                                    id_cast<Object *>(new_id),
+                                                    collection_repair_users(remap_flags),
+                                                    !batch_synced,
+                                                    !batch_synced,
+                                                    !mball_bases_batched);
       break;
     case ID_GR:
-      libblock_remap_data_postprocess_collection_update(
-          bmain, nullptr, id_cast<Collection *>(old_id), id_cast<Collection *>(new_id));
+      if (!batch_synced) {
+        libblock_remap_data_postprocess_collection_update(bmain,
+                                                          nullptr,
+                                                          id_cast<Collection *>(old_id),
+                                                          id_cast<Collection *>(new_id),
+                                                          collection_repair_users(remap_flags));
+      }
       break;
     case ID_ME:
     case ID_CU_LEGACY:
@@ -667,8 +846,10 @@ static void libblock_remap_foreach_idpair(ID *old_id, ID *new_id, Main *bmain, i
   libblock_remap_data_postprocess_nodetree_update(bmain, new_id);
   BKE_main_lock(bmain);
 
-  /* Full rebuild of DEG! */
-  DEG_relations_tag_update(bmain);
+  if (!batch_synced) {
+    /* Full rebuild of DEG! */
+    DEG_relations_tag_update(bmain);
+  }
 
   BKE_libblock_runtime_reset_remapping_status(old_id);
 }
@@ -680,11 +861,178 @@ void BKE_libblock_remap_multiple_locked(Main *bmain, IDRemapper &mappings, const
     return;
   }
 
+  /* Batch deletion has already drained its held inputs before unlinking from Main. Other callers
+   * (including library reload) enter with Main locked; release it before joining the worker. */
+  if (bake_input_hooks.load(std::memory_order_relaxed)) {
+    mappings.iter([&](ID *old_id, ID *new_id) {
+      if (old_id && old_id != new_id && bake_holds_id(bmain, *old_id)) {
+        BKE_main_unlock(bmain);
+        bake_before_id_edit(bmain, *old_id, BakeInputEdit::Remap);
+        BKE_main_lock(bmain);
+      }
+    });
+  }
+  /* Clear after any bake drain (which unlocks Main to join the worker) so nested teardown remaps
+   * cannot leave stale links in the set consumed by this remap's instancing-cycle repair. */
+  remap_changed_links_clear();
   libblock_remap_data(bmain, nullptr, ID_REMAP_TYPE_REMAP, mappings, remap_flags);
 
+  /* Perform collection cleanup and sync once for the entire remap batch before per-ID postprocess
+   * (and before node-tree updates unlock Main), avoiding O(K * C) redundant collection resyncs.
+   * Also check whether every changing pair is a deletion (`new_id == nullptr`) so notifier
+   * clearing and meta-ball basis tagging can run in one pass after all pairs. */
+  bool has_object_remap = false;
+  bool has_object_nonnull_remap = false;
+  bool has_collection_null_remap = false;
+  bool has_collection_nonnull_remap = false;
+  bool all_pairs_deleted = true;
+  int removed_objects_num = 0;
+  int changed_pairs_num = 0;
   mappings.iter([&](ID *old_id, ID *new_id) {
-    libblock_remap_foreach_idpair(old_id, new_id, bmain, remap_flags);
+    if (old_id == new_id || old_id == nullptr) {
+      return;
+    }
+    changed_pairs_num++;
+    all_pairs_deleted &= (new_id == nullptr);
+    const short type = GS(old_id->name);
+    if (type == ID_OB) {
+      has_object_remap = true;
+      if (new_id == nullptr) {
+        removed_objects_num++;
+      }
+      else {
+        has_object_nonnull_remap = true;
+      }
+    }
+    else if (type == ID_GR) {
+      if (new_id == nullptr) {
+        has_collection_null_remap = true;
+      }
+      else {
+        has_collection_nonnull_remap = true;
+      }
+    }
   });
+
+  /* Angelo: when every pair that changes anything has a null destination (a batch deletion), the
+   * notifiers referencing their sources are cleared in one pass over the queue after all pairs are
+   * processed, rather than one pass per ID (see #BKE_library_callback_free_notifier_references_set).
+   * The sources are freed by the caller once this returns; clearing after pair processing, not
+   * before, also catches anything queued while the pairs were processed. Remaps that replace IDs
+   * (a library reload) keep the batch WM-queue purge fallback or per-pair clearing, decided before
+   * any batch storage is built. */
+  const bool all_deleted_batch_cb = (free_notifier_references_cb != nullptr) &&
+                                    all_pairs_deleted && changed_pairs_num > 0;
+  const bool can_fallback_batch_notifiers = !all_deleted_batch_cb &&
+                                            (free_notifier_reference_cb != nullptr) &&
+                                            changed_pairs_num > 1 && bmain == G.main &&
+                                            bmain->wm.first() != nullptr;
+  Set<const void *> remapped_old_ids;
+  if (all_deleted_batch_cb || can_fallback_batch_notifiers) {
+    mappings.iter([&](ID *old_id, ID *new_id) {
+      if (old_id != new_id && old_id != nullptr) {
+        remapped_old_ids.add(old_id);
+      }
+    });
+  }
+
+  /* Batch-remove matching WM notifier references in a single O(N_notifiers + K_matched) pass
+   * for multi-ID non-deletion remaps (or when only the single-ID notifier callback is set on
+   * `G.main`), instead of scanning the full notifier queue once per remapped ID. */
+  auto purge_batch_notifiers = [&]() -> bool {
+    if (!can_fallback_batch_notifiers || remapped_old_ids.size() <= 1) {
+      return false;
+    }
+    wmWindowManager *wm = bmain->wm.first();
+    if (wm == nullptr || wm->runtime == nullptr || wm->runtime->notifier_current != nullptr) {
+      return false;
+    }
+    if (BLI_listbase_is_empty(&wm->runtime->notifier_queue)) {
+      return true;
+    }
+    Vector<wmNotifier *> matched_notes;
+    for (wmNotifier &note : wm->runtime->notifier_queue.items_mutable()) {
+      if (note.reference != nullptr && remapped_old_ids.contains(note.reference)) {
+        BLI_remlink(&wm->runtime->notifier_queue, &note);
+        matched_notes.append(&note);
+      }
+    }
+    if (!matched_notes.is_empty()) {
+      ListBaseT<wmNotifier> kept_queue = wm->runtime->notifier_queue;
+      for (wmNotifier *note : matched_notes) {
+        note->prev = nullptr;
+        note->next = nullptr;
+        wm->runtime->notifier_queue.first_ = note;
+        wm->runtime->notifier_queue.last_ = note;
+        free_notifier_reference_cb(note->reference);
+        /* Defensive fallback if a custom callback did not unlink the notifier. */
+        if (!BLI_listbase_is_empty(&wm->runtime->notifier_queue)) {
+          BLI_movelisttolist(&kept_queue, &wm->runtime->notifier_queue);
+        }
+      }
+      wm->runtime->notifier_queue = kept_queue;
+    }
+    return true;
+  };
+
+  const bool fallback_notifiers_cleared = purge_batch_notifiers();
+  const bool notifiers_cleared = all_deleted_batch_cb || fallback_notifiers_cleared;
+
+  /* Repair null collection children and rebuild collection parent relations BEFORE removing
+   * invalid collection objects (which frees cached parent hierarchies and would recurse
+   * infinitely on cyclic `runtime->parents` during mixed ancestor/descendant collection + object
+   * remaps), then sync once for the entire batch. */
+  if (has_collection_null_remap) {
+    BKE_collections_child_remove_nulls(bmain, nullptr, nullptr);
+  }
+  /* Angelo: a non-null remap can close an instancing cycle (as in the single-remap paths). */
+  if (has_collection_nonnull_remap || has_object_nonnull_remap) {
+    if (!BKE_lib_override_library_update_cycle_check_defer()) {
+      BKE_main_collections_instancing_cycles_fix(
+          bmain,
+          collection_repair_users(remap_flags) != CollectionRepairUsers::Keep,
+          &remap_changed_links());
+    }
+  }
+  if (has_collection_nonnull_remap) {
+    BKE_main_collections_parent_relations_rebuild(bmain, collection_repair_users(remap_flags));
+  }
+  if (has_object_remap) {
+    BKE_collections_object_remove_invalids(bmain, collection_repair_users(remap_flags));
+  }
+  if (has_object_remap || has_collection_null_remap || has_collection_nonnull_remap) {
+    BKE_main_collection_sync_remap(bmain);
+  }
+  /* Tag depsgraph relations once before per-ID node-tree updates unlock Main so reentrant
+   * callbacks see tagged relations; also keep the final tag after all callbacks finish. */
+  DEG_relations_tag_update(bmain);
+
+  /* Angelo: in a deletion of two or more objects (every pair that changes anything has a null
+   * destination) when meta-balls exist in Main, the meta-ball basis update of the removed objects
+   * runs once after all pairs (#libblock_remap_data_postprocess_mball_bases). One object keeps the
+   * per-object scan, which stops at its basis. */
+  const bool mball_bases_batched = all_pairs_deleted && removed_objects_num >= 2 &&
+                                   !bmain->metaballs.is_empty();
+  Vector<const Object *> removed_objects;
+  mappings.iter([&](ID *old_id, ID *new_id) {
+    libblock_remap_foreach_idpair(
+        old_id, new_id, bmain, remap_flags, true, notifiers_cleared, mball_bases_batched);
+    if (mball_bases_batched && old_id != new_id && GS(old_id->name) == ID_OB) {
+      removed_objects.append(id_cast<const Object *>(old_id));
+    }
+  });
+  libblock_remap_data_postprocess_mball_bases(bmain, removed_objects);
+
+  if (all_deleted_batch_cb) {
+    free_notifier_references_cb(remapped_old_ids);
+  }
+  else if (fallback_notifiers_cleared && !purge_batch_notifiers()) {
+    /* Re-purge any notifiers enqueued by reentrant node-tree updates while Main was unlocked
+     * during per-ID postprocessing above, before callers retire or free `remapped_old_ids`. */
+    for (const void *old_id : remapped_old_ids) {
+      free_notifier_reference_cb(old_id);
+    }
+  }
 
   /* We assume editors do not hold references to their IDs... This is false in some cases
    * (Image is especially tricky here),
@@ -704,6 +1052,7 @@ void BKE_libblock_remap_multiple_raw(Main *bmain, IDRemapper &mappings, const in
     return;
   }
 
+  remap_changed_links_clear();
   libblock_remap_data(bmain,
                       nullptr,
                       ID_REMAP_TYPE_REMAP,
@@ -757,10 +1106,48 @@ void BKE_libblock_unlink(Main *bmain, void *idv, const bool do_skip_indirect)
  *     ... sigh
  */
 
+struct RelinkCollectionPostprocessBatch {
+  /** Angelo: the relink's own user-count rule for links the repairs free (no default). */
+  const CollectionRepairUsers repair_users;
+  bool need_object_remove_invalids = false;
+  bool need_cycle_fix = false; /* Angelo: a non-null object or collection relink. */
+  bool need_collection_parent_rebuild = false;
+  bool need_collection_sync_remap = false;
+  Set<Collection *> cleaned_null_owners;
+
+  explicit RelinkCollectionPostprocessBatch(const CollectionRepairUsers users)
+      : repair_users(users)
+  {
+  }
+
+  void flush(Main *bmain)
+  {
+    /* Rebuild collection parent relations BEFORE removing invalid objects so cyclic parent links
+     * from mixed collection+object relinks are repaired before object-cache invalidation walks
+     * `runtime->parents`. */
+    if (need_cycle_fix || need_collection_parent_rebuild) {
+      if (!BKE_lib_override_library_update_cycle_check_defer()) {
+        BKE_main_collections_instancing_cycles_fix(
+            bmain, repair_users != CollectionRepairUsers::Keep, &remap_changed_links());
+      }
+    }
+    if (need_collection_parent_rebuild) {
+      BKE_main_collections_parent_relations_rebuild(bmain, repair_users);
+    }
+    if (need_object_remove_invalids) {
+      BKE_collections_object_remove_invalids(bmain, repair_users);
+    }
+    if (need_collection_sync_remap) {
+      BKE_main_collection_sync_remap(bmain);
+    }
+  }
+};
+
 static void libblock_relink_foreach_idpair(ID *old_id,
                                            ID *new_id,
                                            Main *bmain,
-                                           const Span<ID *> ids)
+                                           const Span<ID *> ids,
+                                           RelinkCollectionPostprocessBatch &batch)
 {
   BLI_assert(old_id != nullptr);
   BLI_assert((new_id == nullptr) || GS(old_id->name) == GS(new_id->name));
@@ -769,13 +1156,13 @@ static void libblock_relink_foreach_idpair(ID *old_id,
   bool is_object_update_processed = false;
   for (ID *id_iter : ids) {
     /* Some after-process updates.
-     * This is a bit ugly, but cannot see a way to avoid it.
-     * Maybe we should do a per-ID callback for this instead?
+     * Defer global collection invalidation/parent-rebuild/sync to the end of the batch so
+     * multi-ID relinks execute collection resync once instead of per-pair * per-collection.
      */
     switch (GS(id_iter->name)) {
       case ID_SCE:
       case ID_GR: {
-        /* NOTE: here we know which collection we have affected, so at lest for nullptr children
+        /* NOTE: here we know which collection we have affected, so at least for nullptr children
          * detection we can only process that one.
          * This is also a required fix in case `id` would not be in Main anymore, which can happen
          * e.g. when called from `id_delete`. */
@@ -784,17 +1171,31 @@ static void libblock_relink_foreach_idpair(ID *old_id,
                                            (id_cast<Scene *>(id_iter))->master_collection;
         switch (GS(old_id->name)) {
           case ID_OB:
+            if (new_id != nullptr) {
+              batch.need_cycle_fix = true;
+            }
             if (!is_object_update_processed) {
-              libblock_remap_data_postprocess_object_update(
-                  bmain, id_cast<Object *>(old_id), id_cast<Object *>(new_id), true);
+              batch.need_object_remove_invalids = true;
+              batch.need_collection_sync_remap = true;
+              libblock_remap_data_postprocess_object_update(bmain,
+                                                            id_cast<Object *>(old_id),
+                                                            id_cast<Object *>(new_id),
+                                                            batch.repair_users,
+                                                            false,
+                                                            false);
               is_object_update_processed = true;
             }
             break;
           case ID_GR:
-            libblock_remap_data_postprocess_collection_update(bmain,
-                                                              owner_collection,
-                                                              id_cast<Collection *>(old_id),
-                                                              id_cast<Collection *>(new_id));
+            batch.need_collection_sync_remap = true;
+            if (new_id == nullptr) {
+              if (batch.cleaned_null_owners.add(owner_collection)) {
+                BKE_collections_child_remove_nulls(bmain, owner_collection, nullptr);
+              }
+            }
+            else {
+              batch.need_collection_parent_rebuild = true;
+            }
             break;
           default:
             break;
@@ -802,7 +1203,12 @@ static void libblock_relink_foreach_idpair(ID *old_id,
         break;
       }
       case ID_OB:
-        if (new_id != nullptr) { /* Only affects us in case obdata was relinked (changed). */
+        if (new_id != nullptr && GS(new_id->name) == ID_GR) {
+          /* Angelo: an object's own pointer to a collection (its instance collection) relinked
+           * can close an instancing cycle like any other link. */
+          batch.need_cycle_fix = true;
+        }
+        else if (new_id != nullptr) { /* Only affects us in case obdata was relinked (changed). */
           libblock_remap_data_postprocess_obdata_relink(bmain, id_cast<Object *>(id_iter), new_id);
         }
         break;
@@ -820,6 +1226,7 @@ void BKE_libblock_relink_multiple(Main *bmain,
 {
   BLI_assert(remap_type == ID_REMAP_TYPE_REMAP || id_remapper.is_empty());
 
+  remap_changed_links_clear();
   for (ID *id_iter : ids) {
     libblock_remap_data(bmain, id_iter, remap_type, id_remapper, remap_flags);
   }
@@ -830,18 +1237,21 @@ void BKE_libblock_relink_multiple(Main *bmain,
 
   switch (remap_type) {
     case ID_REMAP_TYPE_REMAP: {
+      RelinkCollectionPostprocessBatch batch(collection_repair_users(remap_flags));
       id_remapper.iter([&](ID *old_id, ID *new_id) {
-        libblock_relink_foreach_idpair(old_id, new_id, bmain, ids);
+        libblock_relink_foreach_idpair(old_id, new_id, bmain, ids, batch);
       });
+      batch.flush(bmain);
       break;
     }
     case ID_REMAP_TYPE_CLEANUP: {
       bool is_object_update_processed = false;
+      bool need_collection_sync = false;
       for (ID *id_iter : ids) {
         switch (GS(id_iter->name)) {
           case ID_SCE:
           case ID_GR: {
-            /* NOTE: here we know which collection we have affected, so at lest for nullptr
+            /* NOTE: here we know which collection we have affected, so at least for nullptr
              * children detection we can only process that one. This is also a required fix in case
              * `id` would not be in Main anymore, which can happen e.g. when called from
              * `id_delete`. */
@@ -851,18 +1261,26 @@ void BKE_libblock_relink_multiple(Main *bmain,
             /* No choice but to check whole objects once, and all children collections. */
             if (!is_object_update_processed) {
               /* We only want to affect Object pointers here, not Collection ones, LayerCollections
-               * will be resynced as part of the call to
-               * `libblock_remap_data_postprocess_collection_update` below. */
-              libblock_remap_data_postprocess_object_update(bmain, nullptr, nullptr, false);
+               * will be resynced once after the loop. */
+              libblock_remap_data_postprocess_object_update(
+                  bmain, nullptr, nullptr, collection_repair_users(remap_flags), false);
               is_object_update_processed = true;
             }
-            libblock_remap_data_postprocess_collection_update(
-                bmain, owner_collection, nullptr, nullptr);
+            libblock_remap_data_postprocess_collection_update(bmain,
+                                                              owner_collection,
+                                                              nullptr,
+                                                              nullptr,
+                                                              collection_repair_users(remap_flags),
+                                                              false);
+            need_collection_sync = true;
             break;
           }
           default:
             break;
         }
+      }
+      if (need_collection_sync) {
+        BKE_main_collection_sync_remap(bmain);
       }
 
       break;

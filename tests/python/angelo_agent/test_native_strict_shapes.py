@@ -230,7 +230,8 @@ class ShortFormTests(unittest.TestCase):
         bound = copy.deepcopy(bare)
         bound["operations"][0]["arguments"]["read_set"] = [{"handle": "o2", "revision": "bbbbbbbb"}]
         self.assertEqual(list(written(bound)["operations"][0]["arguments"]),
-                         ["mode", "operations", "expected_checks", "recovery_observation", "read_set", "write_set"])
+                         ["mode", "operations", "expected_checks", "recovery_observation", "read_set", "write_set",
+                          "post_views"])   # The full form ends on the optional post_views (Wave 4 Track 5).
         self.assertIsNone(written(bound)["operations"][0]["arguments"]["recovery_observation"])
         cited = copy.deepcopy(bound)
         cited["operations"][0]["arguments"]["recovery_observation"] = "recovery:" + "a" * 32

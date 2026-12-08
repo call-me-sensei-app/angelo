@@ -10,11 +10,18 @@ from bpy.types import Operator
 from .input_policy import modal_options
 from . import studio as core   # Rebound state (_enabled, _input_generation) is read through the module.
 from . import canvas_controls, canvas_focus, chat_view as canvas, live_windows, scroll_input, studio_drag, studio_enter
-from . import studio_views, text_keys
+from . import grant_hints, studio_notice, studio_views, text_keys
 from .studio_state import MULTILINE_FIELDS, error_text, refusable
 from .ui_text import n_
 from .studio import (  # noqa: E402 (studio imports this module after defining these)
     POPUP_ROW, _modals, _views, click, defer_drop, is_studio, library, redraw, view)
+
+
+def _dismiss_popover(state):
+    """Close any open popover and clear its hit targets so stale rows never apply to another tab."""
+    for key in ("popover", "popup_rect", "popup_hover"):
+        state.pop(key, None)
+    state["popup_hits"] = []
 
 
 class ANGELO_OT_studio_input(Operator):
@@ -23,7 +30,7 @@ class ANGELO_OT_studio_input(Operator):
     bl_options = {'INTERNAL'} | modal_options(bl_idname)   # Auto-save never waits for it (input_policy).
 
     def invoke(self, context, event):
-        self.window_pointer = context.window.as_pointer()
+        self.window_pointer = context.window.session_uid
         self.input_generation = core._input_generation
         self.focus_area = None
         self.dragging = False
@@ -35,7 +42,7 @@ class ANGELO_OT_studio_input(Operator):
         """A waiting press in a Studio area the pointer has left (a fast flick): start its drag all the same."""
         for pointer, state in list(_views.items()):
             pressed = state.get("asset_press")
-            area = next((a for a in live_windows.areas(window) if a.as_pointer() == pointer and is_studio(a)), None) \
+            area = next((a for a in live_windows.areas(window) if a.session_uid == pointer and is_studio(a)), None) \
                 if pressed else None
             region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
             if region is not None and not (region.x <= event.mouse_x < region.x + region.width
@@ -50,7 +57,7 @@ class ANGELO_OT_studio_input(Operator):
                 _modals.discard(self.window_pointer)
             return {'CANCELLED', 'PASS_THROUGH'}  # A retired handler: its last event belongs to what is below.
         window = context.window
-        if not window or window.as_pointer() != self.window_pointer:
+        if not window or window.session_uid != self.window_pointer:
             return {'PASS_THROUGH'}
         from .input_policy import canvas_blocking, overlay_passes
         if canvas_blocking(window):  # Angelo's own overlays (the welcome, cards) leave this canvas usable.
@@ -67,6 +74,8 @@ class ANGELO_OT_studio_input(Operator):
             self.dragging = False
             released = [view.pop("pressed", None) for view in _views.values()]   # The primary's pressed look ends.
             for view_state in list(_views.values()):
+                if view_state.get("asset_press") and not self.press_lands(window, view_state, event):
+                    studio_drag.forget([view_state])   # Not on its tile as drawn now, or on a cover: no click.
                 studio_click(window, view_state, studio_drag.released(view_state))
             if any(value is not None for value in released):
                 redraw()
@@ -78,10 +87,10 @@ class ANGELO_OT_studio_input(Operator):
             self.focus_area = None
             for state in _views.values():
                 state["field_focus"] = state["focus"] = None   # A click elsewhere ends editing and keyboard focus.
-                state.pop("popover", None)
+                _dismiss_popover(state)
             redraw()
         if area is None and not mouse and self.focus_area:
-            area = next((a for a in live_windows.areas(window) if is_studio(a) and a.as_pointer() == self.focus_area),
+            area = next((a for a in live_windows.areas(window) if is_studio(a) and a.session_uid == self.focus_area),
                         None)
         if not area or overlay_passes(event, context.window_manager):   # Timers, window events, the quit key.
             if event.type in {'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE', 'WINDOW_DEACTIVATE'}:
@@ -96,6 +105,9 @@ class ANGELO_OT_studio_input(Operator):
             defer_drop(window, area)
             return {'PASS_THROUGH'}
         popup_state = state.get("popover")
+        if popup_state and popup_state.get("kind", state["kind"]) != state["kind"]:
+            _dismiss_popover(state)
+            popup_state = None
         if popup_state:
             if event.type in scroll_input.SCROLL_EVENTS:
                 # Whole rows from the top; a trackpad swipe carries its remainder to its next event, never past an end.
@@ -107,21 +119,22 @@ class ANGELO_OT_studio_input(Operator):
                 popup_state["scroll_rest"] = travel - rows * POPUP_ROW if scroll == popup_state["scroll"] + rows else 0.0
                 popup_state["scroll"] = scroll
             elif event.type == 'ESC' and event.value == 'PRESS':
-                state.pop("popover", None)
+                _dismiss_popover(state)
             elif event.type == 'LEFTMOUSE' and event.value == 'PRESS':
                 choice = next((v for r, v in state.get("popup_hits", []) if canvas.inside(r, x, y)), None)
                 if choice is not None:
                     action = popup_state["action"]
                     if action == "model":
-                        studio_views.choose_model(state, state["kind"], choice)
+                        if popup_state.get("kind", state["kind"]) == state["kind"]:
+                            studio_views.choose_model(state, state["kind"], choice)
                     elif action == "folder_picker" and choice in core.LIBRARY_ACTIONS:
-                        state.pop("popover", None)
+                        _dismiss_popover(state)
                         refusable(state, lambda: getattr(bpy.ops.angelo, core.LIBRARY_ACTIONS[choice])('INVOKE_DEFAULT'))
                     elif action == "folder_picker":
                         state.update(folder=choice, grid_scroll=0)
                     elif action.startswith(("frame:", "video_")):
                         from . import studio_video_ui
-                        state.pop("popover", None)
+                        _dismiss_popover(state)
                         with context.temp_override(window=window, area=area, region=region):
                             try:   # A frame that can't be read (too large, gone) is a notice, never the modal's end.
                                 refusable(state, lambda: studio_video_ui.choose(bpy.context, state, action, choice))
@@ -129,11 +142,17 @@ class ANGELO_OT_studio_input(Operator):
                                 state["notice"] = error_text(error)
                     else:
                         state[action] = choice
-                state.pop("popover", None)
+                _dismiss_popover(state)
             elif event.type == 'MOUSEMOVE':
                 state["popup_hover"] = next((v for r, v in state.get("popup_hits", []) if canvas.inside(r, x, y)), None)
             area.tag_redraw()
             return {'RUNNING_MODAL'}
+        if mouse and studio_notice.covered(state, x, y) and not (event.type == 'LEFTMOUSE' and event.value == 'PRESS'):
+            studio_drag.forget([state])   # A press carried onto the notice is no drag and no click.
+            if event.type in {'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE'}:   # Only the notice's close hovers there.
+                if not canvas_controls.pointer(window, area.tag_redraw, state, x, y, state.get("hits", [])[::-1]):
+                    window.cursor_set('DEFAULT')   # Off a control: the hand a control left goes.
+            return {'RUNNING_MODAL'}   # A move, wheel or right-press over the notice is its, never what is under it.
         if event.type == 'MOUSEMOVE' and studio_drag.moved(context, window, area, region, state, x, y):
             area.tag_redraw()
             return {'RUNNING_MODAL'}   # Blender's asset drag has the pointer now.
@@ -159,7 +178,7 @@ class ANGELO_OT_studio_input(Operator):
                     area.tag_redraw()
                     return {'RUNNING_MODAL'}
         if event.type == 'RIGHTMOUSE' and event.value == 'PRESS':   # A grid item's menu: what dragging it does.
-            target = next(((r, a, v) for r, a, v in reversed(state.get("hits", [])) if canvas.inside(r, x, y)), None)
+            target = next((hit for hit in reversed(state.get("hits", [])) if canvas_controls.takes(hit, x, y)), None)
             if target and target[1] == "asset" and library().assets.get(target[2], {}).get("status") == "ready":
                 from . import studio_item_menu
                 studio_drag.forget([state])   # A waiting left press never becomes a drag behind the menu.
@@ -167,8 +186,8 @@ class ANGELO_OT_studio_input(Operator):
                     studio_item_menu.open_menu(state, target[2])
                 return {'RUNNING_MODAL'}
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
-            self.focus_area = area.as_pointer()
-            target = next(((r, a, v) for r, a, v in reversed(state.get("hits", [])) if canvas.inside(r, x, y)), None)
+            self.focus_area = area.session_uid
+            target = next((hit for hit in reversed(state.get("hits", [])) if canvas_controls.takes(hit, x, y)), None)
             state["field_focus"] = state["focus"] = None   # A pointer click ends keyboard focus too.
             if target and target[1] == "asset" and studio_drag.available() and library().assets.get(target[2], {}).get("status") == "ready":
                 studio_drag.press(state, target[2], target[0], area, event, x, y)   # A drag or, on release, a click.
@@ -192,8 +211,9 @@ class ANGELO_OT_studio_input(Operator):
         key = state.get("field_focus")
         if event.type in {'RET', 'NUMPAD_ENTER'} and event.value == 'RELEASE':
             target = studio_enter.on_release(state, key)   # Return runs a field's primary action on its release.
-            if target is not None:
-                self.activate(context, state, area, region, target, ("focus", key))   # As its button's click.
+            if target is not None:   # As its button's click; a field focus C no longer holds: the click hint.
+                grant_hints.key_answer(context.window, "studio:%d" % area.session_uid, "studio.focus", key,
+                                       self.activate, context, state, area, region, target, ("focus", key), hint=None)
                 area.tag_redraw()
                 return {'RUNNING_MODAL'}
         if not key or event.value != 'PRESS':
@@ -266,13 +286,25 @@ class ANGELO_OT_studio_input(Operator):
             state.pop("enter_armed", None)
         elif state.get("focus") is None and state.get("armed") is None and not pointer_over:
             return None
+        focus = None if field is not None else state.get("focus")   # A field typed in has no ring: its Tab moves on.
+        state["retake_tab"] = canvas_focus.tab_retakes(context.window, "studio:%d" % area.session_uid, event,
+                                                       ("studio." + focus[0], focus[1]) if focus else None)
         target = canvas_focus.key(event, state, area.tag_redraw, drawn=True, on_release=True, wrap=True,
                                   enters=lambda key: key[0] == "focus", mirrored=state.get("mirror") is not None)
         if target is None:
             return None
+        if event.type == 'TAB' and event.value == 'PRESS':   # The person's Tab is Studio's (C's focus).
+            canvas_focus.tab_taken(context.window, "studio:%d" % area.session_uid)
         hit = canvas_focus.focused_hit(state) if target else None
-        if hit is not None:
-            self.activate(context, state, area, region, hit)
+        if hit is not None and state.get("focus_followed"):   # Focus the draw moved: a grant answers "Tab reaches it".
+            (x, y, width, height), mirrored = hit[0], state.get("mirror") is not None
+            spot = (context.window.as_pointer(), region.x + (region.width - x - width if mirrored else x),
+                    region.y + y, width, height, "tab")
+            grant_hints.answer_at(spot, self.activate, context, state, area, region, hit,   # Its Tab then retakes it.
+                                  _promise=(context.window, "studio:%d" % area.session_uid, "studio." + hit[1], hit[2]))
+        elif hit is not None:   # A focus C no longer holds: that Tab reaches it (grant_hints.key_answer).
+            grant_hints.key_answer(context.window, "studio:%d" % area.session_uid, "studio." + hit[1], hit[2],
+                                   self.activate, context, state, area, region, hit)
             if state.get("field_focus"):   # A field took the keyboard: its own outline shows, not the ring.
                 canvas_focus.leave(state)
         area.tag_redraw()
@@ -284,6 +316,21 @@ class ANGELO_OT_studio_input(Operator):
         about (``state["mirror"]``, a right-to-left language), so hits, carets and scrolls match what is on screen."""
         from . import canvas_rtl
         return canvas_rtl.layout_x(event.mouse_x - region.x, state.get("mirror")), event.mouse_y - region.y
+
+    def press_lands(self, window, state, event):
+        """Whether the press waiting on a tile (``asset_press``) is released on that tile as drawn now: on a cover,
+        off the tile, or with its area gone, it is no click (the review of 2a26bef4d57: a redraw moved the tile, or a
+        notice came over it, and the release still opened it)."""
+        pressed = state["asset_press"]
+        area = next((a for a in live_windows.areas(window) if a.session_uid == pressed["area"]), None)
+        region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area and is_studio(area) else None
+        if region is None or not (region.x <= event.mouse_x < region.x + region.width
+                                  and region.y <= event.mouse_y < region.y + region.height):
+            return False   # Its area no longer Studio, or the release is outside Studio's region as it is now.
+        x, y = self.layout_point(state, region, event)
+        return not studio_notice.covered(state, x, y) and any(
+            action == "asset" and value == pressed["id"] and canvas_controls.takes((rect, action, value), x, y)
+            for rect, action, value in state.get("hits", ()))
 
     @staticmethod
     def activate(context, state, area, region, target, keyed=None):
@@ -303,7 +350,7 @@ def ensure_input(window, area):
     from .input_policy import canvas_blocking, handler_running
     if canvas_blocking(window):
         return
-    if (window.as_pointer() not in _modals or not handler_running(window, "angelo.studio_input")) and not bpy.app.background:
+    if (window.session_uid not in _modals or not handler_running(window, "angelo.studio_input")) and not bpy.app.background:
         region = next((r for r in area.regions if r.type == 'WINDOW'), None)
         if region:
             with bpy.context.temp_override(window=window, area=area, region=region):
@@ -335,7 +382,7 @@ def studio_click(window, state, released):
     if not released:
         return
     action, identity, rect, area_pointer = released
-    area = next((a for a in live_windows.areas(window) if a.as_pointer() == area_pointer and is_studio(a)), None)
+    area = next((a for a in live_windows.areas(window) if a.session_uid == area_pointer and is_studio(a)), None)
     region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
     if action == "open" and region is not None:   # The person's press on the item: its ticket's scope, as a click.
         from . import grant_guard

@@ -30,6 +30,7 @@
  */
 
 #include <algorithm>
+#include <cmath>
 
 #include "sky_math.h"
 #include "sky_nishita.h"
@@ -107,6 +108,20 @@ inline float get_aerosol_density(const float h)
 {
   float division = AEROSOL_BACKGROUND_DENSITY / AEROSOL_BASE_DENSITY;
   return AEROSOL_BASE_DENSITY * (expf(-h / AEROSOL_HEIGHT_SCALE) + division);
+}
+
+/* Angelo: the sun's spectrum scaled for a star of `temperature` (sky_nishita.h), per band (630, 560, 490, 430 nm). */
+static float4 star_weights(const float temperature)
+{
+  static const float wavelengths[4] = {630.0f, 560.0f, 490.0f, 430.0f};
+  const float irradiance[4] = {SUN_SPECTRAL_IRRADIANCE.x,
+                               SUN_SPECTRAL_IRRADIANCE.y,
+                               SUN_SPECTRAL_IRRADIANCE.z,
+                               SUN_SPECTRAL_IRRADIANCE.w};
+  const float y_bar[4] = {SPECTRAL_XYZ[0].y, SPECTRAL_XYZ[1].y, SPECTRAL_XYZ[2].y, SPECTRAL_XYZ[3].y};
+  float weights[4];
+  SKY_star_weights(temperature, 4, wavelengths, irradiance, y_bar, weights);
+  return make_float4(weights[0], weights[1], weights[2], weights[3]);
 }
 
 inline float3 spectral_to_xyz(const float4 L)
@@ -307,10 +322,13 @@ void SKY_multiple_scattering_precompute_texture(float *pixels,
                                                 float altitude,
                                                 float air_density,
                                                 float aerosol_density,
-                                                float ozone_density)
+                                                float ozone_density,
+                                                float sun_temperature)
 {
   SkyMultipleScattering sms(air_density, aerosol_density, ozone_density);
   sms.precompute_lut();
+  /* The in-scattered light is linear in the source spectrum, band by band. */
+  const float4 star = star_weights(sun_temperature);
 
   /* Clamp altitude to avoid numerical issues. */
   altitude = clamp(altitude, 1.0f, 99999.0f) / 1000.0f;
@@ -339,7 +357,7 @@ void SKY_multiple_scattering_precompute_texture(float *pixels,
         /* If no ground collision then use the distance to the outer atmosphere, else we have a
          * collision with the ground so we use the distance to it. */
         const float t_d = (ground_dist < 0.0f) ? atmos_dist : ground_dist;
-        const float4 L = sms.get_inscattering(sun_dir, ray_origin, ray_dir, t_d);
+        const float4 L = sms.get_inscattering(sun_dir, ray_origin, ray_dir, t_d) * star;
         const float3 sky = spectral_to_xyz(L);
 
         /* Store pixels. */
@@ -364,14 +382,19 @@ void SKY_multiple_scattering_precompute_sun(float sun_elevation,
                                             float aerosol_density,
                                             float ozone_density,
                                             float r_pixel_bottom[3],
-                                            float r_pixel_top[3])
+                                            float r_pixel_top[3],
+                                            float sun_temperature)
 {
   const SkyMultipleScattering sms(air_density, aerosol_density, ozone_density);
+  const float4 star = star_weights(sun_temperature);
 
   /* Clamp altitude to avoid numerical issues. */
   altitude = clamp(altitude, 1.0f, 99999.0f) / 1000.0f;
   const float half_angular = angular_diameter / 2.0f;
-  const float solid_angle = M_2PI_F * (1.0f - cosf(half_angular));
+  /* Angelo: 4 pi sin^2(d / 4), equal to 2 pi (1 - cos(d / 2)) without its cancellation in float: at the smallest
+   * diameter (0.0005 rad) 1 - cos rounds up to about 1.91 times its value, and the disc drew half its energy
+   * (audit #306). */
+  const float solid_angle = M_4PI_F * sqr(sinf(angular_diameter / 4.0f));
   const float normalized_altitude = altitude / ATMOSPHERE_THICKNESS;
 
   /* Compute 2 pixels for Sun disc: one is the lowest point of the disc, one is the highest. */
@@ -379,7 +402,7 @@ void SKY_multiple_scattering_precompute_sun(float sun_elevation,
     const float sun_zenith_cos_angle = cosf(M_PI_2_F - elevation);
     const float4 transmittance_to_sun = sms.get_transmittance(sun_zenith_cos_angle,
                                                               normalized_altitude);
-    const float4 spectrum = SUN_SPECTRAL_IRRADIANCE * transmittance_to_sun / solid_angle;
+    const float4 spectrum = SUN_SPECTRAL_IRRADIANCE * star * transmittance_to_sun / solid_angle;
     return spectral_to_xyz(spectrum);
   };
   const float3 bottom = get_sun_xyz(sun_elevation - half_angular);
@@ -396,6 +419,12 @@ void SKY_multiple_scattering_precompute_sun(float sun_elevation,
 
 float SKY_earth_intersection_angle(float altitude)
 {
-  /* Calculate intersection angle between line passing through viewpoint and Earth surface. */
-  return M_PI_2_F - asinf(EARTH_RADIUS / (EARTH_RADIUS + altitude / 1000.0f));
+  /* Calculate intersection angle between line passing through viewpoint and Earth surface.
+   * Angelo: pi / 2 - asin(R / (R + h)) written as atan(sqrt(h (2 R + h)) / R) in double. In float
+   * kilometres the spacing near R is 0.49 m, so R + h rounded back to R below about a quarter of a metre (a zero
+   * dip) and off by up to a quarter of a metre above it: near the ground the dip came out zero or wrong by a large
+   * fraction, about the radius of the smallest sun disc (audit #306 review). */
+  const double radius = double(EARTH_RADIUS);
+  const double height = double(altitude) / 1000.0;
+  return float(std::atan(std::sqrt(height * (2.0 * radius + height)) / radius));
 }

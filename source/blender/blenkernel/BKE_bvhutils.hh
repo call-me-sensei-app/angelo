@@ -9,6 +9,7 @@
  * This header encapsulates necessary code to build a BVH.
  */
 
+#include "BLI_array.hh"
 #include "BLI_index_mask_fwd.hh"
 #include "BLI_kdopbvh.hh"
 #include "BLI_math_vector_types.hh"
@@ -43,6 +44,11 @@ struct BVHTreeFromMesh {
   const MFace *face = nullptr;
 
   std::unique_ptr<BVHTree, BVHTreeDeleter> owned_tree;
+  /**
+   * Heap-only (inline capacity 0) compact triangle storage used when `map_global_indices` is
+   * false on a partial face mask so `corner_tris` stays valid across moves and matches leaf order.
+   */
+  Array<int3, 0> owned_corner_tris;
 };
 
 /**

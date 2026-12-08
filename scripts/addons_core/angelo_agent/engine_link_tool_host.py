@@ -306,6 +306,9 @@ def _push(window, asset):
     if window is not None and scene_changes.busy(window):
         raise _final(RefusalError("Angelo is in Edit Mode, playing, rendering or in the middle of a tool; the change "
                                   "goes live once that ends", code="STALE_CONTEXT"))
+    if engine_link._state["announce"]:   # A link's end waits for its write-back (engine_link_announce): seconds.
+        raise RefusalError("Angelo is still writing the asset linked before; this link's live updates start once the "
+                           "editors hear it opened, in a few seconds", code="STALE_CONTEXT")
     started, link = time.monotonic(), agent.session_number()
     sent = engine_link.publish(window)
     push = agent.link_facts()["push"]
@@ -382,9 +385,15 @@ def _save(window, asset):
             return dict(base, state="writing", note="The write-back is still running; STATUS shows when it ends")
         if save.get("state") == "failed":
             return dict(base, state="failed", error=save.get("error", ""))
+        if engine_link._state["announce"]:   # Its "saved" waits behind an earlier link's end (engine_link_announce).
+            if now - started < WRITE_WAIT_S:
+                return None
+            return dict(base, state="queued", note="Saved and written; the editors haven't been told yet: an earlier "
+                        "link's write-back is still running. STATUS shows when they re-import it")
         answers = [(item, facts.save_ack(known, item[0], number)) for item in acking]
+        sent_at = max(save.get("written_at", now), engine_link._state.get("announced_at", 0.0))   # Clock from sending.
         if (any(found is None and item[0] in engine_link.clients() for item, found in answers)
-                and now - save.get("written_at", now) < ACK_WAIT_S):
+                and now - sent_at < ACK_WAIT_S):
             return None
         preflight = _preflight(asset, save)   # Read once written, and only this save's (``_describes``).
         return _answered(base, answers, ACK_WAIT_S, state="written",

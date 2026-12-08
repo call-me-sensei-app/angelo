@@ -206,4 +206,21 @@ TEST(serialize, json_roundtrip_ordering)
   EXPECT_EQ(out.str(), input);
 }
 
+/* Angelo: an unsigned number past int64's range reads as a double, never as a narrowed negative int. */
+TEST(serialize, json_unsigned_past_int64_is_a_double)
+{
+  JsonFormatter json;
+  std::stringstream large("18446744073709551615");
+  std::unique_ptr<Value> value = json.deserialize(large);
+  ASSERT_NE(value, nullptr);
+  EXPECT_EQ(value->as_int_value(), nullptr);
+  ASSERT_NE(value->as_double_value(), nullptr);
+  EXPECT_EQ(value->as_double_value()->value(), 18446744073709551615.0);
+
+  std::stringstream largest("9223372036854775807");
+  value = json.deserialize(largest);
+  ASSERT_NE(value->as_int_value(), nullptr);
+  EXPECT_EQ(value->as_int_value()->value(), INT64_MAX);
+}
+
 }  // namespace blender::io::serialize::json::testing

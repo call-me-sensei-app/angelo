@@ -73,6 +73,14 @@ void DEG_graph_relations_update(Depsgraph *graph);
 /** Tag all relations in the database for update. */
 void DEG_relations_tag_update(Main *bmain);
 
+/**
+ * Tag relations for update only on depsgraphs belonging to \a scene.
+ * Avoids unnecessarily rebuilding unrelated scenes' depsgraphs (e.g., artist scenes when a
+ * private stage scene is attached, detached, or modified). Falls back to
+ * #DEG_relations_tag_update when \a scene is nullptr.
+ */
+void DEG_relations_tag_update_for_scene(Main *bmain, const Scene *scene);
+
 /* Add Dependencies  ----------------------------- */
 
 /**
@@ -138,6 +146,14 @@ void DEG_add_object_relation(DepsNodeHandle *node_handle,
 void DEG_add_collection_geometry_relation(DepsNodeHandle *node_handle,
                                           Collection *collection,
                                           const char *description);
+/**
+ * Angelo: adds a relation from the hierarchy of `collection` (which objects and child collections
+ * it lists): a change of membership re-evaluates the node, as light linking does, without the
+ * geometry of the members, which can include the node's own object.
+ */
+void DEG_add_collection_hierarchy_relation(DepsNodeHandle *node_handle,
+                                           Collection *collection,
+                                           const char *description);
 void DEG_add_collection_geometry_customdata_mask(DepsNodeHandle *node_handle,
                                                  Collection *collection,
                                                  const CustomData_MeshMasks *masks);

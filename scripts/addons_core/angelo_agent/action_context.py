@@ -13,11 +13,7 @@ from .refusal_codes import RefusalError
 from .action_schema_types import MAX_VERTICES, MAX_EDGES, MAX_FACES
 from .action_schemas import INDEXED_KINDS
 from .action_topology import topology_digest
-
-# A rule-based selector matches up to the program's mesh limit. In a recorded bridge trial a material on a
-# valley's 5,121 upward faces met the 4,096 bound of explicit index lists, and its 20-operation program failed.
-SELECTION_OVER = ('The rule-based %s selector matched more than %s %s, the typed programs\' mesh limit; narrow it '
-                  '(%s) or edit with angelo_execute_python')
+from .action_selectors import SELECTION_OVER, select_edges, select_faces
 
 
 def _local(block):
@@ -63,7 +59,7 @@ class StagedActionContext:
         # Each staged object's render-time bound when first seen: a program never raises one past
         # MAX_RENDER_VERTICES, and an object already above it can still be edited or lowered (action_budget).
         self.render_baselines = {}
-        self.members = None  # Pointers of the stage collection's objects during action_budget.assert_stage_budgets.
+        self.members = None  # Session numbers of the stage collection's objects during action_budget.assert_stage_budgets.
         self.borrowing = None  # Live materials the stage reads in place (stage_borrowing), set by the backend.
         self.topology_versions = {}
         for reference, staged in (objects or {}).items():
@@ -94,6 +90,13 @@ class StagedActionContext:
             self.owned_ids.add(block)
             self.created_ids.append(block)
         return block
+
+    def untrack_id(self, block):
+        """Forget a created ID the document came to use (``wrapped_op_guards.claim``): the stage's cleanup never
+        removes it. Only an ID this stage created, never one it was given."""
+        if block in self.created_ids:
+            self.created_ids[:] = [other for other in self.created_ids if other != block]
+            self.owned_ids.discard(block)
 
     def refresh_id(self, previous, current):
         """Replace an owned RNA wrapper after its ID changes RNA subtype.
@@ -148,6 +151,9 @@ class StagedActionContext:
             raise RefusalError('The scene handle addresses scene settings (property_set), not an object', code='VALIDATION')
         if reference in self.extras.get('deleted', ()):
             raise RefusalError('This object is deleted earlier in the same program', code='VALIDATION')
+        from .program_temporaries import USED_UP, used_up
+        if used_up(self.extras, reference):
+            raise RefusalError(USED_UP % reference, code='VALIDATION')
         staged = self.aliases.get(reference) if reference.startswith('$') else self.objects.get(reference)
         if staged is None:
             raise RefusalError('Target is outside this staged program', code='VALIDATION')
@@ -159,7 +165,7 @@ class StagedActionContext:
             raise RefusalError('A native action cannot mutate a non-staged object', code='INTERNAL_ERROR')
         # Names are unique among local objects, so the collection's member of this name is the object or nothing.
         # During one pass over the whole collection (members), its own snapshot answers without a lookup each.
-        if (staged.as_pointer() not in self.members if self.members is not None
+        if (int(staged.session_uid) not in self.members if self.members is not None
                 else self.collection.objects.get(staged.name) != staged):
             raise RefusalError('Object is not linked to the disposable stage collection', code='INTERNAL_ERROR')
         # Every collection link adds a user, so a single-user object linked to
@@ -238,9 +244,11 @@ def _mesh(context, obj, topology=False, readonly=False, slots=False):
     if topology and mesh.shape_keys is not None:
         raise RefusalError('Topology edits on shape-key meshes are not supported by this kernel', code='UNSUPPORTED')
     # Counts are bounded above before allocation. Read *all* coordinates fresh
-    # from original RNA, never trust a pointer/count/depsgraph revision cache.
+    # from original storage without detaching implicit sharing on preflight reads.
     positions = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
-    mesh.vertices.foreach_get('co', positions)
+    from . import native_fingerprint
+    if not native_fingerprint.mesh_attribute_read(mesh, 'position', 'POINT', 'FLOAT_VECTOR', positions):
+        mesh.vertices.foreach_get('co', positions)
     if not np.isfinite(positions).all() or not (np.abs(positions) <= 100000).all():
         raise RefusalError('Staged mesh coordinates must be finite and bounded', code='VALIDATION')
     return mesh
@@ -279,55 +287,14 @@ def _face_selection(mesh, params):
     selector = params.get('face_selector')
     if selector is None:
         return _selected(mesh.polygons, params['face_indices'], all_if_empty=True)
-    face_sets = None
-    if selector['face_set'] is not None:
-        face_sets = mesh.attributes.get('.sculpt_face_set')
-        if face_sets is None or face_sets.domain != 'FACE' or face_sets.data_type != 'INT':
-            raise RefusalError('Face-set selector requires the staged integer FACE .sculpt_face_set attribute', code='VALIDATION')
-    selected = []
-    normal = Vector(selector['normal']) if selector['normal'] is not None else None
-    threshold = math.cos(selector['normal_angle'])
-    for face in mesh.polygons:
-        if normal is not None and face.normal.dot(normal) < threshold - 1e-7:
-            continue
-        if selector['material_index'] is not None and face.material_index != selector['material_index']:
-            continue
-        if face_sets is not None and face_sets.data[face.index].value != selector['face_set']:
-            continue
-        if not selector['area_min'] <= face.area <= selector['area_max']:
-            continue
-        selected.append(face)
-        if len(selected) > MAX_FACES:  # A rule matches up to the mesh limit; 4,096 bounds only explicit index lists.
-            raise RefusalError(SELECTION_OVER % ('face', format(MAX_FACES, ','), 'faces',
-                                                 'normal_angle, material_index, face_set or area range'),
-                               code='LIMIT_EXCEEDED')
-    if not selected:
-        raise RefusalError('Rule-based face selector matched no staged faces', code='VALIDATION')
-    return selected
-
+    return select_faces(mesh, selector, max_faces=MAX_FACES)
 
 
 def _edge_selection(bm, params):
     selector = params.get('edge_selector')
     if selector is None:
         return _selected(bm.edges, params['edge_indices'])
-    result = []
-    for edge in bm.edges:
-        if selector['boundary'] == 'ONLY' and not edge.is_boundary:
-            continue
-        if selector['boundary'] == 'EXCLUDE' and edge.is_boundary:
-            continue
-        if selector['sharp'] is not None and (not edge.smooth) != selector['sharp']:
-            continue
-        angle = edge.calc_face_angle(0) if edge.is_manifold else 0
-        if selector['angle_min'] - 1e-7 <= angle <= selector['angle_max'] + 1e-7:
-            result.append(edge)
-            if len(result) > MAX_EDGES:
-                raise RefusalError(SELECTION_OVER % ('edge', format(MAX_EDGES, ','), 'edges',
-                                                     'angle range, boundary or sharp'), code='LIMIT_EXCEEDED')
-    if not result:
-        raise RefusalError('Rule-based edge selector matched no staged edges', code='VALIDATION')
-    return result
+    return select_edges(bm, selector, max_edges=MAX_EDGES)
 
 
 

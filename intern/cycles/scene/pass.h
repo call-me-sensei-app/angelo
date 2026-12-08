@@ -66,6 +66,11 @@ class Pass : public Node {
    * pixels allocated to save memory. */
   bool is_written() const;
 
+  bool is_auto() const
+  {
+    return is_auto_;
+  }
+
  protected:
   /* This has been created automatically as a requirement to various rendering functionality
    * (such as adaptive sampling). */

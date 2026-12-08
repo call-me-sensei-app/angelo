@@ -43,12 +43,12 @@ def _destinations():
     from . import chat_destinations as cd
     op = ANGELO_OT_send_feedback.bl_idname
     return (cd.Feature("report_bug", n_("Report a bug…"),
-                       n_("Opens the form on angelo.studio, with your Angelo version and system filled in"), glyph="feedback", order=90,
+                       n_("Opens the form on angelo.studio, with your Angelo version and system filled in"), glyph="bug", order=90,
                        section=FEEDBACK, operator=op, properties=(("kind", "BUG"),), placement="footer",
-                       owner="feedback_ui"),
+                       owner="feedback_ui", opens="web"),
             cd.Feature("request_feature", n_("Request a feature…"), n_("Opens the form on angelo.studio: tell us what Angelo should do next"),
-                       glyph="feedback", order=91, section=FEEDBACK, operator=op, properties=(("kind", "FEATURE"),),
-                       placement="footer", owner="feedback_ui"))
+                       glyph="idea", order=91, section=FEEDBACK, operator=op, properties=(("kind", "FEATURE"),),
+                       placement="footer", owner="feedback_ui", opens="web"))
 
 
 def register():

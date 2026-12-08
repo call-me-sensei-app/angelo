@@ -4,7 +4,7 @@
 
 Real default startup (Director); each drop goes through Blender's own file drop (``WM_OT_drop_import_file``, what
 an OS drop runs) with the pointer moved there first, and the card is answered with simulated clicks and keys at its
-drawn rectangles. A fixture Meshy account and a stand-in generator (``studio_generation.generate`` writes a cone GLB):
+drawn rectangles. A seeded 3D account and a stand-in generator (``studio_generation.generate`` writes a cone GLB):
 no provider, network or credit.
 
 Covered, each with a screenshot: only Angelo's handler takes an image drop in the 3D view (the stock image drop is set
@@ -48,7 +48,7 @@ product_env.clear('DISABLE_DEFAULT_CHAT')
 REPORT = OUT / "photo-drop-gui.json"
 bpy.context.preferences.use_preferences_save = False
 state = {"phase": "boot", "success": False, "checks": {}, "details": {}, "screenshots": [],
-         "fixture": "A fixture Meshy account and a stand-in generator; no provider call, nothing paid"}
+         "fixture": "A fixture 3D account (Meshy; @tripo Tripo) and a stand-in generator; no provider call, nothing paid"}
 checks, details = state["checks"], state["details"]
 started = time.monotonic()
 phase_started = {}
@@ -223,11 +223,17 @@ def tick():
                 bpy.ops.mesh.primitive_cube_add(location=(0, 0, 0))
             cube = bpy.data.objects["Cube"]
             cube.data.materials.clear()
-            record = ui.connections().add("MESHY", "API_KEY", "QA Meshy", group="GENAI")
+            provider = os.environ.get("ANGELO_PHOTO_DROP_QA_3D", "MESHY")   # @tripo: another 3D provider, held out.
+            record = ui.connections().add(provider, "API_KEY", "QA " + provider.title(), group="GENAI")
             ui._memory_keys[record["id"]] = "qa-fixture-key-not-a-real-account"
             ui._api_connections.results[record["id"]] = CheckResult("verified", "Fixture", True,
                                                                      SPECS[record["mode"]]["models"])
             state["account"] = record["id"]
+            # The model that bills on a fresh profile (no Studio choice, no earlier drop): the first ready 3D model
+            # in provider registry order (photo_drop.rst; studio_state.model_options), read from the product, never
+            # named here: a pinned id went red on the unchanged app when the registry's first 3D model changed.
+            state["model"] = next(model["id"] for model in SPECS[record["mode"]]["models"]
+                                  if model.get("kind", SPECS[record["mode"]]["kind"]) == "3D")
             studio_generation.generate = stand_in(Path(state["folder"]) / "cone.glb")
             area, region = view3d()
             with bpy.context.temp_override(window=main_window(), area=area, region=region):
@@ -272,7 +278,7 @@ def tick():
             if not wait(phase, lambda: bool(added_objects()), limit=30):
                 return .3
             check("one_generation_with_the_photo_as_its_reference",
-                  len(calls) == 1 and calls[0][0] == "meshy-7" and calls[0][1] == ["photo.png"], calls)
+                  len(calls) == 1 and calls[0][0] == state["model"] and calls[0][1] == ["photo.png"], calls)
             added = added_objects()
             bpy.context.view_layer.update()
             meshes = [o for o in added if o.type == 'MESH']

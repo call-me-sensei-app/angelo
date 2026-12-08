@@ -15,6 +15,7 @@ from pathlib import Path
 import bpy
 
 from . import job_deadline, job_render_samples, render_extensions, view_scene_check
+from . import job_failure_reports as failure_reports
 from .job_manager import JobStartError
 from .job_runners import SAMPLES as SAMPLE_PATHS, RenderRunner, native
 from .job_settings import DisplayNone
@@ -70,6 +71,7 @@ class LookRunner(RenderRunner):
         if self.window.scene != self.scene:
             raise JobStartError("The look's scene is no longer shown in its window")
         self.admit()
+        failure_reports.discard(self.scene, self.job_type)   # An earlier render's reports: never this look's cause.
         self.handlers_ran = self.extensions.view_python  # Run by the writes below (Auto modes only).
         self.unknown = self.extensions.subscribers is None
         self.check = view_scene_check.SceneCheck(self.window, deep=bool(self.handlers_ran))
@@ -127,7 +129,11 @@ class LookRunner(RenderRunner):
             return "cancelled", "", dict(checked, image=image)  # The manager's reason stands.
         if self.over:
             return "cancelled", "time_budget", dict(checked, image=image)
-        return ("done", "", dict(checked, image=True)) if image else ("failed", NO_IMAGE, dict(checked, image=False))
+        if image:
+            return "done", "", dict(checked, image=True)
+        # Why, in Blender's words: its own reports, as every job kind's failure carries them (job_failure_reports).
+        return "failed", NO_IMAGE, failure_reports.attach(dict(checked, image=False),
+                                                          failure_reports.take(self.scene, self.job_type))
 
     def abandon(self):
         self._restore()

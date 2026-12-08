@@ -35,7 +35,7 @@ class SoundServers(unittest.TestCase):
         (break-it-confine-fixes-b31e34840ca MUST-3)."""
         import sys
         sys.path.insert(0, str(ROOT / "scripts/addons_core"))
-        from angelo_agent.script_confinement_blender import os_startup
+        from angelo_agent.script_confinement_startup import os_startup
         # The list is joined with the host's separator (os.path.join): compared with `/` on every host, so the same
         # check holds on Linux, macOS and Windows (on Windows `/h` and `.asoundrc` join with a backslash).
         def joined(paths):
@@ -54,16 +54,17 @@ class SoundServers(unittest.TestCase):
         else ~/.config): OpenAL Soft's alconfig.cpp reads $XDG_CONFIG_HOME/alsoft.conf on macOS too. macOS listed
         only the home-folder files, so a script's write to $XDG_CONFIG_HOME/alsoft.conf went through (iso-mac's macOS
         run of test_blender_script_confinement: audio_config_write_refused_{pulse,pipewire,alsoft,alsa_xdg}). Only
-        what one platform alone runs at login (Linux's autostart and systemd user folders) differs."""
+        what one platform alone runs at login (a Linux desktop session's places: linux_session_startup) differs."""
         import sys
         sys.path.insert(0, str(ROOT / "scripts/addons_core"))
-        from angelo_agent.script_confinement_blender import os_startup
+        from angelo_agent.script_confinement_startup import linux_session_startup, os_startup
 
         def joined(paths):
             return {path.replace("\\", "/") for path in paths}
         for environ, config in (({}, "/h/.config"), ({"XDG_CONFIG_HOME": "/x"}, "/x")):
             linux = joined(os_startup(environ=environ, platform="linux", home="/h"))
-            login_only = {config + "/autostart", config + "/systemd/user"}
+            login_only = joined(linux_session_startup(environ, "/h", config))
+            self.assertLessEqual({config + "/autostart", config + "/systemd/user"}, login_only)
             self.assertLessEqual(login_only, linux)
             for platform in ("darwin", "freebsd14"):
                 with self.subTest(platform=platform, environ=environ):

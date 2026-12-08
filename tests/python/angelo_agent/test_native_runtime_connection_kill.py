@@ -20,7 +20,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_native_runtime_bindings import A, B, Case, chat  # noqa: E402
-from angelo_agent import runtime_bindings  # noqa: E402
+from angelo_agent import gemini_subscription, runtime_bindings  # noqa: E402
 
 UI = (Path(runtime_bindings.__file__).parent / "ui.py").read_text(encoding="utf-8")
 
@@ -60,10 +60,11 @@ def _namespace(controllers, records=None):
             "_authentication": SimpleNamespace(cancel=lambda scope: None),
             "saved_keys_ui": SimpleNamespace(uses_saved_key=lambda record: False),
             # No connection shares these keys (shared_keys_ui; pinned by test_native_gemini_connection.py).
-            "shared_keys_ui": SimpleNamespace(in_use=lambda identity: False, share=lambda identity: None,
+            "shared_keys_ui": SimpleNamespace(in_use=lambda identity: False, share=lambda identity, check=True: None,
                                               strand=lambda identity: False),
             "worker_consent_lead": SimpleNamespace(changed=lambda: None),
             "preferences_ui": SimpleNamespace(redraw=lambda: None), "RuntimeError": RuntimeError, "Text": str,
+            "gemini_subscription": gemini_subscription,
             "n_": str}
 
 

@@ -29,8 +29,8 @@ def page_fields(card, b):
     b.gap(12)
     b.text_field("field", "locked", extra["locked"], label="Policy", enabled=False)
     b.gap(12)
-    b.select("select", "model", MODELS, extra["model"], open=extra["open"], highlighted=extra["highlighted"],
-             label="Model")
+    b.select("select", "model", MODELS, extra["model"], open=lambda: extra["open"], highlighted=extra["highlighted"],
+             label="Model", close_action="select_close")
     b.gap(120 if extra["open"] else 8)
 
 
@@ -52,6 +52,8 @@ def act(card, action, value, host):
     elif action == "select":
         extra["open"] = not extra["open"]
         extra["highlighted"] = extra["model"]
+    elif action == "select_close":
+        extra["open"] = False
     elif action == "option":
         extra["model"], extra["open"] = value, False
     elif action in {"row", "provider"}:
@@ -138,9 +140,8 @@ def drive_fields(checks, card, state):
     checks["option_hover"] = gui.host()._active.ui.hover == ("option", "astra")
     gui.capture("ui-kit-13-select-open.png")
     gui.key('DOWN_ARROW')
-    gui.key('DOWN_ARROW')
     yield
-    checks["arrows_move_the_highlight"] = extra["highlighted"] == "sol"
+    checks["arrows_move_the_highlight"] = (gui.host()._active.plan.open_select or {}).get("highlighted") == "sol"
     gui.key('RET')
     yield
     checks["return_chooses"] = extra["model"] == "sol" and not extra["open"]

@@ -60,6 +60,7 @@ VkDeviceSize VKStreamingBuffer::update(VKContext &context, const void *data, siz
       static_cast<void *>(static_cast<uint8_t *>(host_buffer.mapped_memory_get()) + start_offset),
       data,
       data_size);
+  host_buffer.flush_mapped_memory();
 
   /* Copy only the written bytes; the alignment padding is uninitialized and may not fit in the
    * buffer. */

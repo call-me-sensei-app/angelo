@@ -251,6 +251,7 @@ class ClaudePrewarmTests(unittest.TestCase):
         self.assertEqual(self.c.provider._transport.effort, "low")
 
     def test_the_same_effort_sends_no_change(self):
+        self.c.set_options(effort="high")
         self.observe(self.c, "Make a cube")
         self.warm(self.c)
         self.send(self.c, "Make a cube")

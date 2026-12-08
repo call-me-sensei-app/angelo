@@ -94,7 +94,13 @@ def root(bpy):
     if bpy.data.filepath:
         found = Path(bpy.data.filepath).parent
     else:
-        base = unsaved_base(bpy)
+        from . import fixed_folders   # Named for Angelo's own writes at startup (a fixed folder, like the library).
+        base = fixed_folders.register(unsaved_base(bpy))
+        if not fixed_folders.registered(base) and fixed_folders.at_startup.get("unsaved_downloads") != base:
+            # Blender's Temporary Files folder changed after a script ran (the review of 9533c52a698, NIT-3): the
+            # new base can no longer be named for Angelo's own writes; the right cause, never "a link".
+            raise Unavailable("Blender's Temporary Files folder changed after a script ran: save the document, or "
+                              "restart Angelo, to download into an unsaved document")
         os.makedirs(base.parent, exist_ok=True)
         _owned(base)
         found = base / _key(bpy)

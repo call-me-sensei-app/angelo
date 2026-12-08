@@ -42,8 +42,7 @@ class FilesCase(unittest.TestCase):
 class AllowListTests(FilesCase):
     def test_admitted_formats_are_sniffed_from_content_not_names(self):
         cases = {"png": f.png(), "jpeg": f.jpeg_header(800, 600), "webp": f.webp_header(640, 480), "glb": f.glb(),
-                 "fbx": f.fbx([("Objects", [], [])]), "obj": f.obj(), "usda": f.USDA,
-                 "usdz": f.usdz([("root.usda", f.USDA)])}
+                 "fbx": f.fbx([("Objects", [], [])]), "obj": f.obj(), "usda": f.USDA}
         for fmt, data in cases.items():
             with self.subTest(fmt=fmt):
                 facts = inspect(self.write(data, "misleading.blend"))
@@ -147,7 +146,8 @@ class FbxTests(FilesCase):
                 def __getattr__(self, name):
                     return getattr(inflater, name)
             return Spy()
-        with unittest.mock.patch.object(files.zlib, "decompressobj", spy):
+        from angelo_agent import fbx_binary_scan   # The binary FBX walk inflates its arrays there.
+        with unittest.mock.patch.object(fbx_binary_scan.zlib, "decompressobj", spy):
             self.refused(f.fbx(bomb), "doesn't match its declared size")
         self.assertEqual(inflated, [81], "at most the declared length plus one byte is ever inflated")
 
@@ -179,20 +179,48 @@ class FbxTests(FilesCase):
 class ObjAndUsdzTests(FilesCase):
     def test_obj_material_libraries_must_be_bare_names(self):
         inspect(self.write(f.obj()))
-        for line in ("mtllib ../../materials.mtl\n", "mtllib /etc/passwd\n", "mtllib C:\\x.mtl\n", "mtllib a b/c.mtl\n"):
+        for line in ("mtllib ../../materials.mtl\n", "mtllib /etc/passwd\n", "mtllib C:\\x.mtl\n", "mtllib a b/c.mtl\n",
+                     "\r\x1fmtllib\x1e../finish.mtl\r\n", "mtllib\\\r\n ../walls.mtl\n",
+                     'mtllib "panels/wood finish.mtl"\r\n', "mtllib panels\\ \r\n /finish.mtl\n",
+                     "mtllib \\ \n\\\n//server/materials.mtl", "mtllib .\n"):
             with self.subTest(line=line):
                 self.refused(f.obj(line), "points at material files elsewhere")
 
-    def test_usdz_entries_are_stored_relative_and_bounded(self):
-        facts = inspect(self.write(f.usdz([("root.usda", f.USDA), ("textures/a.png", f.png())])))
-        self.assertEqual(facts["layers"], ["root.usda"])
-        self.refused(f.usdz([("root.usda", f.USDA)], compress=True), "isn't a valid package")
-        self.refused(f.usdz([("root.usda", f.USDA), ("../escape.png", f.png())]), "isn't a valid package")
-        self.refused(f.usdz([("root.usda", f.USDA), ("/abs.png", f.png())]), "isn't a valid package")
-        self.refused(f.usdz([("root.usda", f.USDA), ("textures/big.png", f.png_header(20000, 2))]),
-                     "A texture in this USDZ file is 20000 x 2")
-        self.refused(f.usdz([("root.usda", f.USDA)] + [("t%d.png" % n, f.png_header(8000, 8000)) for n in range(5)]),
-                     "embedded textures total more than 268 megapixels")
+    def test_obj_accepts_native_bare_names_and_continuations(self):
+        for line in ('mtllib "bare finish.mtl"\r\n', " \tmtllib\\\r\nfinish.mtl\n",
+                     "# continued comment \\\nmtllib panels/ignored.mtl\n", "mtllib finish.mtl"):
+            with self.subTest(line=line):
+                self.assertEqual(inspect(self.write(f.obj(line)))["format"], "obj")
+        self.assertEqual(inspect(self.write(f.obj().replace(b"\nv ", b"\nv\t")))["format"], "obj")
+
+    def test_obj_recognizes_a_vertex_continuation_at_the_header_limit(self):
+        prefix = b"#" + b" " * 65525 + b"\nv 0\\\n"
+        model = prefix + b" 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
+        self.assertEqual(inspect(self.write(model))["format"], "obj")
+
+    def test_obj_material_scan_matches_the_whole_keyword(self):
+        # Unknown statements are outside the header recognizer's statement list.
+        files._check_obj(self.write(f.obj("mtllib_suffix panels/ignored.mtl\n")))
+
+    def test_obj_material_scan_covers_signed_char_whitespace(self):
+        # The header recognizes the common syntax. The full scan also checks
+        # signed-char syntax, which could occur anywhere in a recognized file.
+        with self.assertRaisesRegex(Refused, "points at material files elsewhere"):
+            files._check_obj(self.write(f.obj() + b"\x80mtllib\xff../finish.mtl\n"))
+
+    def test_usdz_is_refused_as_soon_as_its_local_header_is_recognized(self):
+        from angelo_agent.one_file_feedback import USDZ
+        from angelo_agent.refusal_codes import refusal_details
+        archive = f.usdz([("root.usda", f.USDA)])
+        # Only the local ZIP header and filename remain. No directory or entry can be opened.
+        with self.assertRaises(Refused) as caught:
+            inspect(self.write(archive[:30 + len("root.usda")]))
+        self.assertEqual(refusal_details(caught.exception), {"reason": USDZ})
+
+    def test_one_file_glb_refuses_scene_wide_material_variants(self):
+        document = {"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_variants"],
+                    "extensions": {"KHR_materials_variants": {"variants": [{"name": "Warm"}]}}}
+        self.refused(f.glb(document), "without material variants")
 
 
 class ImporterReadsTests(FilesCase):

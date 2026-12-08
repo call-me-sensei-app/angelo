@@ -58,7 +58,7 @@ class MergeScanTest(unittest.TestCase):
         self.secret = str(self.state / "sessions" / "chat.json")
         patches = [mock.patch.object(private_roots, "registered", return_value=[]),
                    mock.patch.object(private_roots, "families", return_value=[]),
-                   mock.patch.object(worker_merge_paths, "_workspace", return_value=self.state / "workspace")]
+                   mock.patch.object(worker_merge_paths, "_workspaces", return_value=[self.state / "workspace"])]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)

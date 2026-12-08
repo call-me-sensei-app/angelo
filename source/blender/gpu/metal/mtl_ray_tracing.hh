@@ -49,9 +49,14 @@ class MTLTopLevelAS : public TopLevelAS {
 
   id<MTLAccelerationStructure> acceleration_structure_ = nil;
   Vector<Instance> instances_;
+  /* Retained handles of the BLASes referenced by the latest built TLAS so make_resident() never
+   * dereferences raw BottomLevelAS pointers that may be freed by batch cache eviction. */
+  Vector<id<MTLAccelerationStructure>> resident_blas_handles_;
   bool is_dirty_ = true;
   /* Full rebuild needed (topology changed); otherwise a transform update can refit in place. */
   bool needs_rebuild_ = true;
+
+  void release_resident_blas_handles();
 
  public:
   MTLTopLevelAS(const char *name);
@@ -61,6 +66,10 @@ class MTLTopLevelAS : public TopLevelAS {
   void update_instance(InstanceID instance_id, const float4x4 &mat, uint8_t mask) override;
   void build() override;
   void bind(int slot) override;
+  bool is_valid() const override
+  {
+    return acceleration_structure_ != nil && !is_dirty_;
+  }
 
   id<MTLAccelerationStructure> acceleration_structure() const
   {
@@ -73,8 +82,7 @@ class MTLTopLevelAS : public TopLevelAS {
     if (acceleration_structure_ != nil) {
       enc.use_resource(acceleration_structure_, MTLResourceUsageRead);
     }
-    for (const Instance &inst : instances_) {
-      id<MTLAccelerationStructure> blas = inst.blas->acceleration_structure();
+    for (id<MTLAccelerationStructure> blas : resident_blas_handles_) {
       if (blas != nil) {
         enc.use_resource(blas, MTLResourceUsageRead);
       }

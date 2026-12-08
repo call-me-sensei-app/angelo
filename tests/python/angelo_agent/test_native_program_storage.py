@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
-from angelo_agent import program_storage as storage, native_programs as native, program_admission as admission
+from angelo_agent import program_cleanup, program_storage as storage, native_programs as native, program_admission as admission
 from angelo_agent.program_jobs import ProgramError, ProgramJob, WriterLease
 from angelo_agent.program_dependencies import SuspendedStage
 
@@ -79,7 +79,7 @@ class Backend(storage.ProgramStorageMixin):
 
     @property
     def cleanup_pending(self):
-        return storage.has_pending_cleanup()
+        return program_cleanup.has_pending_cleanup()
 
 
 class StorageTests(unittest.TestCase):
@@ -103,11 +103,15 @@ class StorageTests(unittest.TestCase):
                                    data=SimpleNamespace(batch_remove=self.batch_remove, scenes=MainCollection()))
         self.patches = contextlib.ExitStack()
         self.patches.enter_context(patch.object(storage, "_bpy", return_value=self.bpy))
-        self.patches.enter_context(patch.object(storage, "_main_ids", side_effect=lambda: dict(self.current)))
+        self.patches.enter_context(patch.object(program_cleanup, "_bpy", return_value=self.bpy))
+        self.patches.enter_context(patch.object(storage, "_main_ids", side_effect=lambda: {
+            block.session_uid: block for block in self.current.values()}))
+        self.patches.enter_context(patch.object(program_cleanup, "_main_ids", side_effect=lambda: {
+            block.session_uid: block for block in self.current.values()}))
         self.patches.enter_context(patch.object(storage, "_data_collections", return_value=[collection]))
         self.addCleanup(self.patches.close)
-        self.addCleanup(storage._pending_cleanup.clear)
-        storage._pending_cleanup.clear()
+        self.addCleanup(program_cleanup._pending_cleanup.clear)
+        program_cleanup._pending_cleanup.clear()
 
     def remove(self, block, **_kwargs):
         pointer = block.as_pointer()
@@ -133,14 +137,14 @@ class StorageTests(unittest.TestCase):
     def assert_retained(self):
         self.assertFalse(self.first.alive)
         self.assertTrue(self.original.alive)
-        retained = {pointer: identity for record in storage._pending_cleanup.values() for pointer, identity in record.items()}
-        self.assertEqual(retained, {2: (20, "SCENE")})
+        retained = {uid: kind for record in program_cleanup._pending_cleanup.values() for uid, kind in record.items()}
+        self.assertEqual(retained, {20: "SCENE"})
         with self.assertRaisesRegex(ProgramError, "blocked"):
-            storage.require_cleanup_complete()
+            program_cleanup.require_cleanup_complete()
         with patch.object(native, "_bpy", return_value=self.bpy):
             self.assertTrue(native.runtime_is_staging())  # No scene tag is needed to retain the gate.
         self.batch_failure = False
-        self.assertFalse(storage.cleanup_pending())
+        self.assertFalse(program_cleanup.cleanup_pending())
         self.assertEqual(set(self.current), {3})
 
     def test_remove_ids_captures_before_native_removal_partial_failure(self):
@@ -152,29 +156,27 @@ class StorageTests(unittest.TestCase):
         self.assert_retained()
 
     def test_clean_teardown_maps_main_once_and_verifies_once(self):
-        storage._main_ids.reset_mock()
-        result = self.backend._remove_stage_ids(self.stage, keep={3})
+        program_cleanup._main_ids.reset_mock()
+        result = self.backend._remove_stage_ids(self.stage, keep={self.original.session_uid})
         self.assertIsNone(result)
-        self.assertEqual(storage._main_ids.call_count, 2)  # Was six with two nested post-checks each.
+        self.assertEqual(program_cleanup._main_ids.call_count, 2)  # Was six with two nested post-checks each.
         self.assertEqual(set(self.current), {3})
         self.assertEqual(self.batch_calls, [])
-        self.assertFalse(storage._pending_cleanup)
+        self.assertFalse(program_cleanup._pending_cleanup)
 
     def test_outer_guard_still_checks_a_remover_that_returns_without_removing(self):
         self.batch_failure = False
         with patch.object(self.backend, "_remove_ids", return_value=None):
-            self.backend._remove_stage_ids(self.stage, keep={3})
+            self.backend._remove_stage_ids(self.stage, keep={self.original.session_uid})
         self.assertEqual(self.batch_calls, [[1, 2]])
         self.assertEqual(set(self.current), {3})
         self.assertTrue(self.original.alive)
 
-    def test_ownership_check_reads_identity_only_for_captured_pointers(self):
-        reads = []
-        uid = FakeID.session_uid
-        with patch.object(FakeID, "session_uid", property(lambda block: reads.append(block.pointer) or uid.fget(block))):
-            owned = storage._owned_cleanup_ids({2: (20, "SCENE")})
-        self.assertEqual(list(owned), [2])
-        self.assertEqual(set(reads), {2})  # IDs 1 and 3 were never captured, so never read.
+    def test_ownership_check_uses_main_inventory_session_numbers(self):
+        inventory = {block.session_uid: block for block in self.current.values()}
+        with patch.object(program_cleanup, "_main_ids", return_value=inventory):
+            self.assertEqual(program_cleanup._owned_cleanup_ids({20: "SCENE"}), {20: self.second})
+            self.assertEqual(program_cleanup._owned_cleanup_ids({20: "MESH"}), {})
 
     def test_removal_uses_the_typed_main_collection_and_skips_embedded_ids(self):
         typed = []
@@ -211,7 +213,7 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.batch_calls, [[1, 2]])
         self.assertEqual(set(self.current), {3})
         self.assertTrue(self.original.alive and embedded.alive)
-        self.assertFalse(storage.has_pending_cleanup())
+        self.assertFalse(program_cleanup.has_pending_cleanup())
 
     def test_large_scene_partial_batch_failure_keeps_exact_survivors(self):
         self.bpy.data.collections = MainCollection([None] * 256)
@@ -233,7 +235,7 @@ class StorageTests(unittest.TestCase):
     def test_stage_outer_guard_survives_overridden_partial_remover(self):
         with patch.object(self.backend, "_remove_ids", side_effect=self.partial_override):
             with self.assertRaisesRegex(ProgramError, "AFTER first"):
-                self.backend._remove_stage_ids(self.stage, keep={3})
+                self.backend._remove_stage_ids(self.stage, keep={self.original.session_uid})
         self.assert_retained()
 
     def test_cancel_can_release_job_but_not_teardown_ownership(self):
@@ -266,7 +268,7 @@ class StorageTests(unittest.TestCase):
     def test_preview_context_does_not_lose_failed_inspection_cleanup(self):
         record = {"backend": self.backend, "binding": {}, "stage": "retained private bundle"}
         self.backend.resume_stage = lambda _: self.stage
-        window = SimpleNamespace(as_pointer=lambda: 123)
+        window = SimpleNamespace(as_pointer=lambda: 123, session_uid=123)
         with patch.object(native.PREVIEWS, "get", return_value=record), patch.object(self.backend, "_remove_ids", side_effect=self.partial_override):
             with self.assertRaisesRegex(ProgramError, "AFTER first"):
                 with native.preview_context(str(uuid.uuid4()), window=window) as stage:
@@ -296,12 +298,12 @@ class StorageTests(unittest.TestCase):
         self.assert_retained()
 
     def test_pointer_reuse_and_type_reuse_never_delete_unowned_main_ids(self):
-        storage.retain_cleanup({2: (20, "SCENE")})
+        program_cleanup.retain_cleanup({20: "SCENE"})
         self.second._uid = 21
-        self.assertFalse(storage.cleanup_pending())
+        self.assertFalse(program_cleanup.cleanup_pending())
         self.assertTrue(self.second.alive)
-        storage.retain_cleanup({2: (21, "MESH")})
-        self.assertFalse(storage.cleanup_pending())
+        program_cleanup.retain_cleanup({21: "MESH"})
+        self.assertFalse(program_cleanup.cleanup_pending())
         self.assertTrue(self.second.alive)
         self.assertFalse(self.batch_calls)
 
@@ -310,12 +312,12 @@ class StorageTests(unittest.TestCase):
         current = FakeID(4, 'SpotLight')
         old.id_type = current.id_type = 'LIGHT'
         self.current[4] = current
-        identities = storage.cleanup_identities([old])
-        self.assertEqual(identities, {4: (40, 'LIGHT')})
-        self.assertIs(storage._owned_cleanup_ids(identities)[4], current)
-        storage.retain_cleanup(identities)
+        identities = program_cleanup.cleanup_identities([old])
+        self.assertEqual(identities, {40: 'LIGHT'})
+        self.assertIs(program_cleanup._owned_cleanup_ids(identities)[40], current)
+        program_cleanup.retain_cleanup(identities)
         self.batch_failure = False
-        self.assertFalse(storage.cleanup_pending())
+        self.assertFalse(program_cleanup.cleanup_pending())
         self.assertFalse(current.alive)
         self.assertTrue(self.original.alive)
 
@@ -324,8 +326,8 @@ class StorageTests(unittest.TestCase):
         old.id_type = 'LIGHT'
         current = FakeID(4, 'Mesh')
         self.current[4] = current
-        storage.retain_cleanup(storage.cleanup_identities([old]))
-        self.assertFalse(storage.cleanup_pending())
+        program_cleanup.retain_cleanup(program_cleanup.cleanup_identities([old]))
+        self.assertFalse(program_cleanup.cleanup_pending())
         self.assertTrue(current.alive)
         self.assertFalse(self.batch_calls)
 
@@ -335,13 +337,16 @@ class StorageTests(unittest.TestCase):
             with self.assertRaises(ProgramError) as failure:
                 self.backend._remove_stage_ids(self.stage, keep=set())
         self.assertFalse(failure.exception.cleanup_pending)
-        self.assertFalse(storage.has_pending_cleanup())
+        self.assertFalse(program_cleanup.has_pending_cleanup())
         self.assertEqual(set(self.current), {3})
 
     def test_admission_rejects_nested_and_embedded_custom_id_links(self):
         class Holder:
             bl_rna = SimpleNamespace(identifier="Holder", properties=[])
             def as_pointer(self):
+                return id(self)
+            @property
+            def session_uid(self):   # A session number, as Blender's own.
                 return id(self)
             def keys(self):
                 return self.values.keys()

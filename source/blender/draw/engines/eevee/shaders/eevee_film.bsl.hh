@@ -756,8 +756,12 @@ struct Film {
   }
 
   /* Returns resolved final color. */
-  void store_combined(
-      FilmSample dst, int2 src_texel, float4 color, float color_weight, float4 &display)
+  void store_combined(FilmSample dst,
+                      int2 src_texel,
+                      float4 color,
+                      float color_weight,
+                      float4 &display,
+                      float4 &out_sample_linear)
   {
     if (combined_id == -1) {
       return;
@@ -768,6 +772,12 @@ struct Film {
 
     /* Undo the weighting to get final spatially-filtered color. */
     color_src = color / color_weight;
+    const bool valid_weight = ((floatBitsToUint(color_weight) & 0x7F800000u) != 0x7F800000u) &&
+                              (color_weight > 0.0f);
+    out_sample_linear = valid_weight ?
+                            float4(colorspace::scene_linear_from_YCoCg(color_src.rgb),
+                                   color_src.a) :
+                            float4(uintBitsToFloat(0x7FC00000u));
 
     if (use_reprojection) {
       /* Interactive accumulation. Do reprojection and Temporal Anti-Aliasing. */
@@ -985,12 +995,16 @@ struct Film {
   /** \} */
 
   /** NOTE: out_depth is scene linear depth from the camera origin. */
-  void process_render_sample(int2 texel_film, float4 &out_color, float &out_depth)
+  void process_render_sample(int2 texel_film,
+                             float4 &out_color,
+                             float &out_depth,
+                             float4 &out_sample_linear)
   {
     const UniformData &uni = uniforms.uniform_buf;
 
     out_color = float4(0.0f);
     out_depth = 0.0f;
+    out_sample_linear = float4(0.0f);
 
     FilmSample panoramic_samples[FILM_PANORAMIC_SAMPLE_LEN];
     float panoramic_weight = 0.0f;
@@ -1047,7 +1061,7 @@ struct Film {
         sample_accum_combined(src, combined_accum, weight_accum);
       }
       /* NOTE: src.texel is center texel in incoming data buffer. */
-      store_combined(dst, src.texel, combined_accum, weight_accum, out_color);
+      store_combined(dst, src.texel, combined_accum, weight_accum, out_color, out_sample_linear);
     }
 
     if (flag_test(enabled_categories, PASS_CATEGORY_DATA)) {
@@ -1369,7 +1383,8 @@ void accumulate_or_display_frag([[resource_table]] const FilmDisplay &srt,
     }
   }
   else {
-    film.process_render_sample(texel_film, frag_out.color, out_depth);
+    float4 unused_sample_linear;
+    film.process_render_sample(texel_film, frag_out.color, out_depth, unused_sample_linear);
   }
 
   out_depth = views.get(0).depth_view_to_screen(-out_depth);
@@ -1420,22 +1435,177 @@ void display_frag([[resource_table]] Film &film,
   out_depth = saturate(out_depth);
 }
 
+struct FilmAdaptive {
+  [[storage(0, read_write)]] float4 (&adaptive_stats_buf)[];
+  [[storage(1, read)]] const uint (&adaptive_tile_in_buf)[];
+  [[storage(2, write)]] uint (&adaptive_tile_out_buf)[];
+  [[storage(3, read_write)]] uint (&adaptive_active_tiles_buf)[];
+  [[storage(4, read)]] const uint (&adaptive_sss_tile_buf)[];
+
+  [[shared]] uint tile_active_pixel_count;
+  [[shared]] uint tile_severe_pixel;
+};
+
+/* Metal fast-math-safe finiteness checks via IEEE-754 exponent bits (cannot be folded away). */
+bool adaptive_is_finite(float x)
+{
+  return (floatBitsToUint(x) & 0x7F800000u) != 0x7F800000u;
+}
+
+bool adaptive_is_finite4(float4 v)
+{
+  return adaptive_is_finite(v.x) && adaptive_is_finite(v.y) && adaptive_is_finite(v.z) &&
+         adaptive_is_finite(v.w);
+}
+
 /* Accumulate sample result. */
 [[compute, local_size(FILM_GROUP_SIZE, FILM_GROUP_SIZE)]]
 void accumulate_comp([[resource_table]] Film &film,
+                     [[resource_table]] FilmAdaptive &adaptive,
                      [[resource_table]] const Uniform &uni,
-                     [[global_invocation_id]] const uint3 global_id)
+                     [[work_group_id]] const uint3 group_id,
+                     [[global_invocation_id]] const uint3 global_id,
+                     [[local_invocation_index]] const uint local_index)
 {
   int2 texel_film = int2(global_id.xy);
   /* Not used. */
   float4 out_color;
   float out_depth;
+  float4 sample_linear = float4(0.0f);
 
-  if (any(greaterThanEqual(texel_film, uni.uniform_buf.film.extent))) {
+  const int adaptive_n = uni.uniform_buf.film.adaptive_sample_index;
+  if (adaptive_n <= 0) {
+    if (any(greaterThanEqual(texel_film, uni.uniform_buf.film.extent))) {
+      return;
+    }
+    film.process_render_sample(texel_film, out_color, out_depth, sample_linear);
     return;
   }
 
-  film.process_render_sample(texel_film, out_color, out_depth);
+  const int2 tile_extent = uni.uniform_buf.film.adaptive_tile_extent;
+  const int2 tile_co = int2(group_id.xy);
+  const int tile_idx = tile_co.y * tile_extent.x + tile_co.x;
+
+  if (local_index == 0u) {
+    adaptive.tile_active_pixel_count = 0u;
+    adaptive.tile_severe_pixel = 0u;
+  }
+  barrier();
+
+  const uint prev_state = (adaptive_n > 1) ? adaptive.adaptive_tile_in_buf[tile_idx] : 0u;
+  const bool in_bounds = all(lessThan(texel_film, uni.uniform_buf.film.extent));
+
+  if (prev_state >= 1u) {
+    if (in_bounds) {
+      film.copy_history(texel_film, out_color, out_depth);
+    }
+  }
+  else if (in_bounds) {
+    film.process_render_sample(texel_film, out_color, out_depth, sample_linear);
+
+    const int stats_base = (texel_film.y * uni.uniform_buf.film.extent.x + texel_film.x) * 2;
+    if (!adaptive_is_finite4(sample_linear)) {
+      /* Fail safe on non-finite sample (NaN/Inf or zero/non-finite weight): keep tile active. */
+      atomicOr(adaptive.tile_severe_pixel, 1u);
+    }
+    else {
+      /* Log-tone-mapped perceptual RGB + linear Alpha: preserves sensitivity on HDR highlights,
+       * midtones, shadows, AND dark silhouettes on Transparent Film. */
+      float3 rgb = max(sample_linear.rgb, float3(0.0f));
+      float alpha = saturate(sample_linear.a);
+      float4 c = float4(log2(float3(1.0f) + rgb), alpha);
+
+      float4 st0 = (adaptive_n == 1) ? float4(0.0f) : adaptive.adaptive_stats_buf[stats_base];
+      float4 st1 = (adaptive_n == 1) ? float4(0.0f) : adaptive.adaptive_stats_buf[stats_base + 1];
+      bool state_corrupted = false;
+      if (adaptive_n > 1 &&
+          (!adaptive_is_finite4(st0) || !adaptive_is_finite(st1.x) || !adaptive_is_finite(st1.y)))
+      {
+        st0 = float4(0.0f);
+        st1 = float4(0.0f);
+        state_corrupted = true;
+      }
+
+      const float inv_n = 1.0f / float(adaptive_n);
+      float4 delta = c - st0;
+      st0 += delta * inv_n;
+      float4 delta2 = c - st0;
+      st1.x += dot(delta.rgb, delta2.rgb);
+      st1.y += delta.a * delta2.a;
+      adaptive.adaptive_stats_buf[stats_base] = st0;
+      adaptive.adaptive_stats_buf[stats_base + 1] = st1;
+
+      if (state_corrupted || adaptive_n < uni.uniform_buf.film.adaptive_min_samples) {
+        atomicOr(adaptive.tile_severe_pixel, 1u);
+      }
+      else {
+        const float threshold_sq = uni.uniform_buf.film.adaptive_threshold_sq;
+        const float se_rgb_sq = st1.x * inv_n / (3.0f * float(adaptive_n - 1));
+        const float se_a_sq = st1.y * inv_n / float(adaptive_n - 1);
+        const float se_sq = max(se_rgb_sq, se_a_sq);
+        const float step_rgb_sq = dot(delta.rgb, delta.rgb) * (inv_n * inv_n) * (1.0f / 3.0f);
+        const float step_a_sq = (delta.a * delta.a) * (inv_n * inv_n);
+        const float step_sq = max(step_rgb_sq, step_a_sq);
+
+        /* Inverted comparisons so any NaN/Inf fails safe (keeps tile active & severe). */
+        const bool severe = !(adaptive_is_finite(se_sq) && (se_sq <= threshold_sq * 9.0f));
+        const bool se_ok = adaptive_is_finite(se_sq) && (se_sq <= threshold_sq);
+        const bool step_ok = adaptive_is_finite(step_sq) && (step_sq <= threshold_sq * 0.25f);
+        if (severe) {
+          atomicOr(adaptive.tile_severe_pixel, 1u);
+        }
+        else if (!se_ok || !step_ok) {
+          atomicAdd(adaptive.tile_active_pixel_count, 1u);
+        }
+      }
+    }
+  }
+
+  barrier();
+
+  if (local_index == 0u) {
+    /* Scale the 4-pixel active tolerance by in-bounds pixel count so small partial edge/corner
+     * tiles cannot retire when 100% of their valid pixels are noisy. */
+    const int2 tile_origin = tile_co * FILM_GROUP_SIZE;
+    const int2 tile_valid_dim = max(
+        min(uni.uniform_buf.film.extent - tile_origin, int2(FILM_GROUP_SIZE)), int2(0));
+    const uint valid_pixels = uint(tile_valid_dim.x * tile_valid_dim.y);
+    const uint allowed_active_pixels = (valid_pixels * 4u) / 256u;
+    const bool tile_active = (adaptive.tile_severe_pixel != 0u) ||
+                             (adaptive.tile_active_pixel_count > allowed_active_pixels);
+    if (tile_active) {
+      adaptive.adaptive_tile_out_buf[tile_idx] = 0u;
+      if (adaptive_n >= uni.uniform_buf.film.adaptive_min_samples) {
+        atomicAdd(adaptive.adaptive_active_tiles_buf[0], 1u);
+        if (adaptive.tile_severe_pixel != 0u) {
+          atomicAdd(adaptive.adaptive_active_tiles_buf[1], 1u);
+        }
+      }
+    }
+    else {
+      /* Transition to state 2 (safe to skip GPU shading) only when this tile and all 8
+       * surrounding tiles were already converged on the previous sample, no SSS halo protects
+       * this tile, AND the next sample refreshes the GBuffer stencil classification
+       * (adaptive_allow_skip_promote != 0). Revoke skip state immediately if SSS marks this tile
+       * on any sample. */
+      const bool sss_protected = (adaptive.adaptive_sss_tile_buf[tile_idx] != 0u);
+      bool can_skip = (prev_state >= 2u) && !sss_protected;
+      if (!can_skip && !sss_protected && (prev_state >= 1u) &&
+          (uni.uniform_buf.film.adaptive_allow_skip_promote != 0))
+      {
+        can_skip = true;
+        for (int dy = -1; dy <= 1; dy++) {
+          for (int dx = -1; dx <= 1; dx++) {
+            int2 nc = clamp(tile_co + int2(dx, dy), int2(0), tile_extent - 1);
+            if (adaptive.adaptive_tile_in_buf[nc.y * tile_extent.x + nc.x] == 0u) {
+              can_skip = false;
+            }
+          }
+        }
+      }
+      adaptive.adaptive_tile_out_buf[tile_idx] = can_skip ? 2u : 1u;
+    }
+  }
 }
 
 /* The combined pass is stored into its own 2D texture with a format of

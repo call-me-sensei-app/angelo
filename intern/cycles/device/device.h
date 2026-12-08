@@ -216,6 +216,9 @@ class Device {
     return true;
   }
 
+  /* Wait up to timeout_ms milliseconds for device readiness state to change. */
+  virtual void wait_ready(int timeout_ms) const;
+
   /* GPU device only functions.
    * These may not be used on CPU or multi-devices. */
 

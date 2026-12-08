@@ -171,7 +171,7 @@ def _transfer_values(live, private, mapping, journal):
             continue  # An absent optional struct (hair dynamics never enabled).
         value = _plain(source, prop)
         if prop.type == "POINTER" and value is not None:
-            value = mapping.get(value.as_pointer(), value)
+            value = mapping.get(int(value.session_uid), value) if hasattr(value, "session_uid") else value
         current = _plain(holder, prop)
         if current == value:
             continue

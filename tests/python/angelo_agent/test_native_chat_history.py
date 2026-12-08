@@ -119,7 +119,7 @@ class HistoryTests(unittest.TestCase):
                          old_positions[anchor] - 1000 - 100)
 
     def test_editors_have_independent_pages_offsets_and_cleanup(self):
-        a, b = SimpleNamespace(as_pointer=lambda: 10), SimpleNamespace(as_pointer=lambda: 20)
+        a, b = SimpleNamespace(as_pointer=lambda: 10, session_uid=10), SimpleNamespace(as_pointer=lambda: 20, session_uid=20)
         views = {10: {"session": "chat"}, 20: {"session": "chat"}}
         messages = list(range(1000))
         for view in views.values():
@@ -211,7 +211,8 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(state["history_fragments"], 1)
 
     def test_first_latest_controls_include_pixel_endpoints(self):
-        view = SimpleNamespace(BG=None, TEXT=None, MUTED=None, shape=lambda *args: None, text=lambda *args: None)
+        view = SimpleNamespace(BG=None, TEXT=None, MUTED=None, shape=lambda *args: None, text=lambda *args: None,
+                               elide=lambda value, *_: value)
         state = {"history_range": (840, 1000, 1000), "history_scroll": 500, "max_scroll": 1000, "hits": []}
         chat_history.draw(view, state, 400, 700)
         self.assertTrue(any(action == "history" and value == "latest" for rect, action, value in state["hits"]))

@@ -14,15 +14,19 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "BKE_angelo_document_resume.hh"
+#include "BKE_angelo_free_watch.hh"
 #include "BKE_node_tree_update.hh"
 #include "CLG_log.h"
 
 #include "MEM_guardedalloc.h"
 
 #include "DNA_ID.h"
+#include "DNA_anim_types.h"
 #include "DNA_collection_types.h"
 #include "DNA_gpencil_legacy_types.h"
 #include "DNA_key_types.h"
+#include "DNA_node_types.h"
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
 #include "DNA_space_types.h"
@@ -44,7 +48,9 @@
 #include "RNA_access.hh"
 #include "RNA_prototypes.hh"
 
+#include "BKE_anim_data.hh"
 #include "BKE_callbacks.hh"
+#include "BKE_collection.hh"
 #include "BKE_idtype.hh"
 #include "BKE_key.hh"
 #include "BKE_layer.hh"
@@ -58,7 +64,10 @@
 #include "BKE_main_namemap.hh"
 #include "BKE_material.hh"
 #include "BKE_mesh_legacy_convert.hh"
+#include "BKE_nla.hh"
+#include "BKE_node.hh"
 #include "BKE_object.hh"
+#include "BKE_particle.h"
 #include "BKE_report.hh"
 #include "BKE_rigidbody.h"
 #include "BKE_scene.hh"
@@ -370,7 +379,18 @@ void BKE_blendfile_link_append_context_init_done(BlendfileLinkAppendContext *lap
 
   PointerRNA ctx_ptr = RNA_pointer_create_discrete(nullptr, RNA_BlendImportContext, lapp_context);
   PointerRNA *pointers[1] = {&ctx_ptr};
+  /* Angelo: the link or append resumes in the document and the scene it instantiates into. A
+   * blend_import_pre handler never replaces the document (BKE_angelo_document_resume.hh); one that
+   * removes the scene leaves nothing to instantiate into, as with no scene
+   * (BKE_angelo_free_watch.hh). */
+  const bke::angelo::DocumentResumeScope resume_scope;
+  const bke::angelo::FreeWatch scene_watch(lapp_context->params->context.scene);
   BKE_callback_exec(lapp_context->params->bmain, pointers, 1, BKE_CB_EVT_BLENDIMPORT_PRE);
+  if (scene_watch.freed()) {
+    lapp_context->params->context.scene = nullptr;
+    lapp_context->params->context.view_layer = nullptr;
+    lapp_context->params->context.v3d = nullptr;
+  }
 }
 
 void BKE_blendfile_link_append_context_finalize(BlendfileLinkAppendContext *lapp_context)
@@ -414,6 +434,8 @@ void BKE_blendfile_link_append_context_finalize(BlendfileLinkAppendContext *lapp
 /* Struct gathering all required data to handle instantiation of loose data-blocks. */
 struct LooseDataInstantiateContext {
   BlendfileLinkAppendContext *lapp_context;
+  /** Angelo: where a refused placement is reported (may be null). */
+  ReportList *reports = nullptr;
 
   /* The collection in which to add loose collections/objects. */
   Collection *target_collection;
@@ -529,6 +551,32 @@ static void loose_data_instantiate_ensure_target_collection(
   }
 }
 
+/**
+ * Angelo: where to place something that shows `shows` (an object's instance collection, or a
+ * collection placed as a child or instanced by a new empty) instead of `target`: `target` unless
+ * `target` is inside what it shows (#BKE_collection_shows), as appending with Re-Use Local Data or
+ * pasting back data whose links resolve to the destination's own collections can make it. Then the
+ * scene's own collection, if it is editable and not inside what it shows either (an empty may
+ * instance the scene's collection itself); else nullptr: nowhere is safe and it is not placed.
+ * The collection API would refuse the add and leave it in no collection, or (an instancing empty)
+ * close the cycle, and evaluating it recursed without end.
+ */
+static Collection *angelo_placement_target(const Scene *scene,
+                                           Collection *target,
+                                           const Collection *shows)
+{
+  if (shows == nullptr || !BKE_collection_shows(shows, target)) {
+    return target;
+  }
+  Collection *root = scene->master_collection;
+  if (root == target || !BKE_collection_is_content_editable(root) ||
+      BKE_collection_shows(shows, root))
+  {
+    return nullptr;
+  }
+  return root;
+}
+
 static void loose_data_instantiate_object_base_instance_init(Main *bmain,
                                                              Collection *collection,
                                                              Object *ob,
@@ -536,7 +584,8 @@ static void loose_data_instantiate_object_base_instance_init(Main *bmain,
                                                              ViewLayer *view_layer,
                                                              const View3D *v3d,
                                                              const int flag,
-                                                             bool set_active)
+                                                             bool set_active,
+                                                             ReportList *reports = nullptr)
 {
   /* Auto-select and appending. */
   if ((flag & FILE_AUTOSELECT) && ((flag & FILE_LINK) == 0)) {
@@ -545,9 +594,28 @@ static void loose_data_instantiate_object_base_instance_init(Main *bmain,
     ob->visibility_flag &= ~(OB_HIDE_VIEWPORT | OB_HIDE_SELECT);
   }
 
+  /* Angelo: never inside what the object itself shows (#angelo_placement_target). */
+  collection = angelo_placement_target(scene, collection, ob->instance_collection);
+  if (collection == nullptr) {
+    BKE_reportf(reports,
+                RPT_WARNING,
+                "Object '%s' was not placed: it instances what shows every collection that could "
+                "hold it, a dependency cycle",
+                ob->id.name + 2);
+    return;
+  }
   BKE_collection_object_add(bmain, collection, ob);
   BKE_view_layer_synced_ensure(*bmain, scene, view_layer);
   Base *base = BKE_view_layer_base_find(view_layer, ob);
+
+  /* Not common, but might happen when e.g. pasting data which _links_ from the _current local
+   * blendfile_, in case e.g. this would add an empty instantiating the active local collection.
+   *
+   * See also eBLOLibLinkFlags::BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES.
+   */
+  if (!base) {
+    return;
+  }
 
   if (v3d != nullptr) {
     base->local_view_bits |= v3d->local_view_uid;
@@ -717,7 +785,18 @@ static void loose_data_instantiate_collection_process(
     }
 
     loose_data_instantiate_ensure_target_collection(instantiate_context);
-    Collection *target_collection = instantiate_context->target_collection;
+    /* Angelo: never inside what the collection shows, as a child or through the empty that will
+     * instance it (#angelo_placement_target). */
+    Collection *target_collection = angelo_placement_target(
+        scene, instantiate_context->target_collection, collection);
+    if (target_collection == nullptr) {
+      BKE_reportf(instantiate_context->reports,
+                  RPT_WARNING,
+                  "Collection '%s' was not placed: it shows every collection that could hold it, a "
+                  "dependency cycle",
+                  collection->id.name + 2);
+      continue;
+    }
 
     if (do_instantiate_as_empty) {
       /* BKE_object_add(...) messes with the selection. */
@@ -740,6 +819,7 @@ static void loose_data_instantiate_collection_process(
 
       /* Assign the collection. */
       ob->instance_collection = collection;
+      BKE_collection_object_instancing_changed(bmain, ob); /* Angelo: #CollectionRuntime::shown. */
       id_us_plus(&collection->id);
       ob->transflag |= OB_DUPLICOLLECTION;
       copy_v3_v3(ob->loc, scene->cursor.location);
@@ -901,7 +981,8 @@ static void loose_data_instantiate_object_process(LooseDataInstantiateContext *i
                                                      view_layer,
                                                      v3d,
                                                      lapp_context->params->flag,
-                                                     object_set_active);
+                                                     object_set_active,
+                                                     instantiate_context->reports);
 
     /* Instancing an object may also instance implicitly others, so we need to update the set
      * every time. */
@@ -951,7 +1032,8 @@ static void loose_data_instantiate_obdata_process(LooseDataInstantiateContext *i
                                                      view_layer,
                                                      v3d,
                                                      lapp_context->params->flag,
-                                                     object_set_active);
+                                                     object_set_active,
+                                                     instantiate_context->reports);
 
     copy_v3_v3(ob->loc, scene->cursor.location);
 
@@ -1042,7 +1124,12 @@ static bool foreach_libblock_link_append_common_processing(
   if (id == nullptr) {
     return false;
   }
-  if (!ID_IS_LINKED(id)) {
+
+  const BlendfileLinkAppendContextCallBack *data =
+      static_cast<BlendfileLinkAppendContextCallBack *>(cb_data->user_data);
+  if (!ID_IS_LINKED(id) &&
+      (data->lapp_context->params->flag & BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES) == 0)
+  {
     CLOG_ERROR(
         &LOG,
         "Local ID '%s' found as part of the linked data hierarchy, this should never happen",
@@ -1080,6 +1167,8 @@ static bool foreach_libblock_link_append_common_processing(
 void BKE_blendfile_link_pack(BlendfileLinkAppendContext *lapp_context, ReportList * /*reports*/)
 {
   Main *bmain = lapp_context->params->bmain;
+
+  BLI_assert((lapp_context->params->flag & BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES) == 0);
 
   new_id_to_item_mapping_create(*lapp_context);
 
@@ -1172,6 +1261,12 @@ static int foreach_libblock_append_add_dependencies_callback(LibraryIDLinkCallba
   const BlendfileLinkAppendContextCallBack *data =
       static_cast<BlendfileLinkAppendContextCallBack *>(cb_data->user_data);
 
+  if (!ID_IS_LINKED(id)) {
+    /* Local dependencies do not need to be added to the appended items list. */
+    BLI_assert(data->lapp_context->params->flag & BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES);
+    return IDWALK_RET_NOP;
+  }
+
   /* NOTE: In append case, all dependencies are needed in the items list, to cover potential
    * complex cases (e.g. linked data from another library referencing other IDs from the main
    * appended library). */
@@ -1235,6 +1330,12 @@ static int foreach_libblock_append_ensure_reusable_local_id_callback(
   const BlendfileLinkAppendContextCallBack *data =
       static_cast<BlendfileLinkAppendContextCallBack *>(cb_data->user_data);
 
+  if (!ID_IS_LINKED(id)) {
+    /* Local dependencies do not need to be added to be processed here. */
+    BLI_assert(data->lapp_context->params->flag & BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES);
+    return IDWALK_RET_NOP;
+  }
+
   if (!data->item->reusable_local_id) {
     return IDWALK_RET_NOP;
   }
@@ -1266,6 +1367,12 @@ static int foreach_libblock_append_finalize_action_callback(LibraryIDLinkCallbac
   ID *id = *cb_data->id_pointer;
   BlendfileLinkAppendContextCallBack *data = static_cast<BlendfileLinkAppendContextCallBack *>(
       cb_data->user_data);
+
+  if (!ID_IS_LINKED(id)) {
+    /* Local dependencies do not need to be added to be processed here. */
+    BLI_assert(data->lapp_context->params->flag & BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES);
+    return IDWALK_RET_NOP;
+  }
 
   BlendfileLinkAppendContextItem *item = data->lapp_context->new_id_to_item.lookup(id);
   BLI_assert(item != nullptr);
@@ -1323,13 +1430,14 @@ static void blendfile_append_define_actions(BlendfileLinkAppendContext &lapp_con
      *  - Newly appended data need to get their weak reference, such that it can be reused later
      * if requested.
      *  - Existing appended data may need to get this 'reuse' weak reference cleared, e.g. if a
-     * new version of it is made local. */
-    item.reusable_local_id = BKE_idtype_idcode_append_is_reusable(id->id_type()) ?
-                                 BKE_main_library_weak_reference_search_item(
-                                     lapp_context.library_weak_reference_mapping,
-                                     id->lib->filepath,
-                                     id->name) :
-                                 nullptr;
+     * new version of it is made local.
+     *
+     * NOTE: ID may be local in case `BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES` is used. */
+    item.reusable_local_id =
+        ID_IS_LINKED(id) && BKE_idtype_idcode_append_is_reusable(id->id_type()) ?
+            BKE_main_library_weak_reference_search_item(
+                lapp_context.library_weak_reference_mapping, id->lib->filepath, id->name) :
+            nullptr;
 
     BlendfileLinkAppendContextCallBack cb_data{};
     cb_data.lapp_context = &lapp_context;
@@ -1510,6 +1618,91 @@ static void blendfile_append_define_actions(BlendfileLinkAppendContext &lapp_con
   }
 }
 
+static void blendfile_append_cleanup_linked_to_local_id_usages(
+    BlendfileLinkAppendContext &lapp_context, ReportList *reports)
+{
+  Main *bmain = lapp_context.params->bmain;
+
+  /* Using remapping code, as it will take care automatically of most additional processing (ID
+   * refcounting, collections updates...). Only remaining process to do here is to turn linked
+   * objects with null obdata into empties. */
+
+  VectorSet<ID *> users_to_remap;
+  id::IDRemapper remapper;
+
+  for (ID &id : MainAllIDsIterator(*bmain)) {
+    if (!ID_IS_LINKED(&id) || (id.tag & ID_TAG_PRE_EXISTING) != 0) {
+      continue;
+    }
+    BKE_library_foreach_ID_link(
+        bmain,
+        &id,
+        [&users_to_remap, &remapper, &reports](LibraryIDLinkCallbackData *cb_data) -> int {
+          /* Loop-back pointers (e.g. `Collection::runtime::parents`), embedded/internal pointers,
+           * and runtime-only I/O-ignored handles (e.g. `CollectionImport::runtime::archive_library`)
+           * are not actual file usages and must be preserved. */
+          if ((cb_data->cb_flag & (IDWALK_CB_EMBEDDED | IDWALK_CB_EMBEDDED_NOT_OWNING |
+                                   IDWALK_CB_INTERNAL | IDWALK_CB_LOOPBACK)) != 0 ||
+              (cb_data->cb_flag & (IDWALK_CB_READFILE_IGNORE | IDWALK_CB_WRITEFILE_IGNORE)) ==
+                  (IDWALK_CB_READFILE_IGNORE | IDWALK_CB_WRITEFILE_IGNORE))
+          {
+            return IDWALK_RET_NOP;
+          }
+          if (*cb_data->id_pointer && !ID_IS_LINKED(*cb_data->id_pointer) &&
+              ID_IS_LINKED(cb_data->owner_id))
+          {
+            BKE_reportf(reports,
+                        RPT_WARNING,
+                        "ID '%s' from library '%s' usage of the local ID '%s' has been cleared",
+                        BKE_id_name(*cb_data->owner_id),
+                        cb_data->owner_id->lib->runtime->filepath_abs,
+                        BKE_id_name(**cb_data->id_pointer));
+            users_to_remap.add_as(cb_data->owner_id);
+            remapper.add(*cb_data->id_pointer, nullptr);
+          }
+          return IDWALK_RET_NOP;
+        },
+        nullptr,
+        IDWALK_NOP);
+  }
+
+  if (users_to_remap.is_empty()) {
+    return;
+  }
+
+  /* Pass `ID_REMAP_SKIP_USER_CLEAR` so surviving local targets (e.g. a local Scene whose only
+   * remaining user is its virtual user) never lose their extra/virtual user, and exclude
+   * loopback & runtime-only I/O-ignored pointers so valid collection parent/archive handles
+   * remain intact during remap. */
+  BKE_libblock_relink_multiple(bmain,
+                               users_to_remap.as_span(),
+                               ID_REMAP_TYPE_REMAP,
+                               remapper,
+                               ID_REMAP_STORE_NEVER_NULL_USAGE | ID_REMAP_FORCE_NEVER_NULL_USAGE |
+                                   ID_REMAP_SKIP_USER_CLEAR |
+                                   ID_REMAP_SKIP_LOOPBACK_AND_RUNTIME_IO_IGNORE);
+
+  for (ID *id : remapper.never_null_users()) {
+    switch (GS(id->name)) {
+      case ID_OB: {
+        Object *ob = id_cast<Object *>(id);
+        if (!ob->data && ob->type != OB_EMPTY) {
+          BKE_object_missing_data_as_empty(ob, true);
+        }
+        for (ParticleSystem &psys : ob->particlesystem.items_mutable()) {
+          if (!psys.part) {
+            object_remove_particle_system(bmain, nullptr, ob, &psys);
+          }
+        }
+        break;
+      }
+      default:
+        CLOG_ERROR(&LOG, "Unexpected 'never null' usage remapped to nullptr in '%s'", id->name);
+        BLI_assert_unreachable();
+    }
+  }
+}
+
 void BKE_blendfile_append(BlendfileLinkAppendContext *lapp_context, ReportList *reports)
 {
   BLI_assert(lapp_context->process_stage == BlendfileLinkAppendContext::ProcessStage::Linking);
@@ -1550,6 +1743,10 @@ void BKE_blendfile_append(BlendfileLinkAppendContext *lapp_context, ReportList *
   for (BlendfileLinkAppendContextItem &item : lapp_context->items) {
     ID *id = item.new_id;
     if (id == nullptr) {
+      continue;
+    }
+    /* ID may be local in case `BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES` is used. */
+    if (!ID_IS_LINKED(id)) {
       continue;
     }
 
@@ -1666,6 +1863,45 @@ void BKE_blendfile_append(BlendfileLinkAppendContext *lapp_context, ReportList *
 
   BKE_main_id_newptr_and_tag_clear(bmain);
 
+  /* In case not all data was made local, and linked IDs are allowed to reference local data,
+   * ensure no linked data remain doing so at this stage. */
+  if ((lapp_context->params->flag & BLO_LIBLINK_APPEND_RECURSIVE) == 0 &&
+      (lapp_context->params->flag & BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES) != 0)
+  {
+    blendfile_append_cleanup_linked_to_local_id_usages(*lapp_context, reports);
+  }
+
+  /* When NLA tweak mode was preserved across the transient link phase of append, guarantee that
+   * no ID that actually remained linked after append is left in NLA tweak mode. */
+  if ((lapp_context->params->flag & BLO_LIBLINK_APPEND_PRESERVE_NLA_TWEAKMODE) != 0) {
+    auto exit_if_linked = [](ID *id) {
+      if (id == nullptr || !ID_IS_LINKED(id)) {
+        return;
+      }
+      if (AnimData *adt = BKE_animdata_from_id(id);
+          adt != nullptr && (adt->flag & ADT_NLA_EDIT_ON))
+      {
+        BKE_nla_tweakmode_exit({*id, *adt});
+      }
+      if (GS(id->name) == ID_SCE) {
+        id_cast<Scene *>(id)->flag &= ~SCE_NLA_EDIT_ON;
+      }
+    };
+    for (BlendfileLinkAppendContextItem &item : lapp_context->items) {
+      ID *id = item.new_id;
+      if (id == nullptr || !ID_IS_LINKED(id)) {
+        continue;
+      }
+      exit_if_linked(id);
+      if (Key *key = BKE_key_from_id(id)) {
+        exit_if_linked(&key->id);
+      }
+      if (bNodeTree *ntree = bke::node_tree_from_id(id)) {
+        exit_if_linked(&ntree->id);
+      }
+    }
+  }
+
   BlendFileReadReport bf_reports{};
   bf_reports.reports = reports;
   BLO_read_do_version_after_setup(bmain, lapp_context, &bf_reports);
@@ -1759,6 +1995,7 @@ void BKE_blendfile_link_append_instantiate_loose(BlendfileLinkAppendContext *lap
 
   LooseDataInstantiateContext instantiate_context{};
   instantiate_context.lapp_context = lapp_context;
+  instantiate_context.reports = reports;
   instantiate_context.target_collection = lapp_context->target_collection;
   loose_data_instantiate(&instantiate_context);
 }
@@ -1889,6 +2126,7 @@ void BKE_blendfile_link(BlendfileLinkAppendContext *lapp_context, ReportList *re
    * In append case, the finalizing process is much more complex and requires and additional call
    * to #BKE_blendfile_append for caller code. */
   if (lapp_context->params->flag & FILE_LINK) {
+    BLI_assert((lapp_context->params->flag & BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES) == 0);
     BlendFileReadReport bf_reports{};
     bf_reports.reports = reports;
     BLO_read_do_version_after_setup(lapp_context->params->bmain, lapp_context, &bf_reports);
@@ -2248,21 +2486,26 @@ static void blendfile_relocate_postprocess_liboverrides(
 {
   Main &bmain = *lapp_context.params->bmain;
 
-  ID *id_iter;
-  FOREACH_MAIN_ID_BEGIN (&bmain, id_iter) {
-    if (ID_IS_LINKED(id_iter) || !ID_IS_OVERRIDE_LIBRARY_REAL(id_iter) ||
-        (id_iter->tag & ID_TAG_PRE_EXISTING) == 0)
-    {
-      continue;
+  {
+    /* Angelo: one dependency-cycle check for every override this reload updates, auto-resync or
+     * not (#LibOverrideUpdateCycleCheckScope). */
+    LibOverrideUpdateCycleCheckScope cycle_check(&bmain);
+    ID *id_iter;
+    FOREACH_MAIN_ID_BEGIN (&bmain, id_iter) {
+      if (ID_IS_LINKED(id_iter) || !ID_IS_OVERRIDE_LIBRARY_REAL(id_iter) ||
+          (id_iter->tag & ID_TAG_PRE_EXISTING) == 0)
+      {
+        continue;
+      }
+      if ((id_iter->override_library->reference->tag & ID_TAG_MISSING) == 0) {
+        id_iter->tag &= ~ID_TAG_MISSING;
+      }
+      if ((id_iter->override_library->reference->tag & ID_TAG_PRE_EXISTING) == 0) {
+        BKE_lib_override_library_update(&bmain, id_iter);
+      }
     }
-    if ((id_iter->override_library->reference->tag & ID_TAG_MISSING) == 0) {
-      id_iter->tag &= ~ID_TAG_MISSING;
-    }
-    if ((id_iter->override_library->reference->tag & ID_TAG_PRE_EXISTING) == 0) {
-      BKE_lib_override_library_update(&bmain, id_iter);
-    }
+    FOREACH_MAIN_ID_END;
   }
-  FOREACH_MAIN_ID_END;
 
   BKE_library_main_rebuild_hierarchy(&bmain);
 
@@ -2366,7 +2609,8 @@ void BKE_blendfile_library_relocate(BlendfileLinkAppendContext *lapp_context,
   /* FIXME Temporary 'fix' to a problem in how temp ID are copied in
    * `BKE_lib_override_library_main_update`, see #103062.
    * Proper fix involves first addressing #90610. */
-  BKE_main_collections_parent_relations_rebuild(bmain);
+  /* Angelo: Keep, user counts are recomputed just below. */
+  BKE_main_collections_parent_relations_rebuild(bmain, CollectionRepairUsers::Keep);
 
   /* Since our (old) reloaded IDs were removed from main, the user count done for them in linking
    * code is wrong, we need to redo it here after adding them back to main. */

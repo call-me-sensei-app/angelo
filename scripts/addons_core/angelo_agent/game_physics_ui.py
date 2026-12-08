@@ -103,15 +103,17 @@ def draw_settings(layout, context, obj, width=None):
 def _wrapped(layout, context, text, icon, width=None):
     """``text`` on as many labels as the editor's width needs (Blender cuts a long label), the icon on the first.
     Width in UI units: ``width`` (a popup's), else the region's pixels over the interface scale, less the panel's and box's padding, the
-    label's text margins and its icon (``flow_text_field.MARGINS`` and 20). Right-to-left text stays one label:
-    its catalogue holds it in display order, which a left-to-right wrap would scramble."""
+    label's text margins and its icon (``flow_text_field.MARGINS`` and 20). Right-to-left text (its catalogue holds it
+    in display order) wraps in reading order, each line in display order (``canvas_rtl.rows``), so its first words
+    are on the first line: a left-to-right wrap of the display order would scramble it, and one label cuts it."""
     from . import canvas_rtl, flow_text_field
     if width is None:
         region = context.region
         width = (region.width if region is not None else 300) / max(context.preferences.system.ui_scale, 0.1)
     points = flow_text_field._points()
-    lines = [text] if canvas_rtl.has_rtl(text) else flow_text_field.wrap(
-        text, max(80, width - flow_text_field.MARGINS - 30), lambda part: flow_text_field._measure(part, points))
+    room, measure = max(80, width - flow_text_field.MARGINS - 30), lambda part: flow_text_field._measure(part, points)
+    lines = canvas_rtl.rows(text, measure, room) if canvas_rtl.has_rtl(text) else \
+        flow_text_field.wrap(text, room, measure)
     column = layout.column(align=True)
     for index, line in enumerate(lines):
         column.label(text=line, icon=icon if index == 0 else 'BLANK1', translate=False)

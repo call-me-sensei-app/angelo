@@ -199,8 +199,28 @@ def h2h_steps(model, platform):
     return steps
 
 
+# The build-accuracy measurement (oneshot_accuracy, doc/angelo/oneshot_tests.rst "Build-accuracy tests"): Angelo's side
+# alone, in Auto, at the shipping effort, ACCURACY_TRIALS fresh trials per request. Opt-in: only a glob that names an
+# ``acc-`` step selects it (``select``), so a campaign with no glob is the release campaign it always was. A develop
+# request asks why after a miss (eval_ask_why); a held-out one never does, in either arm.
+ACCURACY_TRIALS = 2
+
+
+def accuracy_steps(model):
+    import scenario_specs
+    steps = []
+    for name in scenario_specs.ONESHOT_ACCURACY:
+        args = ["--ask-why-on-miss"] if name in scenario_specs.ONESHOT_ACCURACY_DEVELOP else []
+        step = _step("acc-%s-%s" % (model, name), "accuracy", model, "bench", "oneshot-" + name, ACCURACY_TRIALS,
+                     ("angelo",), {"angelo": 1}, "mini", args)
+        step["opt_in"] = True
+        steps.append(step)
+    return steps
+
+
 def campaign(platform="macos"):
-    """Every step in run order (module docstring): gates first, then the head-to-heads, accounts alternating."""
+    """Every step in run order (module docstring): gates first, then the head-to-heads, accounts alternating; the
+    opt-in build-accuracy steps last."""
     gates = [step for model in GATED if platform in MODELS[model].get("platforms", (platform,))
              for step in gate_steps(model)]
     short, heavy = {}, {}
@@ -210,8 +230,10 @@ def campaign(platform="macos"):
         heavy[model] = [step for step in steps if step["kind"] in ("long", "scene", "heavy")]
     # ChatGPT, Claude, ChatGPT, Claude: each account's usage window recovers while the other runs; the long and
     # scene runs, the largest share of the ChatGPT usage, come last.
+    accuracy = [step for model in MODELS if platform in MODELS[model].get("platforms", (platform,))
+                for step in accuracy_steps(model)]
     return (gates + short["sol"] + short["opus"] + short["astra"] + heavy["opus"] + heavy["sol"]
-            + heavy["astra"])
+            + heavy["astra"] + accuracy)
 
 
 def _rates(model, request_prompt=0):
@@ -260,15 +282,56 @@ def summary(steps):
             "usd": round(sum(entry["usd"] for entry in by_model.values()), 2)}
 
 
+# Targeted steps: a fix's own live cases, run on a machine of the campaign's kind (a signed-in Windows VM) before and
+# after the fix, never part of a release campaign: only an --only glob that names them selects them (``steps_for``).
+# The attachment cases (eval_attachment_tasks): each an eval step of two trials, Trusted scripts on as a person who
+# runs the agent's scripts, debug thinking and asking why on a miss; the checkout's add-on may differ from the
+# candidate's (a fix's add-on on the release it fixes), which every trial records (bench_addon_pin).
+TARGETED_ARGS = ["--trusted-scripts", "--debug-thinking", "--ask-why-on-miss", "--allow-addon-mismatch"]
+
+
+def targeted_steps():
+    import eval_attachment_tasks
+    return [_step("attach-%s-%s" % (model, case["id"][len("attach_"):]), "targeted", model, "eval",
+                  eval_attachment_tasks.task_set(case), 2, ("angelo",), {"angelo": 1}, "default", TARGETED_ARGS)
+            for model in ("opus", "sol", "astra") for case in eval_attachment_tasks.CASES]
+
+
+# Motion from Words' live proof (eval_motion_words_tasks): one trial of each task on a signed-in NVIDIA GPU machine
+# whose motion pack and runtime were installed beforehand (doc/angelo/ai_motion.rst, "Measurement"). The candidate is
+# the branch's own MSI, so the add-on must be the candidate's (no --allow-addon-mismatch); Auto, as shipped.
+MOTION_ARGS = ["--debug-thinking", "--ask-why-on-miss"]
+
+
+def motion_steps():
+    return [_step("motion-opus-words", "targeted", "opus", "eval", "motion-words", 1, ("angelo",), {"angelo": 2},
+                  "default", MOTION_ARGS)]
+
+
+def steps_for(platform, only=(), phase="all"):
+    """``select`` over the platform's campaign, and over the targeted steps only when an ``only`` glob names one."""
+    found = select(campaign(platform), only, phase)
+    return found + (select(targeted_steps() + motion_steps(), only, phase) if only else [])
+
+
 def select(steps, only=(), phase="all"):
-    """The steps ``--only`` (globs over step ids, any of them) and ``--phase`` select; no glob selects every step."""
+    """The steps ``--only`` (globs over step ids, any of them) and ``--phase`` select; no glob selects every step but
+    the opt-in ones, which only a glob selects."""
     return [s for s in steps if (phase == "all" or s["phase"] == phase)
-            and (not only or any(fnmatch.fnmatch(s["id"], pattern) for pattern in only))]
+            and (any(fnmatch.fnmatch(s["id"], pattern) for pattern in only) if only or s.get("opt_in") else True)]
 
 
 def mcp_side(steps):
     """Whether any of ``steps`` runs the MCP side (stock Blender, the MCP add-on and server)."""
     return any("mcp" in step["sides"] for step in steps)
+
+
+def stock_blender(steps):
+    """Whether any of ``steps`` needs stock Blender: the MCP side, or a scenario or one-shot set, whose references
+    (and the grader's self-check of its ground truth) stock Blender makes before any message, on Angelo's side alone
+    too (the build-accuracy steps)."""
+    import scenario_specs
+    return mcp_side(steps) or any(scenario_specs.is_scenario(step["task_set"]) for step in steps)
 
 
 def main(argv=None):
@@ -277,10 +340,13 @@ def main(argv=None):
     parser.add_argument("--platform", default="macos", choices=("macos", "windows", "linux"))
     parser.add_argument("--only", action="append", default=[], metavar="GLOB")
     args = parser.parse_args(argv)
-    steps = select(campaign(args.platform), args.only)
+    steps = steps_for(args.platform, args.only)
     billed = accounts(steps)   # api_key_accounts: the ones whose key the machine loads (bench_api_key.py).
     print(json.dumps({"platform": args.platform, "only": args.only, "steps": [s["id"] for s in steps],
-                      "mcp_side": mcp_side(steps), "accounts": billed,
+                      # mcp_side: the preparation installs stock Blender and the MCP side (windows_final_runs.ps1):
+                      # also for a one-shot set on Angelo's side alone, whose references stock Blender makes.
+                      "mcp_side": stock_blender(steps), "runs_mcp_side": mcp_side(steps),
+                      "stock_blender": stock_blender(steps), "accounts": billed,
                       "api_key_accounts": [account for account in billed if account in API_KEY_ACCOUNTS]}))
     return 0 if steps else 2
 

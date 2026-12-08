@@ -281,19 +281,79 @@ class DATA_PT_camera_dof(CameraButtonsPanel, Panel):
         layout.active = dof.use_dof and not dof_unsupported
 
         col = layout.column()
+        # Angelo: autofocus (the sub-panel below) takes the place of the focus object while it is on.
+        col.active = not dof.use_autofocus
         col.prop(dof, "focus_object", text="Focus on Object")
         if dof.focus_object and dof.focus_object.type == 'ARMATURE':
             col.prop_search(dof, "focus_subtarget", dof.focus_object.data, "bones", text="Focus on Bone")
 
-        sub = col.column()
-        sub.active = (dof.focus_object is None)
+        # Angelo: a sibling of the focus object's column (an inactive parent would grey it out): with
+        # autofocus on, Focus Distance is what a frame with no surface under the point uses.
+        sub = layout.column()
+        sub.active = (dof.focus_object is None or dof.use_autofocus)
         row = sub.row(align=True)
         row.prop(dof, "focus_distance", text="Focus Distance")
-        row.operator(
-            "ui.eyedropper_depth",
-            icon='EYEDROPPER',
-            text="",
-        ).prop_data_path = "scene.camera.data.dof.focus_distance"
+        # Angelo: the picker sets the scene camera's distance, so it is offered only where that is the
+        # camera this panel shows (on another camera it would edit the wrong shot).
+        scene_camera = context.scene.camera if context.scene else None
+        if scene_camera is not None and scene_camera.data == cam:
+            row.operator(
+                "ui.eyedropper_depth",
+                icon='EYEDROPPER',
+                text="",
+            ).prop_data_path = "scene.camera.data.dof.focus_distance"
+
+
+def draw_camera_autofocus(layout, context):
+    """Angelo autofocus (doc/angelo/camera_look.rst, "Autofocus"), drawn by EEVEE's and Cycles' panels alike."""
+    layout.use_property_split = True
+    cam = context.camera
+    dof = cam.dof
+    maps_point = cam.type in {'PERSP', 'ORTHO'}
+
+    col = layout.column()
+    col.active = dof.use_dof and dof.use_autofocus and maps_point
+    col.prop(dof, "autofocus_point", text="Frame Point")
+    if dof.use_autofocus and not maps_point:
+        col.label(text="This projection focuses on its view axis", icon='INFO')
+
+    col = layout.column()
+    col.active = dof.use_dof and (dof.use_autofocus or dof.focus_object is not None)
+    col.prop(dof, "autofocus_rack_time")
+    col.label(text="Rack time is applied when you Bake Autofocus", icon='INFO')
+
+    ob = context.object
+    if ob is not None and ob.type == 'CAMERA' and ob.data == cam and (dof.use_autofocus or dof.focus_object):
+        # The result lives on this view layer's evaluated camera, never on the original object.
+        depsgraph = context.view_layer.depsgraph if context.view_layer else None
+        evaluated = ob.evaluated_get(depsgraph) if depsgraph is not None else ob
+        col = layout.column()
+        col.active = dof.use_dof
+        col.prop(evaluated, "angelo_focus_distance", text="In Focus")
+        if dof.use_autofocus and evaluated.angelo_autofocus_missed:
+            col.label(text="No surface under the point: Focus Distance is used", icon='INFO')
+        if getattr(bpy.types, "ANGELO_OT_camera_autofocus_bake", None) is not None:
+            # By session id: a linked and a local camera may share a name.
+            col.operator("angelo.camera_autofocus_bake", icon='KEYFRAME').camera_session_uid = ob.session_uid
+
+
+class DATA_PT_camera_dof_autofocus(CameraButtonsPanel, Panel):
+    bl_label = "Autofocus"
+    bl_parent_id = "DATA_PT_camera_dof"
+    COMPAT_ENGINES = {
+        'BLENDER_EEVEE',
+        'BLENDER_WORKBENCH',
+    }
+
+    def draw_header(self, context):
+        dof = context.camera.dof
+        self.layout.active = dof.use_dof
+        self.layout.prop(dof, "use_autofocus", text="")
+
+    def draw(self, context):
+        layout = self.layout
+        layout.enabled = not camera_dof_panorama_unsupported(context, context.camera)
+        draw_camera_autofocus(layout, context)
 
 
 class DATA_PT_camera_dof_aperture(CameraButtonsPanel, Panel):
@@ -597,6 +657,7 @@ classes = (
     DATA_PT_context_camera,
     DATA_PT_lens,
     DATA_PT_camera_dof,
+    DATA_PT_camera_dof_autofocus,
     DATA_PT_camera_dof_aperture,
     DATA_PT_camera,
     DATA_PT_camera_stereoscopy,

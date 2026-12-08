@@ -63,6 +63,7 @@
 #include <Python.h>
 
 #include <cmath>
+#include <string>
 
 #include "BLI_string.hh"
 #include "BLI_threads.hh"
@@ -102,6 +103,7 @@
 #include "WM_message.hh"
 #include "WM_types.hh"
 
+#include "ED_object.hh"
 #include "ED_screen.hh"
 
 #include "bpy_angelo_guard_confine.hh"
@@ -207,6 +209,23 @@ static PyObject *jobs_progress(PyObject * /*self*/, PyObject *args)
   return PyFloat_FromDouble(double(WM_jobs_progress_type(wm, scene, type->type)));
 }
 
+/* Whether the status bar draws the job's progress: the very test its running-jobs template asks
+ * (interface_template_running_jobs.cc), so a quiet job (#WM_JOB_QUIET, shown by its own card) answers False while it
+ * runs. None when no such job runs. */
+static PyObject *jobs_progress_shown(PyObject * /*self*/, PyObject *args)
+{
+  Scene *scene;
+  const AngeloJobType *type;
+  wmWindowManager *wm;
+  if (!require_main_thread() || !parse_job(args, "progress_shown", &scene, &type, &wm)) {
+    return nullptr;
+  }
+  if (!WM_jobs_has_running(wm, scene, eWM_JobType(type->type))) {
+    Py_RETURN_NONE;
+  }
+  return PyBool_FromLong(WM_jobs_progress_test(wm, scene, type->type));
+}
+
 static PyObject *jobs_stop(PyObject * /*self*/, PyObject *args)
 {
   Scene *scene;
@@ -223,6 +242,84 @@ static PyObject *jobs_stop(PyObject * /*self*/, PyObject *args)
     G.is_break = true;
   }
   Py_RETURN_TRUE;
+}
+
+static bool bake_copy_restore_py(const char *job)
+{
+  if (!BLI_thread_is_main() || !Py_IsInitialized() || job == nullptr || job[0] == '\0') {
+    return false;
+  }
+  const PyGILState_STATE gil = PyGILState_Ensure();
+  bool restored = false;
+  /* Look up the already-imported lifecycle module directly without operator dispatch. */
+  PyObject *name = PyUnicode_FromString("angelo_agent.bake_maps_lifecycle");
+  PyObject *module = name ? PyImport_GetModule(name) : nullptr;
+  Py_XDECREF(name);
+  if (module != nullptr) {
+    PyObject *result = PyObject_CallMethod(module, "copy_cleanup", "s", job);
+    restored = (result == Py_True);
+    Py_XDECREF(result);
+    Py_DECREF(module);
+  }
+  if (PyErr_Occurred()) {
+    PyErr_Print();
+  }
+  PyGILState_Release(gil);
+  return restored;
+}
+
+static bool require_event_simulate(const char *function);
+
+static PyObject *jobs_bake_inputs(PyObject * /*self*/, PyObject *args, PyObject *kwargs)
+{
+  if (!require_main_thread()) {
+    return nullptr;
+  }
+  static const char *kwlist[] = {"job", "action", "scene", "nodes", nullptr};
+  const char *job = nullptr;
+  const char *action = nullptr;
+  PyObject *scene_object = Py_None;
+  const char *nodes = "";
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwargs,
+                                   "ss|Os:bake_inputs",
+                                   const_cast<char **>(kwlist),
+                                   &job,
+                                   &action,
+                                   &scene_object,
+                                   &nodes))
+  {
+    return nullptr;
+  }
+  if ((STREQ(action, "HOLD_AFTER_COMMIT") || STREQ(action, "RELEASE_AFTER_COMMIT")) &&
+      !require_event_simulate("bake_inputs"))
+  {
+    return nullptr;
+  }
+  Scene *scene = nullptr;
+  if (scene_object != nullptr && scene_object != Py_None) {
+    ID *id = nullptr;
+    if (!BPy_StructRNA_Check(scene_object) ||
+        pyrna_struct_validity_check(reinterpret_cast<BPy_StructRNA *>(scene_object)) == -1 ||
+        !pyrna_id_FromPyObject(scene_object, &id) || id == nullptr || GS(id->name) != ID_SCE)
+    {
+      if (!PyErr_Occurred()) {
+        PyErr_SetString(PyExc_TypeError, "Expected a live Blender Scene or None");
+      }
+      return nullptr;
+    }
+    scene = reinterpret_cast<Scene *>(id);
+  }
+  bContext *C = BPY_context_get();
+  Main *bmain = (C != nullptr && CTX_data_main(C) != nullptr) ? CTX_data_main(C) : G_MAIN;
+  const std::string job_str(job);
+  const std::string action_str(action);
+  const std::string nodes_str(nodes ? nodes : "");
+  bool ok = false;
+  Py_BEGIN_ALLOW_THREADS
+  ok = ed::object::angelo_bake_inputs_control(bmain, scene, job_str, action_str, nodes_str);
+  Py_END_ALLOW_THREADS
+  return PyBool_FromLong(ok);
 }
 
 static PyObject *jobs_deadline(PyObject * /*self*/, PyObject *args)
@@ -312,19 +409,29 @@ static PyObject *jobs_job_reports(PyObject * /*self*/, PyObject *args)
   if (list == nullptr) {
     return nullptr;
   }
-  for (const int64_t i : reports.index_range()) {
-    /* A report may carry bytes that are not UTF-8 (a path): replaced, never an exception. */
-    PyObject *text = PyUnicode_DecodeUTF8(
-        reports[i].text.data(), Py_ssize_t(reports[i].text.size()), "replace");
-    /* A sequence Blender's decoder counts as one character may decode to several. */
+  /* A report may carry bytes that are not UTF-8 (a path): replaced, never an exception. A
+   * sequence Blender's decoder counts as one character may decode to several: clipped again. */
+  auto decoded = [](const std::string &bytes) -> PyObject * {
+    PyObject *text = PyUnicode_DecodeUTF8(bytes.data(), Py_ssize_t(bytes.size()), "replace");
     if (text && PyUnicode_GET_LENGTH(text) > wm::angelo::job_report_max_chars) {
       PyObject *clipped = PyUnicode_Substring(text, 0, wm::angelo::job_report_max_chars);
       Py_DECREF(text);
       text = clipped;
     }
-    PyObject *item = text ? Py_BuildValue("(sN)",
+    return text;
+  };
+  for (const int64_t i : reports.index_range()) {
+    PyObject *text = decoded(reports[i].text);
+    PyObject *shown = text ? decoded(reports[i].shown) : nullptr;
+    if (text && !shown) {
+      Py_DECREF(text);
+      text = nullptr;
+    }
+    /* (kind, English text for the agent, the person's own words). */
+    PyObject *item = text ? Py_BuildValue("(sNN)",
                                           reports[i].type == RPT_ERROR ? "ERROR" : "WARNING",
-                                          text) :
+                                          text,
+                                          shown) :
                             nullptr;
     if (item == nullptr) {
       Py_DECREF(list);
@@ -955,6 +1062,11 @@ static PyMethodDef methods[] = {
      METH_VARARGS,
      "progress(scene, job_type): the running job's progress from 0 to 1, or None when no such "
      "job runs for this scene."},
+    {"progress_shown",
+     jobs_progress_shown,
+     METH_VARARGS,
+     "progress_shown(scene, job_type): whether the status bar draws the running job's progress (False for a quiet "
+     "job its owner shows), or None when no such job runs for this scene."},
     {"stop",
      jobs_stop,
      METH_VARARGS,
@@ -982,8 +1094,9 @@ static PyMethodDef methods[] = {
      jobs_job_reports,
      METH_VARARGS,
      "job_reports(scene, job_type): that scene's job's own ERROR and WARNING reports from its last "
-     "run, once it has ended, as (type, text): 'ERROR' or 'WARNING', Blender's English where it "
-     "translated the report, else the stored message; oldest first, at most 8 (a WARNING never "
+     "run, once it has ended, as (type, text, shown): 'ERROR' or 'WARNING', Blender's English where "
+     "it translated the report (else the stored message), and the message as the person read it; "
+     "oldest first, at most 8 (a WARNING never "
      "displaces an ERROR), each at most 500 characters. Reading them removes them: a second call "
      "returns []. [] when the run reported none, or another run of that scene and type was asked "
      "for since."},
@@ -1108,6 +1221,11 @@ static PyMethodDef methods[] = {
      "msgbus_subscribers(keys): the bpy.msgbus subscribers that writing the given settings would "
      "notify, as (struct, property or None, function) for each; keys are (struct identifier, "
      "property identifier or None for any property) pairs."},
+    {"bake_inputs",
+     reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)(void)>(jobs_bake_inputs)),
+     METH_VARARGS | METH_KEYWORDS,
+     "bake_inputs(job, action, scene=None, nodes=''): control or query a guarded bake input watch "
+     "on the main thread without operator dispatch or view-layer updates."},
     {nullptr, nullptr, 0, nullptr},
 };
 
@@ -1125,6 +1243,7 @@ static PyModuleDef module = {
 
 PyObject *BPY_angelo_jobs_module()
 {
+  ed::object::angelo_bake_inputs_set_copy_restorer(bake_copy_restore_py);
   PyObject *mod = PyModule_Create(&module);
   if (mod == nullptr) {
     return nullptr;

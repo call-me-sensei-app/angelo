@@ -11,6 +11,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -58,7 +59,7 @@ class SheetTests(unittest.TestCase):
         self.controller = Controller()
         self.controller.state = {"id": "chat-1"}
         self.draft = SimpleNamespace(body="My unsent draft", current_character=3)
-        self.space = SimpleNamespace(history=[self.draft])
+        self.space = SimpleNamespace(session_uid=83, history=[self.draft])
         self.state = {"selection": (2, 5), "composer_view": {"top": 40}, "hits": []}
 
     def type_rules(self, text):
@@ -177,6 +178,48 @@ class SheetTests(unittest.TestCase):
         self.assertIn('"send", send_value', composer)
         self.assertIn('send_value = (state.get("rules_sheet") or {}).get("shown")', composer)
 
+    def test_folded_send_keeps_the_digest_bound_to_its_drawn_row(self):
+        import angelo_agent
+        from angelo_agent import chat_add_nav, chat_destinations
+
+        path = ADDON / "chat_view.py"
+        function = next(node for node in ast.parse(path.read_text()).body
+                        if isinstance(node, ast.FunctionDef) and node.name == "dispatch_action")
+        normal_send = mock.Mock()
+        console = SimpleNamespace(execute=normal_send)
+        scope = dict(__package__="angelo_agent", _views={1: self.state}, rules_sheet=rules_sheet,
+                     bpy=SimpleNamespace(context=None), composer_mention_ui=SimpleNamespace(ACTION="mention"))
+        exec(compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"), scope)
+        view = SimpleNamespace(dispatch_action=scope["dispatch_action"])
+        context = SimpleNamespace(area=SimpleNamespace(as_pointer=lambda: 1, session_uid=1))
+        stand_ins = {"bpy": scope["bpy"], "angelo_agent.chat_view": view, "angelo_agent.ui": self.ui,
+                     "angelo_agent.console": console}
+
+        def press(row):
+            self.state["popover"] = {"kind": "add"}
+            chat_add_nav.dispatch(context, self.controller, self.state, row["action"], row["value"])
+
+        with mock.patch.dict(sys.modules, stand_ins), \
+                mock.patch.object(angelo_agent, "ui", self.ui, create=True), \
+                mock.patch.object(angelo_agent, "chat_view", view, create=True), \
+                mock.patch.object(angelo_agent, "console", console, create=True):
+            rules_sheet.open_sheet(self.state, self.controller, ui=self.ui)
+            self.type_rules("Keep the skylight in millimetres.")
+            drawn = self.drawn()
+            row, = chat_destinations.folded_rows((("send", "Short preview…"),), drawn)
+            self.type_rules("Keep the skylight in centimetres.")
+            press(row)
+            self.assertEqual(self.state["rules_sheet"]["error"], (rules_sheet.CHANGED_TEXT, {}))
+            self.assertEqual(list(self.texts), [])
+            self.type_rules("Keep the skylight in millimetres.")
+            press(row)
+            self.assertEqual(host.project_text(self.ui.bpy), "Keep the skylight in millimetres.")
+            press(row)   # A previously drawn Rules action cannot fall through to a chat draft after the sheet closes.
+            normal_send.assert_not_called()
+            plain, = chat_destinations.folded_rows((("send", "Queue this message"),))
+            press(plain)
+            normal_send.assert_called_once()
+
     def test_a_project_save_decides_before_it_writes_the_file(self):
         """N-6: a decision that can't be made leaves the file's rules as they were, never changed and undecided."""
         host.write_project_text(self.ui.bpy, "Old.")
@@ -250,6 +293,32 @@ class SheetTests(unittest.TestCase):
         self.assertIn(("approve", "call-2"), actions, "The newest rows above the composer stay usable")
         self.assertIn((rules_sheet.PREFIX + "save", project_rules.digest("")), actions, "Save carries the shown text")
         self.assertIn((rules_sheet.PREFIX + "scope", "global"), actions)
+        # A cover (chat_covers, 2.2.0): every point of the page is its own control or its inert hit, and C registers
+        # nothing beneath it; the chat's input handler then keeps hover and the wheel off the transcript.
+        from angelo_agent import canvas_controls, canvas_focus
+        page = (self.state.get("covers") or [(None, None)])[0][0]
+        self.assertIsNotNone(page, "The page is a cover")
+        for x, y in ((page[0] + 2, page[1] + 2), (page[0] + page[2] / 2, page[1] + page[3] - 2)):
+            top = canvas_controls.hit_at(self.state["hits"], x, y)
+            self.assertTrue(top[1] == canvas_focus.INERT or top[1].startswith(rules_sheet.PREFIX), top)
+        self.assertNotIn(((20, 560, 80, 30), "approve", "call-1"), canvas_focus.controls(self.state["hits"]))
+
+    def test_a_short_viewport_covers_what_the_page_paints_outside_its_panel(self):
+        """Codex r1 of the chat covers: in a 50-point transcript the tabs paint below the panel; nothing beneath them
+        may stay a hit."""
+        from angelo_agent import canvas_focus
+        rules_sheet.open_sheet(self.state, self.controller, ui=self.ui)
+        pill = ((0, 60, 400, 40), "changes", None)
+        self.state["hits"] = [pill]
+        rules_sheet.draw(View(), self.state, self.controller, (0, 100, 400, 50), 400, 700)
+        own = [hit for hit in self.state["hits"] if hit[1].startswith(rules_sheet.PREFIX)]
+        page = self.state["covers"][0][0]
+        for rect, _a, _v in own:
+            self.assertTrue(page[0] <= rect[0] and rect[0] + rect[2] <= page[0] + page[2]
+                            and page[1] <= rect[1] and rect[1] + rect[3] <= page[1] + page[3], rect)
+        under = [h for h in canvas_focus.controls(self.state["hits"]) if h[1] == "changes"
+                 and any(canvas_focus.occlude([h], r[0]) != [h] for r in own)]
+        self.assertEqual(under, [], "no pill strip left under the page's controls")
 
 
 class WiringTests(unittest.TestCase):

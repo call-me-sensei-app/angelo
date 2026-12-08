@@ -64,7 +64,7 @@ static void foreach_ID_link(ModifierData *md, Object *ob, IDWalkFunc walk, void 
 static void update_depsgraph(ModifierData *md, const ModifierUpdateDepsgraphContext *ctx)
 {
   MaskModifierData *mmd = reinterpret_cast<MaskModifierData *>(md);
-  if (mmd->ob_arm) {
+  if (mmd->ob_arm && mmd->ob_arm->type == OB_ARMATURE && mmd->ob_arm->data != nullptr) {
     bArmature *arm = id_cast<bArmature *>(mmd->ob_arm->data);
     /* Tag relationship in depsgraph, but also on the armature. */
     /* TODO(sergey): Is it a proper relation here? */

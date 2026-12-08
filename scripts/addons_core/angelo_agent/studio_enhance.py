@@ -123,9 +123,20 @@ def enhance_native(directory, record, settings, key, model, models, prompt, kind
 enhance_native = _grant_guard.entry(enhance_native)
 
 
+def _provider_class(record):
+    """Codex or Claude Code for ``record``; a connection that runs only the person's own chat messages is refused
+    (``provider_registry.person_turns_only``): Enhance is Angelo's request, never one of theirs."""
+    from .provider_registry import person_turns_only
+    if person_turns_only(record["mode"]):
+        from .display_text import Text
+        from .gemini_subscription import PERSON_ONLY
+        raise RuntimeError(Text(PERSON_ONLY))
+    return CodexProvider if runtime_kind(record["mode"]) == "codex" else ClaudeProvider
+
+
 def _enhance_once(directory, record, settings, key, model, models, prompt, kind, generation_model, cancel):
     context = EnhancementContext(directory, record, settings, key, model, models, cancel)
-    provider = (CodexProvider if runtime_kind(record["mode"]) == "codex" else ClaudeProvider)(context, settings)
+    provider = _provider_class(record)(context, settings)
 
     def timeout():
         cancel.set()
@@ -157,7 +168,7 @@ def check_native(directory, record, settings, key, model, models, images, slots,
 def _check_once(directory, record, settings, key, model, models, images, slots, cancel):
     context = EnhancementContext(directory, record, settings, key, model, models, cancel, use="parts_check")
     context.turn_attachments = context.references.import_images([str(path) for path in images], [])
-    provider = (CodexProvider if runtime_kind(record["mode"]) == "codex" else ClaudeProvider)(context, settings)
+    provider = _provider_class(record)(context, settings)
     timer = threading.Timer(180, lambda: (cancel.set(), provider.stop()))
     timer.daemon = True
     timer.start()
@@ -185,7 +196,7 @@ def ground_native(directory, record, settings, key, model, models, images, part_
 def _ground_once(directory, record, settings, key, model, models, images, part_ids, size, cancel):
     context = EnhancementContext(directory, record, settings, key, model, models, cancel, use="parts_ground")
     context.turn_attachments = context.references.import_images([str(path) for path in images], [])
-    provider = (CodexProvider if runtime_kind(record["mode"]) == "codex" else ClaudeProvider)(context, settings)
+    provider = _provider_class(record)(context, settings)
     expired = threading.Event()
     timer = threading.Timer(180, lambda: (expired.set(), cancel.set(), provider.stop()))
     timer.daemon = True

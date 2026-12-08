@@ -105,8 +105,8 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(claude_session("claude", context(False)), plain)
         self.assertNotIn("mcp__angelo", " ".join(plain[0]))
         self.assertIn("jsonSchema", plain[1]["request"])
-        self.assertTrue("".join(plain[1]["request"]["systemPrompt"]).endswith(
-            claude_plan_guidance.CLAUDE_PLAN_INSTRUCTIONS + claude_text.claude_tail(None)))
+        plan_suffix = claude_plan_guidance.for_tools(None) + claude_text.claude_tail(None) + claude_plan_guidance.lean_tail(None)
+        self.assertTrue("".join(plain[1]["request"]["systemPrompt"]).endswith(plan_suffix))
 
     def test_on_only_the_allowed_tools_and_the_initialization_change(self):
         (plain, plain_init), (command, initialize) = claude_session("claude", context()), claude_session("claude", context(True))
@@ -120,7 +120,8 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(request["sdkMcpServers"], ["angelo"])
         self.assertEqual(request["sdkMcpServerConfigs"], {"angelo": {"disableAutoBackground": True}})
         tail = claude_text.claude_tail(None)   # What names a tool a worker lacks follows the route's own text.
-        base = "".join(plain_init["request"]["systemPrompt"])[:-len(claude_plan_guidance.CLAUDE_PLAN_INSTRUCTIONS + tail)]
+        plan_suffix = claude_plan_guidance.for_tools(None) + tail + claude_plan_guidance.lean_tail(None)
+        base = "".join(plain_init["request"]["systemPrompt"])[:-len(plan_suffix)]
         self.assertTrue(base.startswith(claude_text.CLAUDE_BASE_INSTRUCTIONS), "the same RC10 base text")
         self.assertEqual(request["systemPrompt"], [base + claude_direct_text.CLAUDE_TOOLS_INSTRUCTIONS + tail])
 

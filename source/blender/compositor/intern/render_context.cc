@@ -2,8 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <cstring>
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "BLI_angelo_writers.hh"
 #include "BLI_assert.hh"
@@ -161,11 +163,8 @@ void FileOutput::add_meta_data(std::string key, std::string value)
   meta_data_.add(key, value);
 }
 
-void FileOutput::save(Scene *scene)
+void FileOutput::save(Scene *scene, ReportList *reports)
 {
-  ReportList reports;
-  BKE_reports_init(&reports, RPT_STORE);
-
   /* Add scene stamp data as meta data as well as the custom meta data. */
   BKE_render_result_stamp_info(scene, nullptr, render_result_, false);
   for (const auto &field : meta_data_.items()) {
@@ -178,11 +177,21 @@ void FileOutput::save(Scene *scene)
     BKE_scene_ppm_get(&scene->r, render_result_->ppm);
   }
 
-  const angelo_writers::InputScope inputs(angelo_inputs_);
-  BKE_image_render_write(
-      &reports, render_result_, scene, true, path_.c_str(), &format_, save_as_render_);
-
-  BKE_reports_free(&reports);
+  std::string_view directory;
+  if (angelo_directory_prefix_ == 0) {
+    directory = ".";
+  }
+  else if (angelo_directory_prefix_ > 0) {
+    directory = std::string_view(path_).substr(0, angelo_directory_prefix_);
+  }
+  const angelo_writers::DerivedPath output{angelo_directory_setting_, directory, true};
+  const angelo_writers::InputScope inputs(angelo_inputs_, false, &output);
+  if (!BKE_image_render_write(
+          reports, render_result_, scene, true, path_.c_str(), &format_, save_as_render_) &&
+      (!reports || !BKE_reports_contain(reports, RPT_ERROR)))
+  {
+    BKE_reportf(reports, RPT_ERROR, "Write error: cannot save %s", path_.c_str());
+  }
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -198,10 +207,10 @@ FileOutput &RenderContext::get_file_output(std::string path,
       path, [&]() { return std::make_unique<FileOutput>(path, format, size, save_as_render); });
 }
 
-void RenderContext::save_file_outputs(Scene *scene)
+void RenderContext::save_file_outputs(Scene *scene, ReportList *reports)
 {
   for (std::unique_ptr<FileOutput> &file_output : file_outputs_.values()) {
-    file_output->save(scene);
+    file_output->save(scene, reports);
   }
 }
 

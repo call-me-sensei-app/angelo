@@ -235,6 +235,21 @@ def save_finished(facts, number, error=None):
         found["error"] = plain(error)
 
 
+def save_held(facts, number):
+    """Save ``number``'s "saved" waits behind an earlier link's end: no acknowledgement can answer it yet."""
+    found = facts["save"]
+    if found is not None and found["save"] == number:
+        found["held"] = True
+
+
+def save_released(facts, now):
+    """The waiting announcements went out at ``now``: a held save's "saved" was sent then, and only an
+    acknowledgement after it can answer it (an editor's own re-import before it is of earlier bytes)."""
+    found = facts["save"]
+    if found is not None and found.get("held"):
+        found.update(held=False, written_at=now)
+
+
 def save_written_as(facts, number, sha256):
     """The SHA-256 of the file save ``number``'s write-back wrote (``engine_link_saves.written``)."""
     found = facts["save"]
@@ -305,8 +320,8 @@ def save_ack(facts, client, number):
     written (nothing could re-import it before), and that echoes this number or none (a plugin before ``acks``)."""
     found = (facts["editors"].get(client) or {}).get("save")
     save = facts["save"]
-    if found is None or save is None or save["save"] != number or save.get("written_at") is None:
-        return None
+    if found is None or save is None or save["save"] != number or save.get("written_at") is None or save.get("held"):
+        return None   # Held: its "saved" waits behind an earlier link's end (engine_link_announce), not sent yet.
     if found["at"] < save["written_at"] or found["save"] not in (None, number):
         return None
     return found

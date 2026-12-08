@@ -95,6 +95,9 @@ class GlTF2Exporter:
             gltf2_io.Skin: self.__gltf.skins,
             gltf2_io.Texture: self.__gltf.textures
         }
+        self.__childOfRootIndexLookup = {
+            prop_type: {} for prop_type in self.__childOfRootPropertyTypeLookup
+        }
 
         self.__propertyTypeLookup = [
             gltf2_io.AccessorSparseIndices,
@@ -171,6 +174,7 @@ class GlTF2Exporter:
                     # Now that the compressed buffer is added first, we can add the fallback
                     self.__gltf.buffers.append(buffer)
 
+        self.__sync_child_of_root_lookups()
         self.__finalized = True
 
         if is_glb:
@@ -439,6 +443,7 @@ class GlTF2Exporter:
                 # # And now really remove nodes
                 self.__gltf.nodes = [node for idx, node in enumerate(
                     self.__gltf.nodes) if idx not in to_remove]
+                self.__sync_child_of_root_lookups()
 
     def add_scene(self, scene: gltf2_io.Scene, active: bool = False, export_settings=None):
         """
@@ -506,12 +511,21 @@ class GlTF2Exporter:
         :param property: A property type object that should be converted to a reference
         :return: a reference or the object itself if it is not child or root
         """
-        gltf_list = self.__childOfRootPropertyTypeLookup.get(type(property), None)
+        prop_type = type(property)
+        gltf_list = self.__childOfRootPropertyTypeLookup.get(prop_type, None)
         if gltf_list is None:
             # The object is not of a child of root --> don't convert to reference
             return property
 
-        return self.__append_unique_and_get_index(gltf_list, property)
+        index_map = self.__childOfRootIndexLookup[prop_type]
+        obj_id = id(property)
+        idx = index_map.get(obj_id)
+        if idx is not None and idx < len(gltf_list) and gltf_list[idx] is property:
+            return idx
+        idx = len(gltf_list)
+        gltf_list.append(property)
+        index_map[obj_id] = idx
+        return idx
 
     @staticmethod
     def __append_unique_and_get_index(target: list, obj):
@@ -541,13 +555,48 @@ class GlTF2Exporter:
         d[key] = d_key
         return cls.__get_key_path(d[key], keypath, default)
 
+    def __sync_child_of_root_lookups(self):
+        """Re-synchronize root list references and O(1) identity index maps after direct mutations or hooks."""
+        self.__childOfRootPropertyTypeLookup = {
+            gltf2_io.Accessor: self.__gltf.accessors,
+            gltf2_io.Animation: self.__gltf.animations,
+            gltf2_io.Buffer: self.__gltf.buffers,
+            gltf2_io.BufferView: self.__gltf.buffer_views,
+            gltf2_io.Camera: self.__gltf.cameras,
+            gltf2_io.Image: self.__gltf.images,
+            gltf2_io.Material: self.__gltf.materials,
+            gltf2_io.Mesh: self.__gltf.meshes,
+            gltf2_io.Node: self.__gltf.nodes,
+            gltf2_io.Sampler: self.__gltf.samplers,
+            gltf2_io.Scene: self.__gltf.scenes,
+            gltf2_io.Skin: self.__gltf.skins,
+            gltf2_io.Texture: self.__gltf.textures
+        }
+        self.__childOfRootIndexLookup = {
+            prop_type: {id(item): idx for idx, item in enumerate(gltf_list)}
+            for prop_type, gltf_list in self.__childOfRootPropertyTypeLookup.items()
+        }
+
     def traverse_extensions(self):
+        self.__sync_child_of_root_lookups()
         self.__traverse(self.__gltf.extensions)
 
     def __traverse_property(self, node):
-        for member_name in [a for a in dir(node) if not a.startswith('__') and not callable(getattr(node, a))]:
-            new_value = self.__traverse(getattr(node, member_name))
-            setattr(node, member_name, new_value)  # usually this is the same as before
+        node_dict = getattr(node, '__dict__', None)
+        if node_dict is not None:
+            for member_name in tuple(node_dict.keys()):
+                if member_name.startswith('__'):
+                    continue
+                old_value = node_dict[member_name]
+                if callable(old_value):
+                    continue
+                new_value = self.__traverse(old_value)
+                if new_value is not old_value:
+                    setattr(node, member_name, new_value)
+        else:
+            for member_name in [a for a in dir(node) if not a.startswith('__') and not callable(getattr(node, a))]:
+                new_value = self.__traverse(getattr(node, member_name))
+                setattr(node, member_name, new_value)  # usually this is the same as before
 
             # # TODO: maybe with extensions hooks we can find a more elegant solution
             # if member_name == "extensions" and new_value is not None:

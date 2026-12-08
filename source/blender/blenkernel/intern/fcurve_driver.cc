@@ -6,6 +6,8 @@
  * \ingroup bke
  */
 
+#include <atomic>
+
 #include "MEM_guardedalloc.h"
 
 #include "DNA_anim_types.h"
@@ -57,6 +59,16 @@ namespace blender {
 #ifdef WITH_PYTHON
 static Mutex python_driver_lock;
 #endif
+
+/* Angelo: the graph whose Python drivers keep their value (#BKE_angelo_driver_python_hold). Read from the graph's
+ * evaluation threads, written on the main thread before and after that evaluation. In every build: RNA calls the
+ * setter and the driver evaluation reads it with or without Python. */
+static std::atomic<const Depsgraph *> angelo_python_held = nullptr;
+
+void BKE_angelo_driver_python_hold(const Depsgraph *depsgraph)
+{
+  angelo_python_held.store(depsgraph);
+}
 
 static CLG_LogRef LOG = {"anim.fcurve"};
 
@@ -1398,6 +1410,12 @@ static void evaluate_driver_python(PathResolvedRNA *anim_rna,
                                             &driver->curval,
                                             anim_eval_context->eval_time))
   {
+    /* Angelo: a graph that must run no Python keeps the driver's current value (#BKE_angelo_driver_python_hold). */
+    if (anim_eval_context->depsgraph != nullptr &&
+        anim_eval_context->depsgraph == angelo_python_held.load())
+    {
+      return;
+    }
 #ifdef WITH_PYTHON
     /* This evaluates the expression using Python, and returns its result:
      * - on errors it reports, then returns 0.0f. */

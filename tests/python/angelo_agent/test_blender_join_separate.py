@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
 
 import json
+import math
 import os
 import sys
 import tempfile
@@ -210,12 +211,64 @@ def separate():
     check("separate_single_part_refused", failed_with(result, "NOTHING_TO_SEPARATE") and len(cube.data.vertices) == 8)
 
 
+def shown_volume(obj):
+    """Signed volume of ``obj``'s triangles as the scene shows them (world winding, turned for a mirroring matrix)."""
+    mesh = obj.data
+    mesh.calc_loop_triangles()
+    world = obj.matrix_world
+    points = [world @ vertex.co for vertex in mesh.vertices]
+    total = sum(points[a].dot(points[b].cross(points[c])) for a, b, c in (tri.vertices for tri in mesh.loop_triangles))
+    return total / 6.0 * (-1.0 if world.to_3x3().determinant() < 0 else 1.0)
+
+
+def join_mirrored_and_flat():
+    """A source mirrored relative to a turned target keeps facing out, also onto a very thin turned target whose
+    relative matrix looks flat by any normalized share (2**-22: about 5e-7); a flat source is flattened, as
+    Blender's join does; a flat target has no inverse and is refused before anything is staged."""
+    thin = mesh_object("QA Thin", [(0, 0, 0)])
+    thin.rotation_euler, thin.scale = (0, 0, math.pi / 4), (1.0, 0.5, 1.0)
+    mirrored = mesh_object("QA Mirrored", [(0, 0, 0)], location=(3, 0, 0))
+    mirrored.rotation_euler, mirrored.scale = (0, 0, math.pi / 4), (-1.0, 1.0, 1.0)
+    flat = mesh_object("QA Flat", [(0, 0, 0)], location=(-3, 0, 0))
+    flat.scale = (1.0, 0.0, 1.0)
+    bpy.context.view_layer.update()
+    queries.invalidate()
+    job, staged = run(program([op("object_join", thin, sources=[handle(mirrored), handle(flat)])],
+                              writes=[thin, mirrored, flat]))
+    check("join_mirrored_commits", staged.get("ready_to_commit") and commit(job) and passed(job))
+    thin = window.scene.objects["QA Thin"]
+    check("join_mirrored_faces_out", shown_volume(thin) > 1.4)   # The unit source cube and the half-thick target.
+    points = [thin.matrix_world @ vertex.co for vertex in thin.data.vertices]
+    check("join_flat_source_flattened_in_place", all(any(close(point, corner) for point in points)
+                                                     for corner in ((-3.5, 0, -0.5), (-2.5, 0, 0.5))))
+    zero = mesh_object("QA Zero", [(0, 0, 0)], location=(0, -3, 0))
+    zero.scale = (0.0, 1.0, 1.0)
+    other = mesh_object("QA Other", [(0, 0, 0)], location=(0, -6, 0))
+    bpy.context.view_layer.update()
+    queries.invalidate()
+    job, result = run(program([op("object_join", zero, sources=[handle(other)])], writes=[zero, other]))
+    check("join_flat_target_refused", failed_with(result, "ZERO_SCALE") and "QA Other" in bpy.data.objects)
+    # A very thin turned target and a small mirrored source: full rank, local coordinates within the kernel's bound
+    # (about 46,000 of 100,000).
+    sliver = mesh_object("QA Sliver", [(0, 0, 0)], location=(0, 9, 0))
+    sliver.rotation_euler, sliver.scale = (0, 0, math.pi / 4), (1.0, 2 ** -22, 1.0)
+    small = mesh_object("QA Small", [(0, 0, 0)], location=(0, 9, 1))
+    small.scale = (-1 / 64, 1 / 64, 1 / 64)
+    bpy.context.view_layer.update()
+    queries.invalidate()
+    job, staged = run(program([op("object_join", sliver, sources=[handle(small)])], writes=[sliver, small]))
+    check("join_thin_target_commits", staged.get("ready_to_commit") and commit(job) and passed(job))
+    sliver = window.scene.objects["QA Sliver"]
+    check("join_thin_target_mirrored_source_faces_out", shown_volume(sliver) > 0.9 * (1 / 64) ** 3)
+
+
 def run_checks():
     bpy.context.preferences.edit.use_global_undo = True
     native.register()
     bpy.utils.register_class(commit_operator(report))
     queries.invalidate()
     join()
+    join_mirrored_and_flat()
     separate()
     check("no_stage_residue", no_stages() and not native.runtime_is_staging())
     report["success"] = True

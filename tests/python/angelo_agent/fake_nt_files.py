@@ -12,6 +12,7 @@ one for DELETE fails with a sharing violation, as NtCreateFile does.
 Symbolic links play Windows' name-surrogate reparse
 points, ``aliases`` plays 8.3 short names, ``data_reparse`` plays OneDrive-style
 placeholders and ``redirect`` a placeholder whose reopen reaches another file.
+ACL markers belong to the file identity, as an NTFS security descriptor does.
 By-handle rename, link and delete act on the path the handle was opened at.
 This proves ``anchored_windows``' own logic, not Windows' semantics: the
 Windows validation run does that (doc/angelo/checkpoint_policy.rst).
@@ -36,6 +37,11 @@ _LINK_FLAGS = (os.O_PATH | os.O_NOFOLLOW) if hasattr(os, "O_PATH") else getattr(
 REAL_BACKEND_HOST = os.name == "nt"
 
 
+def _file_flags(access):
+    writing, reading = access & 0x2, access & 0x1
+    return os.O_RDWR if writing and reading else os.O_WRONLY if writing else os.O_RDONLY
+
+
 class FakeNtApi:
     def __init__(self, aliases=None, data_reparse=(), redirect=None, final_paths=None):
         if REAL_BACKEND_HOST:
@@ -47,6 +53,23 @@ class FakeNtApi:
         self.redirect = {str(key): value for key, value in (redirect or {}).items()}
         self.final_paths = {str(key): value for key, value in (final_paths or {}).items()}
         self.paths, self.calls, self.access, self.held = {}, [], {}, set()
+        self.acls = {}
+        self.deleted = set()   # (st_dev, st_ino) of the entries ``delete`` removed: NT reports 0 links for them.
+
+    def handle_info(self, fd):
+        """A held handle's information as NT gives it: an entry this API deleted has a link count of 0, whatever the
+        host reports (APFS keeps 2 for a removed directory held open, which no NT volume does). A renamed or untouched
+        entry keeps the host's count."""
+        info = os.fstat(fd)
+        try:   # Still named where it was opened: alive (an inode a later entry reused is never taken for gone).
+            named = os.path.samestat(os.lstat(self.paths[fd]), info)
+        except (FileNotFoundError, NotADirectoryError):
+            named = False
+        if info.st_nlink and not named and (info.st_dev, info.st_ino) in self.deleted:
+            fields = list(info)
+            fields[stat.ST_NLINK] = 0
+            return os.stat_result(fields)
+        return info
 
     def long_path(self, path):
         return path
@@ -85,8 +108,7 @@ class FakeNtApi:
         else:
             if options & aw.FILE_DIRECTORY_FILE:
                 raise NotADirectoryError(errno.ENOTDIR, "Not a directory", name)
-            writing, reading = access & 0x2, access & 0x1
-            flags = os.O_RDWR if writing and reading else os.O_WRONLY if writing else os.O_RDONLY
+            flags = _file_flags(access)
             if disposition in {aw.FILE_OVERWRITE, aw.FILE_OVERWRITE_IF}:
                 flags |= os.O_TRUNC
             fd = os.open(real, flags | os.O_NOFOLLOW, dir_fd=directory)
@@ -114,10 +136,19 @@ class FakeNtApi:
         return self.final_paths.get(path, "\\\\?\\" + path.replace("/", "\\"))
 
     def reopen(self, fd, access):
+        self.calls.append(("reopen", self.paths[fd].name, access))
         path = self.redirect.get(str(self.paths[fd]), self.paths[fd])
-        reopened = os.open(path, os.O_RDONLY)
+        reopened = os.open(path, _file_flags(access))
         self.paths[reopened], self.access[reopened] = Path(path), access
         return reopened
+
+    def set_acl_marker(self, path, marker):
+        info = path.stat()
+        self.acls[(info.st_dev, info.st_ino)] = marker
+
+    def acl_marker(self, path):
+        info = path.stat()
+        return self.acls.get((info.st_dev, info.st_ino))
 
     def list_names(self, fd):
         yield from (".", "..")
@@ -138,7 +169,9 @@ class FakeNtApi:
     def delete(self, fd):
         self.calls.append(("delete", self.paths[fd].name))
         path = self.paths[fd]
+        removed = os.fstat(fd)
         os.rmdir(path) if stat.S_ISDIR(os.lstat(path).st_mode) else os.unlink(path)   # An empty directory, as NTFS
+        self.deleted.add((removed.st_dev, removed.st_ino))
 
     def set_readonly(self, fd, readonly):
         mode = stat.S_IMODE(os.fstat(fd).st_mode)

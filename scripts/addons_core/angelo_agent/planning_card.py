@@ -71,7 +71,7 @@ def layout(plan, call_id, state, setting, x, top, width, wrap, line_height, meas
         y -= line_height + 2
         label = iface_(T.APPROACH, number=index + 1)
         ops.append(("text", label.upper(), x + PAD, y, 10.5, tk.MUTED, inner))
-        if index == plan["recommended"]:
+        if index == plan["recommended"] and len(plan["approaches"]) > 1:   # One approach: nothing to choose between.
             chip = iface_(T.RECOMMENDED)
             cw = measure(chip, 10.5) + 16
             cx = x + PAD + measure(label.upper(), 10.5) + 10
@@ -255,13 +255,14 @@ def chip_parts(controller):
     """What plan mode's chip shows, or None: ``(title, [(label, action, value)], close action, close value)``."""
     from . import planning_controls
     if planning_controls.is_planning(controller):
+        chat = controller.state.get("id")   # Stop ends this chat's planning: C's digest binds it (S1).
         if getattr(controller, "_plan_ended_goal", False):
-            return iface_(T.CHIP_PLANNING_GOAL_ENDED), [], CHIP + "_stop", None
-        return iface_(T.CHIP_PLANNING), [], CHIP + "_stop", None
+            return iface_(T.CHIP_PLANNING_GOAL_ENDED), [], CHIP + "_stop", ("planning", chat, "goal ended")  # i18n: internal stop reason tag
+        return iface_(T.CHIP_PLANNING), [], CHIP + "_stop", ("planning", chat)
     chosen = _chosen(controller)
     if chosen is None or getattr(controller, "_plan_chip_dismissed", None) == chosen[0]:
         return None
-    return (iface_(T.CHIP_PLAN, title=chosen[1]), [(iface_(T.REVISE), CHIP + "_revise", None)], CHIP + "_dismiss",
+    return (iface_(T.CHIP_PLAN, title=chosen[1]), [(iface_(T.REVISE), CHIP + "_revise", chosen[0])], CHIP + "_dismiss",
             chosen[0])
 
 
@@ -282,24 +283,35 @@ def chip_shown(controller):
     return chip_parts(controller) is not None
 
 
-def draw_chip(view, state, controller, x, y, width):
-    """The chip at ``(x, y)``, ``width`` wide and 40 tall, as the goal chip is drawn; registers its hits."""
+def draw_chip(view, state, controller, x, y, width, height=40):
+    """The chip at ``(x, y)``, ``width`` wide and ``height`` tall (40 full, compact when tight); registers its hits."""
     parts = chip_parts(controller)
     if parts is None:
         return
     title, buttons, close, close_value = parts
-    view.shape(x, y, width, 40, tk.TEAL, 9)
-    view.shape(x + 1, y + 1, width - 2, 38, tk.TEAL_TINT, 8)
-    for row in range(3):   # Plan mode's glyph: a short checklist.
-        view.shape(x + 11, y + 12 + row * 6, 3, 3, tk.TEAL, 1.5)
-        view.shape(x + 17, y + 12.5 + row * 6, 9, 2, tk.TEAL, 1)
+    compact = height < 40
+    radius = min(9, height / 2)
+    view.shape(x, y, width, height, tk.TEAL, radius)
+    if width > 2 and height > 2:
+        view.shape(x + 1, y + 1, width - 2, height - 2, tk.TEAL_TINT, max(0, radius - 1))
+    if not compact:
+        for row in range(3):   # Plan mode's glyph: a short checklist.
+            view.shape(x + 11, y + 12 + row * 6, 3, 3, tk.TEAL, 1.5)
+            view.shape(x + 17, y + 12.5 + row * 6, 9, 2, tk.TEAL, 1)
+    text_x = x + (8 if compact else 34)
     right = x + width - 30
+    pill_h = min(22, height)
+    pill_y = y + (height - pill_h) / 2 if compact else y + 9
     for label, action, value in reversed(buttons):
         pill = view.measure(label, 11) + 16
+        if right - pill - 6 < text_x + 16:   # Narrow chip: + > This chat carries the pill instead of clipping it.
+            continue
         right -= pill + 6
-        view.shape(right, y + 9, pill, 22, tk.TEAL_SOFT, 11)
-        view.text(label, right + 8, y + 16, 11, tk.TEAL)
-        state["hits"].append(((right, y + 9, pill, 22), action, value))
-    view.text(view.elide(title, max(40, right - (x + 34) - 6), 12), x + 34, y + 15, 12)
-    view.icon("close", x + width - 12, y + 20)
-    state["hits"].append(((x + width - 26, y + 7, 26, 27), close, close_value))
+        view.shape(right, pill_y, pill, pill_h, tk.TEAL_SOFT, pill_h / 2)
+        view.text(label, right + 8, pill_y + (max(2, (pill_h - 11) / 2 + 1) if compact else 7), 11, tk.TEAL)
+        state["hits"].append(((right, pill_y, pill, pill_h), action, value))
+    view.text(view.elide(title, max(8, right - text_x - 6), 12), text_x, y + (height / 2 - 4 if compact else 15), 12)
+    close_h = min(height, 27)
+    close_y = y if compact else y + 7
+    view.icon("close", x + width - 12, close_y + close_h / 2 if compact else y + 20)
+    state["hits"].append(((x + width - 26, close_y, 26, close_h), close, close_value))

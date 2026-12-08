@@ -1,23 +1,26 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The engine preflight tools: what a game engine's importer would do with this scene, and its typed fixes. No
-Blender dependency.
+"""The engine tools: what a game engine's importer would do with this scene, its typed fixes, and the engine
+export that proves its file. No Blender dependency.
 
-Two deferred tools (``plan_kinds.DEFERRED_TOOLS``), so a turn that never prepares an engine export sends only their
+Three deferred tools (``plan_kinds.DEFERRED_TOOLS``), so a turn that never prepares an engine export sends only their
 names. ``angelo_engine_check`` is read-only and runs without a card; ``angelo_engine_fix`` changes the scene (one
-Undo step) and is approved. The behaviour is in doc/angelo/engine_preflight.rst; the host side is
-``engine_check_host``.
+Undo step) and is approved; ``angelo_engine_export`` writes a file into the workspace and is approved. The behaviour
+is in doc/angelo/engine_preflight.rst and doc/angelo/engine_export.rst; the host side is ``engine_check_host``.
 """
 
 from .engine_rules import FIXES, TARGETS
 from . import read_only
 
-CHECK, FIX = "angelo_engine_check", "angelo_engine_fix"
+CHECK, FIX, EXPORT = "angelo_engine_check", "angelo_engine_fix", "angelo_engine_export"
 FORMAT_CHOICES = ("AUTO", "GLB", "FBX")
+EXPORT_TARGETS = tuple(target for target in TARGETS if target != "WEB")
 MAX_FIXES = 32
 MAX_SUBJECT = 256
 MAX_VERSION = 24
 MAX_CODE = 64
+MAX_OUTPUT = 1024
+EXTENSIONS = {"FBX": ".fbx", "GLB": ".glb"}
 
 _COMMON = {
     "target": {"type": "string", "enum": list(TARGETS)},
@@ -44,6 +47,16 @@ ENGINE_TOOLS = [
                                                     "subject": {"type": "string", "maxLength": MAX_SUBJECT}},
                    "required": ["code", "subject"], "additionalProperties": False}}),
                      "required": ["target", "fixes"], "additionalProperties": False},
+     "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}},
+    {"name": EXPORT,
+     "description": (
+         "Export with the engine's preset to output (workspace-relative; default engine/<target>.<ext>; a taken "
+         "name gets the next free one), then read it back against the scene. Findings grouped as "
+         "angelo_engine_check's."),
+     "inputSchema": {"type": "object", "properties": dict(
+         _COMMON, target={"type": "string", "enum": list(EXPORT_TARGETS)}, selection_only={"type": "boolean"}, output={
+         "type": "string", "minLength": 1, "maxLength": MAX_OUTPUT}),
+                     "required": ["target"], "additionalProperties": False},
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}},
 ]
 ENGINE_NAMES = frozenset(tool["name"] for tool in ENGINE_TOOLS)
@@ -101,7 +114,35 @@ def validate_engine(name, args):
             if (code, subject) not in chosen:
                 chosen.append((code, subject))
         return dict(request, fixes=[{"code": code, "subject": subject} for code, subject in chosen])
+    if name == EXPORT:
+        request = _common(args)
+        if request["target"] not in EXPORT_TARGETS:
+            raise ValueError("For the web use angelo_web_export")
+        selection = args.get("selection_only", False)
+        if not isinstance(selection, bool):
+            raise ValueError("selection_only must be true or false")
+        from .engine_rules import TARGET_FORMATS
+        fmt = request["format"] if request["format"] != "AUTO" else DEFAULT_FORMAT[request["target"]]
+        if fmt not in TARGET_FORMATS[request["target"]]:
+            raise ValueError("%s takes %s" % (request["target"], " or ".join(TARGET_FORMATS[request["target"]])))
+        default = "engine/%s%s" % (request["target"].lower(), EXTENSIONS[fmt])
+        return dict(request, format=fmt, selection_only=selection,
+                    output=_output(args.get("output", default), EXTENSIONS[fmt]))
     raise ValueError("Unknown engine preflight tool")
 
+
+# What AUTO means for an engine export: the format the engine's own pipeline reads best (Godot: glTF, its
+# recommended format; Unity: FBX; Unreal: FBX, the format its skeletal pipeline is built on).
+DEFAULT_FORMAT = {"GODOT": "GLB", "UNITY": "FBX", "UNREAL": "FBX"}
+
+
+def _output(value, extension):
+    if not isinstance(value, str) or not value.strip() or len(value) > MAX_OUTPUT or any(ord(c) < 32 for c in value):
+        raise ValueError("output must be a printable workspace-relative path of at most %d characters" % MAX_OUTPUT)
+    output = value.strip().replace("\\", "/").rstrip("/")
+    if output.startswith("/") or ":" in output.split("/", 1)[0] or ".." in output.split("/"):
+        raise ValueError("output must be relative to the workspace, without .. or a drive")
+    return output if output.lower().endswith(extension) else output + extension
+
 # The validators above read these as registered, read only (read_only.seal; the tools' schemas keep the originals).
-read_only.seal(globals(), 'FIXES')
+read_only.seal(globals(), 'FIXES', 'DEFAULT_FORMAT', 'EXTENSIONS')

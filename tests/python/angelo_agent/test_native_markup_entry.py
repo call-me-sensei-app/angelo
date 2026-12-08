@@ -15,6 +15,7 @@ ROOT = HERE.parents[2]
 ADDON = ROOT / "scripts/addons_core/angelo_agent"
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 from angelo_agent import chat_destinations as cd, input_policy  # noqa: E402
+from addon_registration import registration  # noqa: E402  At once or in a deferred stage.
 
 
 def source(name):
@@ -32,19 +33,45 @@ class EntryTests(unittest.TestCase):
         self.assertIn('IDENTITY = "angelo.markup_viewer"', source("markup_overlay.py"))
 
     def test_a_picture_chip_opens_the_viewer_and_its_x_still_removes_it(self):
-        composer = source("chat_composer.py")
-        self.assertLess(composer.index('"remove_reference", index))'), composer.index('"open_reference", index))'))
+        from types import SimpleNamespace
+        from unittest import mock
+        from angelo_agent import canvas_controls, chat_layout, composer_chips
+        item = {"name": "shot.png", "kind": "image", "mime": "image/png", "bytes": 2048}
+        controller = SimpleNamespace(attachments=[item], chosen_tools=(), references=None)
+        for compact, height in ((False, chat_layout.CHIP_HEIGHT), (True, composer_chips.COMPACT_HEIGHT)):
+            with self.subTest(compact=compact):
+                icons, pictures = [], []
+                view = SimpleNamespace(
+                    shape=lambda *a, **k: None,
+                    text=lambda *a, **k: None,
+                    elide=lambda text, *a, **k: text,
+                    icon=lambda name, x, y, *a, **k: icons.append((name, x, y)),
+                )
+                state = {"hits": []}
+                with mock.patch.object(composer_chips, "_picture",
+                                       side_effect=lambda _v, _item, x, y: pictures.append((x, y))):
+                    composer_chips._draw_rows(view, state, controller, [item], [], (),
+                                              inset=16, columns=1, w=200, width=232, top=100,
+                                              h=height, pitch=height + 6, compact=compact)
+                close = next((x, y) for name, x, y in icons if name == "close")
+                self.assertEqual(canvas_controls.hit_at(state["hits"], *close)[1:], ("remove_reference", 0))
+                if not compact:
+                    px, py = pictures[0]
+                    body_point = (px + chat_layout.CHIP_PICTURE / 2, py + chat_layout.CHIP_PICTURE / 2)
+                else:
+                    body_point = (16 + 24, 100 - height / 2)
+                self.assertEqual(canvas_controls.hit_at(state["hits"], *body_point)[1:], ("open_reference", 0))
         self.assertIn('bpy.ops.angelo.markup_picture)(index=value)', source("chat_view.py"))
 
     def test_the_plus_menu_offers_it_beside_attach(self):
         self.assertIn("markup", cd.TOP_LEVEL)
         self.assertIn('placement="bar"', source("markup_ui.py"))
-        self.assertIn('glyph == "markup"', source("chat_add_menu.py"))
+        from angelo_agent import plus_glyphs   # Its own mark, on its tile and on the bar (2.2.0: one drawing).
+        self.assertIn("markup", plus_glyphs.DRAWINGS)
+        self.assertIn('glyph == "markup"', source("plus_glyphs.py"), "hand-tuned at the bar's size")
 
     def test_the_add_on_registers_and_unregisters_it(self):
-        init = source("__init__.py")
-        self.assertIn("markup_ui.register()", init)
-        self.assertIn("markup_ui.unregister()", init)
+        self.assertEqual(registration(source("__init__.py"), "markup_ui"), (True, True))
 
     def test_the_draw_reads_no_file_and_decodes_nothing(self):
         draw = ast.unparse(function("_draw", "markup_overlay.py"))
@@ -82,7 +109,7 @@ class EntryTests(unittest.TestCase):
         instructions bar (GUI suite, 2026-11-20). They already step aside for the welcome screen and a modal card
         through ``chat_launcher._covered``; the viewer covering that view is the same rule."""
         covered = ast.unparse(function("_covered", "chat_launcher.py"))
-        self.assertIn("markup_overlay.covers(area.as_pointer())", covered)
+        self.assertIn("markup_overlay.covers(area.session_uid)", covered)
         covers = ast.unparse(function("covers", "markup_overlay.py"))
         self.assertIn("_active.area == area_pointer", covers)
         for user in ("library_overlay.py", "asset_shelf_add.py"):

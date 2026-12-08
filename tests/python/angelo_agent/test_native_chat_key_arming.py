@@ -68,7 +68,7 @@ def drivers(state, invoked):
     namespace = dict(module_namespace.relative_imports(ROOT / "scripts/addons_core/angelo_agent/chat_view.py"),
                      __package__='angelo_agent', canvas_controls=canvas_controls, state=state,
                      review_again=review_again, context=context, window=object(), region=object(),
-                     area=NS(tag_redraw=lambda: None),
+                     area=NS(tag_redraw=lambda: None, as_pointer=lambda: 0x51, session_uid=0x51),   # As a real area: its pointer.
                      console=NS(execute=lambda context: invoked.append({'send': True})),
                      bpy=NS(context=context, ops=NS(angelo=NS(approve=lambda *a, **kw: invoked.append(kw)))))
     # The canvas's click (chat_view._clicked): its dispatch, in a grant scope only when C minted a ticket (none here).
@@ -194,6 +194,26 @@ class KeyboardOwnership(unittest.TestCase):
         self.drive(self.host, self.state, event('PRESS', repeat=True))
         self.release()
         self.assertEqual(self.invoked, [])
+
+    def test_unflagged_continuation_cannot_refresh_replacement_ownership(self):
+        """Review of press serial 0390ee26ae3, MUST 6 (the class also on the record build): a continuation of the held
+        key that the platform does not flag (X11 after re-entry) is declined by the canvas, and must not move the arm's
+        approval ownership onto a review drawn since. Only the press that makes an arm captures its owner."""
+        canvas_focus.keys_released()
+        start = time.monotonic()
+        try:
+            canvas_focus.note_key(event('PRESS'), now=start)
+            self.press()
+            self.replace()
+            continuation = event('PRESS')   # Not flagged as a repeat; the window's record knows the key is held.
+            canvas_focus.note_key(continuation, now=start + 0.05)
+            self.assertFalse(canvas_focus.own_press(continuation))
+            self.drive(self.host, self.state, continuation)
+            canvas_focus.note_key(event('RELEASE'), now=start + 0.1)
+            self.release()
+            self.assertEqual(self.invoked, [], "the replaced review is never approved by the first card's press")
+        finally:
+            canvas_focus.keys_released()
 
     def test_lost_focus_discards_proof_even_after_focus_returns(self):
         self.press()

@@ -560,6 +560,16 @@ enum eRotLimit_Flags : short {
    * implementation of `rotlimit_evaluate()` in constraint.cc for more
    * details. */
   LIMIT_ROT_LEGACY_BEHAVIOR = (1 << 3),
+
+  /* Angelo: limit only the twist about the local Y axis, taken apart from the swing that points the
+   * Y axis elsewhere (swing-twist decomposition, the twist applied first), instead of Euler angles.
+   * The Y limits apply; X, Z, the Euler order and the legacy behavior do not. Off in older files,
+   * and a version without it ignores the bit and evaluates Euler limits as before. */
+  LIMIT_ROT_SWING_TWIST_Y = (1 << 4),
+  /* Angelo: made by Limit Twist While Posing, which keeps, updates and removes it with the bone's
+   * twist limits by this mark alone (whatever its name, mode or drivers become). Off in older
+   * files; a version without it keeps the bit and ignores it. */
+  LIMIT_ROT_TWIST_POSING = (1 << 5),
 };
 ENUM_OPERATORS(eRotLimit_Flags)
 

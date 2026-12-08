@@ -19,20 +19,20 @@ from .sessions import SessionStore
 from .studio_spec import STUDIO_NAMES
 from .flow_tool_spec import FLOW_NAMES, FLOW_USAGE
 from .studio_agent import StudioPending
-from .tool_specs import READ_ONLY_TOOLS, FILE_TOOLS, RIG_IMAGE_TOOLS, validate_call
+from .tool_specs import ASKS_THOUGH_READ_ONLY, READ_ONLY_TOOLS, FILE_TOOLS, RIG_IMAGE_TOOLS, validate_call
 from .chat_settings import clean_options, request_effort, selected_model, stored_options
-from . import markup_store
+from . import chat_workspace, markup_store
 from .references import ReferenceStore
 from .files import FileWorkspace
 from .checkpoints import CheckpointStore
 from .checkpoint_policy import CheckpointPolicyStore, DEFAULT_POLICY, capture_scope, requires_capture
 from .routing import RuntimeContext, MODES, TOOLSET_VERSION, context_key, handoff, route_key, shared_context
 from . import grant_guard as _grant_guard, owned_paths, request_submissions, activity_rows, approval_wait, claude_direct, codex_opening, live_progress, model_profiles, pending_delivery, plan_progress, pump_guard, reply_overlay
-from . import auto_reasons, call_ended, call_status, review_again, chat_changes, document_scene, event_queue, goal_loop, merge_framing, message_end, render_extensions, request_rows, script_overlay, worker_news, worker_resume
+from . import auto_reasons, call_ended, call_status, review_again, chat_changes, document_scene, event_queue, goal_loop, merge_framing, message_end, render_extensions, request_rows, script_overlay, turn_context_delta, worker_news, worker_resume, stopped_request
 from .plan_schema import PlanRejected, deferred_schemas
 from .protocol import RpcError
-from .providers import CLAUDE_PLAN_REJECTIONS, CodexProvider, ClaudeProvider
-from . import approval_note, context_folder_host, context_folder_write, context_ledger, crash_resume, context_rebase, display_text, identifiers, ledger_events, model_routing, project_rules, runtime_prewarm, script_errors, team_usage_reports, turn_end, ui_text, write_turn
+from .providers import CLAUDE_PLAN_REJECTIONS, CodexProvider, ClaudeProvider, provider_type
+from . import approval_note, attachment_file, attachment_folder, context_folder_host, file_tool_text, context_folder_write, context_ledger, crash_resume, context_rebase, display_text, identifiers, ledger_events, model_routing, project_rules, runtime_prewarm, script_errors, team_usage_reports, turn_end, ui_text, write_turn
 from .runtime_environment import PROMPT_CACHE_TTLS
 from .telemetry import RequestMetrics, TelemetryStore, cache_gap, scene_outcome_evidence
 from .fallback_categories import fallback_categories
@@ -43,13 +43,15 @@ from .recovery_evidence import collect as collect_recovery_evidence
 from .program_context import (MAX_CONTEXT_REBINDS, MAX_STAGING_RESTARTS, PLAYBACK_WAIT_NOTE, ProgramFrameChanged, changed_message,
                               refusal_message)
 from .program_jobs import ProgramError, native_preparation_error_result as _preparation_error_result
-from .invocations import check_invocation, reserve_invocation, InvocationGuardError
-from .tool_deadlines import started as started_call, tool_seconds
+from . import deferred_stage_cleanup, stage_recheck
+from .invocations import check_invocation, InvocationGuardError
+from .tool_deadlines import expired, started as started_call, tool_seconds
 from .approval_review import prepare_review, clear_review
 from .request_fences import DeliveryOwner, RequestFence
 from . import guard_work, script_store  # Scripts by id: resolve_call builds a patch's code; angelo_script reads one.
 from .pending_delivery import ToolCall
-from .tool_finalization import DISPLAY_EVENTS, complete_result, journal_refusal, journal_tool, save_if_owed, save_observed_state
+from .tool_finalization import (DISPLAY_EVENTS, complete_result, journal_tool, save_if_owed,
+                                save_observed_state, serialization_failure)
 from .memory_projects import admit_restore_scope, bind_saved_memory, confirm_rebind_memory, rebind_review
 from . import chat_pending, steering, steering_delivery, task_memory, program_completion, program_camera, usage_meter, merge_hold, edit_tool_hold, recovery_reads, stale_binding, unsent_loss, thread_start
 from .controller_external import ExternalRequests, bound_target
@@ -64,12 +66,11 @@ from .program_commit_controller import (ProgramCommitController, NativePreparati
 from .tool_pump import ToolDispatchBudget, pump_controller_tools  # noqa: E402,F401 - their home (the tool step).
 
 
-class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommitController, ExternalRequests, SealedFiles):
+class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommitController, ExternalRequests, SealedFiles, chat_workspace.ChatWorkspace):
     def __init__(self, directory, settings=None, session_id=None):
         self.store = getattr(self, "store_type", SessionStore)(directory, session_id)  # worker_journal_owner's.
         self.state = self.store.load()
-        self.workspace = Path(directory) / "workspace"
-        owned_paths.require_writable(self.workspace).mkdir(exist_ok=True, mode=0o700)
+        chat_workspace.attach(self, directory)   # The provider programs' folder and this chat's own (chat_workspace).
         self.settings = settings or {}
         self._api_key = ""
         self.provider = None
@@ -81,6 +82,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         self.events = queue.Queue(maxsize=4096)
         self.tools = queue.Queue(maxsize=32)
         self.pending = {}
+        self._folder_admissions = {}
+        self._folder_calls_held_at = None
         self.reviewed_calls = set()
         self._script_consent = None
         self.lock = threading.RLock()
@@ -132,6 +135,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         # Context rebase threshold in measured prompt tokens; 0 is off (the
         # default). Set from the add-on preference by the host UI.
         self.context_rebase_tokens = 0
+        # Adaptive per-turn reasoning effort (None: follow v2.3.0 default-ON / ANGELO_ADAPTIVE_EFFORT).
+        self.adaptive_effort, self._last_effort_classification = None, None
         # What kind of work this chat is (model_routing.SESSION_KINDS): with its
         # billing it sets the prompt-cache TTL of each NEW native Claude session.
         # An artist's chat is interactive; a test harness may override the TTL itself.
@@ -184,7 +189,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         self.checkpoint_factory = None
         self.request_checkpoint = None
         self._turn_checkpoint_policy = dict(DEFAULT_POLICY)
-        self.files = FileWorkspace(self.workspace, own=self.workspace)   # The chat's default workspace.
+        self.files = FileWorkspace(self.workspace, own=self.workspace)   # The chat's own folder.
         self.voice = None
         self.voice_status = ""
         self.thinking = {}
@@ -429,8 +434,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 or result.get("cleanup_pending") or result.get("cleanup_error")
                 or call.staging_restarts >= MAX_STAGING_RESTARTS or call.context_rebinds >= MAX_CONTEXT_REBINDS):
             return False
-        cleanup = self._discard_native_job(call)
-        if cleanup.get("staging_cleanup_pending") or cleanup.get("staging_cleanup_failed"):
+        if self._discard_native_job(call):
             return False
         call.executing = call.commit_requested = False
         call.staging_restarts += 1
@@ -449,8 +453,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 # A fresh voice thread fences delayed prior activation events.
                 context.state["native_id"] = None
             if self.provider is None:
-                provider_type = CodexProvider if runtime_kind(context.state["provider"]) == "codex" else ClaudeProvider
-                self.provider = getattr(self, "provider_factory", provider_type)(context, context.settings)  # A worker's: worker_chat_hosted.
+                provider_class = provider_type(context.state["provider"], CodexProvider, ClaudeProvider)
+                self.provider = getattr(self, "provider_factory", provider_class)(context, context.settings)  # A worker's: worker_chat_hosted.
                 starter = getattr(self.provider, "start_voice_thread", None) if voice else None
                 return (starter or self.provider.connect)()
             # The connection/billing scope survives, but its request context
@@ -463,8 +467,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             if voice:
                 starter = getattr(self.provider, "start_voice_thread", None)
                 return starter() if callable(starter) else self.provider.connect()
-            # A Codex provider whose app-server a prewarm started has no thread yet, even for a chat that has one.
-            unconnected = getattr(self.provider, "needs_connect", False) is True
+            # A Codex provider whose app-server a prewarm started, or whose verified tier limits changed, reconnects.
+            unconnected = getattr(self.provider, "needs_connect", False) is True or (callable(r := getattr(self.provider, "refresh_limits", None)) and r())
             return self.provider.connect() if not context.state["native_id"] or unconnected else context.state["native_id"]
         return self._measure(self._request_metrics, "runtime_start_ms", connect)
 
@@ -505,23 +509,13 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             del self.state["runtime_sessions"][key]
 
     def _select_model_context(self, model):
-        """Claude: switch to the native context of ``model`` on this connection, between turns.
-
-        Each model keeps its own native session, so a model change (Auto, an
-        escalation or the picker) resumes that model's warm prompt cache and
-        receives only the turns it missed through the bounded handoff, instead
-        of replaying the whole chat on a model whose cache is cold. The base
-        context (the bare route key) belongs to the first model that used it; a
-        context recorded before this change is claimed by the next model. Codex
-        keeps one thread per connection (its model changes per turn).
-        """
+        """Claude & Codex: switch to the native context of ``model`` on this connection, between turns."""
         try:
-            if runtime_kind(self.state["provider"]) != "claude":
+            if runtime_kind(self.state["provider"]) not in ("claude", "codex"):
                 return
         except ValueError:
             return
-        owner = model or "default"
-        slot = self._model_context_slot(model)
+        owner, slot = context_rebase.resolved_model(self, model) or "default", self._model_context_slot(model)
         if slot == self.state.get("context_slot"):
             self._context_model = owner
             return
@@ -538,13 +532,18 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         self._context_model = owner
 
     def _model_context_slot(self, model):
-        """The Claude context slot ``model`` uses on this connection (``_select_model_context``): None is the base."""
-        owner = model or "default"
+        """The context slot ``model`` uses on this connection (``_select_model_context``): None is the base."""
+        resolved = context_rebase.resolved_model(self, model)
+        owner = resolved or "default"
         entry = self.state["runtime_sessions"].get(route_key(self.state.get("connection_id"), self.state["provider"]), {})
-        return None if not entry.get("native_id") or entry.get("model") in (None, owner) else owner
+        stored = model_profiles.migrate_model(entry.get("model"), self.state["provider"])
+        if not entry.get("native_id") or stored in (None, owner) or (stored == "default" and resolved and resolved == context_rebase.resolved_model(self, "")):
+            return None
+        return owner
 
-    def capability_profile(self, options=None):
+    def capability_profile(self, options=None, *, complexity=None):
         """This connection's ``model_routing`` profile from its own catalog, or None."""
+        from . import chat_settings
         options = clean_options(self.state.get("options") if options is None else options)
         try:
             runtime = runtime_kind(self.state["provider"])
@@ -554,25 +553,22 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             return None
         billing = billing_kind(self.state["provider"])  # A team connection pays per token with the org's keys.
 
-        def effort(identity):   # What this chat's request would run that model at: the person's choice or its default.
-            return request_effort(self, dict(options, model=identity), runtime)
+        def effort(identity):   # What this chat's request would run that model at: adaptive, pinned or default.
+            return chat_settings.resolved_turn_effort(self, dict(options, model=identity), runtime, complexity=complexity)
         return model_profiles.capability_profile(self.state["connection_id"], runtime, billing, self.models,
                                                  effort=effort, cache_ttl=self.session_cache_ttl() or "5m")
 
-    def _auto_route(self, options):
-        """Auto for the Default row, behind the measured-capability gate (Claude only for now).
-
-        None keeps today's behavior: a pinned model, Fast, a Codex connection,
-        or no measured cheaper model with parity on this connection.
-        """
+    def _auto_route(self, options, *, complexity=None, images=0):
+        """Auto for the Default row, behind the measured-capability gate (Claude and Codex)."""
         if options["model"] or self.settings.get("model") or options["fast"]:
             return None
-        profile = self.capability_profile(options)
-        if profile is None or profile["runtime"] != "claude":
+        profile = self.capability_profile(options, complexity=complexity)
+        if profile is None or profile["runtime"] not in ("claude", "codex"):
             return None
         recent = sum(1 for escalated in self._recent_escalations[-model_routing.STICKY_WINDOW:] if escalated)
         try:
-            return model_routing.auto_route(profile, session_kind=self.session_kind, recent_escalations=recent)
+            return model_routing.auto_route(profile, task={"images": images},
+                                            session_kind=self.session_kind, recent_escalations=recent)
         except ValueError:
             return None  # An unusable profile never blocks a request; Default runs.
 
@@ -745,19 +741,16 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         return self.request_checkpoint
 
     def requires_mutation_checkpoint(self, name):
-        """Scene/file edits only; private notes, UI and paid monitoring are not edits."""
-        if name in READ_ONLY_TOOLS:
-            return False
-        if name in {"angelo_memory_update", "angelo_discard_preview", "angelo_set_workspace_mode", "angelo_workers_start",
-                    "angelo_web_preview", "angelo_app_feature", "angelo_engine_link", "angelo_download", context_folder_write.TOOL} | FLOW_USAGE:
-            return False  # A flow run is paid usage; it edits only its own node states.
-        return (name not in STUDIO_NAMES and name != "angelo_team_library_save") or name in {"angelo_studio_import_3d", "angelo_studio_export"}
+        """Scene/file edits only; private notes, UI and paid monitoring are not edits (mutation_checkpoints)."""
+        from .mutation_checkpoints import takes_checkpoint
+        return takes_checkpoint(name)
 
     def is_native_action(self, name):
         if name in FILE_TOOLS or name in {"angelo_memory_read", "angelo_memory_update", "angelo_read_reference",
                                          "angelo_agent_metrics", "angelo_agent_capabilities", "angelo_blender_api", "angelo_script",
                                          "angelo_expand_recipe", "angelo_discard_preview", "angelo_set_workspace_mode",
-                                         "angelo_app_feature", "angelo_engine_link_status", "angelo_engine_link", "angelo_download", context_folder_write.TOOL} | FLOW_NAMES:
+                                         "angelo_app_feature", "angelo_engine_link_status", "angelo_engine_link", "angelo_download", context_folder_write.TOOL,
+                                         attachment_file.TOOL} | FLOW_NAMES:
             return False
         return (name not in STUDIO_NAMES and not name.startswith(("angelo_team_", "angelo_library_"))) or name in {"angelo_studio_import_3d", "angelo_team_library_import", "angelo_library_import"}
 
@@ -774,20 +767,18 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             preparation.cleanup_started = True
         if job is None:
             return {}
-        # Program cleanup owns Blender Main IDs: never call it on a provider
-        # worker. Removing the pending call still revokes commit immediately.
+        # Program cleanup owns Blender Main IDs: never call it on a provider worker.
         if threading.current_thread() is not threading.main_thread():
-            self._native_cleanup.append(job)
-            return {"staging_cleanup_pending": True}
-        try:
-            result = job.cancel()
-            if isinstance(result, dict) and result.get("cleanup_error"):
-                return {"staging_cleanup_failed": True, "cleanup_error": result["cleanup_error"]}
-        except Exception as error:
-            self._native_cleanup.append(job)
-            return {"staging_cleanup_pending": True, "cleanup_error": (
-                _preparation_error_result(error)["error"] if preparation is not None else str(error))}
-        return {}
+            cleanup = deferred_stage_cleanup.defer_discard(self, job)
+        else:
+            try:
+                cleanup = stage_recheck.cleanup_facts(job.cancel())
+            except Exception as error:
+                retry_error = (_preparation_error_result(error)["error"] if preparation is not None else str(error))[:1000]
+                cleanup = deferred_stage_cleanup.defer_retry_discard(self, call, job, retry_error)
+        if cleanup:
+            call.staging_cleanup = stage_recheck.merge_cleanup(getattr(call, "staging_cleanup", None), cleanup)
+        return cleanup
 
     def supports_native_job(self, call, executor=None):
         supports = getattr(executor, "supports_native_job", None)
@@ -864,6 +855,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         descriptor = {key: card[key] for key in ("preview_id", "call_id", "stage_id", "state", "checks", "summary", "result")}
         descriptor.update(arguments=record["program"], changes=record["delta"],
                           preview_token=self._preview_token(card, record), scene_changed=False)
+        stage_recheck.report_kept(descriptor, record["stage"])
         return json.loads(json.dumps(descriptor, ensure_ascii=False, allow_nan=False))
 
     def native_previews(self):
@@ -976,19 +968,12 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                         current = self._rebind_once(call, executor, current, failure)
                     call.precondition = current
                     self.ensure_request_checkpoint(staging=True)
-                    self._journal_tool(call, "staging")
-                    if not self._tool_available(call, document):
+                    status = deferred_stage_cleanup.start_native_job(
+                        self, call, document, budget,
+                        lambda: self._measure(call.metrics, "staging_ms", lambda: self._start_native_job(call, executor)))
+                    if status == "continue":
                         continue
-                    budget.executions += 1
-                    job = self._measure(call.metrics, "staging_ms", lambda: self._start_native_job(call, executor))
-                    if not getattr(job, "is_program_job", False):
-                        raise RuntimeError("The reviewed native program adapter did not return a staged job; no timer commit is permitted")
-                    self.native_jobs[call.id] = job
-                    job.invocation_id = call.id
-                    call.executing = True
-                    if not self._tool_available(call, document):
-                        return
-                    if call.metrics:
+                    if status == "started" and call.metrics:
                         call.metrics.count("tool_executions")
                 except WriterBusyError:
                     continue
@@ -1015,13 +1000,35 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 verified = getattr(job, "verification_ms", 0.)
                 if call.metrics:
                     call.metrics.mark("first_native_action_ms")
-                result = self._measure(call.metrics, "staging_ms", job.poll)
+                direct = [False, 0.]  # [committed, commit_elapsed_seconds]
+                if (commit_mutation is not None and call.approved and getattr(job, "supports_direct_commit", False)
+                        and getattr(job, "program", {}).get("mode") == "APPLY" and getattr(job.backend, "fuse_phases", False)):
+                    def _direct_commit():
+                        if self.pending.get(call.id) is not call or not self._tool_available(call, document):
+                            return
+                        call.commit_requested, direct[0], t0 = True, True, time.monotonic()
+                        try:
+                            commit_mutation(call)
+                        except Exception as error:
+                            self.finish_tool(call, error_result(error, scene_changed=False, partial_changes_possible=False))
+                        finally:
+                            direct[1] = max(0., time.monotonic() - t0)
+                    t_poll = time.monotonic()
+                    try:
+                        result = job.poll(commit_if_ready=_direct_commit)
+                    finally:
+                        if call.metrics:
+                            call.metrics.add("staging_ms", max(0., time.monotonic() - t_poll - direct[1]) * 1000)
+                else:
+                    result = self._measure(call.metrics, "staging_ms", job.poll)
                 if call.metrics:
                     call.metrics.count("native_steps")
                     spent = getattr(job, "verification_ms", 0.) - verified
                     if spent > 0:
                         call.metrics.add("verification_ms", spent)
                         call.metrics.count("verification_samples")
+                if direct[0]:
+                    return
                 if self.pending.get(call.id) is not call:
                     # Stop or document change during a bounded poll revoked it.
                     self._discard_native_job(call)
@@ -1127,6 +1134,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             threading.Thread(target=self.provider.close, daemon=True).start()
         self.cancel_tools("The chat changed; staged edits were discarded")
         self.invalidate_native_stages("The chat changed; retained previews were discarded")
+        if deferred_stage_cleanup.settle_on_close(self):
+            save_observed_state(self)
         self._epoch += 1
         self._request_generation += 1
         self._runtime_context = None
@@ -1136,6 +1145,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         self.inbox, self._pending_saved, self._pending_refused_at = steering.Inbox(), None, None
         self.state = self.store.new(self.state["provider"])
         self.store.seal(0)
+        self.files = FileWorkspace(chat_workspace.ensure(self.store.directory, self.state["id"]), own=self.workspace)
         self._project_owner = object()
         self.document = document
         self.document_invalid, self.awaited_file = False, None
@@ -1163,8 +1173,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         def load():
             provider = None
             try:
-                provider_type = CodexProvider if runtime_kind(context.state["provider"]) == "codex" else ClaudeProvider
-                provider = getattr(self, "provider_factory", provider_type)(context, context.settings)
+                provider_class = provider_type(context.state["provider"], CodexProvider, ClaudeProvider)
+                provider = getattr(self, "provider_factory", provider_class)(context, context.settings)
                 models = provider.list_models()
                 self.emit("models", {"models": models, "_epoch": epoch})
                 codex_opening.prepare(self, epoch)  # The connection is ready: its first chat's opening, to fork.
@@ -1177,12 +1187,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             self.emit("models", {"error": "No thread could list the models; retry", "models": [], "_epoch": epoch})
 
     def set_options(self, **changes):
-        self.state["options"] = stored_options(stored_options(self.state.get("options")) | changes)
-        if changes.get("approval") == "READ_ONLY":
-            self._script_consent = None
-            for call in list(self.pending.values()):
-                if (not call.executing or call.staging) and call.name not in READ_ONLY_TOOLS:
-                    self.finish_tool(call, {"error_code": 'READ_ONLY', "error": "This chat was switched to Read only; no queued change was applied"})
+        pending_delivery.set_options(self, changes, stored_options, READ_ONLY_TOOLS)
         self.version += 1
         self.save()
 
@@ -1302,7 +1307,14 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         self._turn_takes_drafts = host_request is None and references is None and not getattr(self, "_external_task", False)
         self._turn_pending = list(pending)
         self._initial_recovery_evidence, self._request_kind, self._persons_send = recovery_evidence or {}, kind, persons
-        self._turn_route = self._auto_route(clean_options(self.state.get("options")))
+        from . import chat_settings
+        self._submitted_options = clean_options(self.state.get("options"))
+        self._turn_classification = chat_settings.turn_classification(
+            self, self._submitted_options, text=text, attachments=self.turn_attachments, observation=observation)
+        images = sum(1 for r in self.turn_attachments if isinstance(r, dict) and str(r.get("mime") or "").startswith("image/"))
+        self._turn_route = self._auto_route(
+            self._submitted_options, complexity=self._turn_classification.complexity if self._turn_classification else None,
+            images=images)
         self._turn_escalations, self._turn_mutated, self._turn_observation = 0, False, observation
         if self._persons_send and not pending:   # Held messages were spoken at hold, never again on restoration.
             self.person_spoke_at = time.monotonic()
@@ -1313,19 +1325,19 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             self._request_metrics.count("pending_sent", len(pending))   # Receipt-only (telemetry).
 
     def _start_turn(self, text, observation, *, user_row, submission=None):
-        """One model request of the current user request: the first, or Auto's escalation.
-
-        The escalation re-run adds no user row and reuses the request's
-        snapshot, attachments and observation (nothing was applied); its own
-        receipt records the escalation.
-        """
-        options = clean_options(self.state.get("options"))
+        """One model request of the current user request: the first, or Auto's escalation."""
+        options = dict(getattr(self, "_submitted_options", None) or clean_options(self.state.get("options")))
         if self._turn_route is not None:
             options["model"] = self._turn_route.model
         self._select_model_context(options["model"] or self.settings.get("model") or "")
         seed = self._rebase_context_if_due()
         prewarmed = runtime_prewarm.adopt(self)  # After both: either one closes the runtime a prewarm started.
-        self.turn_options = options
+        try:
+            turn_runtime = runtime_kind(self.state["provider"])
+        except ValueError:
+            turn_runtime = "codex"
+        from . import chat_settings
+        self.turn_options = chat_settings.prepare_turn_options(self, options, turn_runtime, text=text, observation=observation)
         request_index = self._request_message_index
         self._begin_metrics(new_request=user_row)
         if user_row:
@@ -1394,8 +1406,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             # send failed before reaching it): seed it again.
             return context_rebase.seed(self.state["messages"], self.native_previews())
         tokens = context_rebase.measured(entry)
-        if not context_rebase.entry_due(self.context_rebase_tokens, entry, native_id=self.state.get("native_id"),
-                                        runtime=runtime_kind(self.state["provider"])):
+        if not context_rebase.controller_due(self):
             return None
         if self.provider:
             threading.Thread(target=self.provider.close, daemon=True).start()
@@ -1423,9 +1434,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         native_id = context.state.get("native_id")
         has_context = native_id and context.state.get("toolset_version", 1) >= TOOLSET_VERSION
         start = saved.get("synced_length", 0) if has_context else 0
-        # Text contexts of both runtimes get deltas and short identifiers; a
-        # Codex thread's first table starts at the toolset that introduced it.
-        # Voice never comes here (shared_context, long identifiers).
+        # Text contexts get deltas and short identifiers; voice uses shared_context instead.
         codex = runtime_kind(context.state["provider"]) == "codex"
         deltas = has_context
         table = self._identifier_table(saved, native_id,
@@ -1435,6 +1444,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                                            identifiers=table)
         messages = context.state["messages"]
         if observation is not None:
+            observation = turn_context_delta.ensure_full_if_needed(observation, blocks.full, self)
             text += blocks.observation(observation, explained=context_ledger.own_commits(messages[start:]) if table else None)
         if workspace_root is not None and self.remote_executor is None:   # A worker chat has no file tools.
             text += blocks.workspace(workspace_root)
@@ -1451,7 +1461,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         text += handoff_text
         text += worker_news.prompt_news(context)   # Untold finishes, named after the history; told once written.
         text += blocks.jobs(self.state["id"])
-        text += approval_note.block(blocks, clean_options(self.state.get("options"))["approval"])   # Where it changed.
+        text += approval_note.block(blocks, approval_note.mode_of(self.state.get("options")))   # Where it changed.
         text += blocks.collaborators(self._turn_collaborators)
         text += blocks.standing("rules", self._turn_rules, project_rules.NO_RULES)
         self._pending_ledger = {"route": key, "blocks": blocks, "native_id": None if blocks.full else native_id}
@@ -1540,25 +1550,26 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         key = self.context_key()
         entry = self.state["runtime_sessions"].get(key)
         if entry is None:
-            return
+            return turn_context_delta.finish_delivery(self, False, None, compacted)
         sizes = [entry.get("context_tokens")] + rounds
         if compacted or any(context_ledger.compacted(before, after) for before, after in zip(sizes, sizes[1:])):
             entry.pop("received", None)
-            pending = None
+            pending, compacted = None, True
         if rounds:
             entry["context_tokens"] = rounds[-1]
         entry.update(facts)  # A window, a refused turn: the next message may start afresh (context_rebase).
-        if pending is None or pending["route"] != key or not delivered or status == "interrupted":
-            return
         native_id = self.state.get("native_id")
+        if pending is None or pending["route"] != key or not delivered or status == "interrupted":
+            return turn_context_delta.finish_delivery(self, False, native_id, compacted)
         if pending["native_id"] is not None and pending["native_id"] != native_id:
             entry.pop("received", None)
-            return
+            return turn_context_delta.finish_delivery(self, False, native_id, compacted)
         ledger = pending["blocks"].ledger(native_id)
         if ledger is None:
             entry.pop("received", None)
         else:
             entry["received"] = ledger
+        turn_context_delta.finish_delivery(self, ledger is not None, native_id, compacted)
 
     def _run(self, text, observation=None, workspace_root=None, seed=None):
         context = self.runtime_context()
@@ -1569,8 +1580,10 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             self.references.prime(self.state["messages"][-80:])
             image_ids = [{"reference_id": Path(r["path"]).stem, "name": r["name"]} for r in self.turn_attachments if r.get("kind") == "image"]
             if image_ids and self.remote_executor is None:   # A lanes worker chat has no Studio tools.
-                text += "\n\nAttached image IDs for Studio references (untrusted names):\n" + json.dumps(image_ids, ensure_ascii=False)
+                text += "\n\nAttached image IDs (reference ids for tools that take an attached picture; untrusted names):\n" + json.dumps(image_ids, ensure_ascii=False)
             text += markup_store.turn_context(self.references, self.turn_attachments)   # Files, then markups.
+            if self.remote_executor is None:   # How a script reaches them (a worker chat's scripts run in its Blender).
+                text += attachment_file.turn_note(self.turn_attachments)
             # Connect and run; a runtime that ended before anything was sent, once more on a fresh one (unsent_loss).
             result = unsent_loss.attempts(self, context, text, (raw, composed, observation, workspace_root, seed))
             if result is unsent_loss.STOPPED:
@@ -1578,7 +1591,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             provider = self.provider
             # Quality signals for Auto routing; transport and sign-in errors are none.
             trigger = {"escalated": "low_confidence", "failed": "host_check_failed"}.get(result)
-            context.emit("finished", dict({"status": result}, **({"trigger": trigger} if trigger else {})))
+            context.emit("finished", dict({"status": result}, **({"trigger": trigger} if trigger else {}), **turn_end.ending(context)))
         except Exception as error:
             # codex_turns: no turn/start was sent; "finished" (the one event a stopped request keeps) says so.
             not_sent = {"not_sent": True} if getattr(error, "message_not_sent", False) is True else {}
@@ -1601,7 +1614,9 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 context.emit("message", {"role": "error", "text": self.redact(error), "i18n": getattr(error, "i18n", None)})
             context.emit("finished", dict({"status": "failed", **not_sent},
                                           **({"trigger": "plan_rejected"} if isinstance(error, PlanRejected) else {})))
-            if provider is not None and self.provider is provider and not context.cancelled:
+            # A refusal that changed nothing (``keep_runtime``: a thinking level the session lacks) keeps its runtime.
+            if provider is not None and self.provider is provider and not context.cancelled \
+                    and getattr(error, "keep_runtime", False) is not True:
                 provider.close()
                 if self.provider is provider:
                     self.provider = None
@@ -1618,8 +1633,11 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
 
     def _pump_events(self):
         # Provider workers never touch bpy; poll their app-owned receipts here.
+        pending_delivery.sweep_folder_admissions(self)
         pending_delivery.sweep_delegates(self)
         for identity, job in list(self.media_jobs.items()) if not edit_tool_hold.running() else ():   # A result lands in the scene.
+            if self.media_jobs.get(identity) is not job:
+                continue
             call = self.pending.get(identity)
             if call is None:
                 job.cancel()
@@ -1632,7 +1650,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             try:
                 result = job.poll()
             except Exception:
-                job.cancel()
+                if call.name != pending_delivery.TEAM_IMPORT:
+                    job.cancel()
                 result = {"error_code": 'UNKNOWN', "error": "Studio monitoring failed; output/task retained. Inspect the library before retrying", "asset_id": job.asset_id}
             if result is None and job.asset_id:
                 service = getattr(self, "media_service", None)
@@ -1641,8 +1660,9 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                     job.last_progress = asset.get("progress")
                     self.emit("activity", {"id": identity, "status": "running", "result": {"asset_id": job.asset_id,
                         "status": asset.get("status"), "progress": asset.get("progress"), "account": call.usage_label}})
-            if result is not None:
-                self.media_jobs.pop(identity, None)
+            if result is not None and self.media_jobs.get(identity) is job:
+                if call.name != pending_delivery.TEAM_IMPORT:
+                    self.media_jobs.pop(identity)
                 self.finish_tool(call, result)
         changed = durable = False
         # Rows change only under self.lock, which a provider thread's admission save holds (_journal_tool),
@@ -1665,8 +1685,11 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             if kind == "delegate_finished":
                 call = self.pending.get(data["call_id"])
                 if call is not None and call is data.get("_call"):
-                    self.delegate_jobs.pop(data["call_id"], None)
-                    self.finish_tool(call, data["result"])
+                    if call.name == attachment_file.TOOL:
+                        attachment_folder.finish(self, call, data["result"])
+                    else:
+                        self.delegate_jobs.pop(call.id, None)
+                        self.finish_tool(call, data["result"])
                 continue
             if kind == "message":
                 message = ui_text.attach_recipe({"role": data["role"], "text": self.redact(data["text"])}, data, self.redact)
@@ -1689,7 +1712,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                     message["native_call_id"] = data.get("call_id")
                 if data.get("restore_checkpoint"):
                     message["restore_checkpoint"] = data["restore_checkpoint"]
-                message.update({flag: True for flag in ("host_summary", "notice") if data.get(flag) is True and data["role"] == "system"})
+                message.update(stopped_request.kept_fields(data, self.redact))   # Flags; a stopped request's facts.
                 for key in ("connection_id", "provider", "context_folder_id"):   # A folder card keeps its folder.
                     if data.get(key):
                         message[key] = data[key]
@@ -1792,7 +1815,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 self.setup_required = True
             elif kind == "finished":
                 self.busy = False
-                turn_end.end_turn_calls(self)   # First: a step it stopped is the turn's own (its rail report, its model).
+                turn_end.end_turn_calls(self, data)   # First: a step it stopped is the turn's own (its rail report, its model).
                 self.turn_outcome = (data.get("status"), bool(self.cancelled), data.get("not_sent") is True, len(self.state["messages"]))  # Read once, never rewritten by later actions.
                 retry_unsent = (data.get("not_sent") is True and request_submissions.not_sent(
                     self, RuntimeError(display_text.Text(ui_text.n_("Your message wasn't sent. Send it again when you're ready.")))))
@@ -1891,27 +1914,22 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         except (ValueError, TypeError, UnicodeError, OverflowError):
             answer({"error_code": 'VALIDATION', "error": "Invocation arguments must be finite JSON with valid UTF-8; no work was admitted"})
             return
-        protected_call = name not in READ_ONLY_TOOLS or name == "angelo_delegate"
+        folder = name == attachment_file.TOOL and "path" in arguments
+        protected_call = name not in READ_ONLY_TOOLS or name in ASKS_THOUGH_READ_ONLY
         categories = fallback_categories(arguments["code"]) if name == "angelo_execute_python" else None  # Outside the lock: never delays the UI.
         with self.lock:
             if not admitted_fence.matches(self) or self.cancelled or self.state["id"] != admitted_session:
                 answer({"error_code": "OWNERSHIP", "error": "This native request no longer owns the active turn"})
                 return
-            if key in self.pending:
-                call = self.pending[key]
-                if call.delivery_owner is not delivery_owner or call.parent_call is not parent_call:
-                    answer({"error_code": "OWNERSHIP", "error": "A pending invocation belongs to another native delivery; no work was joined"})
-                elif call.invocation_digest != digest:
-                    answer({"error_code": "OWNERSHIP", "error": "A tool invocation ID cannot be reused with different operations or arguments"})
-                elif len(call.callbacks) >= 32:
-                    answer({"error_code": "LIMIT_EXCEEDED", "error": "Too many pending waiters for this invocation; wait for its final result"})
-                    if metrics:
-                        metrics.count("rejections")
-                else:
-                    call.submitted_arguments_digests += (submitted_digest,)
-                    call.callbacks.append(callback)
-                    if metrics:
-                        metrics.count("duplicate_pending")
+            check = self._folder_admissions.get(key)
+            if check is not None and check.settled:
+                answer(attachment_folder.problem("CANCELLED", "The previous folder check is still closing; use a new invocation"))
+                return
+            duplicate = check.call if check is not None else self.pending.get(key)
+            if duplicate is not None:
+                refusal = pending_delivery.join_call(duplicate, digest, callback, submitted_digest, delivery_owner, parent_call)
+                if refusal is not None:
+                    answer(refusal)
                 return
             try:
                 protected_duplicate = check_invocation(self.state, key, digest, repr(admitted_document), read_only=not protected_call)
@@ -1950,50 +1968,38 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                     metrics.count("rejections")
                 answer({"error_code": 'OWNERSHIP', "error": "No active turn bound to this Blender document"})
                 return
-            if len(self.pending) >= self.tools.maxsize:
+            if folder and clean_options(self.state.get("options"))["approval"] == "READ_ONLY":
+                answer(attachment_folder.problem("READ_ONLY", attachment_folder.READ_ONLY))
+                return
+            if folder and (context_folder_host.worker_chat(self) or self.store is None):
+                answer(attachment_folder.problem("UNSUPPORTED", "This chat has no attached folders; nothing was brought in"))
+                return
+            if len(self.pending) + len(self._folder_admissions) >= self.tools.maxsize:
                 if metrics:
                     metrics.count("rejections")
                 answer({"error_code": 'LIMIT_EXCEEDED', "error": "Too many pending Blender operations; wait for the admitted calls to finish"})
                 return
-            if protected_call:
-                try:
-                    reserve_invocation(self.state, key, digest, repr(admitted_document))
-                except InvocationGuardError as error:
-                    if metrics:
-                        metrics.count("rejections")
-                    answer({"error_code": refusal_code(error), "error": str(error)})
-                    return
+            queued_at = time.monotonic()
             call = ToolCall(key, name, arguments, admitted_document, [callback], epoch=admitted_fence.epoch,
-                            generation=admitted_fence.generation, invocation_digest=digest, chat_id=self.state["id"],
+                            generation=admitted_fence.generation, invocation_digest=digest, chat_id=admitted_session,
                             submitted_arguments_digests=(submitted_digest,), metrics=metrics,
                             delivery_owner=delivery_owner, parent_call=parent_call, result_observer=result_observer,
                             script_consent=self.admission_script_consent(), model_step=model_step,
-                            queued_at=time.monotonic(), expires=time.monotonic() + tool_seconds(name))
-            self.pending[key] = call
-            if call.metrics:
-                call.metrics.count("tool_invocations")
-                if name == "angelo_execute_python":
-                    call.metrics.count_fallback(categories)
-            try:
-                self._journal_tool(call, "queued")
-            except Exception as error:   # Whatever a save raises refuses this call; admission itself never raises.
-                self.pending.pop(key, None)
-                answer(journal_refusal(error))
-                return
-            completion = None
-            if (not admitted_fence.matches(self) or self.cancelled or self.document != admitted_document
-                    or self.state["id"] != admitted_session):
-                completion = {"error_code": "OWNERSHIP", "error": "The admitted turn ended while its journal was saved; no operation was applied",
-                              "scene_changed": False}
+                            queued_at=queued_at, expires=queued_at + tool_seconds(name))
+            if folder:
+                check = self._folder_admissions[key] = attachment_folder.FolderAdmission(self, call, admitted_fence, enqueue)
             else:
-                self.emit("activity", {"id": key, "tool": name, "arguments": arguments, "status": "queued"})
-                try:
-                    if enqueue:
-                        self.tools.put_nowait(call)
-                except queue.Full:
-                    completion = {"error_code": "LIMIT_EXCEEDED", "error": "Too many queued Blender operations"}
-        if completion is not None:
-            self.finish_tool(call, completion)  # Observers and delivery run outside the admission lock.
+                if name == attachment_file.TOOL:
+                    label, _ = attachment_file.card_target(self, arguments)
+                    call.target_labels = {"file": label}
+                completion, admitted = pending_delivery.publish(self, call, admitted_fence, enqueue, protected_call, categories)
+        if folder:
+            check.start()
+        elif completion is not None:
+            if admitted:
+                self.finish_tool(call, completion)
+            else:
+                answer(completion)
 
     def request_continuation_observation(self, callback, *, request_fence=None):
         """Queue a Claude continuation round's bounded observation.
@@ -2009,6 +2015,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 callback({"error_code": 'OWNERSHIP', "error": "This native request no longer owns the active turn"})
                 return
             self._observation_requests.append((fence, guard_work.work(callback)))   # Run only as made (guard_work).
+        from . import main_wake
+        main_wake.wake()
 
     def _answer_observation_request(self, executor, document):
         """One queued continuation observation, built on the UI thread."""
@@ -2037,24 +2045,32 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             self._observation_requests)
                 or any(call.authorized and call.staging for call in list(self.pending.values()))
                 or not self.tools.empty() or (
-            any(merge_hold.resumable(self, call) or edit_tool_hold.resumable(self, call) or call.approval and not call.executing and not call.recovery_review and
-                not call.merge_waits and (self._automatic_script(call) or self._auto_bounded(call)) for call in list(self.pending.values()))))
+            any(merge_hold.resumable(self, call) or edit_tool_hold.resumable(self, call)
+                or call.approval and not call.executing and not getattr(call, "folder_executor", None)
+                and not call.recovery_review and not call.merge_waits
+                and (self._automatic_script(call) or self._auto_bounded(call)) for call in list(self.pending.values()))))
 
     def _auto_bounded(self, call, mode=None):
         """Auto runs this bounded edit without a card: its rule's reason code is None (``auto_reasons``, whose codes
         also choose the card's line saying why it asks)."""
         return auto_reasons.bounded_reason(self, call, mode) is None
 
-    _end_closed_delivery = pending_delivery.end_closed_delivery
+    def _end_closed_delivery(self, call):
+        return pending_delivery.end_closed_delivery(self, call)
 
     def expire_tool(self, call):
         """Reject stale queued work and clicks before any preparation/execution."""
         if (self.pending.get(call.id) is not call or call.committing and (call.native_preparation is None or call.mutation_started)
-                or (time.monotonic() < call.expires and not call.revoked)):
+                or (not expired(self, call) and not call.revoked)):
             return False
-        if call.id in self.media_jobs and pending_delivery.expire_media_job(self, call):
+        if pending_delivery.deferred_import(call):
+            if call.mutation_started:
+                return False
+            if pending_delivery.settle_revoked(self, call):
+                return True
+        elif call.id in self.media_jobs and pending_delivery.expire_media_job(self, call):
             return True   # Its own result, or what stands (pending_delivery.expire_media_job).
-        if call.id in self.delegate_jobs:
+        if not pending_delivery.deferred_import(call) and call.id in self.delegate_jobs:
             self.delegate_jobs.pop(call.id).cancel()
         self.finish_tool(call, {"error_code": ("CANCELLED" if call.revoked else "EXPIRED"), "error": call.revoked or merge_hold.expired(call) or "Blender operation/approval expired", ("revoked" if call.revoked else "expired"): True})
         return True
@@ -2089,7 +2105,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         executor.studio_context = self
         self.set_document(document)
         self._held = document_scene.hold(self, document)
-        tool_held = approval_wait.after_holds(self, edit_tool_hold.hold(self, self._held))   # Nothing reads under the person's tool; a card being read keeps its time.
+        tool_held = approval_wait.after_holds(self, edit_tool_hold.hold(self, self._held))   # A card being read keeps its time.
+        pending_delivery.hold_folder_calls(self, self._held or tool_held)
         budget = budget or ToolDispatchBudget()
         if self._held:   # Its scene is not shown: its work waits, never runs on another, and keeps no writer another
             pending_delivery.retire_native_cleanup(self, budget)   # chat waits for (R4-M-1); a stopped stage still
@@ -2109,12 +2126,13 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         for call in list(self.pending.values()):
             if budget.exhausted:
                 return
-            if time.monotonic() >= call.expires or call.revoked:
+            if expired(self, call) or call.revoked:
                 budget.admissions += 1
                 self.expire_tool(call)
             elif merge_hold.resume(self, call, document, apply_mutation, budget) or edit_tool_hold.resume(self, call, executor, document, apply_mutation, budget):   # Stopped at its run.
                 return
-            elif (call.approval and not call.executing and not call.recovery_review and not call.merge_waits and apply_mutation
+            elif (call.approval and not call.executing and not getattr(call, "folder_executor", None)
+                  and not call.recovery_review and not call.merge_waits and apply_mutation
                   and (self._automatic_script(call) or self._auto_bounded(call))):
                 budget.admissions += 1
                 if not self._tool_available(call, document):
@@ -2215,10 +2233,16 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
 
     def _execute_tool(self, call, executor, document):
         executor.studio_context = self
+        if ((call.name == attachment_file.TOOL or
+             call.name == "angelo_team_library_import" and call.arguments.get("into", "SCENE") == "SCENE")
+                and self.pending.get(call.id) is call
+                and call.document == document and getattr(call, "attachment_target", None) is None):
+            from .one_file_target import ImportTarget
+            call.attachment_target = ImportTarget(getattr(executor, "window", None), document)
         if edit_tool_hold.wait(self, call):
             return edit_tool_hold.EXECUTION_WAITING   # The person's tool runs: nothing ran, its click mark kept; the pump resumes it.
         clicked = review_again.take_click(call)   # The person's own Approve on its card (review_again), read once.
-        if self.pending.get(call.id) is not call or call.executing:
+        if self.pending.get(call.id) is not call or call.executing or getattr(call, "folder_executor", None) is not None:
             return
         if not self._tool_available(call, document):
             return
@@ -2247,17 +2271,30 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             # expire or for Stop to arrive. Recheck immediately before mutation.
             if not self._tool_available(call, document):
                 return
-            if self.requires_mutation_checkpoint(call.name):
+            # A call refused from its arguments alone takes no checkpoint (attachment_file.refused_up_front).
+            mutating = self.requires_mutation_checkpoint(call.name) and not attachment_file.refused_up_front(self, call)
+            if mutating:
                 self.ensure_request_checkpoint()
                 if not self._tool_available(call, document):
                     return
+                if call.attachment_target is not None:
+                    call.attachment_target.checkpoint = pending_delivery.request_checkpoint(self)
             self.require_script_authorized(call)
             call.approved = bool(call.approval)
-            self._journal_tool(call, "execution_started")
+            folder_read = call.name == attachment_file.TOOL and "path" in call.arguments
+            # A folder read owns its target while queued and remains revocable until attachment_folder.finish.
+            team_download = call.name == "angelo_team_library_import"
+            if not (folder_read or team_download):
+                self._journal_tool(call, "execution_started")
             if not self._tool_available(call, document):
                 return
             self.require_script_authorized(call)
-            if not started_call(self, call, executing=True, mutation_started=self.requires_mutation_checkpoint(call.name)):
+            if folder_read:
+                from .one_file_target import DeferredImportDelivery
+                marks = {"folder_executor": executor, "folder_delivery": DeferredImportDelivery(self, call)}
+            else:
+                marks = {"executing": True, "mutation_started": mutating and not team_download}
+            if not started_call(self, call, **marks):
                 return self.expire_tool(call) and None   # Its turn ended after its last check (tool_deadlines).
             self.emit("activity", {"id": call.id, "status": "running"})
             self._turn_mutated = self._turn_mutated or call.mutation_started
@@ -2289,9 +2326,13 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 return context_folder_host.start(self, call)
             elif call.name == context_folder_write.TOOL:   # A text file in the working folder (its own checks).
                 result = self._measure(call.metrics, "execution_ms", lambda: context_folder_write.run(self, call))
+            elif call.name == attachment_file.TOOL and "path" in call.arguments:   # A folder's file: on its own thread.
+                return attachment_file.run(self, call)
+            elif call.name == attachment_file.TOOL:   # This chat's attachment, brought into the scene.
+                result = self._measure(call.metrics, "execution_ms", lambda: attachment_file.run(self, call))
             elif call.name in FILE_TOOLS:
-                result = self._measure(call.metrics, "execution_ms",
-                    lambda: self.files.execute(call.name, call.arguments, self.checkpoints, self.request_checkpoint))
+                result = self._measure(call.metrics, "execution_ms", lambda: file_tool_text.execute(   # Outside: said.
+                    self.files, call.name, call.arguments, self.checkpoints, self.request_checkpoint))
             elif call.name == script_store.TOOL_NAME:  # This conversation's own transcript, not the scene.
                 result = script_store.read(self, call.arguments)
             elif call.name == "angelo_read_reference":
@@ -2328,7 +2369,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                     call.shown_status = self.status = getattr(result, "status_text", "") or ("Generating media" if call.name.endswith("generate")
                         or call.name in FLOW_USAGE else "Enhancing prompt")
                     running = {"asset_id": result.asset_id, "account": call.usage_label,
-                               "note": getattr(result, "activity_note", "") or "Provider work runs in the background. Stop only ends local monitoring; submitted work may still be billed."}
+                               "note": getattr(result, "activity_note", "") or "Provider work runs in the background. Stopping this turn starts nothing new; submitted work may still finish and be billed, and a video keeps running into the library."}
                     if getattr(result, "run_id", None):
                         running["run_id"] = result.run_id
                     self.emit("activity", {"id": call.id, "status": "running", "result": running})
@@ -2349,8 +2390,6 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                         "modified": [{"name": call.arguments.get('object', 'Scene'), "fields": ['unverified changes']}],
                         "truncated": True, "uncertain": True, "scope": "Execution failed before final read-back; changes are unverified"}
         result = self.script_result(call, result)
-        if isinstance(result, dict) and result.get('partial_changes_possible'):
-            result['request_checkpoint'] = self.request_checkpoint
         return self.finish_tool(call, result)
 
     def decline_tool(self, key):
@@ -2359,57 +2398,6 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             if not self.expire_tool(call):
                 self.finish_tool(call, {"error_code": 'DECLINED', "error": "The user declined this operation. Do not repeat it."})
 
-    def _serialization_failure(self, call, source):
-        result = {"error_code": 'INTERNAL_ERROR', "error": "The native operation returned a non-JSON or non-finite value. Its final read-back could not be verified.",
-                  "success": False, "serialization_failed": True}
-        # Read-only observations can fail encoding too. They must never become
-        # alleged scene edits simply because execute() was entered.
-        mutating = call.name not in READ_ONLY_TOOLS
-        if not mutating or not (call.mutation_started or call.preparation_effects_possible):
-            return result
-        source = source if isinstance(source, dict) else {}
-        result.update(partial_changes_possible=True,
-            request_checkpoint=self.request_checkpoint,
-            recovery="Inspect the scene and restore the pre-request snapshot if needed. Check Undo history before undoing. Do not automatically retry; external effects may not be undoable.")
-        if isinstance(source.get("error"), str):
-            result["execution_error"] = source["error"]
-        for key in ("request_checkpoint", "recovery", "mutation_started", "mutation_stage", "mesh_revision_before", "readback_error", "file_changes", "journaled"):
-            value = _recovery_value(source.get(key))
-            if ((key in {"request_checkpoint", "recovery", "mutation_stage", "mesh_revision_before", "readback_error"} and isinstance(value, str))
-                    or (key in {"mutation_started", "journaled"} and isinstance(value, bool)) or (key == "file_changes" and isinstance(value, dict))):
-                result[key] = value
-        raw = _recovery_value(source.get("changes"))
-        changes = raw if isinstance(raw, dict) else {}
-        # Keep valid measured changes even when another field failed encoding.
-        # Normalize the lists used by the Changes panel so malformed metadata
-        # cannot cause a second exception while displaying the recovery path.
-        for kind in ("added", "removed", "modified"):
-            records = changes.get(kind)
-            changes[kind] = [record for record in records if isinstance(record, dict)
-                             and isinstance(record.get("name"), str)] if isinstance(records, list) else []
-        for record in changes["added"]:
-            if not isinstance(record.get("type"), str):
-                record["type"] = "Unknown"
-        for record in changes["modified"]:
-            fields = record.get("fields")
-            record["fields"] = [value for value in fields if isinstance(value, str)] if isinstance(fields, list) else ["unverified changes"]
-        if not any(changes[kind] for kind in ("added", "removed", "modified")):
-            files_only = call.name in FILE_TOOLS or call.name == "angelo_studio_export"
-            changes["modified"] = [{"name": call.arguments.get("object", call.arguments.get("path", call.arguments.get("destination", "File" if files_only else "Scene"))),
-                                     "fields": ["unverified file changes" if files_only else "unverified changes"]}]
-        changes.update(uncertain=True, truncated=True,
-                       scope="Final read-back could not be serialized; inspect these possible changes before continuing")
-        result["changes"] = changes
-        files = result.get("file_changes")
-        if isinstance(files, dict):
-            for kind in ("written", "deleted"):
-                paths = files.get(kind)
-                files[kind] = [path for path in paths if isinstance(path, str)] if isinstance(paths, list) else []
-            files["uncertain"] = True
-        else:
-            result.pop("file_changes", None)
-        return result
-
     _observe_tool_result = staticmethod(pending_delivery.observe_tool_result)
 
     def finish_tool(self, call, result, *, persist=True):
@@ -2417,6 +2405,23 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             return
         if self._defer_preparation_finish(call, result, persist):
             return
+        if call.name == pending_delivery.TEAM_IMPORT:
+            result = pending_delivery.finish_team_import(self, call, result)
+            if result is None:
+                return
+        elif getattr(call, "folder_executor", None) is not None:
+            result = pending_delivery.finish_folder_import(self, call, result)
+            if result is None:
+                return
+        if isinstance(result, dict) and result.get("partial_changes_possible"):
+            result = dict(result)
+            if call.name in {attachment_file.TOOL, pending_delivery.TEAM_IMPORT}:
+                from .one_file_feedback import recovery_message
+                receipt = result.get("native_import") or {}
+                result["request_checkpoint"] = receipt.get("request_checkpoint")
+                result["recovery"] = recovery_message(result)
+            else:
+                result.setdefault("request_checkpoint", self.request_checkpoint)
         preparation = call.finished_preparation
         if preparation is not None:
             if preparation.delivering:
@@ -2435,27 +2440,29 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         captured = (getattr(self, "remote_captures", {}).pop(call.id, None)  # A worker's (remote_executor), else ours.
                     or program_completion.capture_program(self.native_jobs.get(call.id)))
         program = call.program_arguments or getattr(self.native_jobs.get(call.id), "program", None)  # Its writes.
-        cleanup = self._discard_native_job(call)
+        if threading.current_thread() is not threading.main_thread() and (deferred := deferred_stage_cleanup.defer_native_finish(self, call, result, program=program, persist=persist)) is not deferred_stage_cleanup.NOT_DEFERRED:
+            return deferred
+        cleanup = stage_recheck.merge_cleanup(getattr(call, "staging_cleanup", None), self._discard_native_job(call))
+        call.staging_cleanup = None
+        if cleanup and cleanup.get("staging_cleanup_pending") and getattr(call, "_deferred_retry_job", None) is not None:
+            return deferred_stage_cleanup.defer_retry_finish(self, call, result, cleanup, program=program, persist=persist)
         if cleanup and isinstance(result, dict):
-            result = dict(result, **cleanup)
-            if cleanup.get("staging_cleanup_pending"):
-                result["note"] = ("Commit ownership was revoked; staged cleanup runs on the next safe UI tick."
-                                  if call.preparation_effects_possible else
-                                  "Commit ownership was revoked; staged cleanup runs on the next safe UI tick. No live edits were applied.")
+            result = stage_recheck.apply_cleanup(result, cleanup, self.request_checkpoint)
         try:
             result = json.loads(self.redact(json.dumps(result, ensure_ascii=False, allow_nan=False)))
             if not isinstance(result, dict):
                 raise ValueError("Tool results must be objects")
         except (ValueError, TypeError, RecursionError, OverflowError):
-            result = self._serialization_failure(call, result)
+            result = serialization_failure(self, call, result)
             result = json.loads(self.redact(json.dumps(result, ensure_ascii=False, allow_nan=False)))
         result = review_again.finished(call, dict(result, native_dispatch_wait_ms=call.dispatch_wait_ms))
         if problems := chat_changes.report_problems(result.get("changes"), result.get("file_changes")):   # One schema.
             result = chat_changes.drifted(call.name, problems, result)
         if result.get("error"):
             result.setdefault("error_code", "UNKNOWN")
-            result = self.recovery_barrier.refused(call.name, call.arguments, result, credit=call.parent_call is None,
-                                                   program=program)
+            if call.activity_published:
+                result = self.recovery_barrier.refused(call.name, call.arguments, result, credit=call.parent_call is None,
+                                                       program=program)
         with self.lock:
             if self.pending.get(call.id) is not call:
                 return
@@ -2477,22 +2484,30 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                     call.metrics.mark("first_scene_change_ms")
                 if verified:
                     call.metrics.mark("first_verified_result_ms")
-        arguments = call.arguments if call.program_arguments is None else dict(call.arguments, program=call.program_arguments)
-        self.emit("activity", {"id": call.id, "tool": call.name, "arguments": arguments,
-                               "status": "failed" if result.get("error") or result.get("success") is False else "completed", "result": result, **call_ended.event(call, result)})
+        if call.activity_published:
+            arguments = call.arguments if call.program_arguments is None else dict(call.arguments, program=call.program_arguments)
+            self.emit("activity", {"id": call.id, "tool": call.name, "arguments": arguments,
+                                   "status": "failed" if result.get("error") or result.get("success") is False else "completed", "result": result, **call_ended.event(call, result)})
         program_completion.deliver_completion(self, call, result, completion)
         if call.local:
-            self.busy = False
-            self.status = "Failed" if result.get("error") else "Completed"
             self._finish_metrics("failed" if result.get("error") else "completed")
+            try:
+                if persist and not self._closing and threading.current_thread() is threading.main_thread():
+                    self.pump_events()
+            finally:
+                self.busy, self.status = False, "Failed" if result.get("error") else "Completed"
         self.version += 1
         return result
 
     def cancel_tools(self, reason, *, persist=True):
+        pending_delivery.sweep_folder_admissions(self, attachment_folder.problem("CANCELLED", reason))
         while self._observation_requests:
             _fence, callback = self._observation_requests.pop(0)
             guard_work.run(callback, {"error_code": 'CANCELLED', "error": reason})
         for call in list(self.pending.values()):
+            if pending_delivery.deferred_import(call):
+                pending_delivery.cancel_import(self, call, reason, persist=persist)
+                continue
             if call.native_preparation is not None and not call.mutation_started:
                 self.finish_tool(call, {"error_code": "CANCELLED", "error": reason, "cancelled": True}, persist=persist)
                 continue
@@ -2515,8 +2530,9 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 self.finish_tool(call, {"error_code": 'CANCELLED', "error": reason}, persist=persist)
 
     def stop(self, reason=None):  # ``reason``: an automatic end's, for the calls it cancels (worker_routing.end_turn).
-        fence = RequestFence.capture(self)
-        self.cancelled = True
+        with self.lock:
+            fence = RequestFence.capture(self)
+            self.cancelled = True
         self.stops = getattr(self, "stops", 0) + 1
         self.cancel_tools(reason or "The user cancelled this turn; no operation was applied")
         if self.provider:
@@ -2535,6 +2551,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         chat_pending.save(self, final=True)
         self.cancel_tools("Blender chat disconnected")
         self.invalidate_native_stages("Blender chat disconnected; retained previews were discarded")
+        deferred_stage_cleanup.settle_on_close(self)
+        chat_changes.dispose(self)
         self._closing = True
         self._finish_metrics("interrupted")
         if self.voice:

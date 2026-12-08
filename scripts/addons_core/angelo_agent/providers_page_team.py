@@ -6,11 +6,18 @@ The same states, texts and operators as ``team_account_ui.draw``: a slim bar whi
 while signing in, restoring, offline or signed in. Strings are translated here (``display_text.shown``).
 """
 
-from . import managed_policy, team_account_ui as team
-from .display_text import Text, shown
+from . import managed_policy, team_account_ui as team, team_connections
+from .display_text import Text, shown as _translated
 from .provider_registry import PROVIDER_NAMES
-from .team_view import OFFLINE, RESTORING, SIGNED_IN, SIGNING_IN
-from .ui_text import iface_
+from .team_errors import at_fix
+from .team_view import LOST_ENDS, OFFLINE, RESTORING, SIGNED_IN, SIGNING_IN
+from .ui_text import iface_, n_
+
+REFRESH_TIP = n_("Check your team's access again")   # The refresh button is only an icon (card_tips).
+
+
+def shown(value):  # Translated, without a pointer to this page (team_errors.at_fix), as team_account_ui draws.
+    return _translated(at_fix(value))
 
 
 def model():
@@ -21,18 +28,23 @@ def model():
                 "chip": iface_("Unavailable")}
     view = team._account.view()
     if view.status not in {SIGNED_IN, SIGNING_IN, RESTORING, OFFLINE}:
-        lines = [shown(Text(team.INVITE_REQUIRED if policy.team_only else team.INVITE))]
-        if view.message:
-            lines.append(shown(view.message))
+        from . import connection_access   # The one rule: INVITE promises personal connections keep working.
+        lines = [shown(Text(team.INVITE if connection_access.personal_allowed() else team.INVITE_REQUIRED))]
+        problems = []
+        if view.message:  # Why it is signed out: amber when a sign-in this person had was lost (team_view.LOST_ENDS).
+            (problems if view.ended in LOST_ENDS else lines).append(shown(view.message))
         problem = managed_policy.sign_in_problem(policy)
-        return {"slim": True, "title": title, "lines": lines, "problems": [shown(problem)] if problem else [],
-                "button": None if problem else (iface_("Sign in"), "team_sign_in", "")}
+        if problem:
+            problems.append(shown(problem))
+        label = team_connections.sign_in_short(view)   # Another account where needed (audit TS-3).
+        return {"slim": True, "title": title, "lines": lines, "problems": problems,
+                "button": None if problem else (iface_(label), "team_sign_in", "")}
     section = {"title": title, "rows": []}
     if view.status == SIGNING_IN:
         section["rows"].append({"kind": "connection", "glyph": "people", "name": iface_("Signing in"),
                                 "chip": (iface_("Waiting"), "muted", True),
                                 "lines": [shown(Text(team.WAITING, console=team._account.console_url))],
-                                "buttons": [(iface_("Copy sign-in link"), "team_copy_link", "", "secondary"),
+                                "buttons": [(iface_("Copy Sign-In Link"), "team_copy_link", "", "secondary"),
                                             (iface_("Cancel"), "team_cancel", "", "ghost")]})
         return section
     if view.status == RESTORING:
@@ -41,11 +53,12 @@ def model():
         return section
     if view.status == OFFLINE:
         lines = [shown(view.message or Text(team.team_connections.SIGN_IN))]
-        if policy.allow_personal_connections:
-            lines.append(shown(Text(team.OFFLINE_RETRY)))
+        from .team_offline import offline_retry
+        if retry := offline_retry(policy):   # What happens to personal connections meanwhile (one rule).
+            lines.append(shown(retry))
         section["rows"].append({"kind": "connection", "glyph": "people", "name": view.org_name or title,
                                 "chip": (iface_("Offline"), "amber", False), "lines": lines,
-                                "buttons": [(iface_("Sign out"), "team_sign_out", "", "secondary")]})
+                                "buttons": [(iface_("Sign Out"), "team_sign_out", "", "secondary")]})
         return section
     return _signed_in(section, view)
 
@@ -59,8 +72,8 @@ def _signed_in(section, view):
     state = access()
     head = {"kind": "connection", "glyph": "people", "name": view.org_name or iface_("Angelo team"),
             "lines": lines, "facts": facts,
-            "icons": [("refresh", "team_refresh", "")],
-            "buttons": [(iface_("Sign out"), "team_sign_out", "", "secondary")]}
+            "icons": [("refresh", "team_refresh", "", REFRESH_TIP)],
+            "buttons": [(iface_("Sign Out"), "team_sign_out", "", "secondary")]}
     head["lines"].insert(0, view.email or iface_("Signed in"))   # A line of its own under the team's name.
     section["rows"].append(head)
     if state["state"] == team_access.NO_SEAT:

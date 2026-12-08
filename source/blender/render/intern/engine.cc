@@ -6,6 +6,7 @@
  * \ingroup render
  */
 
+#include <atomic>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -13,6 +14,7 @@
 #include "BKE_compositor.hh"
 #include "MEM_guardedalloc.h"
 
+#include "BLI_array.hh"
 #include "BLI_listbase.hh"
 #include "BLI_math_bits.hh"
 #include "BLI_string.hh"
@@ -168,8 +170,35 @@ static void engine_depsgraph_free(RenderEngine *engine)
   }
 }
 
+/* Angelo: the renderers' teardown functions (RE_engine.h), registered once each at their module's start. */
+static std::atomic<RE_EngineTeardownFn> engine_teardown_fns[4] = {};
+
+void RE_engine_teardown_register(const RE_EngineTeardownFn fn)
+{
+  for (std::atomic<RE_EngineTeardownFn> &slot : engine_teardown_fns) {
+    RE_EngineTeardownFn expected = nullptr;
+    if (slot.compare_exchange_strong(expected, fn) || expected == fn) {
+      return;
+    }
+  }
+  BLI_assert_unreachable(); /* More renderers than slots: add slots. */
+}
+
+bool RE_engine_freeing(const RenderEngine *engine)
+{
+  return std::atomic_ref<int>(const_cast<RenderEngine *>(engine)->angelo_freeing).load() != 0;
+}
+
 void RE_engine_free(RenderEngine *engine)
 {
+  /* Closed to new native work first (sequentially consistent with a renderer's own count of work being made), then
+   * each renderer retires what it has. */
+  std::atomic_ref<int>(engine->angelo_freeing).store(1);
+  for (const std::atomic<RE_EngineTeardownFn> &slot : engine_teardown_fns) {
+    if (const RE_EngineTeardownFn fn = slot.load()) {
+      fn(engine);
+    }
+  }
 #ifdef WITH_PYTHON
   if (engine->py_instance) {
     BPY_DECREF_RNA_INVALIDATE(engine->py_instance);
@@ -186,17 +215,56 @@ void RE_engine_free(RenderEngine *engine)
 
 /* Bake Render Results */
 
+/** Angelo: the bake image a render layer's result belongs to, by the name its first result gave it (#render_result_
+ * from_bake); -1 when none has it. */
+static int bake_image_of_layer(const RenderEngine *engine, const char *layername)
+{
+  for (int i = 0; i < engine->bake.targets->images_num; i++) {
+    if (STREQ(engine->bake.targets->images[i].render_layer_name, layername)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** Angelo: whether a result's rectangle lies inside its bake image. */
+static bool bake_rect_inside(const BakeImage *image, const int x, const int y, const int w, const int h)
+{
+  return x >= 0 && y >= 0 && w >= 0 && h >= 0 && x + w <= image->width && y + h <= image->height;
+}
+
+/** Angelo: a result Blender cannot place in its bake image fails the bake (the engine reports why), rather than
+ * reading or writing outside the image's texels or leaving them unwritten as if baked. */
+static void bake_result_misplaced(RenderEngine *engine)
+{
+  RE_engine_report(engine, RPT_ERROR, "A bake result did not match the image it was baked for");
+  engine->flag |= RE_ENGINE_BAKE_ERROR;
+}
+
 static RenderResult *render_result_from_bake(
     RenderEngine *engine, int x, int y, int w, int h, const char *layername)
 {
-  BakeImage *image = &engine->bake.targets->images[engine->bake.image_id];
-  const BakePixel *pixels = engine->bake.pixels + image->offset;
-  const size_t channels_num = engine->bake.targets->channels_num;
-
-  /* Remember layer name for to match images in render_frame_finish. */
-  if (image->render_layer_name[0] == '\0') {
-    STRNCPY(image->render_layer_name, layername);
+  /* Angelo: the image whose layer this is. A result read back once the frame finishes (a renderer that wrote its
+   * tiles to disk) comes after every image of the bake was baked: it names its layer, never the image being baked
+   * (#RE_bake_engine resets that to the first), and images of different sizes are read with their own. */
+  int image_id = bake_image_of_layer(engine, layername);
+  if (image_id == -1 && engine->bake.image_id >= 0) {
+    image_id = engine->bake.image_id;
+    /* Remember layer name for to match images in render_frame_finish. */
+    if (engine->bake.targets->images[image_id].render_layer_name[0] == '\0') {
+      STRNCPY(engine->bake.targets->images[image_id].render_layer_name, layername);
+    }
+    else {
+      image_id = -1; /* A layer no image of this bake was baked as. */
+    }
   }
+  BakeImage *image = image_id == -1 ? nullptr : &engine->bake.targets->images[image_id];
+  const bool placed = image != nullptr && bake_rect_inside(image, x, y, w, h);
+  if (!placed) {
+    bake_result_misplaced(engine);
+  }
+  const BakePixel *pixels = placed ? engine->bake.pixels + image->offset : nullptr;
+  const size_t channels_num = engine->bake.targets->channels_num;
 
   /* Create render result with specified size. */
   RenderResult *rr = MEM_new<RenderResult>(__func__);
@@ -226,7 +294,7 @@ static RenderResult *render_result_from_bake(
 
   /* Per-pixel seeds are only needed for baking to vertex colors, see
    * bake_targets_populate_pixels_color_attributes for more details. */
-  RenderPass *seed_pass = (image->image == nullptr) ?
+  RenderPass *seed_pass = (placed && image->image == nullptr) ?
                               render_layer_add_pass(rr, rl, 1, "BakeSeed", "", "X", true) :
                               nullptr;
 
@@ -238,11 +306,15 @@ static RenderResult *render_result_from_bake(
                                            nullptr;
     float *differential = differential_pass->ibuf->float_data_for_write() + 4 * offset;
 
-    size_t bake_offset = (y + ty) * image->width + x;
-    const BakePixel *bake_pixel = pixels + bake_offset;
+    /* Angelo: a misplaced result reads no texel: nothing of it is baked. */
+    const BakePixel *bake_pixel = placed ? pixels + (size_t(y + ty) * image->width + x) : nullptr;
 
     for (int tx = 0; tx < w; tx++) {
-      if (bake_pixel->object_id != engine->bake.object_id) {
+      /* Angelo: a texel with no primitive first: in high to low a texel outside the UV islands has no source, and
+       * its object_id is never set. */
+      if (bake_pixel == nullptr || bake_pixel->primitive_id == -1 ||
+          bake_pixel->object_id != engine->bake.object_id)
+      {
         primitive[0] = int_as_float(-1);
         primitive[1] = int_as_float(-1);
         primitive[2] = int_as_float(-1);
@@ -265,7 +337,9 @@ static RenderResult *render_result_from_bake(
 
       primitive += 3;
       differential += 4;
-      bake_pixel++;
+      if (bake_pixel) {
+        bake_pixel++;
+      }
     }
   }
 
@@ -275,23 +349,22 @@ static RenderResult *render_result_from_bake(
 static void render_result_to_bake(RenderEngine *engine, RenderResult *rr)
 {
   RenderLayer *rl = rr->layers.first();
-  RenderPass *rpass = RE_pass_find_by_name(rl, RE_PASSNAME_COMBINED, "");
-  if (!rpass) {
+  RenderPass *rpass = rl ? RE_pass_find_by_name(rl, RE_PASSNAME_COMBINED, "") : nullptr;
+  /* Angelo: a result without its Combined pass, of a layer no image was baked as, or outside its image fails the bake
+   * (it was zero-filled or lost before), as a renderer's own error does. */
+  const int image_id = rl ? bake_image_of_layer(engine, rl->name) : -1;
+  const BakeImage *image = image_id == -1 ? nullptr : &engine->bake.targets->images[image_id];
+  if (!rpass || image == nullptr ||
+      !bake_rect_inside(image,
+                        rr->tilerect.xmin,
+                        rr->tilerect.ymin,
+                        rr->tilerect.xmax - rr->tilerect.xmin,
+                        rr->tilerect.ymax - rr->tilerect.ymin))
+  {
+    bake_result_misplaced(engine);
     return;
   }
 
-  /* Find bake image corresponding to layer. */
-  int image_id = 0;
-  for (; image_id < engine->bake.targets->images_num; image_id++) {
-    if (STREQ(engine->bake.targets->images[image_id].render_layer_name, rl->name)) {
-      break;
-    }
-  }
-  if (image_id == engine->bake.targets->images_num) {
-    return;
-  }
-
-  const BakeImage *image = &engine->bake.targets->images[image_id];
   const BakePixel *pixels = engine->bake.pixels + image->offset;
   const size_t channels_num = engine->bake.targets->channels_num;
   const size_t channels_size = channels_num * sizeof(float);
@@ -313,10 +386,13 @@ static void render_result_to_bake(RenderEngine *engine, RenderResult *rr)
     float *bake_result = result + bake_offset * channels_num;
 
     for (int tx = 0; tx < w; tx++) {
-      if (bake_pixel->object_id == engine->bake.object_id && bake_pixel->primitive_id != -1 &&
+      if (bake_pixel->primitive_id != -1 && bake_pixel->object_id == engine->bake.object_id &&
           !bake_pixel->is_margin)
       {
         memcpy(bake_result, pass_rect, channels_size);
+        if (engine->bake.delivered) {
+          engine->bake.delivered[image->offset + bake_offset + tx] = true;
+        }
       }
       pass_rect += channels_num;
       bake_result += channels_num;
@@ -529,6 +605,12 @@ void RE_engine_update_progress(RenderEngine *engine, float progress)
 
   if (re && !re->display_shared) {
     CLAMP(progress, 0.0f, 1.0f);
+    /* Angelo: a bake's images (UDIM tiles) each restart the renderer's progress: each is given its share, so the
+     * bake's progress never runs back. Reading back from disk once the frame finishes (image -1) is its end. */
+    if (engine->bake.targets && engine->bake.targets->images_num > 1) {
+      const int image = engine->bake.image_id;
+      progress = image < 0 ? 1.0f : (float(image) + progress) / float(engine->bake.targets->images_num);
+    }
     re->display->progress(progress);
   }
 }
@@ -783,6 +865,21 @@ bool RE_bake_has_engine(const Render *re)
   return (type->bake != nullptr);
 }
 
+/* Whether any texel of the targets takes its result from this object: the texels the bake
+ * writes back (render_result_to_bake's test). */
+static bool bake_object_has_pixels(const BakePixel pixel_array[],
+                                   const BakeTargets *targets,
+                                   const int object_id)
+{
+  for (int i = 0; i < targets->pixels_num; i++) {
+    const BakePixel &pixel = pixel_array[i];
+    if (pixel.primitive_id != -1 && pixel.object_id == object_id && !pixel.is_margin) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool RE_bake_engine(Render *re,
                     Depsgraph *depsgraph,
                     Object *object,
@@ -791,7 +888,8 @@ bool RE_bake_engine(Render *re,
                     const BakeTargets *targets,
                     const eScenePassType pass_type,
                     const int pass_filter,
-                    float result[])
+                    float result[],
+                    RenderEngine **kept_engine)
 {
   RenderEngineType *type = RE_engines_find(re->r.engine);
   RenderEngine *engine;
@@ -801,14 +899,32 @@ bool RE_bake_engine(Render *re,
   STRNCPY(re->i.scene_name, re->scene->id.name + 2);
 
   /* render */
-  engine = re->engine;
+  /* Angelo: a bake that keeps its engine between passes (kept_engine) uses one of its own from its creation to its
+   * release, and never reads or writes the scene's render engine (re->engine): a Persistent Data change on the main
+   * thread frees that one whenever it is not marked rendering, so taking it (as Blender's bake does) would race
+   * that free (review r3 M2). The scene's engine is left as it is, for the next render. */
+  engine = kept_engine ? *kept_engine : re->engine;
+  if (kept_engine) {
+    *kept_engine = nullptr;
+  }
 
   if (!engine) {
     engine = RE_engine_create(type);
-    re->engine = engine;
+    if (kept_engine == nullptr) {
+      re->engine = engine;
+    }
   }
 
   engine->flag |= RE_ENGINE_RENDERING;
+  engine->flag &= ~RE_ENGINE_BAKE_ERROR;
+  engine->flag &= ~RE_ENGINE_BAKE_KEPT;
+
+  /* With Persistent Data this is the last render's engine, which keeps that render's depsgraph.
+   * The bake gives the engine its own depsgraph and frees the engine when it ends, so the kept
+   * depsgraph is freed with the engine instead of being overwritten and lost. A bake therefore
+   * ends the Persistent Data session, as freeing the engine always did. */
+  Depsgraph *kept_depsgraph = engine->depsgraph;
+  engine->depsgraph = nullptr;
 
   /* TODO: actually link to a parent which shouldn't happen */
   engine->re = re;
@@ -816,12 +932,19 @@ bool RE_bake_engine(Render *re,
   engine->resolution_x = re->winx;
   engine->resolution_y = re->winy;
 
-  if (type->bake) {
+  /* An object no texel takes its result from has nothing to bake: a selected-to-active source
+   * the rays from the target never hit, or one with no surface (a metaball other than its family's
+   * basis, empty text). It is skipped, not failed: the engine may legitimately find nothing of it
+   * to render, so an engine's "nothing found" means an error only for objects with texels. */
+  if (type->bake && bake_object_has_pixels(pixel_array, targets, object_id)) {
     engine->depsgraph = depsgraph;
 
-    /* update is only called so we create the engine.session */
-    if (type->update) {
+    /* update is only called so we create the engine.session. Angelo: an engine kept from the bake's previous
+     * pass already has its session, synced from this depsgraph: the pass bakes in it (the engine re-syncs only
+     * what its bake changes, as for a further image of one bake). */
+    if (type->update && !(engine->flag & RE_ENGINE_BAKE_SYNCED)) {
       type->update(engine, re->main, engine->depsgraph);
+      engine->flag |= RE_ENGINE_BAKE_SYNCED;
     }
 
     /* Bake all images. */
@@ -829,6 +952,10 @@ bool RE_bake_engine(Render *re,
     engine->bake.pixels = pixel_array;
     engine->bake.result = result;
     engine->bake.object_id = object_id;
+    /* Angelo: which texels a result reached (#render_result_to_bake). A renderer that delivers none for some (a
+     * scene whose sample range leaves the bake no samples, a tile never written) would leave them zero as if baked. */
+    Array<bool> delivered(targets->pixels_num, false);
+    engine->bake.delivered = delivered.data();
 
     for (int i = 0; i < targets->images_num; i++) {
       const BakeImage *image = &targets->images[i];
@@ -836,12 +963,38 @@ bool RE_bake_engine(Render *re,
 
       type->bake(
           engine, engine->depsgraph, object, pass_type, pass_filter, image->width, image->height);
+      if (engine->flag & RE_ENGINE_BAKE_ERROR) {
+        break;
+      }
+      /* Angelo: a stopped bake bakes no further image (UDIM tile); the operator then writes nothing. */
+      if (RE_engine_test_break(engine)) {
+        break;
+      }
     }
 
-    /* Optionally let render images read bake images from disk delayed. */
+    /* Angelo: a kept engine is marked before its frame finishes, so the renderer keeps what its next pass bakes
+     * in (Cycles frees its scene sync and device there otherwise, as without Persistent Data). */
+    if (kept_engine) {
+      engine->flag |= RE_ENGINE_BAKE_KEPT;
+    }
+
+    /* Optionally let render images read bake images from disk delayed. Angelo: no image is being baked then (-1):
+     * a result read back names a layer an image was baked as (#render_result_from_bake), never registers one. */
     if (type->render_frame_finish) {
-      engine->bake.image_id = 0;
+      engine->bake.image_id = -1;
       type->render_frame_finish(engine);
+    }
+
+    /* Angelo: every texel of this object got its result, or the bake failed (a stopped one is cancelled anyway). */
+    if (!(engine->flag & RE_ENGINE_BAKE_ERROR) && !RE_engine_test_break(engine)) {
+      for (int i = 0; i < targets->pixels_num; i++) {
+        const BakePixel &pixel = pixel_array[i];
+        if (pixel.primitive_id != -1 && pixel.object_id == object_id && !pixel.is_margin && !delivered[i]) {
+          RE_engine_report(engine, RPT_ERROR, "Cycles delivered no result for some texels of the bake");
+          engine->flag |= RE_ENGINE_BAKE_ERROR;
+          break;
+        }
+      }
     }
 
     memset(&engine->bake, 0, sizeof(engine->bake));
@@ -849,14 +1002,50 @@ bool RE_bake_engine(Render *re,
     engine->depsgraph = nullptr;
   }
 
-  engine->flag &= ~RE_ENGINE_RENDERING;
+  /* An engine that could not bake (it reported why) leaves no result to write. */
+  const bool baked = (engine->flag & RE_ENGINE_BAKE_ERROR) == 0;
 
+  if (kept_engine) {
+    /* Angelo: the bake's own engine, never in the scene's render (above). */
+    engine->flag &= ~RE_ENGINE_RENDERING;
+    engine->depsgraph = kept_depsgraph;
+    if (baked) {
+      /* The bake's next pass reuses it, held by the bake until #RE_bake_engine_release frees it after the last. */
+      engine->flag |= RE_ENGINE_BAKE_KEPT;
+      *kept_engine = engine;
+      return baked;
+    }
+    engine_depsgraph_free(engine);
+    RE_engine_free(engine);
+    return baked;
+  }
+  engine->flag &= ~RE_ENGINE_RENDERING;
+  engine->depsgraph = kept_depsgraph;
   engine_depsgraph_free(engine);
 
   RE_engine_free(engine);
   re->engine = nullptr;
 
-  return true;
+  return baked;
+}
+
+void RE_bake_engine_release(RenderEngine **kept_engine)
+{
+  RenderEngine *engine = *kept_engine;
+  if (engine == nullptr) {
+    return;
+  }
+  *kept_engine = nullptr;
+  engine_depsgraph_free(engine);
+  RE_engine_free(engine);
+}
+
+bool RE_bake_engine_keeps_session(const Render *re)
+{
+  /* The contract a kept engine relies on (its session kept through render_frame_finish while RE_ENGINE_BAKE_KEPT is
+   * set, each bake putting back what its pass set): Cycles' alone. Another engine bakes each pass afresh. */
+  const RenderEngineType *type = RE_engines_find(re->r.engine);
+  return type != nullptr && STREQ(type->idname, "CYCLES");
 }
 
 /* Render */

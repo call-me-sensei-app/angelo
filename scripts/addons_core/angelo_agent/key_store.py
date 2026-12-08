@@ -85,13 +85,16 @@ _FOR_TEAM = {
 
 # Failure kinds. ``timeout`` is assigned by SavedKeys when a deadline passes.
 KINDS = frozenset({"approval", "denied", "unavailable", "failed", "timeout", "too_long"})
+# Mutation certainty of a write: proven not mutated, uncertain (may have landed), or proven mutated (OS write succeeded).
+MUTATION_NONE, MUTATION_MAYBE, MUTATION_CONFIRMED = "none", "maybe", "confirmed"
+MUTATIONS = frozenset({MUTATION_NONE, MUTATION_MAYBE, MUTATION_CONFIRMED})
 
 
 class KeyStoreError(Exception):
-    """A key-store call failed: a kind from ``KINDS``, a fixed message and the platform code."""
+    """A key-store call failed: a kind from ``KINDS``, a fixed message, the platform code, and optional ``mutated``."""
 
-    def __init__(self, kind, message, code=None):
-        self.kind, self.message, self.code = kind, message, code
+    def __init__(self, kind, message, code=None, *, mutated=None):
+        self.kind, self.message, self.code, self.mutated = kind, message, code, mutated
         super().__init__(message if code is None else "%s (%s)" % (message, code))
 
 
@@ -99,17 +102,17 @@ class KeyStoreUnavailable(KeyStoreError):
     """The store can't be opened; ``message`` says why, for the person."""
 
     def __init__(self, message, code=None):
-        super().__init__("unavailable", message, code)
+        super().__init__("unavailable", message, code, mutated=MUTATION_NONE)
 
 
 def encode_secret(secret, store, limit=None):
     """UTF-8 bytes of a secret to save. Empty and oversized secrets are refused, never echoed."""
     data = str(secret).encode("utf-8")
     if not data:
-        raise KeyStoreError("failed", "An empty API key is not saved")
+        raise KeyStoreError("failed", "An empty API key is not saved", mutated=MUTATION_NONE)
     if limit is not None and len(data) > limit:
         raise KeyStoreError("too_long", "This API key is longer than %s accepts" % store,
-                            "%d of %d bytes" % (len(data), limit))
+                            "%d of %d bytes" % (len(data), limit), mutated=MUTATION_NONE)
     return data
 
 
@@ -206,6 +209,11 @@ _OTHER = StoreText(
 
 def store_text(platform=None):
     return _TEXT.get(sys.platform if platform is None else platform, _OTHER)
+
+
+def all_store_texts():
+    """Every platform's ``StoreText`` (and the fallback), so extraction and tests cover every OS."""
+    return (*_TEXT.values(), _OTHER)
 
 
 def store_policy(environ, platform, background):

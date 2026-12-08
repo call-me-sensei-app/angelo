@@ -30,6 +30,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+import itertools  # noqa: E402
+_WINDOW_UIDS = itertools.count(1)   # Window stand-ins' session numbers (input_policy keys by them).
 
 ROOT = Path(__file__).resolve().parents[3]
 ADDON = ROOT / "scripts/addons_core/angelo_agent"
@@ -45,7 +47,7 @@ def operator(identity, name=""):
 
 
 def window(*operators):
-    return SimpleNamespace(modal_operators=list(operators))
+    return SimpleNamespace(session_uid=next(_WINDOW_UIDS), modal_operators=list(operators))
 
 
 def model(identity, default=False):
@@ -356,11 +358,17 @@ class WiringTests(unittest.TestCase):
 
     def test_keys_over_the_welcome_or_a_card_are_theirs(self):
         source = self.read("chat_view.py")
-        modal = source.split("    def modal(self, context, event):", 1)[1]
-        self.assertLess(modal.index("over_overlay(window, event)"), modal.index("area = next("))
+        modal = source.split("    def modal(self, context, event):", 1)[1].split("\ndef ensure_input(", 1)[0]
+        overlay = modal.index("if not mouse_event and over_overlay(window, event):")
+        target = modal.index("routing.target(self, areas, _views, console.is_chat, event,")
+        self.assertLess(modal.index("window.session_uid != self.window_pointer"), overlay)
+        self.assertLess(modal.index("mouse_event = routing.pointer_event(event)"), overlay)
+        self.assertLess(modal.index("return {'PASS_THROUGH'}", overlay), target)
+        self.assertIn("areas = live_windows.areas(window)", modal[:target])
         helper = self.read("chat_input_blocked.py").split("\ndef over_overlay(", 1)[1].split("\ndef ", 1)[0]
+        self.assertIn("for area in live_windows.areas(window):", helper)
         self.assertIn('intro._open.get("area") == pointer', helper)
-        self.assertIn("card_host.takes_keys(pointer)", helper)   # A modal card or one with a field (P1-3 H2).
+        self.assertIn("card_host.takes_keys(pointer, *at)", helper)   # Where the pointer rests (P1-3 H2, MUST-1).
 
     def test_the_setup_cards_import_waits_for_a_running_turn(self):
         after = self.read("settings_import_ui.py").split("\ndef after_setup(", 1)[1].split("\ndef ", 1)[0]
@@ -396,10 +404,12 @@ class WiringTests(unittest.TestCase):
         self.assertIn("bpy.ops.angelo.refresh_models()", dispatch)
 
     def test_the_welcome_draws_the_card_above_the_examples(self):
-        draw = self.read("chat_welcome.py").split("\ndef draw_empty(", 1)[1].split("\ndef ", 1)[0]
+        source = self.read("chat_welcome.py")
+        draw = source.split("\ndef draw_empty(", 1)[1].split("\ndef ", 1)[0]
         self.assertIn("card = model_card(ui, ui.get_controller(), state) if connected else None", draw)
-        self.assertIn("card_height", draw.split("total = (", 1)[1].split("\n    y = ", 1)[0], "it counts toward the layout")
-        self.assertLess(draw.index("_notice(view, card, left, y, column, state, True)"), draw.index('kind == "example"'))
+        self.assertIn("card_height", draw.split("def total():", 1)[1].split("\n\n", 1)[0], "it counts toward the layout")
+        block = source.split("\ndef _draw_block(", 1)[1].split("\ndef ", 1)[0]
+        self.assertLess(block.index("_notice(view, card, left, y, column, state, True)"), block.index('kind == "example"'))
 
     def test_studio_shares_the_rule(self):
         studio = self.read("studio_input.py")

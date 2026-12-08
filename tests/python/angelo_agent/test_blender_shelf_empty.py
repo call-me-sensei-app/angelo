@@ -9,7 +9,7 @@ saying so. In Manual mode's Object mode, on a fresh profile (Media Studio has ma
 - an empty Current File shelf shows no Angelo state (the scope rule: only Angelo Media Studio's own view says it);
 - "Show my assets" (``media_shelf.show_studio_tab``), from that Current File shelf, lands on the Angelo Media Studio
   library and its tab, which the shelf now lists among its tabs (``AssetShelf.is_catalog_enabled``, Angelo's RNA);
-- there the state shows, in English and German at UI scale 1 and 2, each captured with a narrow 3D view beside the
+- there the state shows, in English and German at UI scale 1 and 2 and in Japanese and Arabic at 1 (uiux CW-5), each captured with a narrow 3D view beside the
   wide one (split for the capture): the teal button by pixels in its recorded box in both, the message dropped in the
   narrow one and the button inside it;
 - a real click on the button opens Media Studio on its 3D tab;
@@ -45,11 +45,14 @@ OUT = Path(os.environ.get("ANGELO_QA_DIR") or Path(tempfile.gettempdir(), "angel
 OUT.mkdir(parents=True, exist_ok=True)
 REPORT = OUT / "shelf-empty.json"
 TEAL = (43, 196, 191)   # card_kit.TEAL in 0-255: the button's fill.
-VARIANTS = (("en_US", 1.0), ("de_DE", 1.0), ("en_US", 2.0), ("de_DE", 2.0))
+VARIANTS = (("en_US", 1.0), ("de_DE", 1.0), ("ja_JP", 1.0), ("ar_EG", 1.0), ("en_US", 2.0), ("de_DE", 2.0))
 NARROW = 430   # The narrow view's width in interface units: the button fits, the message does not.
 MODEL = "QA Studio Pebble"
 prefs = bpy.context.preferences
 prefs.use_preferences_save = False
+import qa_look  # noqa: E402  The one way a suite changes the look; the run's own is put back.
+import shelf_gui_facts  # noqa: E402  What the pointer over a button met (a failed tooltip check says which).
+START_LOOK = qa_look.current()
 state = {"phase": "boot", "success": False, "checks": {}, "screenshots": [], "variants": {}, "variant": 0}
 checks = state["checks"]
 started = time.monotonic()
@@ -65,6 +68,11 @@ def windows():
 
 def views():
     return [a for a in window().screen.areas if a.type == 'VIEW_3D']
+
+
+def narrow_region(area):
+    """The asset shelf's region of ``area``, the one shelf_empty draws in."""
+    return next(r for r in area.regions if r.type == 'ASSET_SHELF')
 
 
 def view3d():
@@ -194,7 +202,7 @@ def write_studio_item():
 def listed():
     from angelo_agent import shelf_empty
     current = shelf()
-    return (view3d().as_pointer() not in shelf_empty.places and current is not None
+    return (view3d().session_uid not in shelf_empty.places and current is not None
             and current.angelo_list_ready and current.angelo_shown_count > 0)
 
 
@@ -202,7 +210,7 @@ def tick():
     from angelo_agent import director, media_shelf, shelf_empty
     phase = state["phase"]
     try:
-        assert time.monotonic() - started < 300, "Suite timed out"
+        assert time.monotonic() - started < 420, "Suite timed out"
         if phase == "boot":
             if not settled():
                 return .3
@@ -246,7 +254,8 @@ def tick():
                 return .2
             capture("shelf-empty-0-current-file-no-angelo-state.png")
             checks["an_empty_current_file_shelf_shows_no_angelo_state"] = \
-                view3d().as_pointer() not in shelf_empty.places
+                view3d().session_uid not in shelf_empty.places
+            checks["current_file_keeps_blenders_hint"] = shelf_gui_facts.stock_hint(window(), narrow_region(view3d()))
             state["show_assets"] = media_shelf.show_studio_tab(window())
             checks["show_my_assets_is_accepted"] = state["show_assets"] is True
             state["phase"] = "show_assets"
@@ -267,8 +276,7 @@ def tick():
             return .3
         if phase == "variant":
             language, scale = VARIANTS[state["variant"]]
-            prefs.view.language, prefs.view.use_translate_interface = language, True
-            prefs.view.ui_scale = scale
+            qa_look.apply(language=language, scale=scale)
             shelf_empty.places.clear()
             shelf_empty.texts.clear()
             state["phase"] = "split"
@@ -298,28 +306,93 @@ def tick():
             language, scale = VARIANTS[state["variant"]]
             tag = "%s_x%d" % (language[:2], int(scale))
             narrow, wide = min(views(), key=lambda a: a.width), view3d()
-            if not wait("shot%d" % state["variant"], lambda: all(a.as_pointer() in shelf_empty.texts
+            if not wait("shot%d" % state["variant"], lambda: all(a.session_uid in shelf_empty.texts
                                                               for a in (narrow, wide)), limit=15):
                 for area in (narrow, wide):
                     area.tag_redraw()
                 return .2
             path = capture("shelf-empty-%d-%s.png" % (state["variant"] + 1, tag))
             px = pixels(path)
-            rect_wide, rect_narrow = (shelf_empty.places[a.as_pointer()][1] for a in (wide, narrow))
+            rect_wide, rect_narrow = (shelf_empty.places[a.session_uid][1] for a in (wide, narrow))
             inside = narrow.x <= rect_narrow[0] and rect_narrow[0] + rect_narrow[2] <= narrow.x + narrow.width
             from angelo_agent.ui_text import iface_
             record = {"wide": {"width": wide.width, "button": [round(v) for v in rect_wide],
-                               "teal": teal_share(px, rect_wide), "message": shelf_empty.texts[wide.as_pointer()]},
+                               "teal": teal_share(px, rect_wide), "message": shelf_empty.texts[wide.session_uid]},
                       "narrow": {"width": narrow.width, "button": [round(v) for v in rect_narrow],
-                                 "teal": teal_share(px, rect_narrow), "message": shelf_empty.texts[narrow.as_pointer()],
+                                 "teal": teal_share(px, rect_narrow), "message": shelf_empty.texts[narrow.session_uid],
                                  "button_inside": inside},
                       "button_text": iface_(shelf_empty.GENERATE), "capture": str(path)}
             state["variants"][tag] = record
             checks[tag + "_the_angelo_tab_says_so"] = record["wide"]["teal"] > 0.3
+            checks[tag + "_studio_omits_blenders_hint"] = not any(
+                shelf_gui_facts.stock_hint(window(), narrow_region(area)) for area in (narrow, wide))
             checks[tag + "_narrow_keeps_the_button"] = record["narrow"]["teal"] > 0.3 and inside
-            checks[tag + "_narrow_drops_the_message"] = record["narrow"]["message"] is False
+            # The narrow view drops the message only where it doesn't fit beside the button (shelf_empty.layout): a
+            # short translation (Arabic's) keeps it. The suite's narrow width is chosen so English and German don't.
+            from angelo_agent import chat_view as canvas
+            ui = canvas.ui_scale()
+            fits = shelf_empty.layout(
+                narrow_region(narrow).width, 40, canvas.measure(iface_(shelf_empty.MESSAGE), shelf_empty.TEXT, scale=ui) * ui,
+                canvas.measure(iface_(shelf_empty.GENERATE), shelf_empty.BUTTON_TEXT, scale=ui) * ui, ui)[1] is not None
+            record["narrow"]["message_fits"] = fits
+            checks[tag + "_narrow_keeps_the_message_only_where_it_fits"] = record["narrow"]["message"] is fits
+            if language in ("en_US", "de_DE"):
+                checks[tag + "_narrow_drops_the_message"] = record["narrow"]["message"] is False
             if language != "en_US":
                 checks[tag + "_translated"] = record["button_text"] != shelf_empty.GENERATE
+            # What the narrow view cut (its message, a shortened label) is whole in the button's tooltip (the audit of
+            # a0c5bef5904): the pointer over the narrow button.
+            from angelo_agent import window_tips
+            window_tips.last = None
+            bx, by, bw, bh = rect_narrow
+            # The window's own tooltip opens only in the active window, as a person's is (wm_tooltip.cc); Xvfb
+            # activates none, so the suite does, as every tooltip suite does.
+            from _bpy import _angelo_jobs
+            _angelo_jobs.window_activate_simulate(window())
+            window().event_simulate(type='MOUSEMOVE', value='NOTHING', x=int(bx + bw / 2), y=int(by + bh / 2))
+            state["tip_for"] = (tag, not record["narrow"]["message"])
+            state["tip_at"] = (int(bx + bw / 2), int(by + bh / 2))
+            state["phase"] = "tip"
+            return .5
+        if phase == "tip":
+            from angelo_agent import window_tips
+            tag, cut = state["tip_for"]
+            narrow = min(views(), key=lambda a: a.width)
+            hovering = state.setdefault("tip_started", time.monotonic())
+            open_rect = tuple(window().tooltip_rect())
+            if cut and not any(open_rect) and time.monotonic() - hovering < 5:
+                narrow.tag_redraw()
+                return .2
+            state.pop("tip_started", None)
+            state["variants"][tag]["hover"] = shelf_gui_facts.hover_facts(narrow, *state["tip_at"], window(), region('WINDOW', narrow))
+            tip_capture = capture("shelf-empty-tip-%s.png" % tag)
+            # The window's own tooltip (``window_tips``): a window-level region, so the shelf, its tabs and pills,
+            # and the toolbar and sidebar drawn over the view never cover it, however narrow the view.
+            checks[tag + "_what_the_narrow_view_cut_is_in_its_tooltip"] = any(open_rect) is cut
+            if cut and any(open_rect):
+                tx, ty, tw, th = open_rect
+                asked = window_tips.last or ("", (0, 0, 0, 0))
+                bx, by, bw, bh = asked[1]
+                state["variants"][tag]["tip"] = list(open_rect)
+                state["variants"][tag]["tip_text"] = asked[0]
+                drawn = shelf_empty.tips.get(narrow.session_uid) or ("",)
+                checks[tag + "_its_tooltip_says_what_was_cut"] = bool(asked[0]) and asked[0] == drawn[0]
+                device_height, device_width = pixels(tip_capture).shape[:2]
+                checks[tag + "_its_tooltip_is_whole_in_the_window"] = (
+                    tx >= 0 and ty >= 0 and tx + tw <= device_width and ty + th <= device_height)
+                checks[tag + "_its_tooltip_never_covers_its_button"] = (
+                    tx >= bx + bw or tx + tw <= bx or ty >= by + bh or ty + th <= by)
+            wide = region('WINDOW')
+            x, y = state["tip_away"] = (wide.x + wide.width // 2, wide.y + wide.height // 2)
+            window().event_simulate(type='MOUSEMOVE', value='NOTHING', x=x, y=y)
+            state["phase"] = "tip_gone"
+            return .3
+        if phase == "tip_gone":
+            return shelf_gui_facts.tip_exit_step(state, checks, window())
+        if phase == "tip_tooltips_off":
+            return shelf_gui_facts.tooltips_off_step(state, checks, window(), min(views(), key=lambda a: a.width))
+        if phase == "tip_done":
+            narrow = min(views(), key=lambda a: a.width)
             with bpy.context.temp_override(window=window(), screen=window().screen, area=narrow,
                                            region=region('WINDOW', narrow)):
                 bpy.ops.screen.area_close()
@@ -332,16 +405,16 @@ def tick():
             if state["variant"] < len(VARIANTS):
                 state["phase"] = "variant"
                 return .3
-            prefs.view.language, prefs.view.ui_scale = "en_US", 1.0
+            qa_look.restore(START_LOOK)
             shelf_empty.places.clear()
             state["phase"] = "click"
             return 1.0
         if phase == "click":   # The button opens Media Studio (its 3D tab, from Object mode's Angelo tab).
-            if not wait(phase, lambda: view3d().as_pointer() in shelf_empty.places, limit=10):
+            if not wait(phase, lambda: view3d().session_uid in shelf_empty.places, limit=10):
                 view3d().tag_redraw()
                 return .2
             state["empty_capture"] = str(capture("shelf-empty-5-en_x1-before-click.png"))
-            x, y, w, h = shelf_empty.places[view3d().as_pointer()][1]
+            x, y, w, h = shelf_empty.places[view3d().session_uid][1]
             state["workspace"] = window().workspace.name   # Manual's Media Studio tab replaces it; restored after.
             press(x + w / 2, y + h / 2)
             state["phase"] = "opened"
@@ -396,21 +469,21 @@ def tick():
             share = changed(state["empty_capture"], path, (shelf_box.x, shelf_box.y, shelf_box.width,
                                                             shelf_box.height))
             state["listed_change"] = round(share, 3)
-            checks["the_state_goes_once_an_item_lists"] = view3d().as_pointer() not in shelf_empty.places \
+            checks["the_state_goes_once_an_item_lists"] = view3d().session_uid not in shelf_empty.places \
                 and share > 0.02
             state["phase"], state["listed_variant"] = "listed_variant", 0
             return .2
         if phase == "listed_variant":   # The same shelf with its one item, in every language and scale.
             index = state["listed_variant"]
             if index == len(VARIANTS):
-                prefs.view.language, prefs.view.ui_scale = "en_US", 1.0
+                qa_look.restore(START_LOOK)
                 Path(state["fixture"]).unlink(missing_ok=True)
                 state["phase"] = "complete"
                 finish()
                 return None
             language, scale = VARIANTS[index]
             if state.get("listed_set") != index:
-                prefs.view.language, prefs.view.use_translate_interface, prefs.view.ui_scale = language, True, scale
+                qa_look.apply(language=language, scale=scale)
                 state["listed_set"] = index
                 return 1.0
             view3d().tag_redraw()

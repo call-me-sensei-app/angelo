@@ -108,7 +108,7 @@ def perspective(fov, aspect, near=0.1, far=100.0):
 def camera(projection, at=(0, 0, 5)):
     evaluated = SimpleNamespace(matrix_world=Matrix.Translation(at))   # Looking down -Z at the origin's box.
     return SimpleNamespace(calc_matrix_camera=lambda depsgraph, **frame: projection.copy(),
-                           evaluated_get=lambda depsgraph: evaluated, as_pointer=lambda: 7)
+                           evaluated_get=lambda depsgraph: evaluated, as_pointer=lambda: 7, session_uid=17)
 
 
 def window(scene_camera=None, resolution=(1920, 1080)):
@@ -116,8 +116,9 @@ def window(scene_camera=None, resolution=(1920, 1080)):
                              pixel_aspect_y=1.0)
     scene = SimpleNamespace(camera=scene_camera, render=render)
     scene.as_pointer = lambda: id(scene)
-    return SimpleNamespace(scene=scene,
-                           view_layer=SimpleNamespace(depsgraph=SimpleNamespace(as_pointer=lambda: 11)))
+    scene.session_uid = id(scene) + 1
+    return SimpleNamespace(scene=scene, view_layer=SimpleNamespace(
+        depsgraph=SimpleNamespace(as_pointer=lambda: 11), angelo_lifetime="layer-%d" % id(scene)))
 
 
 def artist(view=None, projection=None, size=(1600, 900)):
@@ -500,9 +501,9 @@ class ViewMovedTests(unittest.TestCase):
     def test_the_view_key_reads_the_camera_frame_and_the_view_unless_the_camera_decided(self):
         area, region = artist(size=(800, 600))
         scene_camera = window(camera(IDENTITY), (1280, 720))
-        self.assertEqual(_real_view_key(scene_camera, area, region, "camera"), ("camera", 7, 1280, 720, 1.0, 1.0))
+        self.assertEqual(_real_view_key(scene_camera, area, region, "camera"), ("camera", 17, 1280, 720, 1.0, 1.0))
         key = _real_view_key(scene_camera, area, region, "bounds")   # A camera aimed away: the view decides too.
-        self.assertEqual(key[:6], ("camera", 7, 1280, 720, 1.0, 1.0))
+        self.assertEqual(key[:6], ("camera", 17, 1280, 720, 1.0, 1.0))
         self.assertEqual((key[6],) + key[8:], ("view", 800, 600))
         key = _real_view_key(window(), area, region)
         self.assertEqual(key[0], "view")

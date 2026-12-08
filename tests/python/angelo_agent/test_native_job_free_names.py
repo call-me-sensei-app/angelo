@@ -272,7 +272,7 @@ class PosixFreeNames(unittest.TestCase):
         self.assertEqual((card.shown["writes"], card.shown["taken"]), ("scene-j20/scene.usd", False))
         body = approval("angelo_job_start", dict(STILL, kind="EXPORT_USD", output="scene.usd",
                                                  _facts=_review_facts(card)))["body"]
-        self.assertIn("Writes scene-j20/scene.usd in this chat's file workspace", body)
+        self.assertIn("Writes scene-j20/scene.usd in this chat's own folder", body)
         output = job_outputs.admit_output(self.files, "scene.usd")
         staging = job_outputs.Staging(self.root, output, "j20", True, True).create()
         (staging.path / "main").write_bytes(b"usd")   # No textures written this time: still where the card said.

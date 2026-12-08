@@ -42,6 +42,7 @@
 
 #include "BLT_translation.hh"
 
+#include "BKE_angelo_free_watch.hh"
 #include "BKE_angelo_writer_inputs.hh"
 #include "BKE_anim_data.hh"
 #include "BKE_animsys.hh" /* <------ should this be here?, needed for sequencer update */
@@ -184,7 +185,8 @@ static bool do_write_image_or_movie(Render *re,
                                     Scene *scene,
                                     const int totvideos,
                                     const char *filepath_override,
-                                    const bool write_anim_or_still);
+                                    const bool write_anim_or_still,
+                                    const char *setting_override = nullptr);
 
 /* default callbacks, set in each new render */
 static void result_rcti_nothing(void * /*arg*/, RenderResult * /*rr*/) {}
@@ -1417,7 +1419,7 @@ static void do_render_compositor(Render *re)
                                                             needed_side_effects_outputs,
                                                             false));
         }
-        compositor_render_context.save_file_outputs(re->pipeline_scene_eval);
+        compositor_render_context.save_file_outputs(re->pipeline_scene_eval, re->reports);
       }
     }
   }
@@ -2054,8 +2056,15 @@ void RE_RenderFrame(Render *re,
   /* Angelo: a render run synchronously (a script's or Python's call, the command line) is its own writer job (begun
    * inside a script region when a script called it); a render job's thread has the job's (BLI_angelo_writers.hh). */
   const angelo_writers::OwnJob angelo_writer;
+  /* Angelo: a render handler can free the scene; the render then stops, runs no later callback
+   * and reads nothing of it (BKE_angelo_free_watch.hh). */
+  const bke::angelo::FreeWatch scene_watch(scene);
 
   render_callback_exec_id(re, re->main, &scene->id, BKE_CB_EVT_RENDER_INIT);
+  if (scene_watch.freed()) {
+    render_pipeline_free(re);
+    return;
+  }
 
   /* Ugly global still...
    * is to prevent preview events and signal subdivision-surface etc to make full resolution. */
@@ -2071,6 +2080,11 @@ void RE_RenderFrame(Render *re,
     MEM_reset_peak_memory();
 
     render_callback_exec_id(re, re->main, &scene->id, BKE_CB_EVT_RENDER_PRE);
+    if (scene_watch.freed()) {
+      render_pipeline_free(re);
+      G.is_rendering = false;
+      return;
+    }
 
     /* Reduce GPU memory usage so renderer has more space. */
     RE_FreeGPUTextureCaches();
@@ -2107,9 +2121,8 @@ void RE_RenderFrame(Render *re,
             nullptr);
 
         if (errors.is_empty()) {
-          const angelo_writers::InputScope inputs(BKE_angelo_render_inputs(*scene));
           is_written = do_write_image_or_movie(
-              re, bmain, scene, 0, filepath_override, write_still);
+              re, bmain, scene, 0, filepath_override, write_still, rd.pic);
         }
         else {
           BKE_report_path_template_errors(re->reports, RPT_ERROR, rd.pic, errors);
@@ -2119,15 +2132,17 @@ void RE_RenderFrame(Render *re,
 
     /* Keep after file save. */
     render_callback_exec_id(re, re->main, &scene->id, BKE_CB_EVT_RENDER_POST);
-    if (is_written) {
+    if (is_written && !scene_watch.freed()) {
       render_callback_exec_id(re, re->main, &scene->id, BKE_CB_EVT_RENDER_WRITE);
     }
   }
 
-  render_callback_exec_id(re,
-                          re->main,
-                          &scene->id,
-                          G.is_break ? BKE_CB_EVT_RENDER_CANCEL : BKE_CB_EVT_RENDER_COMPLETE);
+  if (!scene_watch.freed()) {
+    render_callback_exec_id(re,
+                            re->main,
+                            &scene->id,
+                            G.is_break ? BKE_CB_EVT_RENDER_CANCEL : BKE_CB_EVT_RENDER_COMPLETE);
+  }
 
   render_pipeline_free(re);
 
@@ -2310,7 +2325,8 @@ static bool do_write_image_or_movie(Render *re,
                                     Scene *scene,
                                     const int totvideos,
                                     const char *filepath_override,
-                                    const bool write_anim_or_still)
+                                    const bool write_anim_or_still,
+                                    const char *setting_override)
 {
   char filepath[FILE_MAX];
   RenderResult rres;
@@ -2327,11 +2343,11 @@ static bool do_write_image_or_movie(Render *re,
     RE_AcquireResultImageViews(re, &rres);
 
     /* Angelo: what these files' paths are built from (BLI_angelo_writers.hh). */
-    const angelo_writers::InputScope inputs(BKE_angelo_render_inputs(*scene));
     /* write movie or image */
     if (BKE_imtype_is_movie(scene->r.im_format.imtype)) {
-      BKE_blender_project_read_callback(bmain, [&](const bke::BlenderProject *project) {
-        RE_WriteRenderViewsMovie(re->reports,
+      const angelo_writers::InputScope inputs(BKE_angelo_render_inputs(*scene));
+      ok = BKE_blender_project_read_callback(bmain, [&](const bke::BlenderProject *project) {
+        return RE_WriteRenderViewsMovie(re->reports,
                                  &rres,
                                  project,
                                  scene,
@@ -2371,6 +2387,9 @@ static bool do_write_image_or_movie(Render *re,
 
       /* write images as individual images or stereo */
       if (ok) {
+        const angelo_writers::DerivedPath output{
+            setting_override ? setting_override : scene->r.pic, filepath, false};
+        const angelo_writers::InputScope inputs(BKE_angelo_render_inputs(*scene), false, &output);
         ok = BKE_image_render_write(re->reports, &rres, scene, true, filepath);
       }
     }
@@ -2441,13 +2460,15 @@ static void re_movie_free_all(Render *re)
   re->movie_writers.clear_and_shrink();
 }
 
-static void touch_file(const char *filepath)
+static void touch_file(const char *filepath,
+                       const angelo_writers::DerivedPath &output,
+                       ReportList *reports)
 {
   if (BLI_exists(filepath)) {
     return;
   }
-  if (const char *refusal = angelo_writers::refusal(filepath)) {
-    CLOG_ERROR(&LOG, "%s: '%s'", refusal, filepath); /* The frame's own write is refused, and reported, too. */
+  if (const char *refusal = angelo_writers::refusal(filepath, &output)) {
+    BKE_angelo_report_write_error(reports, refusal, filepath);
     return;
   }
 
@@ -2480,9 +2501,15 @@ void RE_RenderAnim(Render *re,
   /* Angelo: as in #RE_RenderFrame. */
   const angelo_writers::OwnJob angelo_writer;
 
+  /* Angelo: as in #RE_RenderFrame: a handler that frees the scene stops the render. */
+  const bke::angelo::FreeWatch scene_watch(scene);
+
   /* Call hooks before taking a copy of scene->r, so user can alter the render settings prior to
    * copying (e.g. alter the output path). */
   render_callback_exec_id(re, re->main, &scene->id, BKE_CB_EVT_RENDER_INIT);
+  if (scene_watch.freed()) {
+    return;
+  }
 
   RenderData rd = dna::shallow_copy(scene->r);
   const int cfra_old = rd.cfra;
@@ -2662,8 +2689,9 @@ void RE_RenderAnim(Render *re,
       }
 
       if (rd.mode & R_TOUCH) {
+        const angelo_writers::DerivedPath output{rd.pic, filepath, false};
         if (!is_multiview_name) {
-          touch_file(filepath);
+          touch_file(filepath, output, re->reports);
         }
         else {
           char filepath_view[FILE_MAX];
@@ -2675,7 +2703,7 @@ void RE_RenderAnim(Render *re,
 
             BKE_scene_multiview_filepath_get(&srv, filepath, filepath_view);
 
-            touch_file(filepath);
+            touch_file(filepath_view, output, re->reports);
           }
         }
       }
@@ -2686,6 +2714,10 @@ void RE_RenderAnim(Render *re,
 
     /* run callbacks before rendering, before the scene is updated */
     render_callback_exec_id(re, re->main, &scene->id, BKE_CB_EVT_RENDER_PRE);
+    if (scene_watch.freed()) {
+      G.is_break = true;
+      break;
+    }
 
     do_render_full_pipeline(re);
     totrendered++;
@@ -2708,8 +2740,12 @@ void RE_RenderAnim(Render *re,
     if (is_written || !G.is_break) {
       /* keep after file save */
       render_callback_exec_id(re, re->main, &scene->id, BKE_CB_EVT_RENDER_POST);
-      if (is_written) {
+      if (is_written && !scene_watch.freed()) {
         render_callback_exec_id(re, re->main, &scene->id, BKE_CB_EVT_RENDER_WRITE);
+      }
+      if (scene_watch.freed()) {
+        G.is_break = true;
+        break;
       }
     }
 
@@ -2718,8 +2754,9 @@ void RE_RenderAnim(Render *re,
       if (is_movie == false && do_write_file) {
         const angelo_writers::InputScope inputs(BKE_angelo_render_inputs(*scene));
         if (rd.mode & R_TOUCH) {
+          const angelo_writers::DerivedPath output{rd.pic, filepath, false};
           if (!is_multiview_name) {
-            if (BLI_file_size(filepath) == 0 && !angelo_writers::refusal(filepath)) {
+            if (BLI_file_size(filepath) == 0 && !angelo_writers::refusal(filepath, &output)) {
               /* BLI_exists(filepath) is implicit */
               BLI_delete(filepath, false, false);
             }
@@ -2734,7 +2771,7 @@ void RE_RenderAnim(Render *re,
 
               BKE_scene_multiview_filepath_get(&srv, filepath, filepath_view);
 
-              if (BLI_file_size(filepath_view) == 0 && !angelo_writers::refusal(filepath_view)) {
+              if (BLI_file_size(filepath_view) == 0 && !angelo_writers::refusal(filepath_view, &output)) {
                 /* BLI_exists(filepath_view) is implicit */
                 BLI_delete(filepath_view, false, false);
               }
@@ -2757,13 +2794,15 @@ void RE_RenderAnim(Render *re,
     BKE_report(re->reports, RPT_INFO, "No frames rendered, skipped to not overwrite");
   }
 
-  scene->r.cfra = cfra_old;
-  scene->r.subframe = subframe_old;
+  if (!scene_watch.freed()) {
+    scene->r.cfra = cfra_old;
+    scene->r.subframe = subframe_old;
 
-  render_callback_exec_id(re,
-                          re->main,
-                          &scene->id,
-                          G.is_break ? BKE_CB_EVT_RENDER_CANCEL : BKE_CB_EVT_RENDER_COMPLETE);
+    render_callback_exec_id(re,
+                            re->main,
+                            &scene->id,
+                            G.is_break ? BKE_CB_EVT_RENDER_CANCEL : BKE_CB_EVT_RENDER_COMPLETE);
+  }
   BKE_sound_reset_scene_specs(re->pipeline_scene_eval);
 
   render_pipeline_free(re);

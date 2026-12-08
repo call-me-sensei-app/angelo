@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -42,21 +43,27 @@ namespace blender::compositor {
 
 CachedImageKey::CachedImageKey(const int layer_index,
                                const std::string pass_name,
+                               const int view_index,
                                const std::string view_name,
                                const int frame)
-    : layer_index(layer_index), pass_name(pass_name), view_name(view_name), frame(frame)
+    : layer_index(layer_index),
+      pass_name(pass_name),
+      view_index(view_index),
+      view_name(view_name),
+      frame(frame)
 {
 }
 
 uint64_t CachedImageKey::hash() const
 {
-  return get_default_hash(this->layer_index, this->view_name, this->pass_name, this->frame);
+  return get_default_hash(
+      this->layer_index, this->view_index, this->view_name, this->pass_name, this->frame);
 }
 
 bool operator==(const CachedImageKey &a, const CachedImageKey &b)
 {
   return a.layer_index == b.layer_index && a.pass_name == b.pass_name &&
-         a.view_name == b.view_name && a.frame == b.frame;
+         a.view_index == b.view_index && a.view_name == b.view_name && a.frame == b.frame;
 }
 
 /* --------------------------------------------------------------------
@@ -334,18 +341,22 @@ CachedImage::CachedImage(Context &context,
     const GPUTextureCreateFlags flags = GPUTextureCreateFlags::HighBitDepth |
                                         GPUTextureCreateFlags::Premultiplied;
     texture_ = IMB_create_gpu_texture("Image Texture", linear_image_buffer, flags);
-    this->result.share_data(texture_);
+    if (texture_ != nullptr) {
+      this->result.share_data(texture_);
+    }
   }
   else {
     const int2 size = int2(image_buffer->x, image_buffer->y);
     if (linear_image_buffer->channels == 3 && this->result.type() == ResultType::Color) {
-      /* Color passes with no alpha could be stored in a Float3 type. */
+      /* Color passes with no alpha could be stored in a Float3 type. Clamp copy bounds to the
+       * allocated destination domain (Result::allocate_texture clamps oversized dimensions). */
       Result buffer_result(context, float_type(image_buffer->channels), ResultPrecision::Full);
       buffer_result.share_data(linear_image_buffer->float_buffer.data,
                                size,
                                linear_image_buffer->float_buffer.sharing_info);
       this->result.allocate_texture(size);
-      parallel_for(size, [&](const int2 texel) {
+      const int2 copy_size = math::min(size, this->result.domain().data_size);
+      parallel_for(copy_size, [&](const int2 texel) {
         this->result.store_pixel(texel,
                                  Color(float4(buffer_result.load_pixel<float3>(texel), 1.0f)));
       });
@@ -356,6 +367,14 @@ CachedImage::CachedImage(Context &context,
                               size,
                               linear_image_buffer->float_buffer.sharing_info);
     }
+  }
+
+  if (this->result.is_allocated()) {
+    const int2 data_size = this->result.domain().data_size;
+    const size_t pixel_count = size_t(std::max(0, data_size.x)) * size_t(std::max(0, data_size.y));
+    const size_t bytes_per_channel = (this->result.precision() == ResultPrecision::Half) ? 2 : 4;
+    const size_t channels = size_t(std::max(1, linear_image_buffer->channels));
+    this->estimated_bytes = pixel_count * channels * bytes_per_channel;
   }
 
   if (flag_is_set(image_buffer->flags, ImBufFlags::HasDisplayWindow)) {
@@ -453,22 +472,85 @@ CachedImage::~CachedImage()
  * Cached Image Container.
  */
 
+static constexpr int kMaxUnusedImageEvaluations = 16;
+static constexpr size_t kMaxCachedImageBytes = 512 * 1024 * 1024;
+
+void CachedImageContainer::enforce_byte_budget(const size_t reserve_bytes)
+{
+  while (total_cached_bytes_ + reserve_bytes > kMaxCachedImageBytes) {
+    /* Evict the oldest unused entry (highest `unused_evaluations`, never evicting entries needed
+     * by the current evaluation). */
+    bool found = false;
+    uint32_t victim_id = 0;
+    const CachedImageKey *victim_key = nullptr;
+    int max_age = -1;
+    size_t victim_bytes = 0;
+    for (const auto &id_item : map_.items()) {
+      for (const auto &entry_item : id_item.value.items()) {
+        const CachedImage &img = *entry_item.value;
+        if (img.needed) {
+          continue;
+        }
+        if (!found || img.unused_evaluations > max_age ||
+            (img.unused_evaluations == max_age && img.estimated_bytes > victim_bytes))
+        {
+          found = true;
+          victim_id = id_item.key;
+          victim_key = &entry_item.key;
+          max_age = img.unused_evaluations;
+          victim_bytes = img.estimated_bytes;
+        }
+      }
+    }
+    if (!found) {
+      break;
+    }
+    auto &entries = map_.lookup(victim_id);
+    const CachedImageKey key_copy = *victim_key;
+    total_cached_bytes_ -= victim_bytes;
+    entries.remove_contained(key_copy);
+    if (entries.is_empty()) {
+      map_.remove_contained(victim_id);
+      update_counts_.remove(victim_id);
+    }
+  }
+}
+
 void CachedImageContainer::reset()
 {
-  /* First, delete all cached images that are no longer needed. */
+  /* For each image ID:
+   * - If ANY entry for that image ID was used in this evaluation (e.g. advancing a movie or image
+   *   sequence to the next frame, or switching passes/views), drop its unused entries immediately so
+   *   playback never retains multiple historical decoded frames.
+   * - Otherwise (the image node was muted, bypassed, or disconnected), retain for up to
+   *   `kMaxUnusedImageEvaluations` evaluations within the global byte budget. */
   for (auto &cached_images_for_id : map_.values()) {
-    cached_images_for_id.remove_if([](auto item) { return !item.value->needed; });
+    bool any_used_this_eval = false;
+    for (const std::unique_ptr<CachedImage> &img : cached_images_for_id.values()) {
+      if (img->needed) {
+        any_used_this_eval = true;
+        break;
+      }
+    }
+    const int max_unused = any_used_this_eval ? 1 : kMaxUnusedImageEvaluations;
+    cached_images_for_id.remove_if([&](auto item) {
+      if (item.value->advance_and_should_evict(max_unused)) {
+        total_cached_bytes_ -= item.value->estimated_bytes;
+        return true;
+      }
+      return false;
+    });
   }
   map_.remove_if([](auto item) { return item.value.is_empty(); });
   update_counts_.remove_if([&](auto item) { return !map_.contains(item.key); });
+  this->enforce_byte_budget(0);
+}
 
-  /* Second, reset the needed status of the remaining cached images to false to ready them to
-   * track their needed status for the next evaluation. */
-  for (auto &cached_images_for_id : map_.values()) {
-    for (auto &value : cached_images_for_id.values()) {
-      value->needed = false;
-    }
-  }
+void CachedImageContainer::free()
+{
+  map_.clear();
+  update_counts_.clear();
+  total_cached_bytes_ = 0;
 }
 
 Result &CachedImageContainer::get(Context &context,
@@ -480,35 +562,48 @@ Result &CachedImageContainer::get(Context &context,
   ImageUser image_user_for_frame = image_user;
   BKE_image_user_frame_calc(&image, &image_user_for_frame, context.get_frame_number());
 
-  /* A view of 0 is a special value that means the current view being rendered so use the context
-   * view name. For other values, just convert the view index into a string and use it as the name,
-   * while this is not correct it works as the cache key and is very fast compared to reading the
-   * views from file and finding out their name. */
-  const std::string view_name = image_user.view == 0 ? std::string(context.get_view_name()) :
-                                                       std::to_string(image_user.view);
+  /* A view of 0 means the current context view (keyed by view_index=0 and context view name).
+   * Non-zero values mean an explicit view index (keyed by view_index and empty name) so numeric
+   * view names cannot collide with manual view indices. */
+  const int view_index = image_user.view;
+  const std::string view_name = (view_index == 0) ? std::string(context.get_view_name()) : "";
 
-  const CachedImageKey key(image_user.layer, pass_name, view_name, image_user_for_frame.framenr);
+  const CachedImageKey key(
+      image_user.layer, pass_name, view_index, view_name, image_user_for_frame.framenr);
 
-  const std::string library_key = image.id.lib ? image.id.lib->id.name : "";
-  const std::string id_key = std::string(image.id.name) + library_key;
+  const uint32_t id_key = image.id.session_uid;
   auto &cached_images_for_id = map_.lookup_or_add_default(id_key);
 
   /* Invalidate the cache for that image if it was changed since it was cached. */
   if (!cached_images_for_id.is_empty() &&
       image.runtime->update_count != update_counts_.lookup(id_key))
   {
+    for (const std::unique_ptr<CachedImage> &img : cached_images_for_id.values()) {
+      total_cached_bytes_ -= img->estimated_bytes;
+    }
     cached_images_for_id.clear();
   }
 
-  auto &cached_image = *cached_images_for_id.lookup_or_add_cb(key, [&]() {
-    return std::make_unique<CachedImage>(context, image, image_user_for_frame, pass_name);
-  });
+  CachedImage *cached_image_ptr = nullptr;
+  if (std::unique_ptr<CachedImage> *existing = cached_images_for_id.lookup_ptr(key)) {
+    cached_image_ptr = existing->get();
+  }
+  else {
+    /* Evict unused entries if we are already over budget before admitting a new allocation. */
+    this->enforce_byte_budget(0);
+    auto new_image = std::make_unique<CachedImage>(
+        context, image, image_user_for_frame, pass_name);
+    total_cached_bytes_ += new_image->estimated_bytes;
+    cached_image_ptr = new_image.get();
+    map_.lookup_or_add_default(id_key).add_new(key, std::move(new_image));
+    this->enforce_byte_budget(0);
+  }
 
   /* Store the current update count to later compare to and check if the image changed. */
   update_counts_.add_overwrite(id_key, image.runtime->update_count);
 
-  cached_image.needed = true;
-  return cached_image.result;
+  cached_image_ptr->mark_needed();
+  return cached_image_ptr->result;
 }
 
 }  // namespace blender::compositor

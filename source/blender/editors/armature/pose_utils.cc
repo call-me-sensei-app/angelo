@@ -6,13 +6,17 @@
  * \ingroup edarmature
  */
 
+#include <variant>
+
 #include <fmt/format.h>
 
 #include "MEM_guardedalloc.h"
 
 #include "BLI_listbase.hh"
+#include "BLI_map.hh"
 #include "BLI_math_rotation_c.hh"
 #include "BLI_math_vector_c.hh"
+#include "BLI_set.hh"
 #include "BLI_string.hh"
 #include "BLI_vector.hh"
 
@@ -45,8 +49,10 @@
 
 #include "ANIM_action.hh"
 #include "ANIM_action_iterators.hh"
+#include "ANIM_action_layers.hh"
 #include "ANIM_keyframing.hh"
 #include "ANIM_keyingsets.hh"
+#include "ANIM_pose.hh"
 #include "ANIM_rna.hh"
 
 #include "armature_intern.hh"
@@ -64,13 +70,71 @@ namespace blender {
 /* *********************************************** */
 /* FCurves <-> PoseChannels Links */
 
+/* Angelo: exact B-Bone properties snapshotted and slid by pose-slide (`pchan_to_slide_subject`).
+ * Matching only these avoids admitting unrelated add-on properties sharing the `bbone_` prefix
+ * (e.g. a registered `bbone_settings` PointerProperty group). */
+constexpr const char *POSE_SLIDE_BBONE_PROPERTIES[] = {
+    "bbone_rollin",
+    "bbone_rollout",
+    "bbone_curveinx",
+    "bbone_curveoutx",
+    "bbone_curveinz",
+    "bbone_curveoutz",
+    "bbone_easein",
+    "bbone_easeout",
+    "bbone_scalein",
+    "bbone_scaleout",
+};
+
+enum class SlideSubjectMode {
+  /** Pose sliding (Breakdown, Push, Relax, Blend to Neighbor, Blend with Rest):
+   * retains only curves targeting properties snapshotted and slid by pose-slide.
+   * Known limit: Breakdown doesn't slide add-on scalar/vector properties; key them directly. */
+  SLIDE,
+  /** Pose Propagate: copies F-Curves directly without pose-slide snapshots, so retains valid
+   * active candidate channels on evaluated layers (including active add-on/nested paths) while
+   * rejecting muted/non-soloed/zero-influence layers and muted, disabled, empty, or malformed
+   * curves write-free. */
+  PROPAGATE,
+};
+
+/**
+ * Angelo: whether the first member segment of `parsed` (after `base_item_count`) names a
+ * registered runtime add-on property on `ptr` (e.g. `bbone_settings`, `bbone_gain`, or
+ * `qa_settings`), excluding built-in DNA properties such as `constraints`. Strictly write-free.
+ */
+static bool pose_member_path_is_runtime_addon_property(PointerRNA &ptr,
+                                                       const ParsedRNAPathRef parsed,
+                                                       const int64_t base_item_count)
+{
+  if (parsed.size() <= base_item_count) {
+    return false;
+  }
+  const auto *first_member = std::get_if<rna_path::Member>(&parsed[base_item_count]);
+  if (first_member == nullptr) {
+    return false;
+  }
+  PropertyRNA *first_prop = RNA_struct_find_property(&ptr, first_member->identifier);
+  return first_prop != nullptr && !RNA_property_is_idprop(first_prop) &&
+         RNA_property_is_runtime(first_prop);
+}
+
 /**
  * Fills the `r_curves` vector with curves used by the given `ptr`.
  * The returned flags indicate which properties are animated.
+ * Angelo: `r_rejected` (optional) counts recognized candidate curves left out (malformed target,
+ * out-of-range array index, filtered non-slide add-on/nested paths in SLIDE mode, or curves on
+ * unevaluated layers / muted, disabled, empty, or malformed curves in PROPAGATE mode) so an
+ * explicit selection does not fall back to unselected visible bones.
  */
-static eAction_TransformFlags get_item_transform_flags_and_fcurves(ID &id,
-                                                                   PointerRNA &ptr,
-                                                                   Vector<FCurve *> &r_curves)
+static eAction_TransformFlags get_item_transform_flags_and_fcurves(
+    ID &id,
+    PointerRNA &ptr,
+    Vector<FCurve *> &r_curves,
+    const SlideSubjectMode mode = SlideSubjectMode::SLIDE,
+    int *r_rejected = nullptr,
+    Vector<FCurve *> *r_propagate_extra_curves = nullptr,
+    const Set<const animrig::Layer *> *playable_layers = nullptr)
 {
   AnimData *adt = BKE_animdata_from_id(&id);
   if (!adt || !adt->action) {
@@ -83,6 +147,7 @@ static eAction_TransformFlags get_item_transform_flags_and_fcurves(ID &id,
   /* Get the basic path to the properties of interest. */
   const std::optional<std::string> path_to_struct = RNA_path_from_ID_to_struct(&ptr);
   StringRef base_path;
+  int64_t base_item_count = 0;
   if (RNA_struct_is_ID(ptr.type)) {
     base_path = "";
   }
@@ -92,61 +157,228 @@ static eAction_TransformFlags get_item_transform_flags_and_fcurves(ID &id,
       return eAction_TransformFlags(0);
     }
     base_path = path_to_struct.value();
+    const std::optional<ParsedRNAPath<>> parsed_base = ParsedRNAPath<>::from_string(
+        path_to_struct.value());
+    if (!parsed_base.has_value()) {
+      BLI_assert_unreachable();
+      return eAction_TransformFlags(0);
+    }
+    base_item_count = parsed_base->items.size();
   }
 
-  animrig::foreach_fcurve_in_action_slot(action, adt->slot_handle, [&](FCurve &fcurve) {
+  auto visit_fcurve = [&](const bool layer_playable, FCurve &fcurve) {
     const StringRefNull fcurve_path = fcurve.rna_path();
     if (!base_path.is_empty() && !fcurve_path.startswith(base_path)) {
       return;
     }
-
     StringRef property_name;
+    bool is_member_path = false;
+    bool is_bracket_path = false;
     if (base_path.is_empty()) {
       property_name = fcurve_path;
+      is_bracket_path = property_name.startswith("[\"");
+      is_member_path = !is_bracket_path;
     }
     else {
       /* Normal properties are separated by a dot, custom properties don't have that. */
-      if (fcurve_path[base_path.size()] == '.') {
+      const char sep = fcurve_path[base_path.size()];
+      if (sep == '.') {
         property_name = fcurve_path.substr(base_path.size() + 1);
+        is_member_path = true;
+      }
+      else if (sep == '[') {
+        property_name = fcurve_path.substr(base_path.size());
+        is_bracket_path = property_name.startswith("[\"");
       }
       else {
-        property_name = fcurve_path.substr(base_path.size());
+        return;
       }
     }
 
-    if (property_name == "location") {
-      flags |= ACT_TRANS_LOC;
-      r_curves.append(&fcurve);
+    const ParsedRNAPathRef parsed = fcurve.rna_path_parsed();
+
+    if (mode == SlideSubjectMode::PROPAGATE) {
+      /* Angelo: Propagate writes F-Curves directly without pose-slide snapshots, so retain valid
+       * active channels on evaluated layers (including active add-on `bbone_*` / runtime
+       * properties and nested custom paths) while rejecting unevaluated layers and muted,
+       * disabled, empty, or malformed curves write-free. Newly admitted non-`bbone_` runtime
+       * add-on channels go into `r_propagate_extra_curves` so they receive propagated values
+       * without participating in target-frame discovery (keeping target frames strictly base). */
+      short candidate_flag = 0;
+      bool is_base_target_curve = false;
+      if (is_member_path) {
+        if (property_name == "location") {
+          candidate_flag = ACT_TRANS_LOC;
+          is_base_target_curve = true;
+        }
+        else if (property_name == "scale") {
+          candidate_flag = ACT_TRANS_SCALE;
+          is_base_target_curve = true;
+        }
+        else if (ELEM(property_name,
+                      "rotation_euler",
+                      "rotation_quaternion",
+                      "rotation_axis_angle"))
+        {
+          candidate_flag = ACT_TRANS_ROT;
+          is_base_target_curve = true;
+        }
+        else if (property_name.startswith("bbone_")) {
+          candidate_flag = ACT_TRANS_BBONE;
+          is_base_target_curve = true;
+        }
+        else if (pose_member_path_is_runtime_addon_property(ptr, parsed, base_item_count)) {
+          candidate_flag = ACT_TRANS_PROP;
+        }
+      }
+      else if (is_bracket_path) {
+        candidate_flag = ACT_TRANS_PROP;
+        is_base_target_curve = true;
+      }
+      if (candidate_flag == 0) {
+        return;
+      }
+
+      if (!layer_playable || !animrig::pose_fcurve_is_evaluatable(fcurve) ||
+          parsed.size() <= base_item_count ||
+          !animrig::rna_path_writes_component_write_free(
+              ptr, parsed.drop_front(base_item_count), fcurve.array_index))
+      {
+        if (r_rejected) {
+          (*r_rejected)++;
+        }
+        return;
+      }
+
+      flags |= candidate_flag;
+      if (is_base_target_curve || r_propagate_extra_curves == nullptr) {
+        r_curves.append(&fcurve);
+      }
+      else {
+        r_propagate_extra_curves->append(&fcurve);
+      }
       return;
     }
 
-    if (property_name == "scale") {
-      flags |= ACT_TRANS_SCALE;
-      r_curves.append(&fcurve);
+    /* Angelo: SLIDE mode classifies slide-candidate paths using the exact properties pose-slide
+     * snapshots and resolves them write-free directly on `ptr` so PointerProperty groups are never
+     * allocated during lookup. Known limit: Breakdown doesn't slide add-on scalar/vector
+     * properties; key them directly. Excluded add-on/nested paths stay out of `r_curves` while
+     * incrementing `r_rejected` so selection is preserved; unrelated built-in paths (e.g.
+     * constraint influence) return without incrementing `r_rejected`. */
+    short candidate_flag = 0;
+    PropertyRNA *prop = nullptr;
+    if (is_member_path) {
+      const char *member_name = nullptr;
+      if (property_name == "location") {
+        candidate_flag = ACT_TRANS_LOC;
+        member_name = "location";
+      }
+      else if (property_name == "scale") {
+        candidate_flag = ACT_TRANS_SCALE;
+        member_name = "scale";
+      }
+      else if (property_name == "rotation_euler") {
+        candidate_flag = ACT_TRANS_ROT;
+        member_name = "rotation_euler";
+      }
+      else if (property_name == "rotation_quaternion") {
+        candidate_flag = ACT_TRANS_ROT;
+        member_name = "rotation_quaternion";
+      }
+      else if (property_name == "rotation_axis_angle") {
+        candidate_flag = ACT_TRANS_ROT;
+        member_name = "rotation_axis_angle";
+      }
+      else if (ptr.type == RNA_PoseBone) {
+        for (const char *bbone_name : POSE_SLIDE_BBONE_PROPERTIES) {
+          if (property_name == bbone_name) {
+            candidate_flag = ACT_TRANS_BBONE;
+            member_name = bbone_name;
+            break;
+          }
+        }
+      }
+      if (candidate_flag == 0) {
+        if (property_name.startswith("bbone_") ||
+            pose_member_path_is_runtime_addon_property(ptr, parsed, base_item_count))
+        {
+          if (r_rejected) {
+            (*r_rejected)++;
+          }
+        }
+        return;
+      }
+      prop = RNA_struct_find_property(&ptr, member_name);
+    }
+    else if (is_bracket_path) {
+      /* Direct custom properties on `ptr` only; nested paths (e.g. `["target"].settings.gain`)
+       * are not snapshotted or slid by pose-slide and must not traverse PointerProperties, but
+       * still increment `r_rejected` so selection is preserved. */
+      if (parsed.size() > base_item_count + 1) {
+        if (r_rejected) {
+          (*r_rejected)++;
+        }
+        return;
+      }
+      candidate_flag = ACT_TRANS_PROP;
+      if (parsed.size() == base_item_count + 1) {
+        if (const auto *lookup_key = std::get_if<rna_path::LookupKey>(&parsed[base_item_count])) {
+          IDProperty *group = RNA_struct_idprops(&ptr, false);
+          if (group != nullptr) {
+            prop = reinterpret_cast<PropertyRNA *>(
+                IDP_GetPropertyFromGroup(group, lookup_key->key.c_str()));
+          }
+        }
+      }
+    }
+    else {
       return;
     }
 
-    if (property_name == "rotation_euler" || property_name == "rotation_quaternion" ||
-        property_name == "rotation_axis_angle")
-    {
-      flags |= ACT_TRANS_ROT;
-      r_curves.append(&fcurve);
+    /* Angelo: only a curve that writes a component of its target property counts. Rejected
+     * slide-candidate curves (missing target such as a deleted custom property, non-animatable
+     * property, or out-of-range array index) increment `r_rejected` so an explicit selection whose
+     * candidates all fail validation does not fall back to unselected visible bones. */
+    if (!animrig::rna_property_writes_component(ptr, prop, fcurve.array_index)) {
+      if (r_rejected) {
+        (*r_rejected)++;
+      }
       return;
     }
 
-    if (property_name.startswith("bbone_")) {
-      flags |= ACT_TRANS_BBONE;
-      r_curves.append(&fcurve);
-      return;
-    }
+    flags |= candidate_flag;
+    r_curves.append(&fcurve);
+  };
 
-    /* Custom properties only. */
-    if (property_name.startswith("[\"")) {
-      flags |= ACT_TRANS_PROP;
-      r_curves.append(&fcurve);
-      return;
+  if (mode == SlideSubjectMode::PROPAGATE) {
+    for (animrig::Layer *layer : action.layers()) {
+      const bool layer_playable = playable_layers != nullptr ?
+                                      playable_layers->contains(layer) :
+                                      (animrig::layer_is_evaluated(action, *layer) &&
+                                       layer->influence > 0.0f);
+      for (animrig::Strip *strip : layer->strips()) {
+        if (strip->type() != animrig::Strip::Type::Keyframe) {
+          continue;
+        }
+        for (animrig::Channelbag *bag :
+             strip->data<animrig::StripKeyframeData>(action).channelbags())
+        {
+          if (bag->slot_handle != adt->slot_handle) {
+            continue;
+          }
+          for (FCurve *fcu : bag->fcurves()) {
+            BLI_assert(fcu != nullptr);
+            visit_fcurve(layer_playable, *fcu);
+          }
+        }
+      }
     }
-  });
+  }
+  else {
+    animrig::foreach_fcurve_in_action_slot(
+        action, adt->slot_handle, [&](FCurve &fcurve) { visit_fcurve(true, fcurve); });
+  }
 
   /* return flags found */
   return eAction_TransformFlags(flags);
@@ -184,44 +416,86 @@ static void store_starting_transform(SlideSubject &slide_subject,
 
 /**
  * `id_properties` and `system_properties` can be a nullptr and are skipped if they are.
+ * Angelo: snapshot only properties with a matching eligible F-Curve in `slide_subject.fcurves` so
+ * unkeyed controls (e.g. an unkeyed `bone["ik_fk"]` or stored add-on properties) are neither
+ * snapshotted nor passed to `slide_subjects_autokey`. Breakdown doesn't slide add-on scalar/vector
+ * properties; key them directly.
  */
 static void store_id_properties(SlideSubject &slide_subject,
                                 PointerRNA &ptr,
                                 IDProperty *id_properties,
                                 IDProperty *system_properties)
 {
+  Set<StringRef> animated_paths;
+  for (const FCurve *fcu : slide_subject.fcurves) {
+    animated_paths.add(fcu->rna_path());
+  }
+
+  auto store_if_animated = [&](PropertyRNA *prop, Vector<PropertySnapshot> &snapshots) {
+    if (prop == nullptr) {
+      return;
+    }
+    const std::optional<std::string> path = RNA_path_from_ID_to_property(&ptr, prop);
+    if (!path.has_value() || !animated_paths.contains(*path)) {
+      return;
+    }
+    Array<float> property_values = animrig::rna_property_get_as_float(ptr, *prop);
+    if (property_values.is_empty()) {
+      /* Unsupported property type. */
+      return;
+    }
+    snapshots.append({prop, std::move(property_values)});
+  };
+
   if (id_properties) {
     for (const IDProperty &id_prop : id_properties->data.group) {
       char name_escaped[MAX_IDPROP_NAME * 2];
       BLI_str_escape(name_escaped, id_prop.name, sizeof(name_escaped));
       std::string property_name_with_brackets = fmt::format("[\"{}\"]", name_escaped);
-      store_property_snapshot(ptr, property_name_with_brackets, slide_subject.properties);
+      PropertyRNA *prop = RNA_struct_find_property(&ptr, property_name_with_brackets.c_str());
+      store_if_animated(prop, slide_subject.properties);
     }
   }
   if (system_properties) {
     for (const IDProperty &id_prop : system_properties->data.group) {
-      store_property_snapshot(ptr, id_prop.name, slide_subject.system_properties);
+      PropertyRNA *prop = RNA_struct_find_property(&ptr, id_prop.name);
+      if (prop == nullptr || RNA_property_is_idprop(prop) || !RNA_property_is_runtime(prop)) {
+        continue;
+      }
+      store_if_animated(prop, slide_subject.system_properties);
     }
   }
 }
 
-/* helper for slide_subjects_get() -> get the relevant F-Curves per PoseChannel */
-static void pchan_to_slide_subject(ListBaseT<SlideSubject> &slide_subjects,
+/* helper for slide_subjects_get() -> get the relevant F-Curves per PoseChannel.
+ * Angelo: returns whether the bone has curves of its own, valid or not (`r_rejected`). */
+static bool pchan_to_slide_subject(ListBaseT<SlideSubject> &slide_subjects,
                                    Object &ob,
-                                   bPoseChannel &pchan)
+                                   bPoseChannel &pchan,
+                                   const SlideSubjectMode mode,
+                                   const Set<const animrig::Layer *> *playable_layers = nullptr)
 {
   PointerRNA bone_ptr = RNA_pointer_create_discrete(&ob.id, RNA_PoseBone, &pchan);
   Vector<FCurve *> curves;
+  Vector<FCurve *> propagate_extra_curves;
+  int rejected = 0;
   const eAction_TransformFlags transFlags = get_item_transform_flags_and_fcurves(
-      ob.id, bone_ptr, curves);
+      ob.id,
+      bone_ptr,
+      curves,
+      mode,
+      &rejected,
+      mode == SlideSubjectMode::PROPAGATE ? &propagate_extra_curves : nullptr,
+      playable_layers);
 
-  if (!transFlags) {
-    return;
+  if (curves.is_empty() && propagate_extra_curves.is_empty()) {
+    return rejected > 0;
   }
 
   SlideSubject *slide_subject = MEM_new<SlideSubject>("SlideSubject");
   BLI_addtail(&slide_subjects, slide_subject);
-  slide_subject->fcurves = curves;
+  slide_subject->fcurves = std::move(curves);
+  slide_subject->propagate_extra_fcurves = std::move(propagate_extra_curves);
 
   ed::AnimTransformable *transformable = MEM_new<ed::AnimTransformable>(
       "transformable_pose_bone", ob, pchan);
@@ -229,28 +503,23 @@ static void pchan_to_slide_subject(ListBaseT<SlideSubject> &slide_subjects,
 
   /* Set pchan's transform flags. */
   slide_subject->transform_flag = transFlags;
-
-  store_starting_transform(*slide_subject, *transformable);
-
   slide_subject->ptr = bone_ptr;
 
-  if (transFlags & ACT_TRANS_BBONE) {
-    store_property_snapshot(bone_ptr, "bbone_rollin", slide_subject->additional_properties);
-    store_property_snapshot(bone_ptr, "bbone_rollout", slide_subject->additional_properties);
-    store_property_snapshot(bone_ptr, "bbone_curveinx", slide_subject->additional_properties);
-    store_property_snapshot(bone_ptr, "bbone_curveoutx", slide_subject->additional_properties);
-    store_property_snapshot(bone_ptr, "bbone_curveinz", slide_subject->additional_properties);
-    store_property_snapshot(bone_ptr, "bbone_curveoutz", slide_subject->additional_properties);
-    store_property_snapshot(bone_ptr, "bbone_easein", slide_subject->additional_properties);
-    store_property_snapshot(bone_ptr, "bbone_easeout", slide_subject->additional_properties);
-    store_property_snapshot(bone_ptr, "bbone_scalein", slide_subject->additional_properties);
-    store_property_snapshot(bone_ptr, "bbone_scaleout", slide_subject->additional_properties);
-  }
+  if (mode == SlideSubjectMode::SLIDE) {
+    store_starting_transform(*slide_subject, *transformable);
 
-  /* Make copy of custom properties. */
-  if (transFlags & ACT_TRANS_PROP) {
-    store_id_properties(*slide_subject, bone_ptr, pchan.prop, pchan.system_properties);
+    if (transFlags & ACT_TRANS_BBONE) {
+      for (const char *bbone_name : POSE_SLIDE_BBONE_PROPERTIES) {
+        store_property_snapshot(bone_ptr, bbone_name, slide_subject->additional_properties);
+      }
+    }
+
+    /* Make copy of custom properties. */
+    if (transFlags & ACT_TRANS_PROP) {
+      store_id_properties(*slide_subject, bone_ptr, pchan.prop, pchan.system_properties);
+    }
   }
+  return true;
 }
 
 static Object *animated_armature_ob_get(Object *ob_)
@@ -262,7 +531,29 @@ static Object *animated_armature_ob_get(Object *ob_)
   return nullptr;
 }
 
-static void get_pose_bones_for_slide(bContext *C, ListBaseT<SlideSubject> &slide_subjects)
+static const Set<const animrig::Layer *> *get_propagate_playable_layers(
+    const SlideSubjectMode mode,
+    bAction *action_dna,
+    Map<const animrig::Action *, Set<const animrig::Layer *>> &cache)
+{
+  if (mode != SlideSubjectMode::PROPAGATE || action_dna == nullptr) {
+    return nullptr;
+  }
+  animrig::Action &action = action_dna->wrap();
+  return &cache.lookup_or_add_cb(&action, [&]() {
+    Set<const animrig::Layer *> playable;
+    for (animrig::Layer *layer : animrig::evaluated_layers(action)) {
+      if (layer->influence > 0.0f) {
+        playable.add(layer);
+      }
+    }
+    return playable;
+  });
+}
+
+static void get_pose_bones_for_slide(bContext *C,
+                                     ListBaseT<SlideSubject> &slide_subjects,
+                                     const SlideSubjectMode mode)
 {
   /* For each Pose-Channel which gets affected, get the F-Curves for that channel
    * and set the relevant transform flags... */
@@ -272,11 +563,22 @@ static void get_pose_bones_for_slide(bContext *C, ListBaseT<SlideSubject> &slide
   ob_pose_armature = nullptr;
   /* Used to avoid duplicates when using mirroring. */
   Set<bPoseChannel *> inserted_bones;
+  /* Angelo: compute layer playback eligibility once per Action in Propagate mode only. */
+  Map<const animrig::Action *, Set<const animrig::Layer *>> playable_layers_by_action;
+  const Set<const animrig::Layer *> *playable_layers = nullptr;
+  /* Angelo: whether a selected bone has curves of its own (valid or not). The fallback to every visible bone is for
+   * a selection without animation; a selection whose curves are all malformed or filtered keeps its explicit selection
+   * (else Breakdown would move/Auto Key, and Propagate overwrite, bones the artist did not select). */
+  bool selection_has_curves = false;
   CTX_DATA_BEGIN_WITH_ID (C, bPoseChannel *, pchan, selected_pose_bones, Object *, ob) {
     BLI_assert(pchan != nullptr);
     if (ob != prev_ob) {
       prev_ob = ob;
       ob_pose_armature = animated_armature_ob_get(ob);
+      playable_layers = (ob_pose_armature != nullptr && ob_pose_armature->adt != nullptr) ?
+                            get_propagate_playable_layers(
+                                mode, ob_pose_armature->adt->action, playable_layers_by_action) :
+                            nullptr;
     }
 
     if (ob_pose_armature == nullptr) {
@@ -290,12 +592,14 @@ static void get_pose_bones_for_slide(bContext *C, ListBaseT<SlideSubject> &slide
     if (!inserted_bones.add(pchan)) {
       continue;
     }
-    pchan_to_slide_subject(slide_subjects, *ob_pose_armature, *pchan);
+    selection_has_curves |= pchan_to_slide_subject(
+        slide_subjects, *ob_pose_armature, *pchan, mode, playable_layers);
 
     if (ob_pose_armature->pose->flag & POSE_MIRROR_EDIT) {
       bPoseChannel *pchan_mirror = BKE_pose_channel_get_mirrored(ob->pose, pchan->name);
       if (pchan_mirror && inserted_bones.add(pchan_mirror)) {
-        pchan_to_slide_subject(slide_subjects, *ob_pose_armature, *pchan_mirror);
+        selection_has_curves |= pchan_to_slide_subject(
+            slide_subjects, *ob_pose_armature, *pchan_mirror, mode, playable_layers);
       }
     }
   }
@@ -304,14 +608,19 @@ static void get_pose_bones_for_slide(bContext *C, ListBaseT<SlideSubject> &slide
   /* If no PoseChannels were found, try a second pass, doing visible ones instead.
    * i.e. if nothing selected, do whole pose.
    */
-  if (slide_subjects.is_empty()) {
+  if (slide_subjects.is_empty() && !selection_has_curves) {
     prev_ob = nullptr;
     ob_pose_armature = nullptr;
+    playable_layers = nullptr;
     CTX_DATA_BEGIN_WITH_ID (C, bPoseChannel *, pchan, visible_pose_bones, Object *, ob) {
       BLI_assert(pchan != nullptr);
       if (ob != prev_ob) {
         prev_ob = ob;
         ob_pose_armature = animated_armature_ob_get(ob);
+        playable_layers = (ob_pose_armature != nullptr && ob_pose_armature->adt != nullptr) ?
+                              get_propagate_playable_layers(
+                                  mode, ob_pose_armature->adt->action, playable_layers_by_action) :
+                              nullptr;
       }
 
       if (ob_pose_armature == nullptr) {
@@ -322,7 +631,7 @@ static void get_pose_bones_for_slide(bContext *C, ListBaseT<SlideSubject> &slide
         continue;
       }
 
-      pchan_to_slide_subject(slide_subjects, *ob_pose_armature, *pchan);
+      pchan_to_slide_subject(slide_subjects, *ob_pose_armature, *pchan, mode, playable_layers);
     }
     CTX_DATA_END;
   }
@@ -335,7 +644,7 @@ static void get_objects_for_slide(bContext *C, ListBaseT<SlideSubject> &slider_d
 
     Vector<FCurve *> curves;
     const eAction_TransformFlags transFlags = get_item_transform_flags_and_fcurves(
-        ob->id, object_ptr, curves);
+        ob->id, object_ptr, curves, SlideSubjectMode::SLIDE);
 
     if (!transFlags) {
       continue;
@@ -367,7 +676,7 @@ void slide_subjects_get(bContext *C, ListBaseT<SlideSubject> *r_transformable_li
   switch (mode) {
     case CTX_MODE_POSE:
     case CTX_MODE_PAINT_WEIGHT:
-      get_pose_bones_for_slide(C, *r_transformable_list);
+      get_pose_bones_for_slide(C, *r_transformable_list, SlideSubjectMode::SLIDE);
       break;
     case CTX_MODE_OBJECT:
       get_objects_for_slide(C, *r_transformable_list);
@@ -378,6 +687,12 @@ void slide_subjects_get(bContext *C, ListBaseT<SlideSubject> *r_transformable_li
       BLI_assert_unreachable();
       break;
   }
+}
+
+void pose_propagate_subjects_get(bContext *C, ListBaseT<SlideSubject> *r_transformable_list)
+{
+  BLI_assert(r_transformable_list != nullptr);
+  get_pose_bones_for_slide(C, *r_transformable_list, SlideSubjectMode::PROPAGATE);
 }
 
 void slide_subjects_free(ListBaseT<SlideSubject> *slide_subjects)
@@ -490,7 +805,8 @@ void slide_subjects_autokey(bContext *C,
     }
 
     /* No need to check the transform_flag here, because those vectors are only filled if the flag
-     * was set in the first place.*/
+     * was set in the first place (and custom/system snapshots are restricted to properties with
+     * matching eligible curves in `slide_subject.fcurves`). */
     for (const PropertySnapshot &snapshot : slide_subject.additional_properties) {
       paths.append({RNA_property_identifier(snapshot.property)});
     }

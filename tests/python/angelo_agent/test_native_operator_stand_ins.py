@@ -36,6 +36,9 @@ def bare_selves(source, name="<suite>"):
         owner = node.func.value
         cls = owner.attr if isinstance(owner, ast.Attribute) else getattr(owner, "id", "")
         first = node.args[0]
+        # Operator.poll / Operator.description are @classmethods whose first argument is context, never self.
+        if node.func.attr in ("poll", "description"):
+            continue
         if cls.startswith("ANGELO_OT_") and (_bare(first) or isinstance(first, ast.Name) and first.id in bound):
             found.append(f"{name}:{node.lineno} {ast.unparse(node.func)}")
     return found
@@ -54,6 +57,7 @@ class SuitesUseStandInsTests(unittest.TestCase):
                   "handler = SimpleNamespace(window_pointer=1)\n"
                   "studio.ANGELO_OT_studio_input.modal(handler, None, None)\n"
                   "ANGELO_OT_chat_input.modal(SimpleNamespace(), None, None)\n"
+                  "ANGELO_OT_chat_input.poll(SimpleNamespace())\n"
                   "studio.ANGELO_OT_studio_input.modal(qa_operator.stand_in(Cls), None, None)\n")
         self.assertEqual(bare_selves(source), ["<suite>:3 studio.ANGELO_OT_studio_input.modal",
                                                "<suite>:4 ANGELO_OT_chat_input.modal"])

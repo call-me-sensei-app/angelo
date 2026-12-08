@@ -12,7 +12,11 @@
 #include "vk_backend.hh"
 #include "vk_common.hh"
 
+#include "CLG_log.h"
+
 namespace blender::gpu {
+
+static CLG_LogRef LOG = {"gpu.vulkan"};
 VkImageAspectFlags to_vk_image_aspect_flag_bits(const TextureFormat format)
 {
   switch (format) {
@@ -130,9 +134,14 @@ TextureFormat to_gpu_format(const VkFormat format)
       return TextureFormat::SFLOAT_16_16_16_16;
 
     default:
-      BLI_assert_unreachable();
+      break;
   }
-  return TextureFormat::SFLOAT_32_32_32_32;
+  /* Only the swap-chain's surface format reaches here. GHOST chooses one of the formats above
+   * and keeps it when a re-creation finds none, so another value is a GHOST defect: say so and
+   * draw to an 8-bit back buffer, which every presentable surface accepts, instead of aborting
+   * the application. */
+  CLOG_ERROR(&LOG, "Vulkan: unexpected swap-chain surface format %d, drawing 8-bit", int(format));
+  return TextureFormat::UNORM_8_8_8_8;
 }
 
 std::string to_gpu_format_string(VkFormat format)

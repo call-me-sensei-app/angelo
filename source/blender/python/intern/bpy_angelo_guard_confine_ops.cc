@@ -12,7 +12,6 @@
 #include <Python.h>
 
 #include <cstring>
-#include <map>
 #include <string>
 
 #include "BKE_blender_project.hh"
@@ -21,6 +20,7 @@
 #include "BKE_main.hh"
 #include "BKE_path_templates.hh"
 
+#include "BLI_angelo_writers.hh"
 #include "BLI_listbase.hh"
 #include "BLI_path_utils.hh"
 #include "BLI_string.hh"
@@ -97,92 +97,39 @@ bool BPY_angelo_guard_is_grant_operator(const char *idname)
   return BPY_angelo_guard_operator_refusal_id(idname, py_idname) == GRANT;
 }
 
-/**
- * RNA strings that name a place Angelo's own process reads, scans or fetches later, but whose type is no path
- * subtype, so `path_subtype` can't see them (doc/angelo/script_confinement.rst, "Strings that name a place"):
- *
- * - an address (`url`): any value a confined script gives is the network, refused; an asset library or extension
- *   repository is fetched from it later, unconfined;
- * - the file browser's folder, a byte string the browser lists later: judged as a path.
- *
- * The inventory in tests/python/angelo_agent/test_native_rna_path_parameters.py classifies every path-, file-,
- * folder- or address-named RNA string, and names each entry here; an unclassified one fails it.
- */
-struct PlaceString {
-  const char *type;
-  const char *function; /* nullptr: a property of `type`; else a parameter of that function. */
-  const char *name;
-  bool url;
-};
-static constexpr PlaceString PLACE_STRINGS[] = {
-    {"UserAssetLibrary", nullptr, "remote_url", true},
-    {"UserExtensionRepo", nullptr, "remote_url", true},
-    {"ProjectAssetLibraryCollection", "new", "remote_url", true},
-    {"AssetLibraryCollection", "new", "remote_url", true},
-    {"UserExtensionRepoCollection", "new", "remote_url", true},
-    {"FileSelectParams", nullptr, "directory", false},
-};
-
-/** The kind of place a property names: 0 none, 1 an address, 2 a folder. Built once: RNA is fixed after start. */
-static int place_kind(PropertyRNA *prop)
-{
-  static const std::map<const PropertyRNA *, int> kinds = [] {
-    std::map<const PropertyRNA *, int> found;
-    for (const PlaceString &entry : PLACE_STRINGS) {
-      StructRNA *type = RNA_struct_find(entry.type);
-      if (type == nullptr) {
-        continue; /* Not in this build (a disabled feature): nothing to judge. */
-      }
-      if (entry.function == nullptr) {
-        if (PropertyRNA *property = RNA_struct_type_find_property(type, entry.name)) {
-          found[property] = entry.url ? 1 : 2;
-        }
-        continue;
-      }
-      FunctionRNA *function = RNA_struct_find_function(type, entry.function);
-      if (function == nullptr) {
-        continue;
-      }
-      for (const PropertyRNA &parameter : *RNA_function_defined_parameters(function)) {
-        if (STREQ(RNA_property_identifier(&parameter), entry.name)) {
-          found[&parameter] = entry.url ? 1 : 2;
-        }
-      }
-    }
-    return found;
-  }();
-  const auto kind = kinds.find(prop);
-  return kind == kinds.end() ? 0 : kind->second;
-}
-
 const char *BPY_angelo_guard_path_property_refusal(PropertyRNA *prop, const char *value)
 {
   /* The property first, the thread after: every string an RNA call is given (each `text=` of a panel's layout) asks
    * here, and `confined_now()` walks the stack once agent code exists (the 26th read's I1, Ruling 17). */
-  if (!BLI_fileops_confine_possible() || (!path_subtype(prop) && place_kind(prop) == 0)) {
-    return nullptr; /* No thread confined: not even the place table's lookup (the Head 21 read's IC-2). */
+  if (!BLI_fileops_confine_possible()) {
+    return nullptr; /* No thread confined: not even the place table's lookup. */
   }
-  if (!confined_now()) {
+  const RNAPlace kind = path_subtype(prop) ? RNAPlace::Folder : rna_place_kind(prop);
+  if (kind == RNAPlace::None || !confined_now()) {
     return nullptr;
   }
-  if (path_subtype(prop)) {
-    return judge_written(value);
-  }
-  switch (place_kind(prop)) {
-    case 1:
+  switch (kind) {
+    case RNAPlace::Network:
       return value != nullptr && value[0] != '\0' ? NETWORK : nullptr;
-    case 2:
+    case RNAPlace::Folder:
       return judge_written(value);
-    default:
+    case RNAPlace::NamePart:
+      return value && angelo_writers::leaves_its_folder(value) ? WRITE : nullptr;
+    case RNAPlace::None:
       return nullptr;
   }
+  return nullptr;
 }
 
 /** Preferences and the keymap: `U` itself and every struct in it, add-on preferences, the key configurations. */
 static bool preference_type(StructRNA *type)
 {
   for (StructRNA *kind : {RNA_Preferences, RNA_AddonPreferences, RNA_KeyConfigurations, RNA_KeyConfig, RNA_KeyMaps,
-                          RNA_KeyMap, RNA_KeyMapItems, RNA_KeyMapItem})
+                          RNA_KeyMap, RNA_KeyMapItems, RNA_KeyMapItem, RNA_AssetLibraryCollection,
+                          RNA_UserAssetLibrary, RNA_PreferencesAssetLibrary, RNA_ProjectAssetLibrary,
+                          RNA_ProjectAssetLibraryCollection, RNA_BlenderProject, RNA_ScriptDirectoryCollection,
+                          RNA_ScriptDirectory, RNA_UserExtensionRepoCollection, RNA_UserExtensionRepo,
+                          RNA_PathCompareCollection, RNA_PathCompare})
   {
     if (type != nullptr && RNA_struct_is_a(type, kind)) {
       return true;
@@ -289,7 +236,13 @@ const char *BPY_angelo_guard_input_refusal(const PointerRNA *ptr, const char *fu
     return POINTER;
   }
   if (RNA_struct_is_a(ptr->type, RNA_Window)) {
-    return STREQ(function, "cursor_warp") || STREQ(function, "event_simulate") ? POINTER : nullptr;
+    /* tooltip_request: the window's own tooltip reads as Angelo's or Blender's word on the control under the
+     * pointer, as a popup does; only Angelo's canvases ask for it. */
+    return STREQ(function, "cursor_warp") || STREQ(function, "event_simulate") ||
+                   STREQ(function, "tooltip_request") || STREQ(function, "tooltip_measure") ||
+                   STREQ(function, "tooltip_font_style") || STREQ(function, "tooltip_resize_simulate") ?
+               POINTER :
+               nullptr;
   }
   if (RNA_struct_is_a(ptr->type, RNA_WindowManager)) {
     /* popup_menu, popover and popup_menu_pie are Python wrappers (_bpy_types.py) over the *_begin__internal. */

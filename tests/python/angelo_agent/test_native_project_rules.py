@@ -268,10 +268,9 @@ class HeldInCTests(unittest.TestCase):
         """Defined by C as it starts (``define_standard``), before any add-on or script could define them otherwise."""
         self.assertIs(angelo_guard_twin._STANDARD[self.ga.RULE_DECISIONS], False)
         self.assertIsNone(angelo_guard_twin._STANDARD[self.ga.GLOBAL_RULES])
-        core = (Path(__file__).resolve().parents[3]
-                / "source/blender/python/intern/bpy_angelo_guard_authority_core.cc").read_text()
-        self.assertIn("define(RULE_DECISIONS, Value(false));", core)
-        self.assertIn("define(GLOBAL_RULES, Value());", core)
+        standard = angelo_guard_twin.standard_defines()
+        self.assertIn("define(RULE_DECISIONS, Value(false));", standard)
+        self.assertIn("define(GLOBAL_RULES, Value());", standard)
 
     def test_the_persons_choices_are_held_in_c(self):
         self.store.set_global("Use metres.")

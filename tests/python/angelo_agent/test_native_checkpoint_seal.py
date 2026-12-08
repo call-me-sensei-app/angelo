@@ -9,6 +9,7 @@ captures, and Restore says whether a key is unavailable or a record does not mat
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+import file_times  # A stamp put back exactly, or an error (file_times.py).
 
 import hashlib
 import json
@@ -18,11 +19,12 @@ import sys
 import tempfile
 import unittest
 from host_test_policy import environment_skip
+import ntfs_sharing
 import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
-from angelo_agent import checkpoint_seal as seal_api, checkpoints  # noqa: E402
+from angelo_agent import checkpoint_filesystem, checkpoint_seal as seal_api, checkpoints  # noqa: E402
 from angelo_agent.checkpoint_filesystem import anchored_files_supported  # noqa: E402
 from angelo_agent.checkpoint_transactions import _transaction  # noqa: E402
 from angelo_agent.checkpoints import CheckpointStore  # noqa: E402
@@ -221,7 +223,8 @@ class CheckpointSealTests(unittest.TestCase):
             self.recovered(second)
         self.assertTrue(self.no_working_copies())
         base.write_bytes(b"BASE of capture two")
-        os.utime(base, ns=(before.st_atime_ns, before.st_mtime_ns))  # A copy that keeps its time: a backup.
+        # A copy that keeps its time: a backup.
+        file_times.set_path_times(base, ns=(before.st_atime_ns, before.st_mtime_ns))
         self.assertEqual(self.recovered(second), b"BASE of capture two")
         (self.store.folder(first["id"]) / "scene.blend").write_bytes(base.read_bytes())  # Another capture's BASE.
         with self.assertRaisesRegex(ValueError, MISMATCH):
@@ -231,7 +234,7 @@ class CheckpointSealTests(unittest.TestCase):
         stamp = own.stat()
         swapped = own.with_name("swap.tmp")
         swapped.write_bytes(b"BASE of capture 3!!!!")  # Same size and timestamp, another file: coarse-tick swap.
-        os.utime(swapped, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        file_times.set_path_times(swapped, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         os.replace(swapped, own)
         with self.assertRaisesRegex(ValueError, MISMATCH):  # Its inode differs.
             self.recovered(third)
@@ -349,6 +352,169 @@ class CheckpointSealTests(unittest.TestCase):
         with self.assertRaisesRegex(IngestError, "seal does not verify"):
             ingest_snapshot(self.store, tampered["id"])
         self.assertEqual(self.store.load(tampered["id"]).get("storage", "full"), "full", "kept as a full copy")
+
+    def test_store_save_lands_while_sealed_records_scans_and_reader_sees_old_bytes(self):
+        record = self.capture(b"initial capture bytes")
+        old_seal = record["component_seal"]
+        old_boundary = record["boundary"]
+        updated = dict(record, boundary=old_boundary + 50,
+                       component_seal="f" * 32 + "." + "e" * 64)
+        record_dir = self.store.folder(record["id"]).resolve()
+        record_path = record_dir / "checkpoint.json"
+        sharing = ntfs_sharing.Sharing(self)
+        written = []
+
+        def _replace():
+            if ntfs_sharing.REAL:
+                self.store.save(updated)
+            else:
+                checkpoint_filesystem._write_json(record_dir, "checkpoint.json", updated)
+            written.append(True)
+
+        sharing.while_open(record_path, _replace)
+        found = seal_api._sealed_records(self.root)
+        self.assertEqual(sharing.action_errors, [], "checkpoint replacement was refused while _sealed_records read")
+        self.assertEqual(sharing.refusals, [], "delete-sharing scan must not trigger sharing violations")
+        self.assertEqual(written, [True], "_sealed_records never opened checkpoint.json")
+        self.assertEqual(found, [(old_boundary, old_seal[:32], record["id"])])
+        self.assertEqual(seal_api._sealed_records(self.root), [(old_boundary + 50, "f" * 32, record["id"])])
+
+
+class SealedRecordsSharedReadTests(unittest.TestCase):
+    """Behavioral and held-out coverage of ``checkpoint_seal._sealed_records`` through ``shared_replace.open_file``."""
+
+    def test_sealed_records_allows_concurrent_checkpoint_replace_and_reads_old_bytes(self):
+        old_seal = "a" * 32 + "." + "b" * 64
+        new_seal = "c" * 32 + "." + "d" * 64
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        sharing = ntfs_sharing.Sharing(self)   # After temp: handles closed before directory cleanup.
+        root = Path(temp.name).resolve()
+        rec_dir = root / "checkpoints" / "session-1" / "rec-1"
+        rec_dir.mkdir(parents=True)
+        rec_path = rec_dir / "checkpoint.json"
+        old_record = {"state": "READY", "boundary": 7, "id": "rec-1", "component_seal": old_seal}
+        new_record = {"state": "READY", "boundary": 99, "id": "rec-1", "component_seal": new_seal}
+        rec_path.write_text(json.dumps(old_record), encoding="utf-8")
+
+        written = []
+
+        def _replace_record():
+            checkpoint_filesystem._write_json(rec_dir, "checkpoint.json", new_record)
+            written.append(True)
+
+        sharing.while_open(rec_path, _replace_record)
+        found = seal_api._sealed_records(root)
+        self.assertEqual(sharing.action_errors, [], "checkpoint write was refused while _sealed_records held handle")
+        self.assertEqual(sharing.refusals, [], "delete-sharing read must not trigger sharing violations")
+        self.assertEqual(written, [True], "_sealed_records never opened checkpoint.json")
+        self.assertEqual(found, [(7, "a" * 32, "rec-1")], "reader must still see old bytes from its open handle")
+        self.assertEqual(seal_api._sealed_records(root), [(99, "c" * 32, "rec-1")], "replacement must have landed")
+
+    def test_sealed_records_skips_dirs_and_oversize_valid_ready_json(self):
+        from unittest.mock import patch
+        good_seal = "a" * 32 + "." + "b" * 64
+        oversize_seal = "c" * 32 + "." + "d" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session = root / "checkpoints" / "session-1"
+            (session / "good").mkdir(parents=True)
+            (session / "good" / "checkpoint.json").write_text(
+                json.dumps({"state": "READY", "boundary": 7, "id": "rec-good", "component_seal": good_seal}),
+                encoding="utf-8",
+            )
+            # Valid READY JSON padded with legal trailing whitespace past 1 MiB so JSON parsing alone would accept it.
+            valid_oversize = json.dumps(
+                {"state": "READY", "boundary": 9, "id": "rec-oversize", "component_seal": oversize_seal}
+            ).encode("utf-8")
+            padded_oversize = valid_oversize + b" " * ((1 << 20) + 16 - len(valid_oversize))
+            self.assertEqual(json.loads(padded_oversize.decode("utf-8"))["state"], "READY")
+            (session / "oversize").mkdir(parents=True)
+            (session / "oversize" / "checkpoint.json").write_bytes(padded_oversize)
+            (session / "as_dir" / "checkpoint.json").mkdir(parents=True)
+
+            read_sizes = {}
+            real_open = seal_api.shared_replace.open_file
+
+            class _TrackedHandle:
+                def __init__(self, path, inner):
+                    self._path, self._inner = Path(path), inner
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return self._inner.__exit__(*exc)
+
+                def fileno(self):
+                    return self._inner.fileno()
+
+                def read(self, size=-1):
+                    read_sizes.setdefault(self._path.parent.name, []).append(size)
+                    return self._inner.read(size)
+
+            with patch.object(seal_api.shared_replace, "open_file",
+                              side_effect=lambda p, *a, **kw: _TrackedHandle(p, real_open(p, *a, **kw))):
+                found = seal_api._sealed_records(root)
+            self.assertEqual(found, [(7, "a" * 32, "rec-good")])
+            self.assertEqual(read_sizes.get("good"), [(1 << 20) + 1])
+            self.assertNotIn("oversize", read_sizes, "fstat size guard must skip reading >1 MiB files")
+
+            # Also verify the post-read length guard independently (e.g., file grew after fstat).
+            grew_sizes = []
+            real_fstat = os.fstat
+
+            def _small_fstat(fd):
+                info = real_fstat(fd)
+                if info.st_size > 1 << 20:
+                    return os.stat_result((info.st_mode, info.st_ino, info.st_dev, info.st_nlink, info.st_uid,
+                                           info.st_gid, 128, info.st_atime, info.st_mtime, info.st_ctime))
+                return info
+
+            class _GrewHandle(_TrackedHandle):
+                def read(self, size=-1):
+                    if self._path.parent.name == "oversize":
+                        grew_sizes.append(size)
+                    return self._inner.read(size)
+
+            with patch.object(seal_api.os, "fstat", side_effect=_small_fstat), \
+                    patch.object(seal_api.shared_replace, "open_file",
+                                 side_effect=lambda p, *a, **kw: _GrewHandle(p, real_open(p, *a, **kw))):
+                found_grew = seal_api._sealed_records(root)
+            self.assertEqual(found_grew, [(7, "a" * 32, "rec-good")])
+            self.assertEqual(grew_sizes, [(1 << 20) + 1])
+
+    def test_sealed_records_skips_symlinked_checkpoint_json(self):
+        from unittest.mock import patch
+        good_seal = "a" * 32 + "." + "b" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session = root / "checkpoints" / "session-1"
+            (session / "good").mkdir(parents=True)
+            target = session / "good" / "checkpoint.json"
+            target.write_text(
+                json.dumps({"state": "READY", "boundary": 7, "id": "rec-good", "component_seal": good_seal}),
+                encoding="utf-8",
+            )
+            (session / "symlinked").mkdir(parents=True)
+            link = session / "symlinked" / "checkpoint.json"
+            try:
+                link.symlink_to(target)
+            except OSError as error:   # Ordinary Windows account without Developer Mode / symlink privilege.
+                self.skipTest(environment_skip("symbolic links cannot be created here: %s" % error))
+
+            opened = []
+            real_open = seal_api.shared_replace.open_file
+
+            def _track_open(path, *args, **kwargs):
+                opened.append(Path(path))
+                return real_open(path, *args, **kwargs)
+
+            with patch.object(seal_api.shared_replace, "open_file", side_effect=_track_open):
+                found = seal_api._sealed_records(root)
+        self.assertEqual(found, [(7, "a" * 32, "rec-good")])
+        self.assertTrue(any(p.parent.name == "good" and p.name == "checkpoint.json" for p in opened))
+        self.assertFalse(any(p.parent.name == "symlinked" for p in opened))
 
 
 if __name__ == "__main__":

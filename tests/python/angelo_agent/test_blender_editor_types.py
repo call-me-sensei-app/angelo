@@ -46,7 +46,7 @@ def save():
 
 
 def area(window):
-    return next(a for a in window.screen.areas if a.as_pointer() == pointer)
+    return next(a for a in window.screen.areas if a.session_uid == pointer)
 
 
 def select(window, identity):
@@ -75,7 +75,7 @@ def tick():
     try:
         window = bpy.context.window_manager.windows[0]
         if state["phase"] == "boot":
-            pointer = next(a for a in window.screen.areas if a.type == 'VIEW_3D').as_pointer()
+            pointer = next(a for a in window.screen.areas if a.type == 'VIEW_3D').session_uid
             if editor_types.native_picker():
                 # The compiled fork draws the AI column in its native picker, so
                 # register() deliberately leaves every header unwrapped.

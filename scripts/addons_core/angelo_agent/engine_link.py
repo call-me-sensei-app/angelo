@@ -1,23 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The engine live link: an asset picked in a game engine's editor is edited in Angelo and updates in that editor,
-live where the editor can show it. Main thread; every engine through its adapter (``engine_link_assets.adapter``).
+"""The engine live link: edit a game-engine asset in Angelo and update it live in the engine. Main thread; every
+engine through its adapter (``engine_link_assets.adapter``).
 
-* **Off until the person turns it on** (``start``; the chat bar's + menu, File > Godot Live Link). It then listens on
-  loopback (``engine_link_server``) and writes the endpoint record every engine's plugin reads
-  (``engine_link_protocol``). It stays on across launches until turned off (``engine_link_ui.remember``).
-* **A request** (``open`` from an editor's "Edit in Angelo") is routed by the engine the editor named when it
-  authenticated: that engine's adapter resolves the asset, or the request is refused (an engine with no adapter:
-  code ``engine``). It never opens anything by itself: it is held as ``pending`` and the person answers it in Angelo
-  (``engine_link_ui``'s card), because opening replaces Angelo's open file. ``accept`` opens the asset's .blend, or
-  imports the asset into its working .blend.
-* **While linked**, every change to the followed scene (the person's, the agent's) is exported and sent to the
-  editors of that engine and project that show live scenes (capability ``live``), which show it in place of the
-  asset's instances without touching their scene: at once after a pause, at a steady cadence while changes go on,
-  and always the last one (``engine_link_cadence``); never while ``scene_changes.busy``. **Saving**
-  in Angelo is the durable step: a .blend is saved, any other kind is written back with the adapter's exporter;
-  every editor of the project is told to re-import either way.
-* The link ends when another file is opened, the file is saved elsewhere, the editor asks, or the link stops.
+* Off until ``start()``; listens on loopback (``engine_link_server``), writes the record (``engine_link_protocol``).
+* Requests (``open``) wait as ``pending`` for the card (``engine_link_ui``); ``accept`` opens .blend or working .blend.
+* While linked, changes stream via ``engine_link_cadence``; saving writes back non-.blend assets and tells editors.
 
 doc/angelo/engine_link.rst is the contract; doc/angelo/godot_link.rst is Godot's."""
 
@@ -28,10 +16,11 @@ import time
 
 import bpy
 
+from . import app_launch  # noqa: E402  Engine's Blender binary (launcher on Linux, started outside Angelo).
 from . import (engine_link_assets as assets, engine_link_cadence as cadence, engine_link_facts as facts,
                engine_link_protocol as protocol, engine_link_reads as reads, live_windows,
                engine_link_import, engine_link_saves, owned_paths, private_roots, scene_changes, web_link_live,
-               edit_tool_hold)
+               edit_tool_hold, engine_link_announce as announce)
 # Following the scene: which one, and when it changed (re-exported: the link's other modules and tests use these names).
 from . import engine_link_follow as follow, grant_gestures
 from .engine_link_follow import _followed, _on_depsgraph, _on_edit, _window, scene_key  # noqa: F401
@@ -46,9 +35,8 @@ _state = {"server": None, "token": None, "record": None, "pending": None, "sessi
           "dirty_at": None, "exporting": False, "last_ms": 0.0, "exported_at": None, "awaiting": frozenset(),
           "scene": None, "folder": None, "window": None,
           "version": 0, "reports": [], "error": None, "writing": False, "edit_notice": False,
-          "writeback": None, "facts": facts.new(), "saves": 0, "links": 0}
-# facts: the linked asset's pushes, saves and acknowledgements; saves, links: numbered once per process (break-it F3).
-# dirty_at, exported_at, awaiting: engine_link_cadence's (when a change waits, the last export, who owes an answer).
+          "writeback": None, "facts": facts.new(), "saves": 0, "links": 0, "announce": []}
+# facts: pushes/saves/acks; saves, links: per-process counters; dirty_at, exported_at, awaiting: cadence.
 
 
 class LinkBusy(RuntimeError):
@@ -76,8 +64,7 @@ def clients():
 
 
 def editors(live=False):
-    """How many editors of the linked asset's engine and project are connected now (0 when nothing is linked);
-    ``live``: only those that show live scenes."""
+    """Connected editors of the linked asset's engine and project (0 if unlinked); ``live``: live-scene editors."""
     found = _state["session"]
     if found is None:
         return 0
@@ -109,7 +96,8 @@ def start():
                                                       "version": app_version.display(app_version.current())})
         app = "" if bpy.app.background else protocol.app_bundle(bpy.app.binary_path)   # None for a background session.
         protocol.write_record(record, {"protocol": protocol.PROTOCOL, "port": server.port, "pid": os.getpid(),
-                                       "token": token.hex(), "app": app, "binary": bpy.app.binary_path,
+                                       "token": token.hex(), "app": app,
+                                       "binary": app_launch.launcher(bpy.app.binary_path),
                                        "platform": sys.platform})
     except BaseException as error:
         if server is not None:
@@ -123,7 +111,7 @@ def start():
     held = _state.get("agent_policy") if agent_acting() else None
     _state.update(server=server, token=token, record=str(record), error=None, folder=folder,
                   agent_policy=held or facts.new_policy(),
-                  writeback=WriteBack())
+                  writeback=_state["writeback"] or WriteBack())   # One writer per process: file order kept.
     _listen()
     if not bpy.app.timers.is_registered(_tick):
         bpy.app.timers.register(_tick, first_interval=POLL_SECONDS, persistent=True)
@@ -135,10 +123,12 @@ def stop():
     server = _state["server"]
     if server is None:
         return False
-    if _state["session"] is not None:
-        _end("stopped")
+    _end("stopped")
     if _state["pending"] is not None:
         _withdraw()
+    _written()   # Ends already reported reach the editors first; then the link is off: "ended" now, even of a
+    announce.flush(_state, force=True)   # write-back still running, whose save witness goes with the link.
+    _state["saved_identities"] = {}
     _state["server"] = None
     server.close()
     protocol.remove_record(_state["record"])
@@ -154,7 +144,11 @@ def stop():
 
 # Requests from the editors --------------------------------------------------------------------------------------------
 
-def _reply(client, header):
+def _reply(client, header):   # After any message still waiting (engine_link_announce): never overtaking one.
+    _send(lambda: _reply_now(client, header))
+
+
+def _reply_now(client, header):
     server = _state["server"]
     if server is not None and client is not None:   # None: the agent's request, which no editor sent.
         server.send(client, header)
@@ -194,8 +188,7 @@ def _handle(client, header, info=None, lookup=None, seq=None):   # engine_link_r
                         "message": "This Angelo can't link with %s yet" % engine[:40]})
         return
     linked = _state["session"]
-    if kind == "close":   # By the engine's name for the asset: its file needn't resolve now (moved, deleted, or a
-        # request that names only the asset).
+    if kind == "close":   # By the engine's name: file needn't resolve now (moved, deleted, or name-only).
         ident = str(header.get("asset", ""))[:1024]
         if linked is not None and linked["asset"].ident == ident and assets.serves(linked["asset"], info):
             _end("engine")
@@ -232,8 +225,7 @@ def _attention():   # Ask the system to show Angelo: Windows flashes its taskbar
 
 
 def _withdraw(outcome="declined"):
-    """Drop the pending request: "opened", "declined" (or replaced, expired, the link off) or "failed" to open; every
-    outcome feeds the agent's request policy, which follows the person's answers (engine_link_facts.request_ended)."""
+    """Drop the pending request ("opened", "declined", "failed") and feed ``facts.request_ended``."""
     found, _state["pending"] = _state["pending"], None
     if found is not None:
         facts.request_ended(_state.setdefault("agent_policy", facts.new_policy()), found, outcome)
@@ -241,8 +233,7 @@ def _withdraw(outcome="declined"):
 
 
 def decline(code="declined", message="Not opened in Angelo", request=None):
-    """The person said Not now (or the request couldn't be opened, or expired): the editor hears so and nothing
-    opens. With ``request``, only while that request is still the pending one (a card answers its own request)."""
+    """Refuse the pending request (with ``request``, only while still pending); nothing opens."""
     found = _state["pending"]
     if found is None or request is not None and found is not request:
         return
@@ -250,17 +241,19 @@ def decline(code="declined", message="Not opened in Angelo", request=None):
     _withdraw("failed" if code == "failed" else "declined")
 
 
-
 def accept(window, request=None):
-    """Open the pending request's asset in ``window`` (the card's Open, after any save the person chose); with
-    ``request``, only while that request is still the pending one (a card answers its own request, never a newer).
-
-    A .blend opens as it is; any other kind opens its working .blend, imported from the asset first when there is
-    none or the asset changed since Angelo last read or wrote it. Returns the asset; raises OSError or RuntimeError."""
+    """Open the pending asset in ``window`` (with ``request``, only while still pending): .blend directly, others via
+    a working .blend imported when missing or changed. Returns the asset; raises OSError or RuntimeError."""
+    _state.update(kept_previous=False, load_refused=False)   # This Open's, never an earlier one's.
     found = _state["pending"]
     if found is None or request is not None and found is not request:
         return None
     asset = found["asset"]
+    try:   # Checked again as when it was named: an alias retargeted while the card waited is never read.
+        source, checked = engine_link_import.recheck(asset)
+    except assets.AssetError as error:
+        decline("failed", error.english())
+        raise RuntimeError(error.english()) from error
     if asset.kind != ".blend":
         try:
             assets.ensure_working_folder(asset)   # Refuses a working folder or file that is a link.
@@ -268,28 +261,43 @@ def accept(window, request=None):
             decline("failed", "Angelo couldn't use its working folder in the project")
             raise
     _withdraw("opened")
-    if _state["session"] is not None:
-        _end("replaced")
+    # The session ends when a load replaces its document (_load_post, or below): a refused read keeps both.
     editable = asset.editable
-    _state["opening"] = {"asset": asset, "client": found["client"], "id": found["id"]}
+    _state["opening"] = {"asset": asset, "client": found["client"], "id": found["id"], "checked": checked}
     result = None
+    from . import file_trust   # The project's file trusted as Blender would open it, never as the session is.
     try:   # A raised open (a working file kept or stamped refused, shared_replace) is answered too: nothing waits.
-        if asset.kind == ".blend" or assets.working_is_current(asset):
-            from . import file_trust   # The project's file trusted as Blender would open it, never as the session is.
+        if asset.kind == ".blend":   # Blender's read is armed: any other file than the one checked fails it.
+            result = _in(window, lambda: engine_link_import.open_blend(editable, checked,
+                                                                       file_trust.default(editable)))
+        elif engine_link_import.current(asset, source, checked):
             result = _in(window, lambda: bpy.ops.wm.open_mainfile(filepath=editable,
                                                                  use_scripts=file_trust.default(editable)))
-        else:
-            result = _in(window, lambda: engine_link_import.working_file(asset, _writing))
+        else:   # An existing working file no longer current is kept beside it as <name>.previous.blend.
+            result = _in(window, lambda: engine_link_import.working_file(   # The link ends as it replaces the document.
+                asset, _writing, source, checked, moved=lambda: _state.update(kept_previous=True),
+                replacing=lambda: _end("replaced")))
     finally:
         if result is None or "FINISHED" not in result:
             _state["opening"] = None
             _reply(found["client"], {"type": "refused", "id": found["id"], "code": "failed",
                                      "message": "Angelo couldn't open the asset"})
-    if "FINISHED" not in result:
+    # The load handler didn't run (a background session): its check of the file read, here.
+    if _state["opening"] is not None and not engine_link_import.read_checked(asset, checked, editable):
+        _state["opening"], _state["load_refused"] = None, True
+        _reply(found["client"], {"type": "refused", "id": found["id"], "code": "failed",
+                                 "message": "The asset changed while Angelo opened it"})
+    if "FINISHED" not in result or _state.pop("load_refused", False):
         raise RuntimeError("Angelo couldn't open " + asset.ident)
-    if _state["opening"] is not None:   # The load handler didn't run (a background session): link now.
+    if _state["opening"] is not None:   # The load handler didn't run: link now.
+        _end("replaced")
         _begin(live_windows.first(bpy.context.window_manager, temporary=False) or window)
     return asset
+
+
+def kept_previous():
+    """Whether the last Open set its working .blend aside (``<name>.previous.blend``) because the asset changed."""
+    return bool(_state.get("kept_previous"))
 
 
 def _writing(on):
@@ -311,7 +319,7 @@ def _begin(window):
     params = assets.adapter(asset.engine).import_params(asset)
     _state["links"] = _state.get("links", 0) + 1   # Each link's number: an approval binds one (engine_link_tool_host).
     _state.update(session={"asset": asset, "params": params, "number": _state["links"]}, dirty_at=cadence.FORCED,
-                  facts=facts.new(), scene=None, window=window.as_pointer() if window else None, last_ms=0.0,
+                  facts=facts.new(), scene=None, window=window.session_uid if window else None, last_ms=0.0,
                   exported_at=None, awaiting=frozenset())
     if opening["client"] is None:   # The agent's request: every editor of the project links, as one that asked would.
         _broadcast(asset, {"type": "opened", "asset": asset.ident})
@@ -320,22 +328,34 @@ def _begin(window):
     _notify("changed")
 
 
-def _end(reason):
+def _end(reason):   # Ends here at once; editors hear "ended" once its write-backs ended (engine_link_announce).
     found, _state["session"] = _state["session"], None
+    if found is None:
+        return
     _state["dirty_at"] = None
-    if found is not None:
-        _broadcast(found["asset"], {"type": "ended", "asset": found["asset"].ident, "reason": reason})
+    asset, header = found["asset"], {"type": "ended", "asset": found["asset"].ident, "reason": reason}
+    _send(lambda: _broadcast_now(asset, header), wait=found.get("number", 0), asset=asset)
     _notify("changed")
+
+
+def _send(send, wait=None, asset=None):   # engine_link_announce.send: now, or after a waiting "ended".
+    announce.send(_state, send, wait, asset)
 
 
 def end():
     """Unlink from the engine (the person's Stop Editing); Angelo keeps the file open."""
-    if _state["session"] is not None:
-        _end("angelo")
-
+    _end("angelo")
 
 
 def _broadcast(asset, header, payload=b"", live=False):
+    """``_broadcast_now`` (how many it reached), or after the announcements still waiting (``_send``: 0 now)."""
+    if not _state["announce"]:
+        return _broadcast_now(asset, header, payload, live)
+    _send(lambda: _broadcast_now(asset, header, payload, live))
+    return 0
+
+
+def _broadcast_now(asset, header, payload=b"", live=False):
     """Send to every editor of the asset's engine and project; ``live``: only those that show live scenes."""
     server = _state["server"]
     if server is None:
@@ -353,10 +373,12 @@ def _tick():
             _handle(client, header, info, lookup, seq)
         except Exception as error:  # One bad request never stops the link.
             _state["error"] = facts.plain(error, 300)   # Never cut before its paths are removed.
-    _written()
+    _written()   # After the editors' reports already received: none of them can pass for a save written now.
     found = _state["pending"]
     if found is not None and time.monotonic() - found["at"] > REQUEST_SECONDS:
         decline()
+    if _state["announce"]:   # A link's end waits for its write-back: the next link's scene follows its "opened".
+        return POLL_SECONDS
     linked = _state["session"]
     if linked is not None and linked["asset"].engine == "web" and _state["dirty_at"] is None and editors(live=True):
         _state["dirty_at"] = web_link_live.due(_followed(_window())[0])   # Pixels with no update, or a due check.
@@ -380,10 +402,9 @@ def _tick():
 
 
 def publish(window):
-    """Export the linked scene now and send it to the project's editors that show live scenes; returns the bytes
-    sent (0: none). ``engine_link_live`` holds it, with each engine's frames."""
+    """Export the linked scene via ``engine_link_live`` (0 while an announcement waits; ``engine_link_announce``)."""
     from . import engine_link_live
-    return engine_link_live.publish(window, _MODULE)
+    return 0 if _state["announce"] else engine_link_live.publish(window, _MODULE)
 
 
 # Files -----------------------------------------------------------------------------------------------------------
@@ -393,6 +414,13 @@ def _load_post(*_args):
     opening = _state["opening"]
     path = bpy.data.filepath
     if opening is not None and path and assets.same_file(path, opening["asset"].editable):
+        if not engine_link_import.read_checked(opening["asset"], opening.get("checked"), path):   # Another file.
+            _state["opening"], _state["load_refused"] = None, True
+            _end("other_file")   # Its document was replaced all the same.
+            _reply(opening["client"], {"type": "refused", "id": opening["id"], "code": "failed",
+                                       "message": "The asset changed while Angelo opened it"})
+            return
+        _end("replaced")
         _begin(live_windows.first(bpy.context.window_manager, temporary=False))
         return
     found = _state["session"]
@@ -415,8 +443,9 @@ def _save_post(filepath, *_args):
     engine_link_saves.post(_state, _broadcast, bpy.app.binary_path, found, filepath)
 
 
-def _written():   # Ended write-backs: the stamp and the editors' re-import (engine_link_saves).
-    engine_link_saves.written(_state, _broadcast, bpy.app.binary_path)
+def _written():   # Ended write-backs, the whole batch staged first: the stamp and the editors' re-import.
+    announce.stage(_state, lambda: engine_link_saves.written(
+        _state, _broadcast, bpy.app.binary_path, ended=lambda link: announce.ended_link(_state, _broadcast_now, link)))
 
 
 @bpy.app.handlers.persistent

@@ -61,7 +61,7 @@ class ContentBindingPublicationTests(unittest.TestCase):
         before = os.fstat(fd)
         os.lseek(fd, 0, os.SEEK_SET)
         os.write(fd, b"X" * before.st_size)
-        file_times.set_times_exact(fd, ns=(before.st_atime_ns, before.st_mtime_ns))
+        file_times.set_times(fd, ns=(before.st_atime_ns, before.st_mtime_ns))
         after = os.fstat(fd)
         self.assertEqual((after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns),
                          (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns),
@@ -258,7 +258,7 @@ class ContentBindingLifecycleTests(unittest.TestCase):
             before = os.fstat(fd)
             os.lseek(fd, 0, os.SEEK_SET)
             os.write(fd, b"X")   # Same size: one byte of native's "fixture bytes" replaced.
-            file_times.set_times_exact(fd, ns=(before.st_atime_ns, before.st_mtime_ns))
+            file_times.set_times(fd, ns=(before.st_atime_ns, before.st_mtime_ns))
             self.assertEqual(os.fstat(fd).st_mtime_ns, before.st_mtime_ns, "the precondition: the stamp is kept")
             return token
         self.native.capture = rewrite_after_native

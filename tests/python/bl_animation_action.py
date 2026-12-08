@@ -348,17 +348,22 @@ class LimitationsTest(unittest.TestCase):
         self.assertEqual([], action.layers[:])
 
     def test_limited_layers_strips(self):
-        """Test that there can only be one layer with one strip."""
+        """Test that a layer holds one strip.
+
+        Angelo lifts upstream's one-layer limit (doc/angelo/animation_layers.rst): a second layer is
+        allowed, made active and given a unique name. One strip per layer stays.
+        """
 
         action = bpy.data.actions.new('TestAction')
         layer = action.layers.new(name="Layer")
         self.assertEqual([], layer.strips[:])
         strip = layer.strips.new(type='KEYFRAME')
 
-        # Adding a 2nd layer should be forbidden.
-        with self.assertRaises(RuntimeError):
-            action.layers.new(name="Forbidden Layer")
-        self.assertEqual([layer], action.layers[:])
+        # A 2nd layer is allowed (Angelo), active, with a unique name.
+        second = action.layers.new(name="Layer")
+        self.assertEqual([layer, second], action.layers[:])
+        self.assertEqual("Layer.001", second.name)
+        self.assertEqual(second, action.layers.active)
 
         # Adding a 2nd strip should be forbidden.
         with self.assertRaises(RuntimeError):

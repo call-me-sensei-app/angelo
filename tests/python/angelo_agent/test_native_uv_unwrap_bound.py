@@ -81,7 +81,8 @@ class UnwrapBoundTests(unittest.TestCase):
         self.addCleanup(lambda: [delattr(package, name) for name in set(vars(package)) - before])
         bpy = SimpleNamespace(ops=SimpleNamespace(uv=SimpleNamespace(unwrap=lambda **kwargs: self.fail("ran the unwrap"))),
                               types=SimpleNamespace(), data=SimpleNamespace(), context=SimpleNamespace())
-        patcher = patch.dict(sys.modules, {"bpy": bpy, "bmesh": SimpleNamespace(), "mathutils": SimpleNamespace(Vector=tuple)})
+        patcher = patch.dict(sys.modules, {"bpy": bpy, "bmesh": SimpleNamespace(),   # The names action_mesh imports.
+                                           "mathutils": SimpleNamespace(Vector=tuple, Matrix=tuple)})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.kernel = importlib.import_module("angelo_agent.action_mesh")

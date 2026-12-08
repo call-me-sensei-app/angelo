@@ -229,7 +229,9 @@ def setup():
     window = bpy.context.window_manager.windows[0]
     ctx.update(window=window, area=next(a for a in window.screen.areas if a.type == "VIEW_3D"))
     report["module"] = scene_queries.__file__
-    check("checkout_modules_loaded", str(ROOT) in scene_queries.__file__)
+    from eval_addon_source import verified_module_origin
+    check("checkout_modules_loaded",
+          bool(verified_module_origin(scene_queries, require_checkout_match=True)))
     scene = window.scene
     scene.render.resolution_x, scene.render.resolution_y = 640, 360
     with bpy.context.temp_override(window=window, area=ctx["area"]):
@@ -314,7 +316,7 @@ def equal_cameras():
 def pairs():
     """A pair puts the attached image left of the view drawn at its aspect; matching viewpoints match."""
     view_cache.clear()
-    through = yield from view({"views": ["SCENE_CAMERA"], "shading": "SOLID"}, label="reference source")
+    through = yield from view({"views": ["SCENE_CAMERA"], "shading": "SOLID", "resolution": 512}, label="reference source")
     source = OUT / "sources" / "scene-camera.png"
     source.write_bytes(Path(through["views"][0]["path"]).read_bytes())
     landscape = ctx["refs"].import_images([str(source)])[0]["id"]
@@ -337,7 +339,7 @@ def pairs():
     check("pair_made_no_image_data_block", len(bpy.data.images) == images_before)
     check("pair_note_states_the_layout", "attached image on the left" in result["note"])
     # REUSE of a pair's view_id: its camera at the image's aspect, as a plain view equal to the right half.
-    reused = yield from view({"views": [record["view_id"]], "shading": "SOLID"}, label="reuse a pair")
+    reused = yield from view({"views": [record["view_id"]], "shading": "SOLID", "resolution": 512}, label="reuse a pair")
     check("pair_view_id_reuses_its_camera", same(difference(decode(reused["views"][0]["path"]), right)))
     portrait = (yield from view({"views": [dict(PERSPECTIVE, reference=ctx["portrait"])], "resolution": 512,
                                  "shading": "LIT"}, label="portrait jpeg pair"))["views"][0]

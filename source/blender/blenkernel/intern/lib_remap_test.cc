@@ -3,11 +3,14 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "testing/testing.h"
 
+#include "DNA_collection_types.h"
 #include "DNA_material_types.h"
 #include "DNA_mesh_types.h"
 #include "DNA_node_types.h"
 #include "DNA_object_types.h"
+#include "DNA_scene_types.h"
 
+#include "BKE_collection.hh"
 #include "BKE_context.hh"
 #include "BKE_global.hh"
 #include "BKE_gtest_base.hh"
@@ -19,6 +22,7 @@
 #include "BKE_mesh.h"
 #include "BKE_node.hh"
 #include "BKE_object.hh"
+#include "BKE_scene.hh"
 
 #include "NOD_defaults.hh"
 
@@ -295,6 +299,64 @@ TEST_F(LibRemapTest, never_null_usage_storage_requested_on_remap)
       context.bmain, remapper, (ID_REMAP_SKIP_NEVER_NULL_USAGE | ID_REMAP_STORE_NEVER_NULL_USAGE));
   EXPECT_EQ(context.object->data, id_cast<ID *>(other_mesh));
   EXPECT_TRUE(remapper.never_null_users().is_empty());
+}
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Mixed Collection and Object Remap / Relink
+ * \{ */
+
+TEST_F(LibRemapTest, mixed_ancestor_to_descendant_collection_remap_and_object_removal)
+{
+  TestData context;
+  Scene *scene = BKE_scene_add(context.bmain, "Scene");
+  Collection *col_parent = BKE_collection_add(context.bmain, scene->master_collection, "Parent");
+  Collection *col_child = BKE_collection_add(context.bmain, col_parent, "Child");
+  Object *ob1 = BKE_object_add_only_object(context.bmain, OB_EMPTY, "Ob1");
+  Object *ob2 = BKE_object_add_only_object(context.bmain, OB_EMPTY, "Ob2");
+  BKE_collection_object_add(context.bmain, col_child, ob1);
+  BKE_collection_object_add(context.bmain, col_child, ob2);
+  /* Populate runtime object caches and parent relations (`col_child->runtime->parents` = `{col_parent}`). */
+  ASSERT_TRUE(BKE_collection_has_object_recursive(col_parent, ob1));
+  ASSERT_TRUE(BKE_collection_has_object_recursive(col_parent, ob2));
+
+  /* Remap ancestor `col_parent` -> descendant `col_child` while unlinking `ob1` in the same batch.
+   * Raw ID remapping turns `col_child->runtime->parents` into a self-cycle (`col_child -> col_child`).
+   * Rebuilding parent relations BEFORE invalid-object cleanup prevents infinite recursion in
+   * `BKE_collection_object_cache_free`. */
+  IDRemapper remapper;
+  remapper.add(&col_parent->id, &col_child->id);
+  remapper.add(&ob1->id, nullptr);
+  BKE_libblock_remap_multiple(context.bmain, remapper, 0);
+
+  EXPECT_FALSE(BKE_collection_has_object(col_child, ob1));
+  EXPECT_TRUE(BKE_collection_has_object(col_child, ob2));
+  EXPECT_TRUE(BKE_collection_has_collection(scene->master_collection, col_child));
+  EXPECT_FALSE(BKE_collection_has_collection(scene->master_collection, col_parent));
+}
+
+TEST_F(LibRemapTest, mixed_collection_and_object_relink_multiple)
+{
+  TestData context;
+  Scene *scene = BKE_scene_add(context.bmain, "Scene");
+  Collection *col_parent = BKE_collection_add(context.bmain, scene->master_collection, "Parent");
+  Collection *col_child = BKE_collection_add(context.bmain, col_parent, "Child");
+  Object *ob1 = BKE_object_add_only_object(context.bmain, OB_EMPTY, "Ob1");
+  Object *ob2 = BKE_object_add_only_object(context.bmain, OB_EMPTY, "Ob2");
+  BKE_collection_object_add(context.bmain, col_child, ob1);
+  BKE_collection_object_add(context.bmain, col_child, ob2);
+  ASSERT_TRUE(BKE_collection_has_object_recursive(col_parent, ob1));
+
+  IDRemapper remapper;
+  remapper.add(&col_parent->id, &col_child->id);
+  remapper.add(&ob1->id, nullptr);
+  Vector<ID *> ids = {&scene->id, &col_parent->id, &col_child->id};
+  BKE_libblock_relink_multiple(context.bmain, ids, ID_REMAP_TYPE_REMAP, remapper, 0);
+
+  EXPECT_FALSE(BKE_collection_has_object(col_child, ob1));
+  EXPECT_TRUE(BKE_collection_has_object(col_child, ob2));
+  EXPECT_TRUE(BKE_collection_has_collection(scene->master_collection, col_child));
 }
 
 /** \} */

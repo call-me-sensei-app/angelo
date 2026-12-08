@@ -55,7 +55,7 @@ for _path in (str(ROOT / "scripts/addons_core"), str(HERE)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-import bench_addon_pin as addon_pin  # noqa: E402  (the add-on the trials import must be the app's)
+import bench_addon_pin as addon_pin  # noqa: E402  (the add-on the trials import and its stamp)
 import provider_isolation as isolation  # noqa: E402  (the trials' evaluation-account opt-in: connection_opt_in)
 import bench_gpu  # noqa: E402  (the GPU test VMs' Cycles preference)
 import bench_workdirs as workdirs  # noqa: E402
@@ -64,6 +64,7 @@ import eval_approval as approval  # noqa: E402
 import eval_diagnostics as diagnostics  # noqa: E402  (--debug-thinking, --ask-why-on-miss)
 import eval_warm_up as warm_up  # noqa: E402  (--warm-up-only)
 import eval_grading  # noqa: E402
+from eval_live_endpoints import Refusal, personal_server, team_connection  # noqa: E402,F401  (re-exported)
 import eval_live_tasks as live, eval_rig_tasks as rig  # noqa: E402,E401  (rig: --hand-guidance, --chosen-tool)
 import eval_provider_limits as limits, eval_codex_logs as codex_logs  # noqa: E402,E401  (codex_logs: Codex's log)
 import eval_parallel as parallel  # noqa: E402  (--parallel-agents)
@@ -80,10 +81,6 @@ SUPPORTED_MODES = frozenset({"codex_subscription", "claude_subscription"})
 # Every coding API-key mode, only with --allow-api-key-connection, in place (see isolated_connection).
 API_KEY_MODES = frozenset(m for m, s in registry.SPECS.items() if (s["group"], s["method"]) == (registry.CODING, "API_KEY"))
 EFFORTS = ("default", "none", "minimal", "low", "medium", "high")   # default: the app's own (eval_effort.py)
-
-
-class Refusal(ValueError):
-    """A reason the run must not start; nothing billed has happened."""
 
 
 def parse(argv):
@@ -198,24 +195,6 @@ def benchmark_codex_profile(codex_home, connection_id, mode):
     return str(path)
 
 
-def team_connection(source_directory, mode):
-    """The signed-in team's connection of ``mode``, used in place in a profile dedicated to it.
-
-    The trial restores the team sign-in from that profile's OS key-store item
-    (as at a normal launch), so nothing is copied; the profile must hold no
-    stored connection, so the trial can only use the team's.
-    """
-    from angelo_agent.connections import ConnectionStore
-    source = Path(source_directory)
-    if not source.is_dir():
-        raise Refusal("No team profile at %s" % source)
-    if ConnectionStore(source).records:
-        raise Refusal("A team run uses its profile in place: --source-connections-dir must hold no stored connection. "
-                      "Prepare a dedicated profile (ANGELO_CONNECTIONS_DIR=<it>) and sign in to the team there.")
-    return {"id": live.TEAM_PREFIX + mode, "name": "Angelo team", "mode": mode, "reuse_native": False,
-            "in_place": str(source.resolve())}
-
-
 def isolated_connection(source_directory, connection_id, destination, *, allow_api_key=False, codex_home=""):
     """Copy ONE connection's metadata (never credentials) into a new private store.
 
@@ -230,6 +209,9 @@ def isolated_connection(source_directory, connection_id, destination, *, allow_a
     from angelo_agent.provider_registry import CODING
     from angelo_agent.storage import native_profile_directory, valid_profile_directory
     source = Path(source_directory)
+    personal = personal_server(source, connection_id, destination)
+    if personal is not None:
+        return personal
     if not source.is_dir() or not (source / "connections.json").is_file():
         raise Refusal("No connection store at %s" % source)
     record = ConnectionStore(source).records.get(connection_id)
@@ -341,10 +323,8 @@ def stable_state(args):
 
 def run_trial(binary, output, accounts, args, trial, task_count, *, keychain=False, opt_in=None):
     folder = output / ("trial-%02d" % trial)
-    for name in ("config", "state", "qa"):
+    for name in ("config", "state", "qa", *("blender-user/" + user.lower() for user in USER_FOLDERS)):
         (folder / name).mkdir(parents=True)
-    for name in USER_FOLDERS:
-        (folder / "blender-user" / name.lower()).mkdir(parents=True)
     if "aborted" in (pinned := addon_pin.trial_stamp(binary, getattr(args, "allow_addon_mismatch", False))):
         return pinned   # The checkout changed after the run began: no trial on another add-on.
     state = workdirs.trial_state(folder, stable_state(args))   # Outside a checkout: no project context (bench_workdirs).
@@ -355,7 +335,8 @@ def run_trial(binary, output, accounts, args, trial, task_count, *, keychain=Fal
     # Each task may run to its timeout, then a stop grace and a preview accept; a scenario with a
     # background job (a render) may also wait for it once.
     timeout = task_count * (2 * args.task_timeout + 60) + 120 + job_wait(args) + diagnostics.extra_seconds(args)
-    environment = trial_environment(folder, accounts, args, trial, state, keychain=keychain, opt_in=opt_in)
+    environment = {**trial_environment(folder, accounts, args, trial, state, keychain=keychain, opt_in=opt_in),
+                   addon_pin.SOURCE_ENV: pinned["imports"]}   # The checkout's add-on, or on a mismatch the app's own.
     started, since = time.monotonic(), time.time()
     with (folder / "run.log").open("w") as log:
         try:
@@ -383,7 +364,7 @@ def aggregate(plan, connection, trials):
     run (``eval_grading``): only a run whose result a check read is passed.
     """
     every = [task for trial in trials for task in trial.get("tasks", [])]
-    valid = [trial for trial in trials if trial.get("invalid") != limits.INVALID]
+    valid = [trial for trial in trials if not limits.invalid(trial)]
     records = [task for trial in valid for task in trial.get("tasks", [])]
     planned = len(valid) * plan["tasks_per_trial"] if "tasks_per_trial" in plan else None
     # What the run was graded as: the planned set's stamp (contract, digest, gate-set or survey version).
@@ -462,7 +443,10 @@ def main(argv=None):
                                           returning.accounts(args, output), allow_api_key=args.allow_api_key_connection,
                                           codex_home=args.codex_home))
         # Its dedicated profile (never ~/.codex or ~/.claude), signed in to the expected account (provider_accounts).
-        account = isolation.shown_account(opt_in := isolation.connection_opt_in(connection))
+        if connection.get("personal"):   # The person's own server: no account, no login, nothing billed.
+            account, opt_in = "personal server " + connection["personal"], None
+        else:
+            account = isolation.shown_account(opt_in := isolation.connection_opt_in(connection))
     except (Refusal, isolation.Refusal) as refusal:
         print("REFUSED:", refusal, file=sys.stderr)
         return 2
@@ -477,9 +461,9 @@ def main(argv=None):
                                 keychain=bool(connection.get("in_place")), opt_in=opt_in))
         print("TRIAL", trial, json.dumps({key: trials[-1].get(key) for key in ("success", "exit_code", "aborted")}),
               flush=True)
-        if trials[-1].get("invalid") == limits.INVALID:
+        if limits.invalid(trials[-1]):
             print(trials[-1]["aborted"], file=sys.stderr, flush=True)
-            break  # The account's limit: every further message would fail the same way.
+            break  # The account's limit or its refusal: every further message would fail the same way.
         if trials[-1].get("aborted") or not trials[-1].get("tasks"):
             break  # Broken sign-in or startup: send no further billed messages.
         if trial < args.trials:   # The next trial's record at its send starts from these.
@@ -492,7 +476,7 @@ def main(argv=None):
                        for name, value in report["journeys"].items()}}), flush=True)
     if report["invalid_trials"]:
         print("INVALID_TRIALS", json.dumps(report["invalid_trials"]), "(excluded from every pass rate)", flush=True)
-        return limits.EXIT_RATE_LIMITED
+        return limits.EXIT_PROVIDER_REFUSED if limits.REFUSED in report["invalid_trials"] else limits.EXIT_RATE_LIMITED
     return 0 if all(trial.get("success") for trial in trials) and len(trials) == args.trials else 1
 
 

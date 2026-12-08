@@ -116,15 +116,16 @@ same way (*nothing was continuing it*), so no goal is ever held with nothing to 
 Setting a goal
 ==============
 
-**From the chat bar.** The + menu's *Keep going until it's done* row (``chat_destinations`` feature ``goal``) puts a
-pending goal chip in the composer beside the attachments and chosen tools. A click opens the goal card to choose the
-check, pass threshold and budget. On Send the draft becomes the objective and the goal is active with that request; the
-connection and its billing are read at that Send (never at the + menu, since the person may switch connection before
-sending), and spend defaults follow that billing unless the person chose a spend limit. The check the person chose
-stays: the model's ``SET`` with another kind of measurement is refused (``PERSON_CHOSE``), and a chat-bar *Agent
-judges* goal takes no measurement.
-The request's observation carries the held goal as a state field, ``held_goal`` (objective, check, pass threshold,
-limits; never progress, so it is re-sent only when the person changes it), so the model knows from its first round.
+**From the chat bar.** Chat bar :menuselection:`+ --> Goal` (``chat_destinations`` feature ``goal``), beside the
+attachment button, puts a pending goal chip in the composer beside the attachments and chosen tools. A click opens the
+goal
+card to choose the check, pass threshold and budget. On Send the draft becomes the objective and the goal is active
+with that request; the connection and its billing are read at that Send (never at the + menu, since the person may
+switch connection before sending), and spend defaults follow that billing unless the person chose a spend limit. The
+check the person chose stays: the model's ``SET`` with another kind of measurement is refused (``PERSON_CHOSE``), and a
+chat-bar *Agent judges* goal takes no measurement. The request's observation carries the held goal as a state field,
+``held_goal`` (objective, check, pass threshold, limits; never progress, so it is re-sent only when the person changes
+it), so the model knows from its first round.
 
 **From the person's words.** When a request asks for work to continue until a condition holds, the model may call
 ``angelo_goal`` with ``action: SET``. Recognising it is the model's, in every language Angelo ships; a host phrase list

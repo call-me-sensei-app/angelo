@@ -156,9 +156,29 @@ def _socket(node, name, output=False):
         return sockets[1]
     socket = sockets.get(name)
     if socket is None:
+        socket = next((item for item in sockets if item.identifier == name), None)
+    if socket is None:
         raise RefusalError('A catalog socket is unavailable in this Blender build: ' + name, code='UNSUPPORTED')
     return socket
 
+
+def configure_color_ramp(node, interpolation, color_mode, stops):
+    """Populate a ShaderNodeValToRGB ColorRamp deterministically from 2..16 [pos, rgba] stops."""
+    ramp = node.color_ramp
+    ramp.interpolation = interpolation
+    ramp.color_mode = color_mode
+    while len(ramp.elements) > 2:
+        ramp.elements.remove(ramp.elements[-1])
+    ordered = sorted(((float(pos), tuple(float(c) for c in rgba)) for pos, rgba in stops), key=lambda item: item[0])
+    ramp.elements[0].position = 0.0
+    ramp.elements[1].position = 1.0
+    ramp.elements[0].color = ordered[0][1]
+    ramp.elements[1].color = ordered[-1][1]
+    ramp.elements[0].position = ordered[0][0]
+    ramp.elements[1].position = ordered[-1][0]
+    for pos, rgba in ordered[1:-1]:
+        element = ramp.elements.new(pos)
+        element.color = rgba
 
 
 def _build_nodes(tree, parameters, family):
@@ -198,6 +218,16 @@ def _build_nodes(tree, parameters, family):
             # The stage never links the live image (a suspended stage would copy it into its
             # bundle); commit assigns it from this marker (program_identities._assign_images).
             node[IMAGE_MARKER] = settings['image']
+        elif kind == 'VAL_TO_RGB':
+            configure_color_ramp(node, settings['interpolation'], settings['color_mode'], settings['stops'])
+        elif kind == 'BSDF_TOON':
+            node.component = settings['component']
+        elif kind == 'LIGHT_EVALUATION':
+            node.mode = settings['mode']
+        elif kind == 'RAYCAST':
+            node.only_local = settings['only_local']
+        elif kind == 'OUTPUT_AOV':
+            node.aov_name = settings['aov_name']
         elif kind == 'EXTRUDE_MESH':
             node.mode = settings['mode']
         elif kind == 'SET_SHADE_SMOOTH':

@@ -1,0 +1,177 @@
+[
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "\"%s\" is using Action \"%s\", which does not have a slot with identifier \"%s\" or \"%s\". Manually assign the right action slot to \"%s\".\n",
+  "source": "source/blender/animrig/intern/versioning.cc",
+  "call": "BKE_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "%d collections not linked: each shows '%s', a dependency cycle",
+  "source": "source/blender/editors/space_outliner/outliner_collections.cc",
+  "call": "BKE_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "%d objects not linked: each instances what shows %s, a dependency cycle",
+  "source": "source/blender/editors/object/object_edit.cc",
+  "call": "BKE_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "%d objects not moved: each instances what shows %s, a dependency cycle",
+  "source": "source/blender/editors/object/object_edit.cc",
+  "call": "BKE_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Attempted to set slot identifier to \"%s\", but the type prefix does not match the slot's 'target_id_type' \"%s\". Setting to \"%s\" instead.\n",
+  "source": "source/blender/makesrna/intern/rna_action.cc",
+  "call": "WM_global_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Bevel strips rebuilt: %d (faces: %d before, %d after)",
+  "source": "source/blender/editors/mesh/editmesh_bevel_edit_facts.cc",
+  "call": "BKE_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Bevel strips removed: %d (faces: %d before, %d after)",
+  "source": "source/blender/editors/mesh/editmesh_bevel_edit_facts.cc",
+  "call": "BKE_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Bevel strips selected: %d (faces: %d)",
+  "source": "source/blender/editors/mesh/editmesh_bevel_edit_select.cc",
+  "call": "BKE_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Cleared the instance collection '%s' of object '%s': a dependency cycle",
+  "source": "source/blender/blenkernel/intern/collection.cc",
+  "call": "BKE_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Collection '%s' shows collection '%s', a dependency cycle",
+  "source": "source/blender/makesrna/intern/rna_collection.cc",
+  "call": "BKE_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Object '%s' instances what shows collection '%s', a dependency cycle",
+  "source": "source/blender/makesrna/intern/rna_collection.cc",
+  "call": "BKE_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Original mesh has %d vertices, the input has %d: turn on Add Rest Position or move Tension above modifiers that add geometry",
+  "source": "source/blender/modifiers/intern/MOD_tension.cc",
+  "call": "BKE_modifier_set_error"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Proxy lost from object %s lib %s\n",
+  "source": "source/blender/blenloader/intern/versioning_400.cc",
+  "call": "BLO_reportf_wrap"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Removed child collection '%s' of '%s': a dependency cycle",
+  "source": "source/blender/blenkernel/intern/collection.cc",
+  "call": "BKE_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Removed object '%s' from collection '%s': it instances what shows that collection, a dependency cycle",
+  "source": "source/blender/blenkernel/intern/collection.cc",
+  "call": "BKE_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Retopology: %d faces, %.0f%% quads, %d irregular vertices, deviation %.2f%% of the size",
+  "source": "source/blender/editors/object/object_retopology.cc",
+  "call": "BKE_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Shape key has %d vertices, the mesh has %d: move Tension above modifiers that add geometry",
+  "source": "source/blender/modifiers/intern/MOD_tension.cc",
+  "call": "BKE_modifier_set_error"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "The last render is %d x %d pixels and this one is %d x %d; render the full frame first",
+  "source": "source/blender/render/intern/angelo_region_render.cc",
+  "call": "BKE_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Voxel size %s will make about %s vertices and need about %s of memory (%s is free). This can take a while",
+  "source": "source/blender/blenkernel/intern/mesh_remesh_voxel_estimate.cc",
+  "call": "format_message"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Voxel size %s will make about %s vertices and need about %s of memory (%s is free). This can take a while; a voxel size of %s would not",
+  "source": "source/blender/blenkernel/intern/mesh_remesh_voxel_estimate.cc",
+  "call": "format_message"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Voxel size %s would make about %s vertices and need about %s of memory; only %s is free, and this mesh is too large to voxel remesh at any size with that much",
+  "source": "source/blender/blenkernel/intern/mesh_remesh_voxel_estimate.cc",
+  "call": "format_message"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "Voxel size %s would make about %s vertices and need about %s of memory; only %s is free. Use a voxel size of %s or larger",
+  "source": "source/blender/blenkernel/intern/mesh_remesh_voxel_estimate.cc",
+  "call": "format_message"
+ },
+ {
+  "catalogue": "blender",
+  "context": "",
+  "msgid": "Cannot remove background image %d from camera '%s', as it is from the linked reference data",
+  "source": "source/blender/editors/space_view3d/view3d_edit.cc",
+  "call": "BKE_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "\"%s\" has no element %d",
+  "source": "source/blender/makesrna/intern/rna_action.cc",
+  "call": "BKE_reportf"
+ },
+ {
+  "catalogue": "angelo",
+  "context": "",
+  "msgid": "ID '%s' from library '%s' usage of the local ID '%s' has been cleared",
+  "source": "source/blender/blenkernel/intern/blendfile_link_append.cc",
+  "call": "BKE_reportf"
+ }
+]

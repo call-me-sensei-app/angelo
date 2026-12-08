@@ -24,6 +24,8 @@ TITLE = n_("Lens and film look")
 SUBTITLE = n_("Vignette, glare, grain, bokeh and grade for {camera}, in every render engine and the camera view. "
               "Take Off puts your settings back.")
 NO_CAMERA = n_("Add a camera and make it the scene's, then open Camera Look again.")
+CAMERA_GONE = n_("The camera this card was opened for was deleted, is no longer a camera, or is no longer in the "
+                 "scene. Close the card and open Camera Look again.")
 LOOK = n_("Look", "Angelo")   # As the operator's preset property (look_ui), in the same context.
 BREATHING = n_("Focus breathing")
 BREATHING_WHY = n_("The view narrows as focus comes close; while it is on, the look sets the focal length")
@@ -36,6 +38,21 @@ STOPS = n_("{stops} stops")
 APPLY, TAKE_OFF, CANCEL, CLOSE = n_("Apply"), n_("Take Off"), n_("Cancel"), n_("Close")
 DONE = n_("{look} look on {camera}")
 CLEARED = n_("No look on {camera}")
+# What Take Off kept and why (``look_system.clear``'s ``kept``), said instead of CLEARED while a look is still there.
+KEPT = {"camera": n_("The look is still on: Take Off needs a camera"),
+        "elsewhere": n_("The look is still on: it belongs to {camera}, so take it off with that camera"),
+        "copies": n_("The look is still on: more than one camera carries it, so delete the copy or take it off with "
+                     "the original"),
+        "edits": n_("Look taken off {camera}. The {node} compositor node stays because it has your edits")}
+
+
+def kept_line(receipt):
+    """What a Take Off ``receipt`` kept and why, translated for display, or None when it kept nothing."""
+    kept = (receipt or {}).get("kept") or {}
+    text = KEPT.get(kept.get("why"))
+    if text is None:
+        return None
+    return iface_(text, camera=kept.get("camera") or receipt.get("camera", ""), node=kept.get("node", ""))
 FAILED = n_("The look wasn't applied")
 PRESET_LABELS = {"CLEAN": n_("Clean", "Angelo"), "VINTAGE": n_("Vintage", "Angelo"),   # As look_ui.PRESET_ITEMS.
                  "ANAMORPHIC": n_("Anamorphic", "Angelo"), "DOCUMENTARY": n_("Documentary", "Angelo"),
@@ -52,9 +69,12 @@ WARN, ERROR = "warn", "error"   # i18n: notice kinds (ui_kit_status), never show
 
 class LookCard(kit.BaseCard):
     kind, priority, cancel_action, default_action, outside_dismisses = "camera_look", 50, "close", None, False
+    # Apply and Take Off write the scene it was opened for, only while its window shows it (card_scene).
+    scene_actions = frozenset({"apply", "take_off"})
 
-    def __init__(self, camera, f_stop=5.6, applied=None):
+    def __init__(self, camera, f_stop=5.6, applied=None, camera_uid=None):
         self.phase, self.error = "compose", ""
+        self.camera_uid = camera_uid   # The camera object's session_uid: Apply uses that object, never a name.
         self.camera, self.f_stop, self.applied = camera, f_stop, applied   # applied: the scene's look, or None.
         self.preset = applied if applied in look_spec.PRESETS and applied != "CLEAN" else "VINTAGE"
         self.preset_open = False
@@ -69,7 +89,16 @@ class LookCard(kit.BaseCard):
 
     def version(self):
         return (self._version, self.phase, self.preset, self.preset_open, self.breathing, self.show, self.match,
-                self.shutter, self.iso)
+                self.shutter, self.iso, self._shown_camera())
+
+    def _shown_camera(self):
+        """The camera's name as it is now, read as the card is drawn: a rename follows the camera (by identity)."""
+        if self.camera_uid is not None:
+            import bpy
+            found = next((o for o in bpy.data.objects if o.session_uid == self.camera_uid), None)
+            if found is not None:
+                self.camera = found.name
+        return self.camera
 
     def breathes(self):
         return bool(look_spec.PRESETS[self.preset].get("camera", {}).get("breathing"))
@@ -117,8 +146,9 @@ class LookCard(kit.BaseCard):
             b.close_button("close")
             return b
         b.select("preset_open", None, [(name, iface_(PRESET_LABELS[name])) for name in look_spec.PRESETS
-                                       if name != "CLEAN"], self.preset, open=self.preset_open, label=iface_(LOOK),
-                 option_action="preset")
+                                       if name != "CLEAN"], self.preset,
+                 open=lambda: self.phase == "compose" and self.preset_open, label=iface_(LOOK),
+                 option_action="preset", close_action="preset_close")
         b.gap(12)
         b.toggle("breathing", None, iface_(BREATHING), self.breathing and self.breathes(),
                  caption=iface_(BREATHING_WHY), enabled=self.breathes())
@@ -155,6 +185,8 @@ class LookCard(kit.BaseCard):
             stages = ", ".join(iface_(STAGE_LABELS[name]) for name in receipt.get("stages", ()))
             self._heading(b, "check", iface_(DONE, look=iface_(PRESET_LABELS[receipt["preset"]]),
                                              camera=receipt.get("camera", "")), stages)
+        elif self.phase == "done" and kept_line(receipt):   # Never "No look on" while the look is still there.
+            self._heading(b, "alert", kept_line(receipt), "")
         elif self.phase == "done":
             self._heading(b, "check", iface_(CLEARED, camera=receipt.get("camera", "")), "")
         else:
@@ -165,7 +197,7 @@ class LookCard(kit.BaseCard):
 
     # -- input ---------------------------------------------------------------------------------------------
     def key_event(self, event, host):
-        if self.preset_open and event.type == 'ESC':
+        if self.phase == "compose" and self.preset_open and event.type == 'ESC':
             self.preset_open = False
             return True
         return False
@@ -173,6 +205,8 @@ class LookCard(kit.BaseCard):
     def act(self, action, value, host):
         if action == "preset_open":
             self.preset_open = not self.preset_open
+        elif action == "preset_close":
+            self.preset_open = False
         elif action == "preset":
             self.preset, self.preset_open = value, False
         elif action == "breathing":
@@ -186,14 +220,30 @@ class LookCard(kit.BaseCard):
         elif action == "iso":
             self.iso = int(value)
         elif action == "apply":
+            self.preset_open = False
             self._apply(host, self.preset)
         elif action == "take_off":
+            self.preset_open = False
             self._apply(host, "CLEAN")
         elif action in {"close", "dismiss"}:
             host.close("closed")
             return
         self._version += 1
         host.redraw()
+
+    def _bound_camera(self, scene):
+        """The camera object the card was opened for, by identity (a rename follows it, and the card shows the new
+        name), while it is still a camera in ``scene``; else None. A card made without one (``camera_uid`` None)
+        looks the name up, as before."""
+        import bpy
+        if self.camera_uid is None:
+            found = bpy.data.objects.get(self.camera or "")
+        else:
+            found = next((o for o in bpy.data.objects if o.session_uid == self.camera_uid), None)
+        if found is None or found.type != 'CAMERA' or scene is None or not any(o == found for o in scene.objects):
+            return None
+        self.camera = found.name
+        return found
 
     def request(self, preset=None):
         """``look_system.apply``'s keyword arguments for the card's choices (``preset`` CLEAN: take the look off)."""
@@ -203,18 +253,27 @@ class LookCard(kit.BaseCard):
         amount = look_spec.PRESETS[preset].get("camera", {}).get("breathing", 0.0) if self.breathing else 0.0
         return {"preset": preset, "breathing": amount, "show_in_viewport": self.show, "exposure": self.exposure()}
 
+    def target_left(self, _obj):
+        """Its own reason when the camera it was opened for has left the scene (``card_scene.refused`` asks it before
+        its generic one): the only object its launch took is that camera."""
+        return iface_(CAMERA_GONE)
+
     def _apply(self, host, preset):
         import bpy
-        from . import look_system
-        camera = bpy.data.objects.get(self.camera or "")
-        window = host.window()
+        from . import card_scene, look_system
         try:
-            if camera is None or camera.type != 'CAMERA':
-                raise look_system.LookError(iface_(NO_CAMERA), code="NOT_FOUND")
-            scene = window.scene if window is not None else bpy.context.scene
+            window, scene = host.window(), card_scene.scene(self, host)   # The scene it was opened for, never the window's.
+            camera = self._bound_camera(scene)
+            if scene is None:   # card_host refuses first (card_scene.refused); never written elsewhere.
+                raise look_system.LookError(iface_(card_scene.SCENE_GONE), code="VALIDATION")
+            if camera is None:
+                raise look_system.LookError(iface_(CAMERA_GONE if self.camera_uid else NO_CAMERA), code="VALIDATION")
             screens = [window.screen] if window is not None and self.show else ()
             self.receipt = look_system.apply(scene, camera, screens=screens, **self.request(preset))
             bpy.ops.ed.undo_push(message="Camera Look")  # i18n: undo history entry, named in English
             self.phase, self.error = "done", ""
         except look_spec.LookError as error:
             self.error = str(error)   # The look's own refusal (English, as the agent reads it), with the fix.
+        except Exception as error:   # noqa: BLE001  Keep the card interactive when a scan or add-on hook raises:
+            detail = str(error).strip()   # escaping modal() would drop input while leaving the card active.
+            self.error = "%s: %s" % (type(error).__name__, detail) if detail else type(error).__name__

@@ -70,6 +70,8 @@ PASS_THROUGH = {
     "WM_checkpoint_descriptor_write": "one write of a snapshot stream; the capture that opened the stream checks",
     "WM_checkpoint_write_all": "the writes of a snapshot stream; the capture that opened the stream checks",
     "crash_out": "the crash handler's own log file, which it opened; a signal handler calls nothing it can avoid",
+    "fd_read_some": "one read of a snapshot segmentation's stream; segment_blend_fd checked its descriptor first "
+                    "(fd_seek_zero), a duplicate the call made after checking the one it was given",
 }
 # How many arguments the C runtime's function takes, where it is more than one: a call with fewer is another
 # function of that name (a class's own ``read(value)``).

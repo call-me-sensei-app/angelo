@@ -2361,6 +2361,345 @@ static bool overlap_aabb(const float2 &pivot_a,
   return true;
 }
 
+class DynamicAABBTree2D {
+ private:
+  struct Node {
+    float2 min_co = float2(0.0f);
+    float2 max_co = float2(0.0f);
+    int parent = -1;
+    int child1 = -1;
+    int child2 = -1;
+    int height = 0; /* 0 = leaf, -1 = free */
+    int slot_id = -1;
+
+    bool is_leaf() const
+    {
+      return child1 == -1;
+    }
+  };
+
+  Vector<Node> nodes_;
+  Vector<int> non_finite_slots_;
+  int root_ = -1;
+  int free_list_ = -1;
+
+  static bool is_finite_aabb(const float2 &min_co, const float2 &max_co)
+  {
+    return std::isfinite(min_co.x) && std::isfinite(min_co.y) && std::isfinite(max_co.x) &&
+           std::isfinite(max_co.y);
+  }
+
+  static float perimeter(const float2 &min_co, const float2 &max_co)
+  {
+    const float2 d = max_co - min_co;
+    return 2.0f * (d.x + d.y);
+  }
+
+  static void union_aabb(const float2 &a_min,
+                         const float2 &a_max,
+                         const float2 &b_min,
+                         const float2 &b_max,
+                         float2 &r_min,
+                         float2 &r_max)
+  {
+    r_min = float2(std::min(a_min.x, b_min.x), std::min(a_min.y, b_min.y));
+    r_max = float2(std::max(a_max.x, b_max.x), std::max(a_max.y, b_max.y));
+  }
+
+  static bool aabb_overlaps(const float2 &a_min,
+                            const float2 &a_max,
+                            const float2 &b_min,
+                            const float2 &b_max)
+  {
+    if (a_max.x <= b_min.x || a_max.y <= b_min.y || b_max.x <= a_min.x || b_max.y <= a_min.y) {
+      return false;
+    }
+    return true;
+  }
+
+  int allocate_node()
+  {
+    if (free_list_ != -1) {
+      const int idx = free_list_;
+      free_list_ = nodes_[idx].parent;
+      nodes_[idx] = Node{};
+      return idx;
+    }
+    const int idx = int(nodes_.size());
+    nodes_.append(Node{});
+    return idx;
+  }
+
+  void free_node(const int idx)
+  {
+    nodes_[idx].parent = free_list_;
+    nodes_[idx].height = -1;
+    nodes_[idx].child1 = -1;
+    nodes_[idx].child2 = -1;
+    nodes_[idx].slot_id = -1;
+    free_list_ = idx;
+  }
+
+  void update_node(const int idx)
+  {
+    Node &n = nodes_[idx];
+    const Node &c1 = nodes_[n.child1];
+    const Node &c2 = nodes_[n.child2];
+    union_aabb(c1.min_co, c1.max_co, c2.min_co, c2.max_co, n.min_co, n.max_co);
+    n.height = 1 + std::max(c1.height, c2.height);
+  }
+
+  /* AVL rotation to keep tree height O(log N) even under sorted 1D insertions. */
+  int balance(const int iA)
+  {
+    Node &A = nodes_[iA];
+    if (A.is_leaf() || A.height < 2) {
+      return iA;
+    }
+    const int iB = A.child1;
+    const int iC = A.child2;
+    Node &B = nodes_[iB];
+    Node &C = nodes_[iC];
+    const int diff = C.height - B.height;
+
+    if (diff > 1) {
+      const int iF = C.child1;
+      const int iG = C.child2;
+      Node &F = nodes_[iF];
+      Node &G = nodes_[iG];
+
+      C.child1 = iA;
+      C.parent = A.parent;
+      A.parent = iC;
+      if (C.parent != -1) {
+        if (nodes_[C.parent].child1 == iA) {
+          nodes_[C.parent].child1 = iC;
+        }
+        else {
+          nodes_[C.parent].child2 = iC;
+        }
+      }
+      else {
+        root_ = iC;
+      }
+
+      if (F.height > G.height) {
+        C.child2 = iF;
+        A.child2 = iG;
+        G.parent = iA;
+      }
+      else {
+        C.child2 = iG;
+        A.child2 = iF;
+        F.parent = iA;
+      }
+      update_node(iA);
+      update_node(iC);
+      return iC;
+    }
+
+    if (diff < -1) {
+      const int iD = B.child1;
+      const int iE = B.child2;
+      Node &D = nodes_[iD];
+      Node &E = nodes_[iE];
+
+      B.child1 = iA;
+      B.parent = A.parent;
+      A.parent = iB;
+      if (B.parent != -1) {
+        if (nodes_[B.parent].child1 == iA) {
+          nodes_[B.parent].child1 = iB;
+        }
+        else {
+          nodes_[B.parent].child2 = iB;
+        }
+      }
+      else {
+        root_ = iB;
+      }
+
+      if (D.height > E.height) {
+        B.child2 = iD;
+        A.child1 = iE;
+        E.parent = iA;
+      }
+      else {
+        B.child2 = iE;
+        A.child1 = iD;
+        D.parent = iA;
+      }
+      update_node(iA);
+      update_node(iB);
+      return iB;
+    }
+
+    return iA;
+  }
+
+ public:
+  void reserve(const int64_t expected_leaves)
+  {
+    nodes_.reserve(expected_leaves * 2);
+  }
+
+  /* Returns leaf node index (>= 0) or -2 if stored in non_finite_slots_. */
+  int insert(const int slot_id, const float2 &min_co, const float2 &max_co)
+  {
+    if (!is_finite_aabb(min_co, max_co)) {
+      non_finite_slots_.append(slot_id);
+      return -2;
+    }
+
+    const int leaf = allocate_node();
+    nodes_[leaf].min_co = min_co;
+    nodes_[leaf].max_co = max_co;
+    nodes_[leaf].slot_id = slot_id;
+    nodes_[leaf].height = 0;
+
+    if (root_ == -1) {
+      root_ = leaf;
+      return leaf;
+    }
+
+    int idx = root_;
+    while (!nodes_[idx].is_leaf()) {
+      const int c1 = nodes_[idx].child1;
+      const int c2 = nodes_[idx].child2;
+      const float area = perimeter(nodes_[idx].min_co, nodes_[idx].max_co);
+      float2 comb_min, comb_max;
+      union_aabb(nodes_[idx].min_co, nodes_[idx].max_co, min_co, max_co, comb_min, comb_max);
+      const float comb_area = perimeter(comb_min, comb_max);
+      const float inheritance_cost = 2.0f * (comb_area - area);
+
+      auto child_cost = [&](const int c) {
+        float2 u_min, u_max;
+        union_aabb(nodes_[c].min_co, nodes_[c].max_co, min_co, max_co, u_min, u_max);
+        if (nodes_[c].is_leaf()) {
+          return perimeter(u_min, u_max) + inheritance_cost;
+        }
+        return (perimeter(u_min, u_max) - perimeter(nodes_[c].min_co, nodes_[c].max_co)) +
+               inheritance_cost;
+      };
+
+      const float cost1 = child_cost(c1);
+      const float cost2 = child_cost(c2);
+      /* Always descend to a leaf before splicing so the parent's child-height difference can
+       * change by at most 1 and upward AVL rotations strictly preserve |h(c1) - h(c2)| <= 1. */
+      idx = (cost1 < cost2) ? c1 : c2;
+    }
+
+    const int sibling = idx;
+    const int old_parent = nodes_[sibling].parent;
+    const int new_parent = allocate_node();
+    nodes_[new_parent].parent = old_parent;
+    nodes_[new_parent].child1 = sibling;
+    nodes_[new_parent].child2 = leaf;
+    nodes_[sibling].parent = new_parent;
+    nodes_[leaf].parent = new_parent;
+    update_node(new_parent);
+
+    if (old_parent != -1) {
+      if (nodes_[old_parent].child1 == sibling) {
+        nodes_[old_parent].child1 = new_parent;
+      }
+      else {
+        nodes_[old_parent].child2 = new_parent;
+      }
+    }
+    else {
+      root_ = new_parent;
+    }
+
+    int walk = nodes_[leaf].parent;
+    while (walk != -1) {
+      walk = balance(walk);
+      update_node(walk);
+      walk = nodes_[walk].parent;
+    }
+    return leaf;
+  }
+
+  void remove(const int slot_id, const int leaf)
+  {
+    if (leaf == -2) {
+      const int64_t pos = non_finite_slots_.as_span().first_index_try(slot_id);
+      if (pos != -1) {
+        non_finite_slots_.remove_and_reorder(pos);
+      }
+      return;
+    }
+    if (leaf == root_) {
+      root_ = -1;
+      free_node(leaf);
+      return;
+    }
+
+    const int parent = nodes_[leaf].parent;
+    const int grand_parent = nodes_[parent].parent;
+    const int sibling = (nodes_[parent].child1 == leaf) ? nodes_[parent].child2 :
+                                                          nodes_[parent].child1;
+
+    if (grand_parent != -1) {
+      if (nodes_[grand_parent].child1 == parent) {
+        nodes_[grand_parent].child1 = sibling;
+      }
+      else {
+        nodes_[grand_parent].child2 = sibling;
+      }
+      nodes_[sibling].parent = grand_parent;
+      free_node(parent);
+
+      int walk = grand_parent;
+      while (walk != -1) {
+        walk = balance(walk);
+        update_node(walk);
+        walk = nodes_[walk].parent;
+      }
+    }
+    else {
+      root_ = sibling;
+      nodes_[sibling].parent = -1;
+      free_node(parent);
+    }
+    free_node(leaf);
+  }
+
+  void query(const float2 &min_co,
+             const float2 &max_co,
+             const int limit_slot,
+             Vector<int> &r_candidates) const
+  {
+    for (const int slot_id : non_finite_slots_) {
+      if (slot_id < limit_slot) {
+        r_candidates.append(slot_id);
+      }
+    }
+    if (root_ == -1) {
+      return;
+    }
+
+    Vector<int, 64> stack;
+    stack.append(root_);
+    while (!stack.is_empty()) {
+      const int idx = stack.pop_last();
+      const Node &n = nodes_[idx];
+      if (!aabb_overlaps(min_co, max_co, n.min_co, n.max_co)) {
+        continue;
+      }
+      if (n.is_leaf()) {
+        if (n.slot_id < limit_slot) {
+          r_candidates.append(n.slot_id);
+        }
+      }
+      else {
+        stack.append(n.child1);
+        stack.append(n.child2);
+      }
+    }
+  }
+};
+
 class OverlapMerger {
  public:
   static bool overlap(PackIsland *a, PackIsland *b)
@@ -2413,30 +2752,77 @@ class OverlapMerger {
   static float pack_islands_overlap(const Span<PackIsland *> islands,
                                     const UVPackIsland_Params &params)
   {
+    /* Index surviving island roots in a balanced 2D dynamic AABB tree so disjoint islands resolve
+     * in O(N log N) while visiting AABB-overlapping candidates in exact reverse insertion order
+     * and re-querying whenever a merge enlarges the active island's AABB. */
+    Vector<PackIsland *> slots;
+    Vector<int> slot_to_leaf;
+    Vector<PackIsland *> merge_trace;
+    slots.reserve(islands.size());
+    slot_to_leaf.reserve(islands.size());
 
-    /* Building the binary-tree of merges is complicated to do in a single pass if we proceed in
-     * the forward order. Instead we'll continuously update the tree as we descend, with
-     * `sub_islands` doing the work of our stack. See #merge_islands for details.
-     *
-     * Technically, performance is O(n^2). In practice, should be fast enough. */
+    DynamicAABBTree2D tree;
+    tree.reserve(islands.size());
+    Vector<int> candidates;
 
-    Vector<PackIsland *> sub_islands; /* Pack these islands instead. */
-    Vector<PackIsland *> merge_trace; /* Trace merge information. */
     for (const int64_t i : islands.index_range()) {
       PackIsland *island = islands[i];
       island->calculate_pivot_();
 
-      /* Loop backwards, building a binary tree of all merged islands as we descend. */
-      for (int64_t j = sub_islands.size() - 1; j >= 0; j--) {
-        if (overlap(island, sub_islands[j])) {
-          merge_trace.append(island);
-          merge_trace.append(sub_islands[j]);
-          island = merge_islands(island, sub_islands[j]);
-          merge_trace.append(island);
-          sub_islands.remove(j);
+      int limit_slot = int(slots.size());
+      while (limit_slot > 0) {
+        const float2 query_min = island->pivot_ - island->half_diagonal_;
+        const float2 query_max = island->pivot_ + island->half_diagonal_;
+        candidates.clear();
+        tree.query(query_min, query_max, limit_slot, candidates);
+        if (candidates.is_empty()) {
+          break;
+        }
+        /* Match the original backwards scan order over surviving sub-islands. */
+        std::sort(candidates.begin(), candidates.end(), std::greater<int>());
+
+        bool expanded = false;
+        for (const int cand : candidates) {
+          PackIsland *other = slots[cand];
+          if (overlap(island, other)) {
+            merge_trace.append(island);
+            merge_trace.append(other);
+            island = merge_islands(island, other);
+            merge_trace.append(island);
+            tree.remove(cand, slot_to_leaf[cand]);
+            slots[cand] = nullptr;
+            slot_to_leaf[cand] = -1;
+            limit_slot = cand;
+            const float2 new_min = island->pivot_ - island->half_diagonal_;
+            const float2 new_max = island->pivot_ + island->half_diagonal_;
+            if (new_min.x < query_min.x || new_min.y < query_min.y || new_max.x > query_max.x ||
+                new_max.y > query_max.y || !std::isfinite(new_min.x) ||
+                !std::isfinite(new_min.y) || !std::isfinite(new_max.x) ||
+                !std::isfinite(new_max.y))
+            {
+              expanded = true;
+              break;
+            }
+          }
+        }
+        if (!expanded) {
+          break;
         }
       }
-      sub_islands.append(island);
+
+      const int new_slot = int(slots.size());
+      slots.append(island);
+      slot_to_leaf.append(tree.insert(new_slot,
+                                      island->pivot_ - island->half_diagonal_,
+                                      island->pivot_ + island->half_diagonal_));
+    }
+
+    Vector<PackIsland *> sub_islands;
+    sub_islands.reserve(slots.size());
+    for (PackIsland *slot_island : slots) {
+      if (slot_island != nullptr) {
+        sub_islands.append(slot_island);
+      }
     }
 
     /* Recursively call pack_islands with `merge_overlap = false`. */

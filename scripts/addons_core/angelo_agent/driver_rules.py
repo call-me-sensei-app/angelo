@@ -57,6 +57,7 @@ def destination_problem(owner, path):
     if owner is None or not path:
         return None
     from .dependency_paths import path_steps
+    from .rna_fields import property_declarations
     steps = path_steps(path)
     if not steps:
         return PYTHON_DESTINATION   # Not parsed: not proven.
@@ -78,7 +79,7 @@ def destination_problem(owner, path):
                     break  # A stored custom property: no getter or setter.
             else:
                 name = text.lstrip(".")
-                prop = holder.bl_rna.properties.get(name)
+                prop = property_declarations(holder.bl_rna).get(name)
                 if prop is None:
                     return None   # No such property: Blender writes nothing.
                 if getattr(prop, "is_runtime", True):
@@ -193,6 +194,9 @@ def _python_property(target):
     if block is None or not path:
         return None  # Nothing to read.
     from .dependency_paths import path_steps
+    from .exact_fence import current
+    from .program_job_state import ProgramError
+    from .rna_fields import property_declarations, python_read_refusal, skips_fingerprint_read
     steps = path_steps(path)
     if not steps:
         return python
@@ -212,10 +216,18 @@ def _python_property(target):
                 holder = _item(holder, ast.literal_eval(text[1:-1]), bpy_prop_collection, bpy_struct)
             else:
                 name = text.lstrip(".")
-                prop = holder.bl_rna.properties.get(name)
+                rna = holder.bl_rna
+                prop = property_declarations(rna).get(name)
+                if skips_fingerprint_read(prop):
+                    refusal = python_read_refusal(rna.identifier, name)
+                    if current() is not None:
+                        raise refusal
+                    return str(refusal)
                 if prop is None or getattr(prop, "is_runtime", True):
                     return python
                 holder = getattr(holder, name)
+        except ProgramError:
+            raise
         except (ValueError, TypeError, AttributeError, KeyError, IndexError, SyntaxError, ReferenceError):
             return python  # Unresolvable: not proven native.
     return None

@@ -22,8 +22,13 @@ because a pointer, a count or a depsgraph flag looks unchanged
 Fences are opened only around audited read-only spans (bind, verify, stage
 validation reads, and the two commit fences: the fresh precondition with the
 verify after it, and the preparation fence with the commit's own checks).
-Every callback-capable entry point calls ``end`` first, so a memo cannot
-outlive a step that could change data even if a span were drawn too wide.
+A span never contains a callback-capable step: the live window is settled
+before each commit fence opens, so the settle inside it finds nothing to
+evaluate. An RNA read that rebuilds the view-layer cache drops the memo first
+while keeping the native callback guard. Every callback-capable entry point
+still calls ``end`` first, so a memo cannot outlive a step that could change
+data even if a span were drawn too wide, and commit refuses to write when one
+ran after its proofs.
 Blender's Python API is single-threaded: a fence trusts that no other thread
 writes Blender data while the main thread holds the interpreter, as every
 exact check does.
@@ -32,25 +37,73 @@ exact check does.
 import contextlib
 import functools
 import threading
+from types import BuiltinFunctionType
+
+try:
+    from _bpy import _rna_declaration_generation as _read_generation
+except ImportError:  # Host tests have no native declaration generation.
+    _read_generation = None
 
 _current = None
+_ends = 0   # How many callback-capable steps began (``end``): a proof taken at one count is stale once it moves.
 _MAIN = threading.main_thread().ident
 
 
 class Fence:
     """The memo of one fence: links per datablock, closures, and full per-object checks."""
 
-    __slots__ = ("links", "closures", "checks", "tables")
+    __slots__ = ("links", "closures", "checks", "tables", "native_scope")
 
-    def __init__(self):
-        self.links = {}  # ID pointer -> [(holder, property, ID)] (program_dependencies._embedded_links).
-        self.closures = {}  # Object pointer -> its mutable dependency closure.
+    def __init__(self, native_scope):
+        self.native_scope = native_scope
+        self.clear_memo()
+
+    def clear_memo(self):
+        """Drop reads and direct-commit markers while keeping the callback guard active."""
+        self.links = {}  # Original ID UID -> [(holder, property, ID)].
+        self.closures = {}  # Original object UID -> its mutable dependency closure.
         self.checks = {}  # (check name, *identity) -> the check's complete result.
-        self.tables = {}  # (table name, StructRNA pointer) -> the declarations a walker reads.
+        self.tables = {}  # (table name, generation, compiled type) -> the declarations a walker reads.
+
+
+try:
+    from bpy.types import _AngeloExactReadRefused as _CallbackRefused
+except ImportError:
+    _CallbackRefused = None
+
+if not isinstance(_CallbackRefused, type) or not issubclass(_CallbackRefused, BaseException):
+    class _CallbackRefused(BaseException):
+        """Host stand-in for a refusal that crosses optional-value fallbacks."""
+
+
+def _native_scope():
+    try:
+        from bpy.types import _angelo_exact_read_scope
+    except ImportError:  # Host tests do not have RNA dispatch.
+        return None
+    return _angelo_exact_read_scope if isinstance(_angelo_exact_read_scope, BuiltinFunctionType) else None
+
+
+def declaration_generation():
+    return _read_generation() if isinstance(_read_generation, BuiltinFunctionType) else None
 
 
 def _main_thread():
     return threading.get_ident() == _MAIN
+
+
+def _callback_refusal(error):
+    """Keep the innermost Angelo frame in structured results without serializing the traceback."""
+    from .rna_fields import python_read_refusal
+    refusal = python_read_refusal(*error.args)
+    site = error.__traceback__
+    while site is not None:
+        frame = site.tb_frame
+        module = frame.f_globals.get("__name__", "")
+        if type(module) is str and module.startswith(__package__ + "."):
+            refusal.details["read_site"] = {"module": module, "function": frame.f_code.co_name, "line": site.tb_lineno}
+        site = site.tb_next
+    return refusal
 
 
 @contextlib.contextmanager
@@ -58,16 +111,22 @@ def fence():
     """Share exact reads until this block ends or a callback-capable step calls ``end``.
 
     A nested fence joins the open one. Off the main thread nothing is shared.
+    RNA reads of stored dynamic enums return the stored integer (or the declared default).
+    Code inside a fence must compare those values with enum numbers.
     """
     global _current
-    if _current is not None or not _main_thread():
-        yield
-        return
-    _current = Fence()
+    owned = None
     try:
+        if _current is None and _main_thread():
+            owned = _current = Fence(_native_scope())
+            if owned.native_scope is not None:
+                owned.native_scope(True)
         yield
+    except _CallbackRefused as error:
+        raise _callback_refusal(error) from error
     finally:
-        _current = None
+        if owned is not None and _current is owned:
+            _close()   # The span ends; no callback-capable step began, so ``ends`` keeps its count.
 
 
 def reads_only(function):
@@ -79,10 +138,53 @@ def reads_only(function):
     return fenced
 
 
+def _program_scope():
+    try:
+        from bpy.types import _angelo_program_read_scope as scope
+    except ImportError:  # Host tests have no native RNA dispatch.
+        return None
+    return scope if isinstance(scope, BuiltinFunctionType) else None
+
+
+@contextlib.contextmanager
+def program_reads():
+    """Block Python getters during a staged operation, even when its writes end the read-only memo."""
+    scope = _program_scope()
+    if scope is None:
+        yield
+        return
+    previous = scope(None)
+    try:
+        scope(True)
+        yield
+    except _CallbackRefused as error:
+        raise _callback_refusal(error) from error
+    finally:
+        scope(previous)
+
+
 def end():
-    """A callback-capable step begins: nothing read before it may be reused after it."""
+    """A callback-capable step begins: nothing read before it may be reused after it. Main thread only, as every
+    caller is (fences exist only there); an extra end only drops sharing, the safe direction."""
+    global _ends
+    if not _main_thread():
+        return
+    _close()
+    _ends += 1
+
+
+def _close():
+    """Drop the open fence's memo and release its native callback guard (``end``, or the fence's own exit)."""
     global _current
+    if _current is not None and _current.native_scope is not None:
+        _current.native_scope(False)
     _current = None
+
+
+def ends():
+    """The count of callback-capable steps begun so far: a proof taken at one count holds only while it is unchanged
+    (``program_verification.require_proof_current``, before commit's first live write)."""
+    return _ends
 
 
 def current():
@@ -90,22 +192,18 @@ def current():
     return _current if _current is not None and _main_thread() else None
 
 
-def table(name, rna, build):
+def table(name, rna, build, *, registered=False):
     """``build(rna)`` once per RNA struct type per fence: the property declarations a walker reads.
 
-    The exact walks read every value of every struct, but most of their time
-    went to re-reading each type's property declarations (identifier, type,
-    read-only flag) at every struct they visited. A type's declarations change
-    only when Python registers or removes a property, which no code inside a
-    fence does. Values are always read fresh.
+    Compiled types have unique names in each native declaration generation.
+    Registered groups use their declaration address within that generation.
+    Other runtime types can have transient declarations. Values are read fresh.
     """
     memo = current()
-    if memo is None:
+    if memo is None or (not registered and getattr(rna, "is_runtime", True) is not False):
         return build(rna)
-    try:
-        key = (name, rna.as_pointer())
-    except AttributeError:  # Host-test stand-ins have no pointer; they are stable objects.
-        key = (name, id(rna))
+    identity = rna.as_pointer() if registered else (getattr(rna, "identifier", None) or id(rna))
+    key = (name, declaration_generation(), identity)
     found = memo.tables.get(key)
     if found is None:
         found = memo.tables[key] = build(rna)
@@ -125,15 +223,16 @@ def check(name, key, compute, *, replay=None):
     memo = current()
     if memo is None:
         return compute()
+    checks = memo.checks
     entry = (name,) + tuple(key)
-    if entry in memo.checks:
-        result = memo.checks[entry]
+    if entry in checks:
+        result = checks[entry]
         if replay is None or replay(result):
             return result
         return compute()
     result = compute()
-    if current() is memo:  # The computation itself did not end the fence.
-        memo.checks[entry] = result
+    if current() is memo and memo.checks is checks:
+        checks[entry] = result
     return result
 
 

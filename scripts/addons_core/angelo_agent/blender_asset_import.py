@@ -16,13 +16,14 @@ from .team_library_files import ImportFailed, NotImported, Refused
 
 
 def ids(data):
-    return {block.as_pointer(): block for prop in data.bl_rna.properties if prop.type == 'COLLECTION'
+    """``{session_uid: block}`` of every data-block: an identity that outlives a free (block_identity.py)."""
+    return {int(block.session_uid): block for prop in data.bl_rna.properties if prop.type == 'COLLECTION'
             for block in getattr(data, prop.identifier) if isinstance(block, bpy.types.ID)}
 
 
 def _append(data, row):
     collection = index.TYPES[row['id_type']][0]
-    previous_libraries = {lib.as_pointer() for lib in data.libraries}
+    previous_libraries = {int(lib.session_uid) for lib in data.libraries}
     files = row.get('files', (row['file'],))
     allowed = {Path(file['path']).resolve() for file in files}
     routes = dict(row.get('_source_paths', ()))
@@ -70,7 +71,7 @@ def _append(data, row):
     # libraries.load(link=False) leaves its source Library ID even though the appended IDs are local.
     # Library IDs have an internal user even with no linked data. Check actual linked IDs, not that counter.
     for library in list(data.libraries):
-        if (library.as_pointer() not in previous_libraries
+        if (int(library.session_uid) not in previous_libraries
                 and approved_library(library.filepath)
                 and not any(block.library == library for block in ids(data).values())):
             data.libraries.remove(library)
@@ -172,7 +173,7 @@ def apply_item(context, row, *, point=None, targets=()):
     before = ids(bpy.data)
     block = _append(bpy.data, row)
     created = {p: b for p, b in ids(bpy.data).items() if p not in before}
-    if block.as_pointer() not in created:
+    if int(block.session_uid) not in created:
         raise RuntimeError('Blender did not create a fresh selected asset.')
     objects, modifiers, usage = [], [], 'loaded_datablock'
     if kind == 'model':
@@ -183,7 +184,7 @@ def apply_item(context, row, *, point=None, targets=()):
             objects = [b for b in created.values() if b.id_type == 'OBJECT']
             for obj in objects:
                 context.collection.objects.link(obj)
-        if not objects or any(obj.as_pointer() not in created for obj in objects):
+        if not objects or any(int(obj.session_uid) not in created for obj in objects):
             raise RuntimeError('Blender did not create the selected model objects.')
         offset = Vector(point) if point is not None else context.scene.cursor.location.copy()
         if row['origin'] == 'fab':

@@ -60,6 +60,42 @@ class ScrollbarTests(unittest.TestCase):
         self.assertTrue(self.handle(event('LEFTMOUSE', 'RELEASE')))
         self.assertNotIn("scroll_drag", self.state)
 
+    def drag_to(self, end):
+        """Press the thumb, drag it to ``end`` ("top" or "bottom"), and let go the way the chat's handler does: every
+        release goes first through composer_input.end_drag (chat_input_routing.end_draft_drag), wherever it lands."""
+        from angelo_agent import composer_input
+        track, thumb, _ = chat_scrollbar._geometry(self.state)
+        start = 0 if end == "top" else self.state["max_scroll"]
+        self.scrolls["chat"] = self.state["history_scroll"] = start
+        grab = track[1] + 10 if end == "top" else track[1] + track[3] - thumb + 10
+        self.handle(event('MOUSEMOVE'), x=395, y=grab)
+        self.handle(event('LEFTMOUSE', 'PRESS'), y=grab)
+        self.state["session"] = "s1"   # The drag began in area 1's chat, conversation s1 (chat_view's scroll key).
+        self.state["scroll_drag"] = self.state["scroll_drag"][:2] + ((1, "s1"),)
+        self.handle(event('MOUSEMOVE'), y=grab + (track[3] if end == "top" else -track[3]))
+        return composer_input.end_drag({1: self.state})
+
+    def test_a_thumb_dragged_to_an_end_of_a_paged_history_loads_that_end(self):
+        """2.2.0 (Codex r2 of the chat covers): end_drag ended the bar's drag before chat_scrollbar's release, so a
+        long chat never loaded its first page after a thumb drag to the top (nor the latest at the bottom)."""
+        self.state["history_range"] = (100, 150, 300)   # A middle page of a long chat.
+        self.assertTrue(self.drag_to("top"))
+        self.assertEqual((self.state["history_start"], self.state["history_transition"]), (0, "first"))
+        self.assertNotIn("scroll_drag", self.state)
+        self.state.pop("history_transition")
+        self.assertTrue(self.drag_to("bottom"))
+        self.assertEqual((self.state["history_start"], self.state["history_transition"]), (None, "latest"))
+        self.state.pop("history_transition")
+        self.state.pop("history_transition", None)
+        self.state["history_range"] = (100, 150, 300)
+        from angelo_agent import composer_input
+        self.state["scroll_drag"], self.state["history_scroll"] = (0, 0), self.state["max_scroll"]
+        composer_input.end_drag({1: self.state}, {2})   # Released over another chat: no page step here.
+        self.assertNotIn("history_transition", self.state)
+        self.state["history_range"] = (0, 50, 50)   # Everything loaded: no page move.
+        self.assertTrue(self.drag_to("top"))
+        self.assertNotIn("history_transition", self.state)
+
     def test_track_click_jumps_and_clamps(self):
         track, thumb, _ = chat_scrollbar._geometry(self.state)
         self.handle(event('MOUSEMOVE'), x=395, y=track[1] + track[3] - 2)

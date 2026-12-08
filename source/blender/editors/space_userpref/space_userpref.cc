@@ -21,6 +21,7 @@
 #include "BLI_string.hh"
 #include "BLI_string_utf8.hh"
 
+#include "BKE_angelo_struct_lifetime.hh"
 #include "BKE_context.hh"
 #include "BKE_preferences.h"
 #include "BKE_screen.hh"
@@ -360,6 +361,7 @@ static void userpref_search_all_tabs(const bContext *C,
    * against changing any of the space / region data while running the search. */
   ScrArea *area_original = CTX_wm_area(C);
   ScrArea area_copy = dna::shallow_copy(*area_original);
+  const bke::ScopedStructLifetime area_lifetime(area_copy);
   ARegion *region_copy = BKE_area_region_copy(area_copy.type, region_original);
   /* Set the region visible field. Otherwise some layout code thinks we're drawing in a popup.
    * This likely isn't necessary, but it's nice to emulate a "real" region where possible. */
@@ -367,6 +369,7 @@ static void userpref_search_all_tabs(const bContext *C,
   CTX_wm_area_set(const_cast<bContext *>(C), &area_copy);
   CTX_wm_region_set(const_cast<bContext *>(C), region_copy);
   SpaceUserPref sprefs_copy = dna::shallow_copy(*sprefs);
+  const bke::ScopedStructLifetime space_lifetime(sprefs_copy);
   sprefs_copy.runtime = MEM_new<SpaceUserPref_Runtime>(__func__, *sprefs->runtime);
   sprefs_copy.runtime->tab_search_results.fill(false);
   area_copy.spacedata.clear_no_delete();

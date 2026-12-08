@@ -630,9 +630,13 @@ class STRIP_PT_movie_clip(StripButtonsPanel, Panel):
             col.prop(strip, "undistort", text="Undistorted Clip")
 
         clip = strip.clip
-        if clip:
+        # Angelo: no range for a clip with no frames detected (a sequence whose first image is missing), which has no
+        # last frame to show.
+        if clip and clip.frame_duration > 0:
             sta = clip.frame_start
-            end = clip.frame_start + clip.frame_duration
+            # Angelo: the last frame, inclusive (as the Clip Editor's Set Scene Frames): a 25-frame clip from 40 is
+            # 40-64 (25), never 40-65 (26).
+            end = clip.frame_start + clip.frame_duration - 1
             layout.label(
                 text=rpt_("Original frame range: {:d}-{:d} ({:d})").format(sta, end, end - sta + 1),
                 translate=False,

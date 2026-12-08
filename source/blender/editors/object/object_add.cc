@@ -27,6 +27,7 @@
 #include "DNA_object_force_types.h"
 #include "DNA_object_types.h"
 #include "DNA_pointcloud_types.h"
+#include "DNA_rigidbody_types.h"
 #include "DNA_scene_types.h"
 #include "DNA_speaker_types.h"
 #include "DNA_vfont_types.h"
@@ -35,12 +36,14 @@
 #include "BLI_bounds.hh"
 #include "BLI_ghash.hh"
 #include "BLI_listbase.hh"
+#include "BLI_map.hh"
 #include "BLI_math_color_c.hh"
 #include "BLI_math_matrix_c.hh"
 #include "BLI_math_matrix_types.hh"
 #include "BLI_math_rotation_c.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_rand.hh"
+#include "BLI_set.hh"
 #include "BLI_string.hh"
 #include "BLI_string_utf8.hh"
 #include "BLI_utildefines.hh"
@@ -1976,6 +1979,15 @@ static std::optional<CollectionAddInfo> collection_add_info_get_from_op(bContext
   /* Avoid dependency cycles. */
   LayerCollection *active_lc = BKE_layer_collection_get_active(view_layer);
   while (BKE_collection_cycle_find(active_lc->collection, add_info.collection)) {
+    /* Angelo: the scene collection itself is shown by what is instanced (through a nested
+     * instancer): no collection of this view layer can take the instance. */
+    if (active_lc->collection->flag & COLLECTION_IS_MASTER) {
+      BKE_reportf(op->reports,
+                  RPT_ERROR,
+                  "Cannot instance '%s': it shows the scene's collection, a dependency cycle",
+                  add_info.collection->id.name + 2);
+      return std::nullopt;
+    }
     active_lc = BKE_layer_collection_activate_parent(view_layer, active_lc);
   }
 
@@ -1999,6 +2011,8 @@ static wmOperatorStatus collection_instance_add_exec(bContext *C, wmOperator *op
   /* `add_type()` does not have scale argument so copy that value separately. */
   copy_v3_v3(ob->scale, add_info->scale);
   ob->instance_collection = add_info->collection;
+  /* Angelo: #CollectionRuntime::shown. */
+  BKE_collection_object_instancing_changed(CTX_data_main(C), ob);
   ob->empty_drawsize = U.collection_instance_empty_size;
   ob->transflag |= OB_DUPLICOLLECTION;
   id_us_plus(&add_info->collection->id);
@@ -2102,6 +2116,7 @@ static wmOperatorStatus collection_drop_exec(bContext *C, wmOperator *op)
                           false,
                           add_info->local_view_bits);
     ob->instance_collection = add_info->collection;
+    BKE_collection_object_instancing_changed(bmain, ob); /* Angelo: #CollectionRuntime::shown. */
     ob->empty_drawsize = U.collection_instance_empty_size;
     ob->transflag |= OB_DUPLICOLLECTION;
     id_us_plus(&add_info->collection->id);
@@ -2560,9 +2575,37 @@ void base_free_and_unlink(Main *bmain, Scene *scene, Object *ob)
   BKE_scene_collections_object_remove(bmain, scene, ob, true);
 }
 
+#ifndef NDEBUG
+static int scene_object_removable_users_count(Scene *scene, const Object *ob)
+{
+  int count = 0;
+  Set<const Collection *> visited;
+  auto check_collection = [&](Collection *collection) {
+    if (collection == nullptr || !visited.add(collection)) {
+      return;
+    }
+    if (BKE_collection_has_object(collection, ob)) {
+      count++;
+    }
+  };
+  if (scene->rigidbody_world != nullptr) {
+    check_collection(scene->rigidbody_world->group);
+  }
+  FOREACH_SCENE_COLLECTION_BEGIN (scene, collection) {
+    if (BKE_collection_is_content_editable(collection)) {
+      check_collection(collection);
+    }
+  }
+  FOREACH_SCENE_COLLECTION_END;
+  return count;
+}
+#endif
+
 void base_free_and_unlink_no_indirect_check(Main *bmain, Scene *scene, Object *ob)
 {
-  BLI_assert(!BKE_library_ID_is_indirectly_used(bmain, ob));
+  BLI_assert(ID_EXTRA_USERS(ob) > 0 ||
+             ID_REAL_USERS(ob) > scene_object_removable_users_count(scene, ob) ||
+             !BKE_library_ID_is_indirectly_used(bmain, ob));
   DEG_id_tag_update_ex(bmain, &ob->id, ID_RECALC_BASE_FLAGS);
   BKE_scene_collections_object_remove(bmain, scene, ob, true);
 }
@@ -2602,34 +2645,99 @@ static wmOperatorStatus object_delete_exec(bContext *C, wmOperator *op)
                "Light probe baking canceled because a volume light probe was deleted");
   }
 
+  Vector<Object *> selected_objects;
   CTX_DATA_BEGIN (C, Object *, ob, selected_objects) {
+    selected_objects.append(ob);
+  }
+  CTX_DATA_END;
+
+  /* Precompute protected objects from all override collections in one O(M) pass so checking each
+   * selected object is O(1) instead of O(N_selected * N_override_collections). */
+  Set<const Object *> override_protected_objects;
+  for (Collection &collection : bmain->collections) {
+    if (!ID_IS_OVERRIDE_LIBRARY(&collection)) {
+      continue;
+    }
+    for (CollectionObject &cob : collection.gobject) {
+      if (cob.ob != nullptr) {
+        override_protected_objects.add(cob.ob);
+      }
+    }
+  }
+
+  /* Batch indirect-usage check in a single O(N) pass over Main for ALL eligible selected objects
+   * (independent of initial user count, since deleting other selected objects or unlinking from
+   * multiple collections in this scene can drop live user counts during deletion). */
+  Set<ID *> indirect_check_candidates;
+  for (Object *ob : selected_objects) {
+    if ((ob->id.tag & ID_TAG_INDIRECT) != 0) {
+      continue;
+    }
+    if (override_protected_objects.contains(ob)) {
+      continue;
+    }
+    indirect_check_candidates.add(&ob->id);
+  }
+  const Set<ID *> indirectly_used_ids = BKE_library_IDs_indirectly_used_find(
+      bmain, indirect_check_candidates);
+
+  /* For indirectly used selected objects, count how many editable scene-collection memberships
+   * this scene unlink would actually remove (handles multi-collection membership in one scene). */
+  Map<const Object *, int> scene_removable_users;
+  if (!indirectly_used_ids.is_empty() && !use_global) {
+    Set<const Collection *> visited_collections;
+    auto count_collection = [&](Collection *collection) {
+      if (collection == nullptr || !visited_collections.add(collection)) {
+        return;
+      }
+      for (CollectionObject &cob : collection->gobject) {
+        if (cob.ob != nullptr && indirectly_used_ids.contains(&cob.ob->id)) {
+          scene_removable_users.lookup_or_add(cob.ob, 0)++;
+        }
+      }
+    };
+    if (scene->rigidbody_world != nullptr) {
+      count_collection(scene->rigidbody_world->group);
+    }
+    FOREACH_SCENE_COLLECTION_BEGIN (scene, collection) {
+      if (BKE_collection_is_content_editable(collection)) {
+        count_collection(collection);
+      }
+    }
+    FOREACH_SCENE_COLLECTION_END;
+  }
+
+  auto process_selected_object = [&](Object *ob) {
     if (ob->id.tag & ID_TAG_INDIRECT) {
       /* Can this case ever happen? */
       BKE_reportf(op->reports,
                   RPT_WARNING,
                   "Cannot delete indirectly linked object '%s'",
                   ob->id.name + 2);
-      continue;
+      return;
     }
 
-    if (!BKE_lib_override_library_id_is_user_deletable(bmain, &ob->id)) {
+    if (override_protected_objects.contains(ob)) {
       BKE_reportf(op->reports,
                   RPT_WARNING,
                   "Cannot delete object '%s' as it is used by override collections",
                   ob->id.name + 2);
-      continue;
+      return;
     }
 
-    if (ID_REAL_USERS(ob) <= 1 && ID_EXTRA_USERS(ob) == 0 &&
-        BKE_library_ID_is_indirectly_used(bmain, ob))
-    {
-      BKE_reportf(op->reports,
-                  RPT_WARNING,
-                  "Cannot delete object '%s' from scene '%s', indirectly used objects need at "
-                  "least one user",
-                  ob->id.name + 2,
-                  scene->id.name + 2);
-      continue;
+    if (ID_EXTRA_USERS(ob) == 0 && indirectly_used_ids.contains(&ob->id)) {
+      const int removable_users = use_global ?
+                                      ID_REAL_USERS(ob) :
+                                      std::max(1, scene_removable_users.lookup_default(ob, 0));
+      if (ID_REAL_USERS(ob) <= removable_users) {
+        BKE_reportf(op->reports,
+                    RPT_WARNING,
+                    "Cannot delete object '%s' from scene '%s', indirectly used objects need at "
+                    "least one user",
+                    ob->id.name + 2,
+                    scene->id.name + 2);
+        return;
+      }
     }
 
     /* Use multi tagged delete if `use_global=True`, or the object is used only in one scene. */
@@ -2642,8 +2750,34 @@ static wmOperatorStatus object_delete_exec(bContext *C, wmOperator *op)
       base_free_and_unlink_no_indirect_check(bmain, scene, ob);
       changed_count += 1;
     }
+  };
+
+  if (indirectly_used_ids.is_empty()) {
+    for (Object *ob : selected_objects) {
+      process_selected_object(ob);
+    }
   }
-  CTX_DATA_END;
+  else {
+    /* Delete non-indirectly-used selected objects first so any counted references they hold to
+     * indirectly-used selected objects are released before evaluating live user counts below. */
+    Vector<Object *> indirect_selected;
+    for (Object *ob : selected_objects) {
+      if (indirectly_used_ids.contains(&ob->id)) {
+        indirect_selected.append(ob);
+      }
+      else {
+        process_selected_object(ob);
+      }
+    }
+    if (tagged_count > 0) {
+      BKE_id_multi_tagged_delete(bmain);
+      changed_count += tagged_count;
+      tagged_count = 0;
+    }
+    for (Object *ob : indirect_selected) {
+      process_selected_object(ob);
+    }
+  }
 
   if ((changed_count + tagged_count) == 0) {
     return OPERATOR_CANCELLED;
@@ -2903,6 +3037,7 @@ static void make_object_duplilist_real(bContext *C,
     }
   }
 
+  bool instancing_changed = false;
   for (DupliObject &dob : duplilist) {
     Object *ob_src = DEG_get_original(dob.ob);
     Object *ob_dst = id_cast<Object *>(ID_NEW_SET(ob_src, BKE_id_copy(bmain, &ob_src->id)));
@@ -2914,6 +3049,19 @@ static void make_object_duplilist_real(bContext *C,
     if (ob_dst->mat == nullptr) {
       ob_dst->totcol = 0;
     }
+
+    /* Remove instantiated collection, it's annoying to keep it here
+     * (and get potentially a lot of usages of it then...).
+     * Angelo: cleared before placement. A copy still pointing at a kit that shows the source's
+     * collection would be refused there by the instancing cycle guard. The #OB_DUPLI flag read
+     * below for #is_dupli_instancer still drives hierarchy reconstruction. */
+    /* Angelo: clearing only removes instancing, so the cycle checks of later duplis in this loop
+     * read no stale list that matters (the destination's own list is reset by each add); one
+     * generation bump after the loop keeps the reached kits' cached lists valid meanwhile, where a
+     * bump per dupli rebuilt them for every add (#CollectionRuntime::shown). */
+    instancing_changed |= ob_dst->instance_collection != nullptr;
+    id_us_min(id_cast<ID *>(ob_dst->instance_collection));
+    ob_dst->instance_collection = nullptr; /* Angelo: bumped after the loop. */
 
     BKE_collection_object_add_from(bmain, scene, base->object, ob_dst);
     BKE_view_layer_synced_ensure(*bmain, scene, view_layer);
@@ -2934,10 +3082,6 @@ static void make_object_duplilist_real(bContext *C,
     ob_dst->runtime->curve_cache = nullptr;
     const bool is_dupli_instancer = (ob_dst->transflag & OB_DUPLI) != 0;
     ob_dst->transflag &= ~OB_DUPLI;
-    /* Remove instantiated collection, it's annoying to keep it here
-     * (and get potentially a lot of usages of it then...). */
-    id_us_min(id_cast<ID *>(ob_dst->instance_collection));
-    ob_dst->instance_collection = nullptr;
 
     copy_m4_m4(ob_dst->runtime->object_to_world.ptr(), dob.mat);
     BKE_object_apply_mat4(ob_dst, ob_dst->object_to_world().ptr(), false, false);
@@ -2955,6 +3099,9 @@ static void make_object_duplilist_real(bContext *C,
         instancer_gh->add(&dob, ob_dst);
       }
     }
+  }
+  if (instancing_changed) {
+    BKE_collection_instancing_changed();
   }
 
   for (DupliObject &dob : duplilist) {
@@ -3040,6 +3187,8 @@ static void make_object_duplilist_real(bContext *C,
 
   if (base->object->transflag & OB_DUPLICOLLECTION && base->object->instance_collection) {
     base->object->instance_collection = nullptr;
+    /* Angelo: #CollectionRuntime::shown. */
+    BKE_collection_object_instancing_changed(bmain, base->object);
   }
 
   base_select(base, BA_DESELECT);
@@ -4627,6 +4776,17 @@ static wmOperatorStatus object_convert_exec(bContext *C, wmOperator *op)
     }
   }
 
+  /* Angelo: Native frame. Pending panels are placed before their output is converted, or nothing converts. */
+  {
+    Vector<Object *> consumed;
+    for (const PointerRNA &ptr : selected_editable_bases) {
+      consumed.append((static_cast<const Base *>(ptr.data))->object);
+    }
+    if (!modifier_angelo_frame_place_pending(bmain, depsgraph, consumed, nullptr, op->reports)) {
+      return OPERATOR_CANCELLED;
+    }
+  }
+
   /* don't forget multiple users! */
 
   {
@@ -4991,7 +5151,9 @@ static void object_add_duplicate_internal(Main *bmain,
   if (r_ob_new) {
     *r_ob_new = obn;
   }
-  DEG_id_tag_update(&obn->id, ID_RECALC_TRANSFORM | ID_RECALC_GEOMETRY);
+  if (obn) {
+    DEG_id_tag_update(&obn->id, ID_RECALC_TRANSFORM | ID_RECALC_GEOMETRY);
+  }
 }
 
 static Base *object_add_duplicate_internal(Main *bmain,
@@ -5065,10 +5227,27 @@ Base *add_duplicate(
 static wmOperatorStatus duplicate_exec(bContext *C, wmOperator *op)
 {
   Main *bmain = CTX_data_main(C);
-  Scene *scene = CTX_data_scene(C);
-  ViewLayer *view_layer = CTX_data_view_layer(C);
   const bool linked = RNA_boolean_get(op->ptr, "linked");
   const eDupli_ID_Flags dupflag = (linked) ? eDupli_ID_Flags{} : eDupli_ID_Flags(U.dupflag);
+
+  if (!bke::id::bake_before_copy(
+          [&](bke::id::BakeCopyIDVisitor visit) {
+            CTX_DATA_BEGIN (C, Base *, base, selected_bases) {
+              if (!(base->object->mode & OB_MODE_POSE)) {
+                visit(base->object->id);
+              }
+            }
+            CTX_DATA_END;
+          },
+          op->reports,
+          bmain,
+          [&](LibraryIDLinkCallbackData *) { return dupflag != 0; }))
+  {
+    return OPERATOR_CANCELLED;
+  }
+
+  Scene *scene = CTX_data_scene(C);
+  ViewLayer *view_layer = CTX_data_view_layer(C);
 
   /* We need to handle that here ourselves, because we may duplicate several objects, in which case
    * we also want to remap pointers between those... */
@@ -5196,8 +5375,6 @@ void OBJECT_OT_duplicate(wmOperatorType *ot)
 static wmOperatorStatus object_add_named_exec(bContext *C, wmOperator *op)
 {
   Main *bmain = CTX_data_main(C);
-  Scene *scene = CTX_data_scene(C);
-  ViewLayer *view_layer = CTX_data_view_layer(C);
   const bool linked = RNA_boolean_get(op->ptr, "linked");
   const eDupli_ID_Flags dupflag = (linked) ? eDupli_ID_Flags{} : eDupli_ID_Flags(U.dupflag);
 
@@ -5210,8 +5387,19 @@ static wmOperatorStatus object_add_named_exec(bContext *C, wmOperator *op)
     BKE_report(op->reports, RPT_ERROR, "Object not found");
     return OPERATOR_CANCELLED;
   }
+  if (!(ob->mode & OB_MODE_POSE) &&
+      !bke::id::bake_before_copy(
+          [&](bke::id::BakeCopyIDVisitor visit) { visit(ob->id); },
+          op->reports,
+          bmain,
+          [&](LibraryIDLinkCallbackData *) { return dupflag != 0; }))
+  {
+    return OPERATOR_CANCELLED;
+  }
 
   /* prepare dupli */
+  Scene *scene = CTX_data_scene(C);
+  ViewLayer *view_layer = CTX_data_view_layer(C);
   Base *basen = object_add_duplicate_internal(
       bmain,
       scene,

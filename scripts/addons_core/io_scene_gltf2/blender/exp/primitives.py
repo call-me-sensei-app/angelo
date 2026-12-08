@@ -213,6 +213,22 @@ def __gather_indices(blender_primitive, blender_data, modifiers, export_settings
     if indices is None:
         return None
 
+    if isinstance(indices, dict) and '_gltf_fast_bytes' in indices:
+        binary_data = gltf2_io_binary_data.BinaryData(
+            indices['_gltf_fast_bytes'],
+            bufferViewTarget=gltf2_io_constants.BufferViewTarget.ELEMENT_ARRAY_BUFFER,
+        )
+        return gather_accessor(
+            binary_data,
+            indices['component_type'],
+            indices['count'],
+            None,
+            None,
+            gltf2_io_constants.DataType.Scalar,
+            None,
+            export_settings,
+        )
+
     # NOTE: Values used by some graphics APIs as "primitive restart" values are disallowed.
     # Specifically, the values 65535 (in UINT16) and 4294967295 (in UINT32) cannot be used as indices.
     # https://github.com/KhronosGroup/glTF/issues/1142

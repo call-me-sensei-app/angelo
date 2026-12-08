@@ -15,8 +15,10 @@ with ``n_`` where they are written.
 """
 
 from .canvas_controls import DISABLED as DISABLED_ACTION
+from . import job_failure_reports as failure_reports
+from . import rtl_text
 from .job_store import output_name
-from .ui_text import iface_, join, n_, plural_
+from .ui_text import _fill_plain, iface_, join, n_, notice, plural_, stored_recipe
 
 PAD, GAP, BAR = 12, 8, 6
 BUTTON_HEIGHT = 28
@@ -40,6 +42,8 @@ TITLES = {"RENDER_STILL": n_("Rendering a still"), "RENDER_ANIMATION": n_("Rende
           "BAKE_SIMULATION": n_("Baking a simulation"), "EXPORT_USD": n_("Exporting USD"),
           "EXPORT_ALEMBIC": n_("Exporting Alembic"),
           "UV_LAYOUT": n_("Laying out UVs"),
+          "MOTION": n_("Making motion from words"),
+          "MOTION_BETWEEN": n_("Making an in-between"),   # A MOTION job with ``between`` (heading()).
           # angelo_view's RENDERED shading (job_spec.PREVIEW): the agent's look at the scene camera.
           "RENDER_PREVIEW": n_("Rendering a preview for the agent")}
 # Product names, shown as Blender shows them (not translated); any other engine shows its identifier.
@@ -78,7 +82,10 @@ def label_job(job_id, label):
 
 def heading(record):
     """What the job does, untranslated (an ``n_`` template, or the kind of one Angelo has no title for)."""
-    return _LABELS.get(record.get("id")) or TITLES.get(record["kind"], record["kind"])
+    kind = record["kind"]
+    if kind == "MOTION" and "between" in (record.get("request") or {}):
+        kind = "MOTION_BETWEEN"
+    return _LABELS.get(record.get("id")) or TITLES.get(kind, kind)
 
 
 def title(record):
@@ -212,7 +219,8 @@ def progress_text(record):
                   else iface_("Angelo closed during the render"))
         return join([closed, rendered_text(receipt)])
     if status == "failed" and record["reason"]:
-        return iface_(record["reason"])  # A fixed reason has a translation; Blender's own text stays as it is.
+        # A fixed reason has a translation; Blender's own text stays as it is, then its report as the person read it.
+        return join([part for part in (iface_(record["reason"]), failure_reports.for_person(receipt)) if part])
     return iface_(receipt["note"]) if receipt.get("note") else iface_(STATUS_LABELS.get(status, status))
 
 
@@ -226,14 +234,30 @@ def notice_text(record):
     """The host-only chat row of a job that ended, translated (shown, never stored)."""
     text = iface_("Job {job} · {title}: {state}", job=record["id"], title=title(record), state=progress_text(record))
     output = _notice_output(record)
-    return join([text, output]) if output else text
+    return _display_output(text, output) if output else text
+
+
+_STORED_JOB = "Job {job} ({kind}) {status}"  # i18n: durable English transcript text and the base of its stored recipe
+_STORED_OUTPUT = _STORED_JOB + " · {output}"
 
 
 def stored_notice(record):
-    """The same row as stored in the chat: English, so a transcript never keeps a translation."""
-    text = "Job %s (%s) %s" % (record["id"], record["kind"], record["status"])
+    """The plain English text written in the transcript."""
+    return stored_notice_row(record)["text"]
+
+
+def stored_notice_row(record):
+    """The durable English row and, with output, the recipe that identifies the literal path."""
+    fields = dict(job=record["id"], kind=record["kind"], status=record["status"])
     output = _notice_output(record)
-    return join([text, output]) if output else text
+    return notice(_STORED_OUTPUT, **fields, output=str(output)) if output else {"text": _STORED_JOB.format(**fields)}
+
+
+def _display_output(text, output):
+    path = rtl_text.literal(output, path=True)
+    if rtl_text.is_visual(text):
+        return join((text, path))
+    return _fill_plain("{text} · {output}", {"text": text, "output": path})  # i18n: joins formatted text and a literal path
 
 
 def notice_display(message):
@@ -241,7 +265,13 @@ def notice_display(message):
     from .job_manager import shared
     jobs = shared()
     record = jobs.record(message["job"]) if jobs is not None else None
-    return notice_text(record) if record is not None else message["text"]
+    if record is not None:
+        return notice_text(record)
+    recipe = stored_recipe(message)
+    if recipe is not None and recipe[0] == _STORED_OUTPUT:
+        fields = recipe[1]
+        return _display_output(_STORED_JOB.format(**fields), str(fields["output"]))
+    return message["text"]
 
 
 def _button(ops, rect, label, action, value, reason=None, *, primary=False):

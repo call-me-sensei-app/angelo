@@ -122,15 +122,21 @@ class WiringTests(unittest.TestCase):
         kept the viewer's own keys from it (Escape, F, the tool letters). The viewer's handler comes forward again;
         the old one ends at its next event (its own mark), the viewer's state and token kept."""
         tree = ast.parse((ADDON / "chat_view.py").read_text(encoding="utf-8"))
-        ensure = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "ensure_input")
-        body = ast.unparse(ensure)
-        self.assertLess(body.index("bpy.ops.angelo.chat_input('INVOKE_DEFAULT')"), body.index("keep_ahead(window)"))
+        ensure = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "ensure_input")
+        self.assertIn("bpy.ops.angelo.chat_input('INVOKE_DEFAULT')", ast.unparse(ensure))
+        operator = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "ANGELO_OT_chat_input")
+        invoke = next(n for n in operator.body if isinstance(n, ast.FunctionDef) and n.name == "invoke")
+        body = ast.unparse(invoke)
+        self.assertLess(body.index("modal_handler_add(self)"), body.index("keep_ahead(context.window)"))
+        self.assertLess(body.index("keep_ahead(context.window)"), body.index("self.modal(context, event)"))
         overlay = (ADDON / "markup_overlay.py").read_text(encoding="utf-8")
         self.assertIn('overlay_holds.AHEAD["markup"] = come_forward', overlay)
         self.assertIn('overlay_holds.AHEAD.pop("markup", None)', overlay)
         self.assertIn("state.handler is not self.handler", overlay)
         forward = overlay.split("def come_forward", 1)[1].split("\ndef ", 1)[0]
-        self.assertIn("bpy.ops.angelo.markup_viewer('INVOKE_DEFAULT')", forward)
+        reinvoke = forward.index("bpy.ops.angelo.markup_viewer('INVOKE_DEFAULT')")
+        self.assertLess(forward.index("if state is None or window.session_uid != state.window:"), reinvoke)
+        self.assertLess(forward.index("live_windows.areas(window)"), reinvoke)
         self.assertNotIn("token =", forward, "the viewer's token stays: a send in flight still lands")
 
     def test_one_overlay_that_fails_to_come_forward_never_stops_the_others(self):
@@ -141,6 +147,26 @@ class WiringTests(unittest.TestCase):
         with mock.patch.dict(overlay_holds.AHEAD, {"a": broken, "b": called.append}, clear=True):
             overlay_holds.keep_ahead("win")
         self.assertEqual(called, ["win"])
+
+    def test_overlays_come_forward_in_the_order_they_opened(self):
+        """The last opened ends in front: a card shown before a markup viewer never comes forward ahead of it,
+        whatever order they registered in; coming forward again keeps an overlay's place (break-it review of
+        card-rtl e959718f024, N2)."""
+        order, viewer, card = [], object(), object()
+        ahead = {"card": lambda w: order.append("card"), "markup": lambda w: order.append("markup")}
+        with mock.patch.dict(overlay_holds.AHEAD, ahead, clear=True), \
+                mock.patch.dict(overlay_holds.OPENED, {}, clear=True):
+            overlay_holds.opened("markup", viewer)
+            overlay_holds.opened("card", card)
+            overlay_holds.opened("markup", viewer)   # The viewer only came forward again: its place stays.
+            overlay_holds.keep_ahead("win")
+            self.assertEqual(order, ["markup", "card"], "the card opened last: it comes forward last, in front")
+            overlay_holds.opened("markup", object())   # A viewer opened after the card.
+            order.clear()
+            overlay_holds.keep_ahead("win")
+            self.assertEqual(order, ["card", "markup"])
+        source = (ADDON / "markup_overlay.py").read_text(encoding="utf-8")
+        self.assertIn('overlay_holds.opened("markup", state)', source)
 
     def test_the_chat_never_takes_the_keyboard_back_from_a_surface_its_menu_opened(self):
         """S1: + > Mark up a picture opened the viewer with the keyboard; the chat then refocused as its menu closed."""
@@ -161,6 +187,7 @@ class OwnerTests(unittest.TestCase):
         import angelo_agent
         for area in areas:
             area.as_pointer = (lambda pointer: lambda: pointer)(area.pointer)
+            area.session_uid = area.pointer   # The add-on's key for an area: its session number.
         chat_view = SimpleNamespace(_views={a.pointer: views[a.pointer] for a in areas})
         console = SimpleNamespace(is_chat=lambda area: True)
         return (mock.patch.object(keyboard_owner.live_windows, "areas", lambda window: areas),

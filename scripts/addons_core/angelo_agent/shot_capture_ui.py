@@ -181,12 +181,12 @@ def menu_item(self, context):
 
 def _destinations():
     from . import chat_destinations as cd
-    return (cd.Feature("shot_to_video", LABEL, WHY, glyph="video", order=16, section=cd.CREATE,
+    return (cd.Feature("shot_to_video", LABEL, WHY, glyph="video_shot", order=16, section=cd.CREATE,
                        operator=ANGELO_OT_shot_to_video.bl_idname, properties=(("mode", "FRAMES"),),
-                       owner="shot_capture_ui"),
-            cd.Feature("shot_motion", MOTION_LABEL, MOTION_WHY, glyph="video", order=17, section=cd.CREATE,
+                       owner="shot_capture_ui", opens="done"),
+            cd.Feature("shot_motion", MOTION_LABEL, MOTION_WHY, glyph="video_motion", order=17, section=cd.CREATE,
                        operator=ANGELO_OT_shot_to_video.bl_idname, properties=(("mode", "MOTION"),),
-                       owner="shot_capture_ui"))
+                       owner="shot_capture_ui", opens="done"))
 
 
 MENUS = ("TOPBAR_MT_render", "VIEW3D_MT_view_cameras")

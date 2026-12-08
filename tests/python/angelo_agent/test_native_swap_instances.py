@@ -32,11 +32,12 @@ POINTERS = itertools.count(1000)
 
 
 class Item:
-    """A datablock: hashable by identity, with a pointer, as Blender's are."""
+    """A datablock: hashable by identity, with a pointer and a session number, as Blender's are."""
 
     def __init__(self, name, **fields):
         pointer = next(POINTERS)
-        self.name, self.as_pointer = name, lambda: pointer
+        self.name, self.as_pointer, self.session_uid = name, lambda: pointer, pointer + 100000   # Never the pointer.
+        self.is_evaluated = False
         self.__dict__.update(fields)
 
 
@@ -63,7 +64,6 @@ def obj(name, kind="EMPTY", collection=None, mesh=None, particles=(), modifiers=
                    override_library=None, data=None, parent=None, constraints=[])
     found.original = found
     copy = Object(name, type=kind, is_evaluated=True, original=found, mesh=mesh)
-    found.is_evaluated = False
     found.evaluated_get = lambda _depsgraph: copy if evaluated else found
     return found
 
@@ -126,12 +126,12 @@ class ReaderTests(unittest.TestCase):
         bolt = obj("Bolt", "MESH", mesh=mesh(ebony))
         frame = obj("Frame", collection=collection("Outer", obj("Mount", collection=collection("Inner", bolt))))
         before = view(frame)
-        names = {ebony.as_pointer(): "Ebony", red.as_pointer(): "Red"}
+        names = {ebony.session_uid: "Ebony", red.session_uid: "Red"}
         self.assertEqual(check.judge(before, before, frame, {ebony: red}, names, {}),
                          "3 of its collection 'Outer' (Mount) collection 'Inner' (Bolt) faces show Ebony where Red "
                          "belongs")
         self.assertIsNone(check.judge(before, before, frame, {}, names, {}))
-        self.assertEqual(check.materials(before, frame), {ebony.as_pointer()})
+        self.assertEqual(check.materials(before, frame), {ebony.session_uid})
 
     def test_each_object_is_read_once_and_compared_once_however_many_paths_reach_it(self):
         ebony, red = material("Ebony"), material("Red")
@@ -198,7 +198,7 @@ class ReferenceTests(unittest.TestCase):
         def layer(collection_, exclude=False, children=()):
             return SimpleNamespace(collection=collection_, exclude=exclude, children=list(children))
         master = SimpleNamespace(objects=[], hide_render=False)
-        for children, expected in (([layer(kept)], {tile.as_pointer()}), ([layer(kept, exclude=True)], set()),
+        for children, expected in (([layer(kept)], {tile.session_uid}), ([layer(kept, exclude=True)], set()),
                                    ([layer(SimpleNamespace(objects=[], hide_render=True), children=[layer(kept)])],
                                     set())):
             self.assertEqual(reach.rendered(SimpleNamespace(layer_collection=layer(master, children=children))),
@@ -324,7 +324,7 @@ class AllowListTests(unittest.TestCase):
                             (driver(kind="TRANSFORMS", target=None, driver_type="SCRIPTED", expression=False),
                              "a Python expression"),
                             (driver(kind="TRANSFORMS", target=None, driver_type="SCRIPTED"), None)):
-            why = reach._reads(found, owner, {body.as_pointer()})
+            why = reach._reads(found, owner, {body.session_uid})   # ``ids``: session numbers.
             self.assertTrue(why is None if says is None else says in why, (says, why))
 
     def test_only_renders_showing_each_slots_material_the_standard_way_are_allowed(self):

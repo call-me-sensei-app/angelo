@@ -7,6 +7,7 @@ Undo and staleness are covered by test_blender_visibility.py in the compiled app
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+from suite_isolation import next_session_uid  # Stub session ids: never reused (suite_isolation).
 
 import sys
 import unittest
@@ -142,7 +143,7 @@ class Item:
 
     def __init__(self, name, exclude, linked=False, previously=False):
         self.collection = SimpleNamespace(name=name, hide_viewport=False, hide_render=False, hide_select=False,
-                                          library=object() if linked else None, session_uid=id(self))
+                                          library=object() if linked else None, session_uid=next_session_uid())
         self._exclude, self.previously, self.hide_viewport, self.children = exclude, previously, False, []
 
     @property

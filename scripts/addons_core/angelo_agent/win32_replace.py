@@ -39,6 +39,36 @@ class Unsupported(OSError):
     """The rename could not use POSIX semantics here: the caller replaces classically."""
 
 
+class CloseUnproved(OSError):
+    """An owned native replacement handle has no proved close outcome."""
+
+
+class CheckedReplace:
+    """Opt-in ownership for a transaction that must prove native handle closure."""
+    def __init__(self):
+        self._pending = self._handle = None
+        self.staging = None  # The registry's temporary descriptor until its checked close.
+
+    @property
+    def uncertain(self):
+        return self._pending is not None or self.staging is not None
+
+    def replace(self, source, target):
+        if self.uncertain:
+            raise CloseUnproved("The Windows replacement owner is unproved")
+        try:
+            _posix(os.fspath(source), os.fspath(target), self)
+        except Unsupported:
+            # MoveFileExW through os.replace owns no separate caller HANDLE.
+            self._pending = (source, target)
+            try:
+                _classic(source, target)
+            except OSError:
+                self._pending = None
+                raise
+            self._pending = None
+
+
 def replace(source, target):
     """Replace ``target`` with ``source`` (module docstring). Raises ``PermissionError`` as ``os.replace`` does when a
     handle without delete sharing holds either file."""
@@ -52,19 +82,40 @@ def replace(source, target):
             _logged = True
             print("Angelo: files are replaced without POSIX semantics here (%s); a reader holding one open "
                   "delays its save" % error, file=sys.stderr)
-    os.replace(source, target)
+    _classic(source, target)
     last = CLASSIC
 
 
-def _posix(source, target):
+def _classic(source, target):
+    os.replace(source, target)
+
+
+def _posix(source, target, owner=None):
     """The POSIX-semantics rename of ``source`` over ``target``; ``Unsupported`` where it cannot be used."""
     import ctypes
     api = _bind()
     if api is None:
         raise Unsupported("no SetFileInformationByHandle")
+    if owner is not None:
+        info = rename_info(os.path.abspath(target))
+        owner._pending = (api, source, target, info)
     handle = api.create(source, _DELETE, _SHARE_ALL, None, _OPEN_EXISTING, _OPEN_REPARSE_POINT, None)
     if handle is None or handle == api.invalid:
+        if owner is not None:
+            owner._pending = None
         _raise(api.last_error(), source, target, opening=True)
+    if owner is not None:
+        owner._handle = handle
+        renamed = api.set_info(handle, _FILE_RENAME_INFO_EX, ctypes.byref(info), ctypes.sizeof(info))
+        code = api.last_error() if not renamed else None
+        if code == 997:  # ERROR_IO_PENDING with a synchronous source is unproved.
+            raise OSError(errno.EIO, "The Windows replacement outcome is unproved", source)
+        if not api.close(handle):
+            raise CloseUnproved(errno.EIO, "The Windows replacement handle close is unproved", source)
+        owner._handle = owner._pending = None
+        if code is not None:
+            _raise(code, source, target)
+        return
     try:
         info = rename_info(os.path.abspath(target))
         if not api.set_info(handle, _FILE_RENAME_INFO_EX, ctypes.byref(info), ctypes.sizeof(info)):
@@ -120,6 +171,7 @@ def _bind():
         set_info.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
         set_info.restype = wintypes.BOOL
         kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel32.CloseHandle.restype = wintypes.BOOL
         _api = SimpleNamespace(create=create, set_info=set_info, close=kernel32.CloseHandle,
                                last_error=ctypes.get_last_error, invalid=ctypes.c_void_p(-1).value)
     return _api

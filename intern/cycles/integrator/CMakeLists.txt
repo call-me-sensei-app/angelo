@@ -11,6 +11,7 @@ set(INC_SYS
 
 set(SRC
   adaptive_sampling.cpp
+  denoise_early_stop.cpp
   denoiser.cpp
   denoiser_dlss.cpp
   denoiser_gpu.cpp
@@ -36,6 +37,7 @@ set(SRC
 
 set(SRC_HEADERS
   adaptive_sampling.h
+  denoise_early_stop.h
   denoiser.h
   denoiser_dlss.h
   denoiser_gpu.h

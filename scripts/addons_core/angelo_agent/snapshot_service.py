@@ -38,7 +38,7 @@ def _key(root):
 def start(root):
     key = _key(root)
     if key not in _workers:
-        worker = SnapshotWorker(key)
+        worker = SnapshotWorker(key, main_thread_refresh=True)
         try:
             worker.start()
         except RuntimeError as error:   # No thread for it: not running, so snapshots stay full copies (docstring);
@@ -71,6 +71,9 @@ def after_capture(controller, record):
     try:
         worker.submit_ingest(controller.checkpoints.session_id, record["id"], notify=controller.state["id"])
     except Exception as error:  # The full copy remains a valid snapshot.
+        from . import checkpoint_pack_pending
+        checkpoint_pack_pending.clear(controller.checkpoints.root, controller.checkpoints.session_id,
+                                      record["id"], ignore_errors=True)
         print("Angelo snapshot ingestion was not queued:", error)
         return False
     return True
@@ -92,7 +95,25 @@ def request_maintenance(ui, notify=None):
     for root, worker in _workers.items():
         policies = CheckpointPolicyStore(root)
         policy = policies.load()
-        worker.submit_maintenance(policy, refs, _watermark(root), notify, paused=bool(policies.error))
+        worker.submit_maintenance(policy, refs, _watermark(root), notify,
+                                  paused=bool(policies.error), _from_store=True)
+
+
+def _refresh_maintenance(ui, worker, notify, *, attempts=0, generation=None, wake_recovery=True):
+    """Collect fresh policy and protection on the main thread before submitting maintenance."""
+    refs = protected_snapshot_refs(ui._controllers.values())
+    policies = CheckpointPolicyStore(worker.root)
+    policy = policies.load()
+    worker.submit_maintenance(policy, refs, _watermark(worker.root), notify,
+                              paused=bool(policies.error), _attempts=attempts,
+                              _from_generation=generation, _from_store=True,
+                              _wake_recovery=wake_recovery)
+
+
+def _retry_maintenance(ui, worker, event):
+    """Collect fresh policy and protection on the main thread before retrying retention."""
+    _refresh_maintenance(ui, worker, event.get("notify"),
+                         attempts=event["attempts"], generation=event["generation"])
 
 
 def _size(value):
@@ -127,10 +148,29 @@ _REMOVED = {
                       "project's latest git commit. Their Restore links now show as unavailable; limits are in Snapshot "
                       "Settings."),
 }
+# Count-only sentences for interrupted batches, where an older snapshot may survive.
+_REMOVED_INTERRUPTED = {
+    True: n_(  # i18n: pending locale/angelo catalog refresh
+        "Snapshot limit applied: removed one snapshot ({size}). Its Restore link now shows as "
+        "unavailable; limits are in Snapshot Settings."),
+    False: n_(  # i18n: pending locale/angelo catalog refresh
+        "Snapshot limit applied: removed {count} snapshots ({size}). Their Restore links now "
+        "show as unavailable; limits are in Snapshot Settings."),
+}
 _PROTECTED = {True: n_("Snapshots remain over the limit ({limits}) because one snapshot is protected: an active request, "
                        "a safety snapshot or a file restore still needs it."),
               False: n_("Snapshots remain over the limit ({limits}) because {count} snapshots are protected: active "
                         "requests, safety snapshots or file restores still need them.")}
+_UNRECLAIMED = n_(  # i18n: pending locale/angelo catalog refresh
+    "Snapshots remain over the limit ({limits}) because {size} of unreclaimed snapshot data "
+    "could not be removed automatically.")
+
+
+def _unmet_reason(summary):
+    unreclaimed = summary.get("remaining_unavailable_bytes", 0)
+    if unreclaimed > 0 and (not summary["protected"] or summary.get("pressure_budget_met")):
+        return "unreclaimed"
+    return "protected"
 
 
 def notice_text(event):
@@ -154,11 +194,17 @@ def notice_text(event):
     lines = []
     if summary["removed"]:
         count = len(summary["removed"])
-        lines.append(Text(_REMOVED[count == 1, bool(summary.get("preferred"))], count=count,
-                          size=_size(summary.get("released_bytes", 0))))
-    if not summary["budget_met"]:
-        protected = len(summary["protected"])
-        lines.append(Text(_PROTECTED[protected == 1], limits=_limits(summary), count=protected))
+        template = (_REMOVED_INTERRUPTED[count == 1]
+                    if summary.get("interrupted") or summary.get("aborted")
+                    else _REMOVED[count == 1, bool(summary.get("preferred"))])
+        lines.append(Text(template, count=count, size=_size(summary.get("released_bytes", 0))))
+    if not summary["budget_met"] and not summary.get("budget_deferred"):
+        if _unmet_reason(summary) == "unreclaimed":
+            lines.append(Text(_UNRECLAIMED, limits=_limits(summary),
+                              size=_size(summary.get("remaining_unavailable_bytes", 0))))
+        else:
+            protected = len(summary["protected"])
+            lines.append(Text(_PROTECTED[protected == 1], limits=_limits(summary), count=protected))
     return lines[0] if len(lines) == 1 else " ".join(lines) or None
 
 
@@ -170,7 +216,10 @@ def _signature(event):
         return ("paused" if summary.get("paused") else "blocked",)
     if summary["removed"]:
         return None  # Every removal is reported.
-    return ("unmet", tuple(sorted(item["ref"] for item in summary["protected"])))
+    reason = _unmet_reason(summary)
+    if reason == "unreclaimed":
+        return ("unmet", reason, summary.get("remaining_unavailable_bytes", 0))
+    return ("unmet", reason, tuple(sorted(item["ref"] for item in summary["protected"])))
 
 
 def _post(ui, event, text):
@@ -178,6 +227,8 @@ def _post(ui, event, text):
     if signature is not None:
         if signature in _shown:
             return
+        if signature[0] == "unmet":
+            _shown.difference_update(item for item in tuple(_shown) if item[0] == "unmet")
         _shown.add(signature)
     controller = ui._controllers.get(event.get("notify")) or getattr(ui, "_controller", None)
     if controller is not None:
@@ -198,6 +249,12 @@ def pump(ui):
                 event = worker.events.get_nowait()
             except queue.Empty:
                 break
+            if event["kind"] == "retry_maintenance":
+                _retry_maintenance(ui, worker, event)
+                continue
+            if event["kind"] == "replan_maintenance":
+                _refresh_maintenance(ui, worker, event.get("notify"), wake_recovery=False)
+                continue
             if event["kind"] in {"ingested", "recovered"}:
                 if event["kind"] == "recovered" or not event["stats"].get("skipped"):
                     request_maintenance(ui, event.get("notify"))

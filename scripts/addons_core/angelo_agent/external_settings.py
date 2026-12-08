@@ -29,6 +29,13 @@ def _chosen(app, found):
     return notice("'{app}' chose {model} ({connection} · Subscription) for this conversation.", **fields)
 
 
+def asks(payload):
+    """What ``choose`` acts on in ``payload``: ``(model, effort, approval)``. The one test of what a settings command
+    changes, so the organization's look-only check (``app_policy.settings_change``) can never miss one: an empty effort
+    resets it to the model's default (break-it review 1ba66edb0e0, S1)."""
+    return bool(payload.get("model")), "effort" in payload, bool(payload.get("approval"))
+
+
 def choose(env, controller, app, payload):
     """Apply the app's model, effort and approval choices (``_settings``, ``angelo_send``); (notice rows, what the
     person is needed for or None, (code, message) of a refusal or None)."""
@@ -36,8 +43,9 @@ def choose(env, controller, app, payload):
     from .chat_settings import clean_options, selected_model
     from .ui_text import notice
     changed, needs = [], None
+    model, effort, approval = asks(payload)
     try:
-        if payload.get("model"):
+        if model:
             choices = env.models(controller)
             wanted = payload.get("connection") or ""
             found = next((m for m in choices if m.get("id") == payload["model"]
@@ -47,7 +55,7 @@ def choose(env, controller, app, payload):
                                        "angelo_settings for the list")
             env.choose_model(controller, found["id"], found.get("connection_id") or "")
             changed.append(_chosen(app, found))
-        if "effort" in payload:
+        if effort:
             offered = effort_choices(selected_model(controller))
             if payload["effort"] and payload["effort"] not in offered:
                 return changed, None, ("invalid", "This model offers effort " + (", ".join(offered) or "none"))
@@ -56,9 +64,9 @@ def choose(env, controller, app, payload):
                            if payload["effort"] else notice("'{app}' set reasoning effort to the model's default.",
                                                             app=app))
         current = clean_options(controller.state.get("options"))["approval"]
-        if payload.get("approval") and payload["approval"] == current:
+        if approval and payload["approval"] == current:
             pass   # Already so: nothing changes.
-        elif payload.get("approval"):
+        elif approval:
             if payload["approval"] in NARROWER and STRICTNESS[payload["approval"]] > STRICTNESS.get(current, 0):
                 controller.set_options(approval=payload["approval"])
                 changed.append(notice("'{app}' set this conversation to Ask before changes.", app=app)

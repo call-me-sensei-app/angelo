@@ -102,9 +102,9 @@ def layout_drawn():
 def button_rects():
     """{name: [x0, x1]} window pixels of the top bar's Chat, Studio and Flows as top_bar_fit recorded them."""
     from angelo_agent import chat_toggle, top_bar_fit
-    left, _right, _bottom = chat_toggle.anchors[window().as_pointer()]
+    left, _right, _bottom = chat_toggle.anchors[window().session_uid]
     rects, x = {}, left
-    for name, (_label, units, unit) in top_bar_fit.widths[window().as_pointer()].items():
+    for name, (_label, units, unit) in top_bar_fit.widths[window().session_uid].items():
         rects[name] = [round(x), round(x + units * unit)]
         x += units * unit
     return rects
@@ -126,8 +126,8 @@ def flows_button_point():
     """Inside Flows: Chat, Studio and Flows follow each other from Chat's left edge (chat_toggle.anchors), each as
     wide as top_bar_fit recorded it."""
     from angelo_agent import chat_toggle, top_bar_fit
-    left, _right, bottom = chat_toggle.anchors[window().as_pointer()]
-    fitted = top_bar_fit.widths[window().as_pointer()]
+    left, _right, bottom = chat_toggle.anchors[window().session_uid]
+    fitted = top_bar_fit.widths[window().session_uid]
     x = left
     for each in ("chat", "studio", "flows"):
         _, units, unit = fitted[each]
@@ -219,8 +219,8 @@ def menu_tiles(px, region):
 
 def menu_region():
     from angelo_agent import flow_menu
-    w = next(x for x in windows() if x.as_pointer() == flow_menu._open["window"])
-    area = next(a for a in w.screen.areas if a.as_pointer() == flow_menu._open["area"])
+    w = next(x for x in windows() if x.session_uid == flow_menu._open["window"])
+    area = next(a for a in w.screen.areas if a.session_uid == flow_menu._open["area"])
     return w, next(r for r in area.regions if r.type == 'WINDOW')
 
 
@@ -320,7 +320,7 @@ def tick():
         if phase == "flow_window":
             target = flow_open.flow_window(windows())
             area = target.screen.areas[0] if target else None
-            if not wait(phase, lambda: area is not None and (flow_window._bars.get(area.as_pointer()) or {}).get("drawn")):
+            if not wait(phase, lambda: area is not None and (flow_window._bars.get(area.session_uid) or {}).get("drawn")):
                 return .2
             # The graph is framed by flow_open.frame_when_drawn's own timer once the window and nodes are drawn: wait
             # for the framing itself (qa_flow_view), never a fixed 0.6 s a loaded machine outlasted (1.0.8).
@@ -332,7 +332,7 @@ def tick():
             space = area.spaces.active
             checks["a_template_row_opens_its_flow_in_its_own_window"] = not flow_menu.is_open() and bool(
                 space.node_tree and len(space.node_tree.nodes) == 4)
-            drawn = flow_window._bars[area.as_pointer()]["drawn"]
+            drawn = flow_window._bars[area.session_uid]["drawn"]
             path = capture("flow-menu-2-flow-window.png", target)
             px = pixels(path)
             region = next(r for r in area.regions if r.type == 'WINDOW')
@@ -360,7 +360,7 @@ def tick():
                 state["measured"]["flow_window"]["tab_zones"] = marks
                 from angelo_agent import chrome_guard   # Why chrome shows: its flags, its regions, the guard's record.
                 state["measured"]["flow_window"]["chrome"] = {
-                    "flags": chrome_guard.shown(area), "guarded": space.as_pointer() in chrome_guard.guarded,
+                    "flags": chrome_guard.shown(area), "guarded": chrome_guard._space_key(area) in chrome_guard.guarded,
                     "undone": len(chrome_guard.undone), "owned": bool(area.angelo_owned),
                     "regions": {r.type: r.width for r in area.regions if r.type in {'UI', 'TOOLS', 'HEADER'}}}
                 checks["no_region_toggle_arrows"] = all(m < 0.02 for m in marks.values())
@@ -408,7 +408,7 @@ def tick():
             texts = [n for n in space.node_tree.nodes if n.bl_idname == "ANGELO_FlowTextNode"]
             checks["its_text_row_adds_a_text_step"] = len(space.node_tree.nodes) == state["nodes_before"] + 1 and bool(texts)
             capture("flow-menu-4-step-added.png", target)
-            drawn = flow_window._bars[target.screen.areas[0].as_pointer()]["drawn"]
+            drawn = flow_window._bars[target.screen.areas[0].session_uid]["drawn"]
             region = next(r for r in target.screen.areas[0].regions if r.type == 'WINDOW')
             run = drawn["rects"]["run"]
             press(*qa_hit.point(qa_hit.PIXELS, region, run), target)
@@ -423,7 +423,7 @@ def tick():
             checks["run_all_reaches_the_flows_run"] = expected in state.get("bar_actions", [])
             key('ESC', flow_open.flow_window(windows()))   # Whatever Run all showed (no account: nothing runs).
             target = flow_open.flow_window(windows())
-            drawn = flow_window._bars[target.screen.areas[0].as_pointer()]["drawn"]
+            drawn = flow_window._bars[target.screen.areas[0].session_uid]["drawn"]
             region = next(r for r in target.screen.areas[0].regions if r.type == 'WINDOW')
             press(*qa_hit.point(qa_hit.PIXELS, region, drawn["link"]), target)
             state["phase"] = "studio"

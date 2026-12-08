@@ -16,9 +16,15 @@
  * preview or thumbnail, shader compilation, a clip prefetch, a sound wave) is not work; every
  * other job is, so a job nobody thought about stops the restart rather than being lost.
  *
- * `running_scene_jobs` answers a different question with its own switch, built the same way:
+ * `running_scene_jobs` answers a different question with its own switch, built the same way
+ * (#WM_jobs_type_evaluates_document, `wm_jobs_document.cc`, shared with the scene preview's set-up):
  * does a running job evaluate the document's scene, or write document data, on its own thread?
  * The parallel sessions' live view and bindings then leave the scene alone (`scene_jobs.py`).
+ * One job type mixes both answers: `RENDER_PREVIEW` is a scene or pose preview drawing or
+ * evaluating a document depsgraph as well as a material, world or object preview rendering copies
+ * in a Main of its own. `document_previews` tells them apart
+ * (#ED_preview_document_depsgraph_jobs), for a caller that would otherwise refuse on every
+ * material preview (Bake Maps' admission, `bake_maps_writers.py`).
  *
  * `catalogs_unsaved` is the check Blender's own quit dialog makes
  * (`AS_asset_library_has_any_unsaved_catalogs`). Saving the .blend file writes the loaded
@@ -35,6 +41,8 @@
 #include "BKE_main.hh"
 
 #include "AS_asset_library.hh"
+
+#include "ED_render.hh"
 
 #include "WM_api.hh"
 
@@ -168,81 +176,6 @@ JobClass classify(const eWM_JobType type)
   return {"UNKNOWN", JobWork::Task};
 }
 
-/**
- * Whether a job of this type evaluates the document's scene on its own thread (a depsgraph of it,
- * its frames), or writes document data the main thread's evaluation reads. An evaluation on the
- * main thread meanwhile would race it, so the parallel sessions' live view waits, and a binding
- * does not settle (`scene_jobs.py`). A job that only reads original data (a listing, a texture
- * cache, a proxy build), or that evaluated its own copy before its thread started, does not race
- * one. No `default`: a new type is a build error until it is listed; unsure is true.
- */
-bool evaluates_document(const eWM_JobType type)
-{
-  switch (type) {
-    case WM_JOB_TYPE_ANY:
-      return false; /* A query wildcard, never a job's own type. */
-
-    /* Files, listings and caches of their own, or the document's data read only. */
-    case WM_JOB_TYPE_LOAD_PREVIEW:
-    case WM_JOB_TYPE_FILESEL_READDIR:
-    case WM_JOB_TYPE_ASSET_LIBRARY_LOAD:
-    case WM_JOB_TYPE_ASSET_LIBRARY_GLOBAL_LISTING_LOAD:
-    case WM_JOB_TYPE_CLIP_BUILD_PROXY:
-    case WM_JOB_TYPE_CLIP_PREFETCH:
-    case WM_JOB_TYPE_SEQ_BUILD_PROXY:
-    case WM_JOB_TYPE_SEQ_BUILD_PREVIEW:
-    case WM_JOB_TYPE_SHADER_COMPILATION:
-    case WM_JOB_TYPE_STUDIOLIGHT:
-    case WM_JOB_TYPE_FSMENU_BOOKMARK_VALIDATE:
-    case WM_JOB_TYPE_SEQ_DRAW_THUMBNAIL:
-    case WM_JOB_TYPE_SEQ_DRAG_DROP_PREVIEW:
-    case WM_JOB_TYPE_GENERATE_TEXTURE_CACHE:
-      return false;
-    /* Evaluates its own compositor depsgraph in its init callback, on the main thread; its thread
-     * composites that evaluated copy (`node_compositor_job.cc`). */
-    case WM_JOB_TYPE_COMPOSITE:
-      return false;
-    /* Remeshes a copy of the mesh made on the main thread before its thread starts; the result is
-     * written on the main thread when it ends (`object_retopology.cc`). */
-    case WM_JOB_TYPE_RETOPOLOGY:
-      return false;
-
-    /* Material and world previews render copies in their own Main, but scene and pose (action)
-     * previews draw, and pose ones evaluate, the view layer's own depsgraph on the job's thread
-     * (`render_preview.cc`, `scene_preview_render`, `action_preview_render`). */
-    case WM_JOB_TYPE_RENDER_PREVIEW:
-      return true;
-    /* The bake fills the cache the modifier's evaluation reads (`ocean_bake_exec` sets it first). */
-    case WM_JOB_TYPE_OBJECT_SIM_OCEAN:
-      return true;
-    case WM_JOB_TYPE_RENDER:
-    case WM_JOB_TYPE_OBJECT_SIM_FLUID:
-    case WM_JOB_TYPE_OBJECT_BAKE_TEXTURE:
-    case WM_JOB_TYPE_OBJECT_BAKE:
-    case WM_JOB_TYPE_POINTCACHE:
-    case WM_JOB_TYPE_DPAINT_BAKE:
-    case WM_JOB_TYPE_ALEMBIC_EXPORT:
-    case WM_JOB_TYPE_USD_EXPORT:
-    case WM_JOB_TYPE_LIGHT_BAKE:
-    case WM_JOB_TYPE_LINEART:
-    case WM_JOB_TYPE_CALCULATE_SIMULATION_NODES:
-    case WM_JOB_TYPE_BAKE_GEOMETRY_NODES:
-      return true; /* Evaluate the document's scene, often frame by frame. */
-    case WM_JOB_TYPE_ALEMBIC_IMPORT:
-    case WM_JOB_TYPE_USD_IMPORT:
-    case WM_JOB_TYPE_CLIP_TRACK_MARKERS:
-    case WM_JOB_TYPE_CLIP_SOLVE_CAMERA:
-    case WM_JOB_TYPE_QUADRIFLOW_REMESH:
-    case WM_JOB_TYPE_TRACE_IMAGE:
-    case WM_JOB_TYPE_UV_PACK:
-      return true; /* Write document data (new objects, tracks, meshes, strokes, UVs). */
-    case WM_JOB_TYPE_SOUND_MIXDOWN:
-      return true; /* Mixes the scene's own audio scene, which its evaluation updates. */
-  }
-  /* Not an enumerator (no job is created with one): fail closed. */
-  return true;
-}
-
 #if defined(__clang__)
 #  pragma clang diagnostic pop
 #elif defined(__GNUC__)
@@ -304,7 +237,7 @@ PyObject *work_running_scene_jobs(PyObject * /*self*/, PyObject * /*args*/)
                                        nullptr;
   for (int value = WM_JOB_TYPE_ANY + 1; wm != nullptr && value <= LAST_JOB_TYPE; value++) {
     const eWM_JobType type = eWM_JobType(value);
-    if (!evaluates_document(type) || !WM_jobs_has_running(wm, nullptr, type)) {
+    if (!WM_jobs_type_evaluates_document(type) || !WM_jobs_has_running(wm, nullptr, type)) {
       continue;
     }
     PyObject *name = PyUnicode_FromString(classify(type).name);
@@ -318,6 +251,14 @@ PyObject *work_running_scene_jobs(PyObject * /*self*/, PyObject * /*args*/)
   PyObject *result = PyList_AsTuple(found);
   Py_DECREF(found);
   return result;
+}
+
+PyObject *work_document_previews(PyObject * /*self*/, PyObject * /*args*/)
+{
+  if (!require_main_thread()) {
+    return nullptr;
+  }
+  return PyBool_FromLong(ED_preview_document_depsgraph_jobs());
 }
 
 PyObject *work_catalogs_unsaved(PyObject * /*self*/, PyObject * /*args*/)
@@ -356,6 +297,12 @@ PyMethodDef methods[] = {
      "waits to run, whoever started it, and evaluates the document's scene on its own thread or "
      "writes document data its evaluation reads: an evaluation on the main thread now would race "
      "it."},
+    {"document_previews",
+     work_document_previews,
+     METH_NOARGS,
+     "document_previews(): whether a RENDER_PREVIEW job that runs or waits to run draws or "
+     "evaluates a document depsgraph on its thread (a scene's or a pose's preview). Material, "
+     "world, object and other previews render copies in a Main of their own and are not counted."},
     {"catalogs_unsaved",
      work_catalogs_unsaved,
      METH_NOARGS,

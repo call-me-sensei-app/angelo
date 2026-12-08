@@ -4,7 +4,7 @@
 
 /** \file
  * Installing the pipeline gates (bpy_angelo_guard_confine_wrap_pipeline.cc): on a module's functions, a class's
- * methods (and every subclass that overrides them), or a static type's `tp_init`/`tp_new` slot; when the library's
+ * methods (and every subclass that overrides them), or a static type's `tp_init`/`tp_new` slot (pipeline_slots.cc); when the library's
  * extension module is made (`_imp` wrapped on top of the confinement's own wrappers) and for modules loaded before
  * the confinement.
  */
@@ -22,107 +22,29 @@
 namespace blender::angelo_guard {
 
 /* -------------------------------------------------------------------- */
-/** \name Static types' slots (`tp_init`, `tp_new`)
- * \{ */
-
-static constexpr int SLOT_GATES = 8;
-static Gate *slot_gates[SLOT_GATES];
-static int slot_count = 0;
-
-static PyObject *with_first(PyObject *first, PyObject *args)
-{
-  PyObject *full = PyTuple_New(PyTuple_GET_SIZE(args) + 1);
-  if (full != nullptr) {
-    PyTuple_SET_ITEM(full, 0, Py_NewRef(first));
-    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(args); i++) {
-      PyTuple_SET_ITEM(full, i + 1, Py_NewRef(PyTuple_GET_ITEM(args, i)));
-    }
-  }
-  return full;
-}
-
-static bool slot_refused(Gate &gate, PyObject *first, PyObject *args, PyObject *kwargs)
-{
-  if (!confined_now()) {
-    return false;
-  }
-  PyObject *full = with_first(first, args);
-  PyObject *call_kwargs = Py_XNewRef(kwargs);
-  const bool refused = full == nullptr || gate_check(gate, &full, &call_kwargs) != 0;
-  Py_XDECREF(full);
-  Py_XDECREF(call_kwargs);
-  return refused;
-}
-
-template<int I> static int init_trampoline(PyObject *self, PyObject *args, PyObject *kwargs)
-{
-  Gate &gate = *slot_gates[I];
-  return slot_refused(gate, self, args, kwargs) ? -1 : ((initproc)gate.slot)(self, args, kwargs);
-}
-
-template<int I> static PyObject *new_trampoline(PyTypeObject *type, PyObject *args, PyObject *kwargs)
-{
-  Gate &gate = *slot_gates[I];
-  return slot_refused(gate, (PyObject *)type, args, kwargs) ? nullptr :
-                                                              ((newfunc)gate.slot)(type, args, kwargs);
-}
-
-template<int... I> struct Trampolines {
-  static constexpr initproc inits[] = {init_trampoline<I>...};
-  static constexpr newfunc news[] = {new_trampoline<I>...};
-};
-using SlotTrampolines = Trampolines<0, 1, 2, 3, 4, 5, 6, 7>;
-
-static bool install_slot(Gate &gate, PyTypeObject *type)
-{
-  const bool init = gate.kind == Kind::Init;
-  void *current = init ? (void *)type->tp_init : (void *)type->tp_new;
-  for (int i = 0; i < slot_count; i++) {
-    if (current == (init ? (void *)SlotTrampolines::inits[i] : (void *)SlotTrampolines::news[i])) {
-      return true; /* Gated already. */
-    }
-  }
-  if (slot_count == SLOT_GATES || current == nullptr) {
-    return false;
-  }
-  const int index = slot_count++;
-  note_install_site(gate.module); /* The module that defines it: never made again while confined. */
-  slot_gates[index] = &gate;
-  gate.slot = current;
-  if (init) {
-    type->tp_init = SlotTrampolines::inits[index];
-  }
-  else {
-    type->tp_new = SlotTrampolines::news[index];
-  }
-  PyType_Modified(type);
-  return true;
-}
-
-/** \} */
-
-/* -------------------------------------------------------------------- */
 /** \name Installing the gates
  * \{ */
 
 /** Gates made at install for every class a wildcard row or a subclass reaches (stable addresses). */
-static std::deque<Gate> &made_gates()
+std::deque<Gate> &made_gates()
 {
   static std::deque<Gate> gates_made;
   return gates_made;
 }
 
-static bool install_on_type(Gate &gate, PyTypeObject *type);
 
 static void install_on_subclasses(const Gate &gate, PyTypeObject *type)
 {
-  PyObject *subclasses = PyObject_CallMethod((PyObject *)type, "__subclasses__", nullptr);
+  /* `type`'s own `__subclasses__`, never one a script set on the class's metaclass to hide a subclass. */
+  PyObject *own = PyType_GetDict(&PyType_Type); /* A static builtin type's tp_dict is null since 3.12. */
+  PyObject *listing = own ? PyDict_GetItemString(own, "__subclasses__") : nullptr; /* Borrowed. */
+  PyObject *subclasses = listing ? PyObject_CallOneArg(listing, (PyObject *)type) : nullptr;
+  Py_XDECREF(own);
   for (Py_ssize_t i = 0; subclasses && PyList_Check(subclasses) && i < PyList_GET_SIZE(subclasses); i++) {
     PyTypeObject *subclass = (PyTypeObject *)PyList_GET_ITEM(subclasses, i);
     PyObject *own = subclass->tp_dict ? PyDict_GetItemString(subclass->tp_dict, gate.name) : nullptr;
     if (own != nullptr && !gated(own)) {
-      made_gates().push_back(gate);
-      install_on_type(made_gates().back(), subclass);
+      install_on_type(made_copy(gate), subclass);
     }
     else {
       install_on_subclasses(gate, subclass);
@@ -133,7 +55,7 @@ static void install_on_subclasses(const Gate &gate, PyTypeObject *type)
 }
 
 /** Whether the gate is on `type` now (put there, or there already). */
-static bool install_on_type(Gate &gate, PyTypeObject *type)
+bool install_on_type(Gate &gate, PyTypeObject *type)
 {
   const bool heap = (type->tp_flags & Py_TPFLAGS_HEAPTYPE) != 0;
   if (gate.kind == Kind::New || (gate.kind == Kind::Init && !heap)) {
@@ -159,11 +81,7 @@ static bool install_on_type(Gate &gate, PyTypeObject *type)
   else {
     original = PyInstanceMethod_Check(raw) ? Py_NewRef(PyInstanceMethod_GET_FUNCTION(raw)) : Py_NewRef(raw);
   }
-  PyObject *object = original ? gate_object_new(gate) : nullptr;
-  PyObject *held = object == nullptr               ? nullptr :
-                   gate.kind == Kind::Static      ? PyStaticMethod_New(object) :
-                   gate.kind == Kind::ClassMethod ? PyClassMethod_New(object) :
-                                                    Py_NewRef(object);
+  PyObject *held = original ? class_entry(gate, original) : nullptr;
   if (held != nullptr) {
     Py_XSETREF(gate.original, Py_NewRef(original));
     Py_XSETREF(gate.raw, Py_NewRef(raw));
@@ -178,7 +96,6 @@ static bool install_on_type(Gate &gate, PyTypeObject *type)
   }
   const bool done = held != nullptr && gated(PyDict_GetItemString(type->tp_dict, gate.name));
   Py_XDECREF(held);
-  Py_XDECREF(object);
   Py_XDECREF(original);
   PyErr_Clear();
   install_on_subclasses(gate, type);
@@ -209,27 +126,41 @@ static PyObject *owner_type(PyObject *module, const char *owner)
 }
 
 /** Whether the gate is in `module` now. A multi-phase module has nothing in it until it is executed: then not yet. */
-static bool install_gate(Gate &gate, PyObject *module)
+bool install_gate(Gate &gate, PyObject *module)
 {
   if (gate.owner == nullptr) {
-    PyObject *original = PyObject_GetAttrString(module, gate.name);
+    /* A module function, or one of a submodule the module made (`Sub.function`: pybind11's def_submodule). */
+    const char *dot = strrchr(gate.name, '.');
+    PyObject *holder = Py_NewRef(module);
+    for (const char *start = gate.name; holder != nullptr && dot != nullptr && start < dot;) {
+      const char *end = strchr(start, '.');
+      const std::string part(start, size_t(end - start));
+      PyObject *next = PyObject_GetAttrString(holder, part.c_str());
+      Py_SETREF(holder, next != nullptr && PyModule_Check(next) ? next : (Py_XDECREF(next), nullptr));
+      start = end + 1;
+    }
+    const char *attribute = dot != nullptr ? dot + 1 : gate.name;
+    PyObject *original = holder != nullptr ? PyObject_GetAttrString(holder, attribute) : nullptr;
     PyErr_Clear();
     if (original == nullptr || Py_TYPE(original) == &gate_type) {
       const bool there = original != nullptr;
       Py_XDECREF(original);
+      Py_XDECREF(holder);
       return there;
     }
+    bool there = false;
     if (PyObject *object = gate_object_new(gate)) {
       Py_XSETREF(gate.original, Py_NewRef(original));
       Py_XSETREF(gate.object, Py_NewRef(object));
-      PyObject_SetAttrString(module, gate.name, object);
+      there = PyObject_SetAttrString(holder, attribute, object) == 0; /* Checked, as the class path is. */
       note_install_site(gate.module);
       replace_references(original, object); /* A package's copy (`from ._usdUtils import *`). */
       Py_DECREF(object);
     }
     Py_DECREF(original);
+    Py_DECREF(holder);
     PyErr_Clear();
-    return true;
+    return there;
   }
   if (strcmp(gate.owner, "*") == 0) {
     PyObject *names = PyModule_GetDict(module);
@@ -244,8 +175,7 @@ static bool install_gate(Gate &gate, PyObject *module)
       }
     }
     for (PyTypeObject *type : types) {
-      made_gates().push_back(gate);
-      install_on_type(made_gates().back(), type);
+      install_on_type(made_copy(gate), type);
     }
     return !types.empty();
   }
@@ -319,11 +249,18 @@ static void gate_module(const char *module_name, PyObject *module)
     return;
   }
   close_pxr(module_name, module);
-  const bool was_quiet = quiet;
-  quiet = true;
+  const bool was_quiet = quiet, was_installing = pipeline_installing;
+  quiet = pipeline_installing = true; /* The confinement's own changes: never journaled, nor refused by the seal. */
+  seal_ctypes(module); /* `_ctypes` under any name (bpy_angelo_guard_confine_ctypes.cc). */
+  special_capture(module, module_name); /* Before anything changes it: the judges' originals. */
+  bool gated = false;
   for (size_t i = 0; i < gate_count; i++) {
     Gate &gate = gates[i];
-    if (strcmp(gate.module, module_name) != 0 || gate.installed_in == module) {
+    if (strcmp(gate.module, module_name) != 0) {
+      continue;
+    }
+    gated = true;
+    if (gate.installed_in == module) {
       continue;
     }
     if (install_gate(gate, module)) {
@@ -331,7 +268,12 @@ static void gate_module(const char *module_name, PyObject *module)
     }
   }
   special_install(module, module_name);
+  refuse_unclassified(module, module_name); /* After the rows: what they don't judge and no audit allows. */
+  if (gated || colour_module_name(module_name)) { /* Every colour module's classes too (walked, default-deny). */
+    seal_module_classes(module, module_name);
+  }
   quiet = was_quiet;
+  pipeline_installing = was_installing;
   PyErr_Clear();
 }
 
@@ -362,6 +304,7 @@ static std::string module_name_of(PyObject *module)
 enum Hook { CREATE_DYNAMIC, EXEC_DYNAMIC, CREATE_BUILTIN, EXEC_BUILTIN, HOOKS };
 static const char *const hook_names[HOOKS] = {"create_dynamic", "exec_dynamic", "create_builtin", "exec_builtin"};
 static PyObject *hook_originals[HOOKS] = {};
+static PyObject *hook_wrappers[HOOKS] = {}; /* Each hook as published, held for the process. */
 
 static PyObject *hooked(PyObject *index, PyObject *args, PyObject *kwargs)
 {
@@ -419,8 +362,14 @@ static PyObject *hooked(PyObject *index, PyObject *args, PyObject *kwargs)
   }
   /* Single-phase modules are complete when made; multi-phase ones once executed. */
   PyObject *module = create ? result : first;
+  const size_t failed = colour_install_failures().size();
   if (module != nullptr && PyModule_Check(module)) {
     gate_module(create ? name.c_str() : module_name_of(module).c_str(), module);
+  }
+  if (colour_install_failures().size() > failed && confined_now()) { /* Never a module with a callable left open. */
+    Py_DECREF(result);
+    const std::string &failure = colour_install_failures().back();
+    return (refuse(install_failure_reason(failure), install_failure_detail(failure).c_str()), nullptr);
   }
   return result;
 }
@@ -431,35 +380,59 @@ static PyMethodDef hook_definition = {
 void install_hooks()
 {
   PyObject *imp = PyImport_ImportModule("_imp");
+  PyErr_Clear();
   for (int i = 0; imp != nullptr && i < HOOKS; i++) {
-    if (hook_originals[i] != nullptr) {
-      continue;
-    }
     PyObject *current = PyObject_GetAttrString(imp, hook_names[i]);
-    PyObject *index = current ? PyLong_FromLong(i) : nullptr;
-    PyObject *wrapper = index ? PyCFunction_NewEx(&hook_definition, index, nullptr) : nullptr;
-    if (wrapper != nullptr) {
-      hook_originals[i] = Py_NewRef(current);
-      put_in("_imp", hook_names[i], wrapper, current);
+    PyErr_Clear();
+    if (current == nullptr || current == hook_wrappers[i]) {
+      Py_XDECREF(current);
+      continue; /* Published already, or nothing to hook (the check below fails it). */
     }
-    Py_XDECREF(wrapper);
-    Py_XDECREF(index);
-    Py_XDECREF(current);
+    if (hook_wrappers[i] == nullptr) {
+      PyObject *index = PyLong_FromLong(i);
+      hook_wrappers[i] = index ? PyCFunction_NewEx(&hook_definition, index, nullptr) : nullptr; /* Held. */
+      Py_XDECREF(index);
+      if (hook_wrappers[i] != nullptr) {
+        hook_originals[i] = Py_NewRef(current);
+      }
+    }
+    /* Published over the original only: anything else in its place stays unhooked, and fails below. */
+    if (hook_wrappers[i] != nullptr && current == hook_originals[i]) {
+      put_in("_imp", hook_names[i], hook_wrappers[i], current);
+    }
+    Py_DECREF(current);
+  }
+  PyErr_Clear();
+  /* Installed means the live binding is the hook: a module made without it would be gated by nothing (a `_ctypes`
+   * made later, a pipeline library). */
+  for (int i = 0; i < HOOKS; i++) {
+    PyObject *live = imp != nullptr ? PyObject_GetAttrString(imp, hook_names[i]) : nullptr;
+    PyErr_Clear();
+    if (hook_wrappers[i] == nullptr || live != hook_wrappers[i]) {
+      pipeline_install_failed("_imp", "", hook_names[i]);
+    }
+    Py_XDECREF(live);
   }
   Py_XDECREF(imp);
-  PyErr_Clear();
 }
 
-/** Modules loaded before the confinement (the person used USD earlier in the session). */
+/** Modules loaded before the confinement (USD used earlier): each a row names, and every colour module. */
 void gate_loaded_modules()
 {
-  PyObject *modules = PyImport_GetModuleDict();
-  for (size_t i = 0; i < gate_count; i++) {
-    PyObject *module = PyDict_GetItemString(modules, gates[i].module); /* Borrowed. */
-    if (module != nullptr) {
-      gate_module(gates[i].module, module);
+  PyObject *modules = PyDict_Copy(PyImport_GetModuleDict()); /* A copy: gating may import. */
+  PyObject *key, *module;
+  Py_ssize_t position = 0;
+  while (modules != nullptr && PyDict_Next(modules, &position, &key, &module)) {
+    const char *name = PyUnicode_Check(key) ? PyUnicode_AsUTF8(key) : nullptr;
+    bool rows = colour_module_name(name);
+    for (size_t i = 0; name != nullptr && !rows && i < gate_count; i++) {
+      rows = strcmp(gates[i].module, name) == 0;
+    }
+    if (rows) {
+      gate_module(name, module);
     }
   }
+  Py_XDECREF(modules);
   PyErr_Clear();
 }
 

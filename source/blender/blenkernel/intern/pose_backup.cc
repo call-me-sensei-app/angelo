@@ -11,6 +11,7 @@
 #include <cstring>
 
 #include "BLI_listbase.hh"
+#include "BLI_vector.hh"
 
 #include "MEM_guardedalloc.h"
 
@@ -157,17 +158,88 @@ bool BKE_pose_backup_is_selection_relevant(const PoseBackup *pose_backup)
   return pose_backup->is_bone_selection_relevant;
 }
 
+/**
+ * Angelo: a group's entries put back exactly as backed up, at every depth: entries added since
+ * are removed, entries removed since come back, an entry whose type changed is replaced, existing
+ * direct `IDP_GROUP`s (such as an add-on's `PointerProperty` groups) are restored in place so RNA
+ * pointers to them stay valid, and other container/value types (including `IDP_IDPARRAY`, i.e.
+ * `CollectionProperty` backing storage, matching `IDP_SyncGroupValues`) are replaced from the
+ * backup copy — callers holding `CollectionProperty` item references must reacquire them after
+ * restore. Before, the shallow copy dropped a group made since (leaked), and entries added since
+ * (at the top or inside an existing nested group) kept their new values: an add-on property a
+ * pose blend set survived Cancel and leaked into the next partial preview.
+ */
+static void pose_backup_restore_entries(IDProperty *live, const IDProperty *backup)
+{
+  live->subtype = backup->subtype;
+  live->flag = backup->flag;
+
+  Vector<IDProperty *> added;
+  for (IDProperty &prop : live->data.group) {
+    if (IDP_GetPropertyFromGroup(backup, prop.name) == nullptr) {
+      added.append(&prop);
+    }
+  }
+  for (IDProperty *prop : added) {
+    IDP_FreeFromGroup(live, prop);
+  }
+  for (const IDProperty &old : backup->data.group) {
+    IDProperty *prop = IDP_GetPropertyFromGroup(live, old.name);
+    if (prop == nullptr) {
+      IDP_AddToGroup(live, IDP_CopyProperty(&old));
+      continue;
+    }
+    if (prop->type != old.type) {
+      IDP_ReplaceInGroup_ex(live, IDP_CopyProperty(&old), prop, 0);
+      continue;
+    }
+    switch (old.type) {
+      case IDP_INT:
+      case IDP_FLOAT:
+      case IDP_DOUBLE:
+      case IDP_BOOLEAN:
+        prop->data = old.data;
+        prop->subtype = old.subtype;
+        prop->flag = old.flag;
+        break;
+      case IDP_GROUP:
+        pose_backup_restore_entries(prop, &old);
+        break;
+      default:
+        /* Replaces arrays, strings, IDs, and `IDP_IDPARRAY` (`CollectionProperty` storage) from
+         * the backup copy; callers must reacquire any retained collection items after restore. */
+        IDP_ReplaceInGroup_ex(live, IDP_CopyProperty(&old), prop, 0);
+        break;
+    }
+  }
+}
+
+/** A bone's property group put back as backed up: freed if made since, else restored in place. */
+static IDProperty *pose_backup_restore_group(IDProperty *live, const IDProperty *backup)
+{
+  if (backup == nullptr) {
+    if (live) {
+      IDP_FreeProperty(live);
+    }
+    return nullptr;
+  }
+  if (live == nullptr) {
+    return IDP_CopyProperty(backup);
+  }
+  pose_backup_restore_entries(live, backup);
+  return live;
+}
+
 void BKE_pose_backup_restore(const PoseBackup *pbd)
 {
   for (PoseChannelBackup &chan_bak : pbd->backups) {
+    IDProperty *live_props = chan_bak.pchan->prop;
+    IDProperty *live_system_properties = chan_bak.pchan->system_properties;
     *chan_bak.pchan = dna::shallow_copy(chan_bak.olddata);
 
-    if (chan_bak.oldprops) {
-      IDP_SyncGroupValues(chan_bak.pchan->prop, chan_bak.oldprops);
-    }
-    if (chan_bak.old_system_properties) {
-      IDP_SyncGroupValues(chan_bak.pchan->system_properties, chan_bak.old_system_properties);
-    }
+    chan_bak.pchan->prop = pose_backup_restore_group(live_props, chan_bak.oldprops);
+    chan_bak.pchan->system_properties = pose_backup_restore_group(
+        live_system_properties, chan_bak.old_system_properties);
 
     /* TODO: constraints settings aren't restored yet,
      * even though these could change (though not that likely) */

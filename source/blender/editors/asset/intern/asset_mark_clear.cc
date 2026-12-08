@@ -55,10 +55,10 @@ bool mark_id(ID *id)
   return true;
 }
 
-void generate_preview(const bContext *C, ID *id)
+bool generate_preview(const bContext *C, ID *id)
 {
   if (!ED_preview_id_render_is_supported(id)) {
-    return;
+    return true;
   }
 
   ED_preview_kill_jobs_for_id(CTX_wm_manager(C), id);
@@ -68,7 +68,7 @@ void generate_preview(const bContext *C, ID *id)
     BKE_previewimg_clear(preview);
   }
 
-  ui::icon_render_id(C, nullptr, id, ICON_SIZE_PREVIEW, !G.background);
+  return ui::icon_render_id(C, nullptr, id, ICON_SIZE_PREVIEW, !G.background);
 }
 
 bool clear_id(ID *id)

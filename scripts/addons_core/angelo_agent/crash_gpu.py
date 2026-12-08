@@ -55,7 +55,8 @@ def relaunch(bpy, popen=subprocess.Popen, platform=sys.platform):
                                     | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200))
     else:
         options["start_new_session"] = True
-    popen([bpy.app.binary_path], **options)
+    from . import app_launch   # The executable, with the environment the person's launch gave this one.
+    popen([bpy.app.binary_path], env=app_launch.child_environment(None, bpy.app.binary_path, platform), **options)
 
     def quit_this_one():
         bpy.ops.wm.quit_blender()

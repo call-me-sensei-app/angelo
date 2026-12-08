@@ -53,10 +53,65 @@ class OnlyControlsAreRegions(GuardCase):
                                 ((100, 300, 80, 20), "approve", "call-2")])
         self.assertEqual([region[4] for region in regions], ["canvas.approve"])
 
+    def test_past_the_cap_the_surfaces_own_order_stands(self):
+        """Codex r4 of the chat covers: putting grants first admitted an Approve the cap had always left out."""
+        rows = [((0, i, 10, 1), "url", i) for i in range(self.guard.MAX_REGIONS + 40)]
+        regions = self.regions(rows + [((100, 100, 120, 24), "approve", "call-4")])
+        self.assertEqual(len(regions), self.guard.MAX_REGIONS)
+        self.assertNotIn("canvas.approve", [region[4] for region in regions])
+
+    def test_a_grants_region_is_its_earlier_truncation_exactly(self):
+        """Codex r4: a 92-point Approve at x = 32 and scale 61/72 kept [27, 104) before covers; it keeps it now, its
+        aim footprint included."""
+        scale = 61 / 72
+        with patch.object(self.guard, "script_running", return_value=False):
+            self.guard.canvas_regions(WINDOW, REGION, "chat:6", [((32, 50, 92, 30), "approve", "c")], scale, False)
+        region = twin._regions[(0x2000, "chat:6")][0]
+        self.assertEqual(region[:4], (10 + int(32 * scale), 20 + int(50 * scale), int(92 * scale), int(30 * scale)))
+
+    def test_regions_are_the_whole_pixels_inside_each_control(self):
+        """Codex r1 of the chat covers: truncation moved a fractional start a pixel back, into a cover beside it."""
+        with patch.object(self.guard, "script_running", return_value=False):
+            self.guard.canvas_regions(WINDOW, REGION, "chat:5", [((337, 100, 100, 35), "changes", None)], 0.7, False)
+        region = twin._regions[(0x2000, "chat:5")][0]
+        self.assertEqual(region[:2], (10 + 236, 20 + 70))   # 337 x 0.7 = 235.9: from pixel 236, never 235.
+
     def test_the_cap_counts_controls_only(self):
         shields = [((0, 0, 400, 600), "inert", 99.0)] * self.guard.MAX_REGIONS
         regions = self.regions(shields + [((100, 100, 120, 24), "approve", "call-3")])
         self.assertEqual([region[4] for region in regions], ["canvas.approve"])
+
+    def test_split_fragments_do_not_starve_later_controls_within_the_cap(self):
+        """50 controls split by ``canvas_focus.occlude`` into 4 fragments each + 150 intact controls + 10 popover
+        options + 1 approve = 211 distinct controls (<= MAX_REGIONS=256) but 361 rects: every distinct control gets
+        its primary fragment first, preserving all 10 popover options and Approve while fitting within MAX_REGIONS."""
+        from angelo_agent import canvas_focus
+        hits = []
+        for i in range(50):
+            # Real occlusion splits each wide row around a center cover into 4 origin-stamped fragments.
+            base = ((0, i * 20, 120, 18), "row", i)
+            pieces = canvas_focus.occlude([base], (40, i * 20 + 5, 40, 8))
+            self.assertEqual(len(pieces), 4)
+            hits.extend(pieces)
+        for i in range(150):
+            hits.append(((140, i * 4, 40, 3), "item", i))
+        for i in range(10):
+            hits.append(((200, i * 20, 80, 18), "option", i))
+        hits.append(((200, 250, 90, 24), "approve", "call-split"))
+        self.assertGreater(len(hits), self.guard.MAX_REGIONS)
+        regions = self.regions(hits)
+        self.assertEqual(len(regions), self.guard.MAX_REGIONS)
+        actions = [region[4] for region in regions]
+        self.assertEqual(actions.count("canvas.option"), 10, "popover options must not be dropped by earlier split fragments")
+        self.assertIn("canvas.approve", actions, "approve within 256 distinct controls must be preserved")
+
+    def test_adjacent_distinct_controls_sharing_key_stay_separate_at_the_cap(self):
+        """SHOULD-1: unsplit adjacent controls sharing (action, value) carry no shared occlusion origin, so they count
+        as distinct controls and NEVER admit a grant past MAX_REGIONS."""
+        rows = [((0, i * 2, 20, 1), "cancel", None) for i in range(self.guard.MAX_REGIONS + 10)]
+        regions = self.regions(rows + [((100, 100, 120, 24), "approve", "call-adj")])
+        self.assertEqual(len(regions), self.guard.MAX_REGIONS)
+        self.assertNotIn("canvas.approve", [region[4] for region in regions])
 
 
 if __name__ == "__main__":

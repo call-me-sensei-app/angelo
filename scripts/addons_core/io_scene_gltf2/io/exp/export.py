@@ -7,7 +7,9 @@
 #
 
 import json
+import os
 import struct
+import tempfile
 from ...io.exp.user_extensions import export_user_extensions
 
 #
@@ -82,8 +84,6 @@ def save_gltf(gltf, export_settings, encoder, glb_buffer):
             file.close()
 
     else:
-        file = open(export_settings['gltf_filepath'], "wb")
-
         gltf_data = gltf_encoded.encode()
         binary = glb_buffer
 
@@ -99,24 +99,40 @@ def save_gltf(gltf, export_settings, encoder, glb_buffer):
         if length_bin > 0:
             length += 8 + length_bin
 
-        # Header (Version 2)
-        file.write('glTF'.encode())
-        file.write(struct.pack("I", 2))
-        file.write(struct.pack("I", length))
+        max_u32 = 0xFFFFFFFF
+        if length_gltf > max_u32 or length_bin > max_u32 or length > max_u32:
+            raise ValueError(
+                f"GLB size exceeds 32-bit format limit (total={length}, json={length_gltf}, bin={length_bin})"
+            )
 
-        # Chunk 0 (JSON)
-        file.write(struct.pack("I", length_gltf))
-        file.write('JSON'.encode())
-        file.write(gltf_data)
-        file.write(b' ' * spaces_gltf)
+        header = struct.pack("<4sII", b'glTF', 2, length)
+        json_header = struct.pack("<I4s", length_gltf, b'JSON')
+        bin_header = struct.pack("<I4s", length_bin, b'BIN\0') if length_bin > 0 else b''
 
-        # Chunk 1 (BIN)
-        if length_bin > 0:
-            file.write(struct.pack("I", length_bin))
-            file.write('BIN\0'.encode())
-            file.write(binary)
-            file.write(b'\0' * zeros_bin)
-
-        file.close()
+        filepath = export_settings['gltf_filepath']
+        target_dir = os.path.dirname(os.path.abspath(filepath)) or "."
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                    mode="wb", dir=target_dir, prefix=".glb_", suffix=".tmp", delete=False) as file:
+                tmp_path = file.name
+                file.write(header)
+                file.write(json_header)
+                file.write(gltf_data)
+                if spaces_gltf:
+                    file.write(b' ' * spaces_gltf)
+                if length_bin > 0:
+                    file.write(bin_header)
+                    file.write(binary)
+                    if zeros_bin:
+                        file.write(b'\0' * zeros_bin)
+            os.replace(tmp_path, filepath)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     return True

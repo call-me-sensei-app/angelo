@@ -411,7 +411,16 @@ eGPUMaterialFlag GPU_material_flag(const GPUMaterial *mat)
 
 void GPU_material_flag_set(GPUMaterial *mat, eGPUMaterialFlag flag)
 {
+  const eGPUMaterialFlag single_bin_closures = GPU_MATFLAG_DIFFUSE | GPU_MATFLAG_SUBSURFACE |
+                                               GPU_MATFLAG_REFRACT | GPU_MATFLAG_TRANSLUCENT |
+                                               GPU_MATFLAG_COAT;
+  if ((flag & mat->flag & single_bin_closures) != eGPUMaterialFlag(0)) {
+    mat->flag |= GPU_MATFLAG_STOCHASTIC_CLOSURE;
+  }
   if ((flag & GPU_MATFLAG_GLOSSY) && (mat->flag & GPU_MATFLAG_GLOSSY)) {
+    if (mat->flag & GPU_MATFLAG_COAT) {
+      mat->flag |= GPU_MATFLAG_STOCHASTIC_CLOSURE;
+    }
     /* Tag material using multiple glossy BSDF as using clear coat. */
     mat->flag |= GPU_MATFLAG_COAT;
   }

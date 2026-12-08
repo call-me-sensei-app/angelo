@@ -425,7 +425,6 @@ static void screen_opengl_render_write(const bke::BlenderProject *project, OGLRe
   /* Angelo: this render's writer job and what its paths are built from, on this step's thread
    * (BLI_angelo_writers.hh). */
   const angelo_writers::JobScope job(oglrender->angelo_writer.get());
-  const angelo_writers::InputScope inputs(BKE_angelo_render_inputs(*oglrender->scene));
   RenderResult *rr;
   bool ok;
   char filepath[FILE_MAX];
@@ -456,6 +455,8 @@ static void screen_opengl_render_write(const bke::BlenderProject *project, OGLRe
   else {
     /* write images as individual images or stereo */
     BKE_render_result_stamp_info(scene, scene->camera, rr, false);
+    const angelo_writers::DerivedPath output{scene->r.pic, filepath, false};
+    const angelo_writers::InputScope inputs(BKE_angelo_render_inputs(*scene), false, &output);
     ok = BKE_image_render_write(oglrender->reports, rr, scene, false, filepath);
 
     RE_ReleaseResultImage(oglrender->re);
@@ -1049,7 +1050,6 @@ static void write_result(const bke::BlenderProject *project,
   /* Angelo: this render's writer job and what its paths are built from, on this step's thread
    * (BLI_angelo_writers.hh). */
   const angelo_writers::JobScope job(oglrender->angelo_writer.get());
-  const angelo_writers::InputScope inputs(BKE_angelo_render_inputs(*oglrender->scene));
   RenderResult *rr = task_data->rr;
   const bool is_movie = BKE_imtype_is_movie(scene->r.im_format.imtype);
   const int cfra = scene->r.cfra;
@@ -1074,6 +1074,7 @@ static void write_result(const bke::BlenderProject *project,
    * for that.
    */
   if (is_movie) {
+    const angelo_writers::InputScope inputs(BKE_angelo_render_inputs(*oglrender->scene));
     ok = RE_WriteRenderViewsMovie(&reports,
                                   rr,
                                   project,
@@ -1110,7 +1111,10 @@ static void write_result(const bke::BlenderProject *project,
     }
     else {
       BKE_render_result_stamp_info(scene, scene->camera, rr, false);
-      ok = BKE_image_render_write(nullptr, rr, scene, true, filepath);
+      const angelo_writers::DerivedPath output{scene->r.pic, filepath, false};
+      const angelo_writers::InputScope image_inputs(
+          BKE_angelo_render_inputs(*oglrender->scene), false, &output);
+      ok = BKE_image_render_write(&reports, rr, scene, true, filepath);
     }
 
     if (!ok) {

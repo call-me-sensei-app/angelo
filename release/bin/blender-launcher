@@ -1,4 +1,12 @@
 #!/bin/sh
+# Angelo: the tools below (readlink, dirname, basename, sed, grep, sort, tail, true) come from the system's folders
+# first, so a program by one of those names in a folder of the person's own PATH (~/.local/bin is first on Ubuntu)
+# never runs in a launch; the program exec'd last gets the person's PATH back.
+BF_PERSON_PATH=$PATH
+PATH=/usr/bin:/bin${PATH:+:$PATH}
+# Angelo: a launch records its own preload (creator.cc restore_ld_preload), never one inherited from an Angelo that
+# started the shell this launch runs in.
+unset ANGELO_LAUNCH_LD_PRELOAD
 BF_DIST_BIN=$(dirname "$(readlink -f "$0")")
 BF_PROGRAM="blender"
 
@@ -47,4 +55,5 @@ LD_LIBRARY_PATH=${BF_DIST_BIN}/lib:${LD_LIBRARY_PATH}
 
 export LD_LIBRARY_PATH
 
+PATH=$BF_PERSON_PATH
 exec "$BF_DIST_BIN/$BF_PROGRAM" "$@"

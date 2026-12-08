@@ -34,6 +34,7 @@
 #include "BLT_translation.hh"
 
 #include "DNA_action_types.h"
+#include "DNA_anim_types.h"
 #include "DNA_armature_types.h"
 #include "DNA_cachefile_types.h"
 #include "DNA_constraint_types.h"
@@ -62,6 +63,8 @@
 #include "BKE_deform.hh"
 #include "BKE_displist.h"
 #include "BKE_editmesh.hh"
+#include "BKE_anim_data.hh"
+#include "BKE_fcurve.hh"
 #include "BKE_fcurve_driver.h"
 #include "BKE_geometry_set_instances.hh"
 #include "BKE_global.hh"
@@ -212,6 +215,21 @@ bConstraintOb *BKE_constraints_make_evalob(
   return cob;
 }
 
+/* Angelo: whether an object's cached world-to-object matrix (the one a constrained bone is written
+ * back through) is usable: finite and not the zero matrix a failed float inverse leaves (a tiny
+ * object can underflow its determinant, a far one overflow its inverse's translation). */
+static bool constraint_inverse_usable(const float m[4][4])
+{
+  for (int i = 0; i < 4; i++) {
+    for (int j = 0; j < 4; j++) {
+      if (!std::isfinite(m[i][j])) {
+        return false;
+      }
+    }
+  }
+  return !is_zero_m4(m);
+}
+
 void BKE_constraints_clear_evalob(bConstraintOb *cob)
 {
   float delta[4][4], imat[4][4];
@@ -245,6 +263,17 @@ void BKE_constraints_clear_evalob(bConstraintOb *cob)
     case CONSTRAINT_OBTYPE_BONE: {
       /* cob->ob or cob->pchan might not exist */
       if (cob->ob && cob->pchan) {
+        /* An armature object with no inverse (a collapsed axis: its world-to-object is the zero
+         * matrix the failed inverse returns) cannot map the evaluated matrix back to pose space.
+         * When the stack changed nothing (muted, zero influence or already satisfied), the incoming
+         * pose stays as it came instead of collapsing through that inverse. */
+        if (equals_m4m4(cob->matrix, cob->startmat) &&
+            !constraint_inverse_usable(cob->ob->world_to_object().ptr()))
+        {
+          unit_m4(cob->pchan->constinv);
+          break;
+        }
+
         /* copy new pose-matrix back to owner */
         mul_m4_m4m4(cob->pchan->pose_mat, cob->ob->world_to_object().ptr(), cob->matrix);
 
@@ -1768,6 +1797,453 @@ static float clamp_angle(const float angle, const float min, const float max)
   return angle + min_wrapped;
 }
 
+/* Angle in (-pi, pi], in double. */
+static double twist_wrap(const double a)
+{
+  return a - 2.0 * M_PI * std::ceil((a - M_PI) / (2.0 * M_PI));
+}
+
+/* Angelo: the signed roll that holds `angle` in the directed range from `min` to `max`, as
+ * `clamp_angle` defines it (a full turn or more: nothing; an empty range: `min`), computed wholly in
+ * double: range membership, the nearer endpoint and the shortest signed roll to it, so neither a
+ * float tie between endpoints nor a float rounding near the half turn picks the direction a
+ * fractional influence takes. Narrowed only by the caller. */
+static double twist_y_roll(const double angle, const float min, const float max)
+{
+  const double a = angle, lo = min, hi = max;
+  if (hi - lo >= 2.0 * M_PI) {
+    return 0.0;
+  }
+  if (hi <= lo) {
+    return twist_wrap(lo - a);
+  }
+  /* Inside the arc from lo to hi, measured from lo the positive way. */
+  const double from_lo = twist_wrap(a - lo);
+  if ((from_lo >= 0.0 ? from_lo : from_lo + 2.0 * M_PI) <= hi - lo) {
+    return 0.0;
+  }
+  const double to_lo = twist_wrap(lo - a), to_hi = twist_wrap(hi - a);
+  return std::fabs(to_hi) < std::fabs(to_lo) ? to_hi : to_lo;
+}
+
+/* Angelo: a matrix's frame anchored on its Y axis, as Angelo reads twist: Y the Y column's
+ * direction, X the X column with its Y part taken out (or, where that vanishes, Y x Z), Z = X x Y.
+ * Right-handed whatever the basis (a mirror, a shear or a non-uniform scale does not bend it).
+ * False where it is undefined: no Y column, or neither X nor Z off the Y axis, each judged on the
+ * basis rescaled by its largest absolute component (shorter than TWIST_FRAME_EPS there), so a
+ * uniformly tiny basis keeps its frame. The Python read-back uses the very same rule
+ * (rig_twist_read.frame_q). */
+#define TWIST_FRAME_EPS 1e-6f
+
+/* The basis's largest absolute component (its size, read without squaring so a tiny basis does not
+ * underflow), or 0 where it is too small to rescale (under FLT_MIN) or not finite. */
+static float twist_basis_size(const float x[3], const float y[3], const float z[3])
+{
+  float size = 0.0f;
+  for (const float *col : {x, y, z}) {
+    for (int i = 0; i < 3; i++) {
+      size = std::max(size, std::fabs(col[i]));
+    }
+  }
+  return (size >= FLT_MIN && std::isfinite(size)) ? size : 0.0f;
+}
+
+static bool twist_frame_y(const float x[3], const float y[3], const float z[3], float r_frame[3][3])
+{
+  /* Measured on the basis rescaled to its own size, so the tests below are relative and a tiny
+   * basis normalizes exactly as a unit one. */
+  const float size = twist_basis_size(x, y, z);
+  if (size == 0.0f) {
+    return false;
+  }
+  float sx[3], sy[3], sz[3];
+  mul_v3_v3fl(sx, x, 1.0f / size);
+  mul_v3_v3fl(sy, y, 1.0f / size);
+  mul_v3_v3fl(sz, z, 1.0f / size);
+  copy_v3_v3(r_frame[1], sy);
+  if (!(normalize_v3(r_frame[1]) >= TWIST_FRAME_EPS)) {
+    return false;
+  }
+  copy_v3_v3(r_frame[0], sx);
+  madd_v3_v3fl(r_frame[0], r_frame[1], -dot_v3v3(r_frame[0], r_frame[1]));
+  if (!(normalize_v3(r_frame[0]) >= TWIST_FRAME_EPS)) {
+    cross_v3_v3v3(r_frame[0], r_frame[1], sz);
+    if (!(normalize_v3(r_frame[0]) >= TWIST_FRAME_EPS)) {
+      return false;
+    }
+  }
+  cross_v3_v3v3(r_frame[2], r_frame[0], r_frame[1]);
+  return true;
+}
+
+/* The twist in double, in (-pi, pi] (see BKE_constraint_twist_y_angle): the half angle taken with a
+ * double atan2 of the canonical quaternion, so a twist a hair inside the half turn is never read
+ * past it (a float atan2 rounds there and can send a fractional roll to the opposite endpoint). */
+static bool twist_y_angle_d(const float mat[4][4], const float ref[3][3], double *r_angle)
+{
+  float own[3][3], local[3][3], ref_inv[3][3], quat[4];
+  if (!twist_frame_y(mat[0], mat[1], mat[2], own)) {
+    return false;
+  }
+  if (ref) {
+    transpose_m3_m3(ref_inv, ref);
+    mul_m3_m3m3(local, ref_inv, own);
+  }
+  else {
+    copy_m3_m3(local, own);
+  }
+  mat3_normalized_to_quat(quat, local);
+  /* Where the swing is a half turn the twist is undefined (its w and y both vanish). */
+  if (square_f(quat[0]) + square_f(quat[2]) < 1e-10f) {
+    return false;
+  }
+  const double w = quat[0] < 0.0f ? -double(quat[0]) : double(quat[0]);
+  const double y = quat[0] < 0.0f ? -double(quat[2]) : double(quat[2]);
+  *r_angle = twist_wrap(2.0 * std::atan2(y, w));
+  return true;
+}
+
+bool BKE_constraint_twist_y_angle(const float mat[4][4], const float ref[3][3], float *r_angle)
+{
+  double angle;
+  if (!twist_y_angle_d(mat, ref, &angle)) {
+    return false;
+  }
+  *r_angle = float(angle);
+  return true;
+}
+
+float BKE_constraint_twist_y_correction(const float mat[4][4],
+                                        const float ref[3][3],
+                                        const float min,
+                                        const float max)
+{
+  double angle;
+  if (!twist_y_angle_d(mat, ref, &angle)) {
+    return 0.0f;
+  }
+  /* The shortest signed roll to the held angle, chosen wholly in double (twist_y_roll), so a
+   * fractional influence scales the short way round. */
+  return float(twist_y_roll(angle, min, max));
+}
+
+void BKE_constraint_roll_y(float mat[4][4], const float angle)
+{
+  /* About the very Y axis the frame rule accepts (twist_frame_y): rescaled, then normalized. */
+  float axis[3], rot[3][3];
+  const float size = twist_basis_size(mat[0], mat[1], mat[2]);
+  if (angle == 0.0f || size == 0.0f) {
+    return;
+  }
+  mul_v3_v3fl(axis, mat[1], 1.0f / size);
+  if (!(normalize_v3(axis) >= TWIST_FRAME_EPS)) {
+    return;
+  }
+  axis_angle_normalized_to_mat3(rot, axis, angle);
+  for (int i = 0; i < 3; i++) {
+    mul_m3_v3(rot, mat[i]);
+  }
+}
+
+void BKE_constraint_rotlimit_twist_y(float mat[4][4], const float min, const float max)
+{
+  BKE_constraint_roll_y(mat, BKE_constraint_twist_y_correction(mat, nullptr, min, max));
+}
+
+bool BKE_constraint_twist_y_reference(const bPoseChannel *pchan,
+                                      const Bone *bone,
+                                      float r_ref[3][3])
+{
+  const Bone *parent_bone = pchan->parent ? bone->parent : nullptr;
+  if (parent_bone == nullptr || (bone->flag & BONE_HINGE) != 0) {
+    return false;
+  }
+  /* The parent's evaluated frame at their rest turn, each anchored on its Y axis, as Angelo reads
+   * twist back: a parent's non-uniform scale or shear changes nothing. */
+  float inv[4][4], rest[4][4], parent_frame[3][3], rest_frame[3][3];
+  const float (*pm)[4] = pchan->parent->pose_mat;
+  invert_m4_m4(inv, parent_bone->arm_mat);
+  mul_m4_m4m4(rest, inv, bone->arm_mat);
+  if (!twist_frame_y(pm[0], pm[1], pm[2], parent_frame) ||
+      !twist_frame_y(rest[0], rest[1], rest[2], rest_frame))
+  {
+    return false;
+  }
+  mul_m3_m3m3(r_ref, parent_frame, rest_frame);
+  return true;
+}
+
+/* Angelo: Swing Twist (Y) on a bone in Local space, solved by the constraint stack itself in pose
+ * space, with only the corrective roll about the bone's own Y axis (scaled by the influence)
+ * applied. A bone that inherits its parent's rotation is measured against
+ * `BKE_constraint_twist_y_reference`; one with no parent or with Inherit Rotation off in Blender's
+ * own Local space (its channel: the pose with `BoneParentTransform.rotscale_mat` taken off). A pose
+ * that needs no roll (in range, Y off, an undefined twist, a degenerate matrix) is left exactly as
+ * it came. False: not this case. */
+/* Below this inherited parent scale factor a bone's Local space is degenerate: float rounding in the
+ * conversions can hide or invent part of the frame, so the limit leaves the pose as it came (a
+ * stated limit of the mode, release coordinator's degenerate-scale ruling, 2026-12-01). */
+#define TWIST_LOCAL_MIN_SCALE 1e-5f
+/* The least reciprocal condition (smallest over largest singular value, estimated) an object's or
+ * custom space's linear transform needs for a conversion the mode measures through. */
+#define TWIST_RCOND 1e-3
+
+/* Angelo: whether the parent scale a bone inherits without its parent's rotation (Inherit Rotation
+ * off) keeps every axis, by the factors Blender itself composes into that bone's parent transform
+ * (BKE_bone_parent_transform_calc_from_matrices): Full and Fix Shear take the parent's per-axis
+ * scale, Average its volume's cube root; None and Aligned take none here (Aligned's is post-scale). */
+static bool twist_local_scale_kept(const bPoseChannel *pchan, const Bone *bone)
+{
+  if (pchan->parent == nullptr || bone->parent == nullptr) {
+    return true;
+  }
+  const float(*parent_pose)[4] = pchan->parent->pose_mat;
+  float scale[3];
+  switch (bone->inherit_scale_mode) {
+    case BONE_INHERIT_SCALE_FULL:
+      mat4_to_size(scale, parent_pose);
+      break;
+    case BONE_INHERIT_SCALE_FIX_SHEAR:
+      mat4_to_size_fix_shear(scale, parent_pose);
+      break;
+    case BONE_INHERIT_SCALE_AVERAGE:
+      copy_v3_fl(scale, cbrtf(std::fabs(mat4_to_volume_scale(parent_pose))));
+      break;
+    default:
+      return true;
+  }
+  for (int i = 0; i < 3; i++) {
+    if (!(std::isfinite(scale[i]) && scale[i] >= TWIST_LOCAL_MIN_SCALE)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/* Angelo: whether a 4x4's rotation-scale part is well conditioned: its volume at least
+ * TWIST_LOCAL_MIN_SCALE of its columns' product (finite, non-zero). Below that a conversion through
+ * it rounds part of a frame away (or has no inverse), so the twist limit leaves the pose alone. */
+static bool twist_inverse_usable(const float m[4][4])
+{
+  return constraint_inverse_usable(m);
+}
+
+static bool twist_conditioned(const float m[4][4])
+{
+  /* The reciprocal condition of the linear part, estimated in double as 1 / (|M|_F |M^-1|_F)
+   * (never above the true smallest-to-largest singular value ratio, at most 3x below it): at
+   * TWIST_RCOND or more, float rounding in a conversion through it stays far below the frame. */
+  double d[3][3], inv[3][3];
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++) {
+      d[i][j] = m[i][j];
+    }
+  }
+  const double det = d[0][0] * (d[1][1] * d[2][2] - d[1][2] * d[2][1]) -
+                     d[1][0] * (d[0][1] * d[2][2] - d[0][2] * d[2][1]) +
+                     d[2][0] * (d[0][1] * d[1][2] - d[0][2] * d[1][1]);
+  if (!(std::isfinite(det) && det != 0.0)) {
+    return false;
+  }
+  inv[0][0] = (d[1][1] * d[2][2] - d[1][2] * d[2][1]) / det;
+  inv[0][1] = (d[0][2] * d[2][1] - d[0][1] * d[2][2]) / det;
+  inv[0][2] = (d[0][1] * d[1][2] - d[0][2] * d[1][1]) / det;
+  inv[1][0] = (d[1][2] * d[2][0] - d[1][0] * d[2][2]) / det;
+  inv[1][1] = (d[0][0] * d[2][2] - d[0][2] * d[2][0]) / det;
+  inv[1][2] = (d[0][2] * d[1][0] - d[0][0] * d[1][2]) / det;
+  inv[2][0] = (d[1][0] * d[2][1] - d[1][1] * d[2][0]) / det;
+  inv[2][1] = (d[0][1] * d[2][0] - d[0][0] * d[2][1]) / det;
+  inv[2][2] = (d[0][0] * d[1][1] - d[0][1] * d[1][0]) / det;
+  double norm = 0.0, norm_inv = 0.0;
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++) {
+      norm += d[i][j] * d[i][j];
+      norm_inv += inv[i][j] * inv[i][j];
+    }
+  }
+  const double rcond = 1.0 / std::sqrt(norm * norm_inv);
+  return std::isfinite(rcond) && rcond >= TWIST_RCOND;
+}
+
+/* Angelo: the mode in any owner space but a bone's Local one: the stack matrix converted to the
+ * owner space, the correction measured there, the roll scaled by the influence in that very space
+ * (a twist-only roll keeps volume; Blender's world-space matrix blend would stretch it), and
+ * converted back. Left as it came where the conversion does not come back reliably. */
+static void rotlimit_twist_y_in_space(bConstraint *con,
+                                      bConstraintOb *cob,
+                                      const bRotLimitConstraint *data,
+                                      const float influence)
+{
+  if (con->ownspace == CONSTRAINT_SPACE_CUSTOM && !twist_conditioned(cob->space_obj_world_matrix)) {
+    return;
+  }
+  /* The basis alone is converted (a zero origin, so a far translation cannot round it), checked to
+   * come back to within TWIST_LOCAL_MIN_SCALE of its size, and the incoming translation kept as it
+   * is: a roll about the bone's own axis moves no origin. */
+  float basis[4][4], owned[4][4], back[4][4];
+  copy_m4_m4(basis, cob->matrix);
+  zero_v3(basis[3]);
+  copy_m4_m4(owned, basis);
+  BKE_constraint_mat_convertspace(
+      cob->ob, cob->pchan, cob, owned, CONSTRAINT_SPACE_WORLD, con->ownspace, false);
+  copy_m4_m4(back, owned);
+  BKE_constraint_mat_convertspace(
+      cob->ob, cob->pchan, cob, back, con->ownspace, CONSTRAINT_SPACE_WORLD, false);
+  float size = 0.0f, error = 0.0f;
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++) {
+      size = std::max(size, std::fabs(basis[i][j]));
+      error = std::max(error, std::fabs(back[i][j] - basis[i][j]));
+    }
+  }
+  if (!(error <= TWIST_LOCAL_MIN_SCALE * size)) {
+    return;
+  }
+  const float delta = BKE_constraint_twist_y_correction(owned, nullptr, data->ymin, data->ymax);
+  if (delta == 0.0f) {
+    return;
+  }
+  BKE_constraint_roll_y(owned, delta * influence);
+  if ((con->flag & CONSTRAINT_SPACEONCE) == 0) {
+    BKE_constraint_mat_convertspace(
+        cob->ob, cob->pchan, cob, owned, con->ownspace, CONSTRAINT_SPACE_WORLD, false);
+  }
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++) {
+      if (!std::isfinite(owned[i][j])) {
+        return;
+      }
+    }
+  }
+  for (int i = 0; i < 3; i++) {
+    copy_v3_v3(cob->matrix[i], owned[i]);
+  }
+}
+
+static bool rotlimit_twist_y_solve(bConstraint *con, bConstraintOb *cob, const float influence)
+{
+  if (con->type != CONSTRAINT_TYPE_ROTLIMIT) {
+    return false;
+  }
+  const bRotLimitConstraint *data = static_cast<const bRotLimitConstraint *>(con->data);
+  if ((data->flag & LIMIT_ROT_SWING_TWIST_Y) == 0) {
+    return false;
+  }
+  /* The mode is solved here in every owner space (the stack's generic blend never sees it). */
+  if ((data->flag & LIMIT_YROT) == 0 || cob->ob == nullptr) {
+    return true;
+  }
+  /* A bone of an armature object whose world matrix is degenerate (no inverse, or rounding away
+   * part of a frame) has no reliable way back to pose space: in any owner space the limit leaves
+   * it as it came. */
+  if (cob->type == CONSTRAINT_OBTYPE_BONE && cob->pchan != nullptr &&
+      (!twist_conditioned(cob->ob->object_to_world().ptr()) ||
+       !twist_inverse_usable(cob->ob->world_to_object().ptr())))
+  {
+    return true;
+  }
+  if (con->ownspace != CONSTRAINT_SPACE_LOCAL || cob->pchan == nullptr ||
+      cob->type != CONSTRAINT_OBTYPE_BONE)
+  {
+    rotlimit_twist_y_in_space(con, cob, data, influence);
+    return true;
+  }
+  const Bone *bone = cob->pchan->bone_get(*cob->ob);
+  float world_inv[4][4], pose[4][4], ref[3][3];
+  if (bone == nullptr || !invert_m4_m4(world_inv, cob->ob->object_to_world().ptr())) {
+    return true;
+  }
+  /* The pose basis as it came, when nothing earlier in the stack changed it (a translation-only
+   * change included): exact, with no round trip through the object's world matrix. */
+  mul_m4_m4m4(pose, world_inv, cob->matrix);
+  float now3[3][3], start3[3][3];
+  copy_m3_m4(now3, cob->matrix);
+  copy_m3_m4(start3, cob->startmat);
+  if (equals_m3m3(now3, start3)) {
+    /* The basis only: the translation is the stack's. */
+    for (int i = 0; i < 3; i++) {
+      copy_v3_v3(pose[i], cob->pchan->pose_mat[i]);
+    }
+  }
+  const bool inherits = cob->pchan->parent != nullptr && bone->parent != nullptr &&
+                        (bone->flag & BONE_HINGE) == 0;
+  if (inherits) {
+    /* The branch is the bone's own settings' choice: where its frame is undefined (a degenerate
+     * parent), the pose is left as it came, never measured another way. */
+    if (!BKE_constraint_twist_y_reference(cob->pchan, bone, ref)) {
+      return true;
+    }
+    const float delta = BKE_constraint_twist_y_correction(pose, ref, data->ymin, data->ymax);
+    if (delta == 0.0f) {
+      return true;
+    }
+    BKE_constraint_roll_y(pose, delta * influence);
+  }
+  else {
+    /* Blender's own Local space, as its Pose -> Local conversion reads it: the parent transform's
+     * rotation and scale taken off, and its separate post-scale (an Aligned scale inheritance)
+     * divided out, then both put back after the roll. */
+    BoneParentTransform bpt;
+    BKE_bone_parent_transform_calc_from_pchan({cob->pchan, bone}, &bpt);
+    float rs[3][3], rs_inv[3][3], pose3[3][3], local3[3][3], local[4][4];
+    copy_m3_m4(rs, bpt.rotscale_mat);
+    copy_m3_m4(pose3, pose);
+    /* One decision per axis: a post-scale that is finite, non-zero and has a representable
+     * reciprocal is divided out here and put back after; any other (a collapsed axis) is left as it
+     * is, and the frame test decides whether the remaining axes define a twist. */
+    bool divided[3];
+    for (int i = 0; i < 3; i++) {
+      const float scale = bpt.post_scale[i];
+      divided[i] = std::isfinite(scale) && scale != 0.0f && std::isfinite(1.0f / scale);
+      if (divided[i]) {
+        mul_v3_fl(pose3[i], 1.0f / scale);
+      }
+    }
+    /* No reliable Local space (the parent scale it inherits is under TWIST_LOCAL_MIN_SCALE on an
+     * axis): left as it came. Decided from those scale factors, never from the composed matrix,
+     * where rounding hides a zero behind tilted rest turns. */
+    if (!twist_local_scale_kept(cob->pchan, bone) || !invert_m3_m3(rs_inv, rs)) {
+      return true;
+    }
+    mul_m3_m3m3(local3, rs_inv, pose3);
+    unit_m4(local);
+    copy_m4_m3(local, local3);
+    const float delta = BKE_constraint_twist_y_correction(local, nullptr, data->ymin, data->ymax);
+    if (delta == 0.0f) {
+      return true;
+    }
+    BKE_constraint_roll_y(local, delta * influence);
+    copy_m3_m4(local3, local);
+    mul_m3_m3m3(pose3, rs, local3);
+    for (int i = 0; i < 3; i++) {
+      if (divided[i]) {
+        mul_v3_v3fl(pose[i], pose3[i], bpt.post_scale[i]);
+      }
+      else {
+        copy_v3_v3(pose[i], pose3[i]);
+      }
+    }
+  }
+  /* The rolled basis back in world space; the stack's translation kept exactly (a roll about the
+   * bone's own axis moves no origin), and nothing written unless every value is finite. */
+  float world3[3][3], pose3_out[3][3];
+  copy_m3_m4(pose3_out, pose);
+  float object3[3][3];
+  copy_m3_m4(object3, cob->ob->object_to_world().ptr());
+  mul_m3_m3m3(world3, object3, pose3_out);
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++) {
+      if (!std::isfinite(world3[i][j])) {
+        return true;
+      }
+    }
+  }
+  for (int i = 0; i < 3; i++) {
+    copy_v3_v3(cob->matrix[i], world3[i]);
+  }
+  return true;
+}
+
 static void rotlimit_evaluate(bConstraint *con,
                               bConstraintOb *cob,
                               ListBaseT<bConstraintTarget> * /*targets*/)
@@ -1776,6 +2252,16 @@ static void rotlimit_evaluate(bConstraint *con,
   float loc[3];
   float eul[3];
   float size[3];
+
+  /* Angelo: the twist about Y alone, by swing-twist decomposition (no Euler angles), before any
+   * Euler shear cleanup: only a corrective roll about Y is applied, the basis otherwise kept. */
+  if (data->flag & LIMIT_ROT_SWING_TWIST_Y) {
+    /* Never reached from the stack (`rotlimit_twist_y_solve` solves the mode in every space). */
+    if (data->flag & LIMIT_YROT) {
+      BKE_constraint_rotlimit_twist_y(cob->matrix, data->ymin, data->ymax);
+    }
+    return;
+  }
 
   /* This constraint is based on euler rotation math, which doesn't work well with shear.
    * The Y axis is chosen as the main one because constraints are most commonly used on bones.
@@ -6345,6 +6831,50 @@ bConstraint *BKE_constraint_duplicate_ex(bConstraint *src, const int flag, const
   return dst;
 }
 
+/* Angelo: a constraint copied on its own (Duplicate, Copy to Selected, `constraints.copy()`) does
+ * not carry the drivers its source's owner gave it, so it is the person's own: a mark that says a
+ * feature made it (Limit While Posing's `LIMIT_ROT_TWIST_POSING`) stays with the source only.
+ * Copies of a whole object or armature keep it, with the drivers they copy alongside. */
+static void constraint_copy_clear_ownership(bConstraint *con)
+{
+  if (con->type == CONSTRAINT_TYPE_ROTLIMIT && con->data != nullptr) {
+    static_cast<bRotLimitConstraint *>(con->data)->flag &= ~LIMIT_ROT_TWIST_POSING;
+  }
+}
+
+void BKE_constraints_retire_feature_drivers(ID *id,
+                                            const bPoseChannel *pchan,
+                                            const ListBaseT<bConstraint> *list)
+{
+  AnimData *adt = id ? BKE_animdata_from_id(id) : nullptr;
+  if (adt == nullptr) {
+    return;
+  }
+  for (const bConstraint &con : *list) {
+    if (con.type != CONSTRAINT_TYPE_ROTLIMIT || con.data == nullptr ||
+        (static_cast<const bRotLimitConstraint *>(con.data)->flag & LIMIT_ROT_TWIST_POSING) == 0)
+    {
+      continue;
+    }
+    const std::string owner = pchan ? "pose.bones[\"" + BLI_str_escape(pchan->name) + "\"]." : "";
+    const std::string prefix = owner + "constraints[\"" + BLI_str_escape(con.name) + "\"].";
+    for (const char *prop : {"min_y", "max_y", "influence"}) {
+      const std::string path = prefix + prop;
+      if (FCurve *fcu = BKE_fcurve_find(&adt->drivers, path.c_str(), 0)) {
+        BLI_remlink(&adt->drivers, fcu);
+        BKE_fcurve_free(fcu);
+      }
+    }
+  }
+}
+
+void BKE_constraints_clear_feature_marks(ListBaseT<bConstraint> *list)
+{
+  for (bConstraint &con : *list) {
+    constraint_copy_clear_ownership(&con);
+  }
+}
+
 bConstraint *BKE_constraint_copy_for_pose(Object *ob, bPoseChannel *pchan, bConstraint *src)
 {
   if (pchan == nullptr) {
@@ -6352,6 +6882,7 @@ bConstraint *BKE_constraint_copy_for_pose(Object *ob, bPoseChannel *pchan, bCons
   }
 
   bConstraint *new_con = BKE_constraint_duplicate_ex(src, 0, ID_IS_EDITABLE(ob));
+  constraint_copy_clear_ownership(new_con);
   add_new_constraint_to_list(ob, pchan, new_con);
   return new_con;
 }
@@ -6359,6 +6890,7 @@ bConstraint *BKE_constraint_copy_for_pose(Object *ob, bPoseChannel *pchan, bCons
 bConstraint *BKE_constraint_copy_for_object(Object *ob, bConstraint *src)
 {
   bConstraint *new_con = BKE_constraint_duplicate_ex(src, 0, ID_IS_EDITABLE(ob));
+  constraint_copy_clear_ownership(new_con);
   add_new_constraint_to_list(ob, nullptr, new_con);
   return new_con;
 }
@@ -6794,6 +7326,12 @@ void BKE_constraints_solve(Depsgraph *depsgraph,
 
     /* Initialize the custom space for use in calculating the matrices. */
     BKE_constraint_custom_object_space_init(cob, &con);
+
+    /* Angelo: Swing Twist (Y) is solved by the mode itself in every owner space, with the
+     * influence applied to its roll in that space: no generic conversion and no matrix blend. */
+    if (rotlimit_twist_y_solve(&con, cob, enf)) {
+      continue;
+    }
 
     /* make copy of world-space matrix pre-constraint for use with blending later */
     copy_m4_m4(oldmat, cob->matrix);

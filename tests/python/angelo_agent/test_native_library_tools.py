@@ -23,6 +23,7 @@ import time
 import types
 import unittest
 import unittest.mock
+from contextlib import nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -341,6 +342,152 @@ class ImportTests(LibraryCase):
         self.assertTrue(unknown["partial_changes_possible"])
         self.assertNotIn("scene_changed", unknown)
 
+    def test_import_failure_preserves_a_private_cause_and_the_rollback_evidence(self):
+        from blender_stand_in import StandIn
+
+        source = self.folder / "environment.hdr"
+        outside = "/other/catalogs/environment.txt"
+        error = OSError(f"Could not read the color profile at {outside} for {source}. " + "unreadable " * 40)
+        layer = types.SimpleNamespace(update=lambda: None, active_layer_collection=object())
+        scene = import_scene()
+        context = types.SimpleNamespace(scene=scene, view_layer=layer, mode="OBJECT")
+
+        with StandIn(("library_import", "library_agent")) as modules:
+            importer, agent = modules["library_import"], modules["library_agent"]
+            state = importer.base._scene_state(scene)
+
+            def fail_hdri(*_args):
+                scene.render.fps = 60
+                scene.frame_end = 90
+                scene.world = object()
+                raise error
+
+            for leftover, rollback_error in ((False, None), (True, None), (False, RuntimeError("Rollback failed"))):
+                with (
+                    self.subTest(leftover=leftover, rollback_error=rollback_error),
+                    unittest.mock.patch.object(importer, "world_from_hdri", side_effect=fail_hdri),
+                    unittest.mock.patch.object(importer.base, "_ids", return_value={}),
+                    unittest.mock.patch.object(importer.base, "_new_ids", side_effect=[
+                        {"worlds": [object()]}, {"worlds": [object()] if leftover else []}]),
+                    unittest.mock.patch.object(importer.base, "_rollback", side_effect=rollback_error) as rollback,
+                ):
+                    with self.assertRaises(importer.ImportFailed) as caught:
+                        importer.import_item(context, {"kind": "hdri"}, {"hdri": source})
+                rollback.assert_called_once()
+                failure = caught.exception
+                self.assertIs(failure.__cause__, error)
+                restored = rollback_error is None
+                unchanged = restored and not leftover
+                self.assertEqual(importer.base._scene_state(scene) == state, restored)
+                self.assertEqual(failure.scene_unchanged, unchanged)
+                message = str(failure)
+                self.assertLessEqual(len(message), 160)
+                self.assertNotIn(outside, message)
+                self.assertNotIn(str(source.parent), message)
+                self.assertTrue(message.endswith("Nothing from it was kept." if unchanged else
+                                                  "Check the scene before continuing."))
+                result_flag = "scene_changed" if unchanged else "partial_changes_possible"
+                self.assertEqual(agent._finish_failure(failure), {"error": message, result_flag: not unchanged})
+
+    def test_model_rollback_reports_uncertainty_through_the_agent_after_native_entry(self):
+        from blender_stand_in import StandIn
+
+        import_path = "/opt/fixture/addons/import_model.py"
+        error = RuntimeError(f'Error: Python: Traceback (most recent call last):\n  File "{import_path}", line 20\n'
+                             + "RuntimeError: " + "import failed " * 40 + f"\nLocation: {import_path}:20")
+        with StandIn(("library_import", "library_agent", "blender_tools", "gltf_morph")) as modules:
+            importer, agent = modules["library_import"], modules["library_agent"]
+            for stage in ("mode", "options", "native"):
+                window = fake_window()
+                window.scene = scene = import_scene()
+                window.screen.areas[0].regions = [types.SimpleNamespace(type="WINDOW")]
+                existing = types.SimpleNamespace(session_uid=2, selected=True, as_pointer=lambda: 1)
+                imported = types.SimpleNamespace(session_uid=12, as_pointer=lambda: 2)
+                collection = types.SimpleNamespace(session_uid=13, as_pointer=lambda: 3)
+                scene.objects = [existing]
+                active_collection = types.SimpleNamespace(collection=unittest.mock.Mock(),
+                                                          children=[types.SimpleNamespace(collection=collection)])
+                layer = types.SimpleNamespace(active_layer_collection=active_collection, update=lambda: None,
+                                              objects=types.SimpleNamespace(active=existing))
+                context = types.SimpleNamespace(scene=scene, view_layer=layer,
+                                                mode="EDIT_MESH" if stage == "mode" else "OBJECT",
+                                                temp_override=lambda **_kwargs: nullcontext())
+                state = importer.base._scene_state(scene)
+                collections = unittest.mock.MagicMock()
+                created_collections = []
+
+                def create_collection(_name):
+                    created_collections.append(collection)
+                    return collection
+
+                def remove_ids(ids):
+                    self.assertEqual(ids, [imported, collection] if stage == "native" else [collection])
+                    created_collections.clear()
+                    if imported in scene.objects:
+                        scene.objects.remove(imported)
+                        layer.objects.active = None
+
+                def fail_model(**_options):
+                    existing.selected = False
+                    scene.objects.append(imported)
+                    layer.objects.active = imported
+                    scene.gltf2_animation_tracks.append("New Take")
+                    scene.gltf2_animation_applied = 1
+                    scene.render.fps = 60
+                    raise error
+
+                collections.new.side_effect = create_collection
+                collections.__iter__.side_effect = lambda: iter(created_collections)
+                data = types.SimpleNamespace(objects=scene.objects, collections=collections,
+                                             batch_remove=unittest.mock.Mock(side_effect=remove_ids))
+                gltf = unittest.mock.Mock(side_effect=fail_model)
+                ops = types.SimpleNamespace(import_scene=types.SimpleNamespace(gltf=gltf))
+                self.lib.future = concurrent.futures.Future()
+                self.lib.future.set_result({"model": self.folder / "model.glb"})
+                with (
+                    self.subTest(stage=stage),
+                    unittest.mock.patch.object(agent.library_host, "library", return_value=self.lib),
+                    unittest.mock.patch.object(agent, "_window_for", return_value=window),
+                    unittest.mock.patch.object(modules["blender_tools"], "scene_signature", return_value={}),
+                    unittest.mock.patch.object(modules["gltf_morph"], "import_options", return_value={},
+                                               side_effect=error if stage == "options" else None),
+                    unittest.mock.patch.object(importer.bpy, "context", context),
+                    unittest.mock.patch.object(importer.bpy, "data", data),
+                    unittest.mock.patch.object(importer.bpy, "ops", ops),
+                ):
+                    answer = agent.LibraryService(self.controller, window).execute(
+                        IMPORT, {"item_id": "tl-chair-01"}).poll()
+                    self.lib.future.lease.release.assert_called_once()
+                    self.assertEqual(importer.base._scene_state(scene), state)
+                    self.assertIs(layer.active_layer_collection, active_collection)
+                    self.assertEqual(scene.objects, [existing])
+                    self.assertFalse(created_collections)
+                    if stage == "native":
+                        gltf.assert_called_once()
+                        self.assertFalse(existing.selected)
+                        self.assertIsNone(layer.objects.active)
+                        self.assertEqual(scene.gltf2_animation_tracks, ["Old Take", "New Take"])
+                        self.assertEqual(scene.gltf2_animation_applied, 1)
+                        self.assertIs(answer["partial_changes_possible"], True)
+                        self.assertNotIn("scene_changed", answer)
+                        for cap in (160, 300):
+                            self.assertTrue(answer["error"][:cap].endswith(
+                                "Full rollback could not be confirmed. Check the scene before continuing."))
+                    else:
+                        gltf.assert_not_called()
+                        self.assertTrue(existing.selected)
+                        self.assertIs(layer.objects.active, existing)
+                        self.assertEqual(scene.gltf2_animation_tracks, ["Old Take"])
+                        self.assertIs(answer["scene_changed"], False)
+                        self.assertNotIn("partial_changes_possible", answer)
+                        if stage == "mode":
+                            self.assertEqual(answer["error_code"], "UNSUPPORTED")
+                            data.batch_remove.assert_not_called()
+                        else:
+                            self.assertTrue(answer["error"].endswith("Nothing from it was kept."))
+                    self.assertNotIn(import_path, answer["error"])
+                    self.assertNotIn("Traceback", answer["error"])
+
     def test_the_card_names_the_item_its_size_and_effect(self):
         card = approval_message(IMPORT, {"item_id": "ph-oak-floor", "resolution": "4k", "objects": [HANDLE]})
         self.assertEqual(card["title"], "Add from the Angelo Library")
@@ -350,6 +497,15 @@ class ImportTests(LibraryCase):
         self.assertIn("Nothing in them runs", card["warning"])
         self.assertIn("replacing the current one", approval_message(IMPORT, {"item_id": "ph-studio-sky"})["body"])
         self.assertIn("isn't in the library's catalog", approval_message(IMPORT, {"item_id": "gone"})["warning"])
+
+
+def import_scene():
+    return types.SimpleNamespace(cursor=types.SimpleNamespace(location=unittest.mock.Mock()),
+                                 render=types.SimpleNamespace(fps=24, fps_base=1.0),
+                                 unit_settings=types.SimpleNamespace(system="METRIC", scale_length=1.0,
+                                                                    length_unit="METERS"),
+                                 frame_start=1, frame_end=250, world=object(),
+                                 gltf2_animation_tracks=["Old Take"], gltf2_animation_applied=0)
 
 
 if __name__ == "__main__":

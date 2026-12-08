@@ -18,10 +18,12 @@ refused rather than merged incorrectly.
 import bmesh
 import bpy
 
+from . import mesh_transform
 from .refusal_codes import RefusalError
+from .id_session import original_uid
 from .action_context import _mesh, _readback, _face_selection, _check_counts
 from .action_schema_types import MAX_VERTICES
-from .program_names import NAMED, committed_name, current_name, rename_new_object
+from .program_names import NAMED, committed_name, current_name, park_temporary_names, rename_new_object
 
 MAX_PARTS = 64
 # Separate copies the mesh once per part: bound the total copied vertices.
@@ -44,15 +46,13 @@ def _material_key(material):
     from .program_objects import MATERIAL_SOURCE
     if material is not None and MATERIAL_SOURCE in material.keys():
         return ('live', int(material[MATERIAL_SOURCE]))
-    return ('id', None if material is None else material.as_pointer())
+    return ('id', None if material is None else original_uid(material))
 
 
 def join(context, obj, operation):
     from .action_object_management import require_deletable
     target_mesh = _plain_mesh(context, obj, 'object_join')
     references = operation['parameters']['sources']
-    if any(reference.startswith('$') for reference in references):
-        raise RefusalError('object_join joins existing objects; build new geometry into the target instead', code='VALIDATION')
     sources = [context.resolve(reference) for reference in references]
     if any(source == obj for source in sources) or len(set(sources)) != len(sources):
         raise RefusalError('object_join sources must be distinct and differ from the target', code='VALIDATION')
@@ -63,19 +63,29 @@ def join(context, obj, operation):
         if source.children:
             raise RefusalError('object_join SOURCE_HAS_CHILDREN: unparent the source\'s children first', code='VALIDATION')
         require_deletable(context, source, 'object_join')
+    # A source this program made is used up once joined; consume checks nothing still needs it, and a refusal there
+    # ends the program with its stage, so it is checked once, when used up (break-it F2 be5cff256e9 N-1, N-2).
+    from .program_temporaries import consume
     total = len(target_mesh.vertices) + sum(len(source.data.vertices) for source in sources)
     if total > MAX_VERTICES:
         raise RefusalError('The joined mesh exceeds the native vertex limit', code='LIMIT_EXCEEDED')
     from .action_budget import _update_stage
     _update_stage(context)
-    inverse = obj.matrix_world.inverted()
+    try:
+        if mesh_transform.collapsed(obj):
+            raise mesh_transform.SingularTransform("the target has a zero scale")
+        inverse = mesh_transform.inverse(obj.matrix_world)
+    except mesh_transform.SingularTransform:
+        raise RefusalError('object_join ZERO_SCALE: the target has a zero or collapsed scale', code='VALIDATION')
     bm = bmesh.new()
     try:
         bm.from_mesh(target_mesh)
         for source in sources:
             part = source.data.copy()  # Temporary, unlinked; removed below.
             try:
-                part.transform(inverse @ source.matrix_world)
+                into_target = inverse @ source.matrix_world
+                # Faces reversed when it mirrors; a flat source is flattened into the target, as Blender's join does.
+                mesh_transform.bake(part, into_target, flat=mesh_transform.collapsed(source))
                 # Map each source slot's material onto the target's slots, appending missing ones.
                 remap = []
                 for slot in source.material_slots:
@@ -91,8 +101,6 @@ def join(context, obj, operation):
                 if remap:
                     for polygon in part.polygons:
                         polygon.material_index = remap[min(polygon.material_index, len(remap) - 1)]
-                if (inverse @ source.matrix_world).determinant() < 0:
-                    part.flip_normals()
                 bm.from_mesh(part)  # Appends to the geometry already in bm.
             finally:
                 bpy.data.meshes.remove(part)
@@ -102,7 +110,10 @@ def join(context, obj, operation):
     finally:
         bm.free()
     deleted = context.extras.setdefault('deleted', [])
-    deleted.extend(reference for reference in references if reference not in deleted)
+    deleted.extend(reference for reference in references if not reference.startswith('$') and reference not in deleted)
+    for reference in references:
+        if reference.startswith('$'):
+            consume(context, reference, 'object_join')
     context.topology_versions[obj] = context.topology_versions.get(obj, 0) + 1
     return _readback(obj, operation, joined=len(sources), topology_step=context.topology_versions[obj])
 
@@ -175,8 +186,10 @@ def separate(context, obj, operation):
     base = current_name(context.extras, reference, obj)  # Never the private staged name.
     members = _membership(context, reference)  # The target's collections at this point of the program.
     created = []
-    for faces in parts[1:]:
-        part = context.track_id(obj.copy())
+    from . import stage_copy
+    copies = stage_copy.copy_isolated_batch((obj,), len(parts) - 1, context.track_id)
+    park_temporary_names(copies)
+    for faces, part in zip(parts[1:], copies):
         data = context.track_id(mesh.copy())
         part.data = data
         rename_new_object(context, part, base, None, bpy.data.objects.get, requested=False)  # Cube.001 in program order.

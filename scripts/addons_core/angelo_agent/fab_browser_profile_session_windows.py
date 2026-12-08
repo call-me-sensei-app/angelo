@@ -1,130 +1,38 @@
 # SPDX-FileCopyrightText: 2026 Angelo Contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Private Windows browser profile retention; binding records never establish authentication.
-Dormant until the browser owner integrates the exact drain/path binding and Windows native acceptance passes.
-The existing private_roots registry and connections.lock first-byte protocol remain the only shared owners.
-"""
+"""Private Windows browser profile retention using the shared privacy registry and connection lock."""
 import ctypes
 from contextlib import contextmanager
-import json
 from pathlib import Path
-import re
-import threading
 import time
 import uuid
 
-from . import private_roots, storage
+from . import fab_browser_profile_finish_windows as finish, private_profile_registry, private_roots, storage, win32_replace
 from .child_process import ChildProcess
-from .fab_browser_download_file_windows import _LandingProfile
-from .fab_browser_profile_metadata_windows import _SessionAPI, ProfileUnavailable, _LIMIT
+from .fab_browser_profile_metadata_windows import ProfileUnavailable, _ProfileBinding, check_binding_shape, read_binding
+from .fab_browser_profile_metadata_windows import _retain, read_registry_copy
+from .fab_browser_windows_store_setup import _PinnedRoot, _SetupRoots
 
 BINDING = 'fab-browser-profile-windows.json'
 PROFILE_LOCK = '.angelo-fab-profile.lock'
 OWNER_MARKER = '.angelo-fab-profile-owner'
 
 
-def _retain(error, owner):
-    try:
-        error.owner = owner
-    except BaseException:
-        raise ProfileUnavailable('PROFILE_OWNER_RETAINED', owner=owner) from error
-
-
-class _PinnedRoot(_LandingProfile):
-    """Reuse accepted held-tree verification/deletion, replacing ONLY root acquisition."""
-    def __init__(self, path, *, create, api=None, persistent=False):
-        self._lock = threading.RLock()
-        self._api = None
-        self._persistent, self._released = persistent, False
-        self.path, self.identity, self._sid = Path(path), None, None
-        self._deleted = self._marked = False
-        self._paths, self._handles = (), []
-        self._cleanup_handles = [None] * 65
-        if (type(persistent) is not bool or not self.path.is_absolute() or
-                not self.path.drive or str(self.path.drive).startswith('\\\\') or
-                len(self.path.parents) > 64):
-            raise ProfileUnavailable('PROFILE_ROOT_UNSAFE', owner=self)
-        self._paths = tuple(reversed(self.path.parents))
-        self._handles = [None] * (len(self._paths) + 1)
-        try:
-            if api is None:
-                self._api = _SessionAPI.__new__(_SessionAPI)
-                self._api.__init__()
-            else:
-                self._api = api
-            self._api.require_local_drive(self.path.anchor)  # Refuse known remote input BEFORE filesystem opens.
-            self._sid = self._api.current_sid()
-            for i, ancestor in enumerate(self._paths):
-                self._handles[i] = ctypes.c_void_p()
-                self._api.open_directory_into(ancestor, self._handles[i])
-                self._api.information(self._handles[i])
-            self._handles[-1] = ctypes.c_void_p()
-            if persistent and create:
-                observed = self._api.ensure_persistent_directory_into(self._handles[-2], self.path.name,
-                                                                      self._sid, self._handles[-1])
-                if type(observed) is not str or observed not in ('created', 'opened'):
-                    raise ProfileUnavailable('PROFILE_PERSISTENT_OPEN_UNPROVED', owner=self)
-            elif persistent:
-                self._api._open(self._handles[-2], self.path.name, self._handles[-1],
-                                directory=True, delete=False, no_reparse=True)
-            elif create:
-                if not self._api.create_directory_into(self._handles[-2], self.path.name, self._sid, self._handles[-1]):
-                    raise ProfileUnavailable('PROFILE_COLLISION', owner=self)
-            else:
-                self._api.open_relative_into(self._handles[-2], self.path.name, self._handles[-1])
-            self.identity = self._api.information(self._handles[-1])
-            self._api.verify_acl(self._handles[-1], self._sid)
-            self.path = Path(self._api.final_path(self._handles[-1]))
-        except BaseException as error:
-            _retain(error, self)
-            raise
-
-    def verify(self):
-        if self._released:
-            raise ProfileUnavailable('PROFILE_ROOT_CLOSED', owner=self)
-        if self._api.current_sid() != self._sid:
-            raise ProfileUnavailable('PROFILE_SID_CHANGED', owner=self)
-        self._api.known()
-        if self._api.final_path(self._handles[-1]) != str(self.path):
-            raise ProfileUnavailable('PROFILE_CANONICAL_PATH_CHANGED', owner=self)
-        return super().verify()
-
-    def release(self):
-        if self._released:
-            return
-        if self._api is None:
-            self._released = True
-            return
-        self._api.known()
-        for i in reversed(range(len(self._handles))):
-            handle = self._handles[i]
-            if handle is not None:
-                self._api.close(handle)  # Unknown-close is permanently latched by mutable HANDLE identity.
-                self._handles[i] = None
-        self._api.cleanup()
-        self._released = True
-
-    def remove(self, deadline):
-        if self._persistent:
-            raise ProfileUnavailable('PROFILE_PERSISTENT_ROOT_NOT_REMOVABLE', owner=self)
-        return super().remove(deadline)
-
-
 class WindowsProfileStore:
-    """One Windows binding, no account data. No production registration/activation is performed here."""
+    """One Windows binding and the held directories the worker uses for profile metadata."""
     def __init__(self, directory=None, scratch=None, *, _root_factory=None):
         self.directory = self.binding_directory = self.scratch = None
         self._factory = _PinnedRoot if _root_factory is None else _root_factory
         self._metadata = self._scratch = self._partial = None
         self._setup = self._global_context = None
         self._handles = []
+        self._registry_replace = win32_replace.CheckedReplace()
         self._uncertain = False
         self._closed = self._close_failed = False
         self._ready = False
         try:
             self.directory = Path(directory) if directory is not None else storage.connection_directory()
             scratch_parent = Path(scratch) if scratch is not None else storage.data_directory() / private_roots.SCRATCH
-            from .fab_browser_windows_store_setup import _SetupRoots
             roots = _SetupRoots.__new__(_SetupRoots)
             if type(roots) is not _SetupRoots or getattr(roots, '_store_owner', None) is not None:
                 raise ProfileUnavailable('PROFILE_STORE_OWNER_REQUIRED', owner=self)
@@ -133,7 +41,7 @@ class WindowsProfileStore:
             self._adopt_setup(roots)
             private_roots.declare(private_roots.FAB_BROWSER_PREFIX, self.scratch)
             with self._transaction():
-                self._setup.refuse_legacy()  # Startup only: cleanup must not classify current download landings.
+                self._setup.refuse_legacy(reader=self._registry_reader)
             self._ready = True
         except BaseException as error:
             if self._setup is not None:
@@ -152,21 +60,23 @@ class WindowsProfileStore:
             raise ProfileUnavailable('PROFILE_STORE_CLOSED', owner=self)
         if self._close_failed:
             raise ProfileUnavailable('PROFILE_STORE_CLOSE_UNPROVED', owner=self)
-        if self._uncertain:
+        if self._uncertain or self._registry_replace.uncertain:
             raise ProfileUnavailable('PROFILE_METADATA_CLOSE_UNPROVED', owner=self._partial or self)
         if self._setup is None or self._setup._store_owner is not self:
             raise ProfileUnavailable('PROFILE_STORE_OWNER_REQUIRED', owner=self)
         self._setup.verify()
 
     @contextmanager
-    def _file(self, root, name, *, create=False, write=False, shared=False):
+    def _file(self, root, name, *, create=False, write=False, shared=False, private=True, observe=False, delete=True):
         output = ctypes.c_void_p()
         self._handles.append((root, output))  # Publish before native open/return allocation can fail.
         primary = None
         try:
             opened = root._api.file_into(root._handles[-1], name, root._sid, output,
-                                         create=create, write=write, shared=shared, delete=name != 'connections.lock')
-            if opened:
+                                         create=create, write=write, shared=shared,
+                                         delete=delete and private and not observe and name != 'connections.lock',
+                                         share_delete=observe)
+            if opened and private:
                 root._api.file_identity(output, root._sid)
             yield output if opened else None
         except BaseException as error:
@@ -232,78 +142,71 @@ class WindowsProfileStore:
                 self._current()
                 yield
 
-    def _binding(self):
-        with self._file(self._metadata, BINDING) as handle:
-            if handle is None:
-                return None
-            if self._metadata._api.file_information(handle)[1] > _LIMIT:
-                raise ProfileUnavailable('PROFILE_METADATA_SHAPE')
-            raw = self._metadata._api.read(handle, _LIMIT + 1)
-        try:
-            row = json.loads(raw)
-        except (ValueError, UnicodeError):
-            raise ProfileUnavailable('PROFILE_METADATA_SHAPE') from None
-        keys = {'version', 'sid', 'path', 'volume', 'file_id', 'token', 'state'}
-        if (type(row) is not dict or set(row) != keys or type(row['version']) is not int or row['version'] != 1 or
-                row['sid'] != self._metadata._sid or type(row['path']) is not str or
-                type(row['volume']) is not int or not 0 <= row['volume'] < 2**64 or
-                type(row['file_id']) is not str or not re.fullmatch('[0-9a-f]{32}', row['file_id']) or
-                type(row['token']) is not str or not re.fullmatch('[0-9a-f]{32}', row['token']) or
-                row['state'] not in ('pending', 'retained', 'cleanup_required')):
-            raise ProfileUnavailable('PROFILE_METADATA_SHAPE')
-        path = Path(row['path'])
-        if path.parent != self.scratch or path.name != private_roots.FAB_BROWSER_PREFIX + row['token']:
-            raise ProfileUnavailable('PROFILE_METADATA_SHAPE')
-        return row
-
-    def _write(self, row):
-        self._current()
-        payload = json.dumps(row, separators=(',', ':'), ensure_ascii=True).encode('ascii')
-        name = '.fab-profile-' + uuid.uuid4().hex
-        with self._file(self._metadata, name, create=True, write=True) as handle:
-            if handle is None:
-                raise ProfileUnavailable('PROFILE_METADATA_COLLISION', owner=self)
-            self._metadata._api.write(handle, payload)
+    def _binding(self, handle=None):
+        if handle is None:
             self._current()
-            self._metadata._api.replace(handle, self._metadata._handles[-1], BINDING)
+            with self._file(self._metadata, BINDING, observe=True) as opened:
+                return self._binding(opened) if opened is not None else None
+        return read_binding(self._metadata, self.scratch, handle, private_roots.FAB_BROWSER_PREFIX)
 
-    def _remember(self, path=None):
-        records = [] if path is None else [{'native_profile': str(path)}]
-        if not private_roots.remember_profiles(self.directory, records, locked=True):
+    def _registry_writer(self, name, payload):
+        self._current()
+        private_profile_registry.write_windows_copy(self.directory, name, payload, self._registry_replace)
+
+    def _registry_reader(self, name):
+        self._current()
+        global_store = self._setup._parents[0]
+        with self._file(global_store, name, private=False) as handle:
+            if handle is None:
+                raise FileNotFoundError(name)
+            return read_registry_copy(global_store._api, handle, private_roots.RETAINED_LIMIT)
+
+    def _remember(self, path):
+        if not private_roots.remember_profiles(self.directory, [{'native_profile': str(path)}], locked=True,
+                                               reader=self._registry_reader, writer=self._registry_writer):
             raise ProfileUnavailable('PROFILE_PRIVACY_REGISTRATION_FAILED', owner=self._partial or self)
+
+    def _require_registered_profile(self, path):
+        for name in (private_profile_registry.RETAINED_PROFILES, private_profile_registry.LAST_GOOD):
+            try:
+                saved = private_profile_registry._read_profiles(self.directory, name, self._registry_reader)
+            except OSError as error:
+                raise ProfileUnavailable('PROFILE_PRIVACY_REGISTRATION_FAILED', owner=self._partial) from error
+            if saved is None or str(path) not in saved:
+                raise ProfileUnavailable('PROFILE_PRIVACY_REGISTRATION_FAILED', owner=self._partial)
 
     def create(self):
         if not self._ready:
             raise ProfileUnavailable('PROFILE_STORE_SETUP_UNAVAILABLE', owner=self)
         with self._transaction():
+            self._require_idle()
             if self._binding() is not None:
                 raise ProfileUnavailable('PROFILE_EXISTS')
+            finish.require_no_finish(self)
             token = uuid.uuid4().hex
             lease = WindowsProfileLease.__new__(WindowsProfileLease)
-            self._partial = lease
             lease._initialize(self, token)
+            self._partial = lease  # Before native acquisition.
             try:
                 lease._open(create=True)
+                lease._binding.publish(lease._row)
                 self._remember(lease.path)
-                self._write(lease._row)
                 return lease
             except BaseException as error:
                 _retain(error, lease)
                 raise
+
+    def _require_idle(self):
+        if self._partial is not None and not self._partial._released:
+            raise ProfileUnavailable('PROFILE_LEASE_STILL_OWNED', owner=self._partial)
 
     def resume(self):
         return self._resume()
 
     def resume_expected(self, expected):
         """Reopen only this detached retained row under the existing metadata transaction."""
-        keys = {'version', 'sid', 'path', 'volume', 'file_id', 'token', 'state'}
-        if (type(expected) is not dict or len(expected) != len(keys) or
-                any(type(key) is not str for key in expected) or set(expected) != keys or
-                any(type(expected[key]) is not int for key in ('version', 'volume')) or
-                any(type(expected[key]) is not str for key in ('sid', 'path', 'file_id', 'token', 'state')) or
-                expected['version'] != 1 or not 0 <= expected['volume'] < 2**64 or
-                not re.fullmatch('[0-9a-f]{32}', expected['file_id']) or
-                not re.fullmatch('[0-9a-f]{32}', expected['token']) or expected['state'] != 'retained'):
+        check_binding_shape(expected)
+        if expected['state'] != 'retained':
             raise ProfileUnavailable('PROFILE_METADATA_SHAPE')
         return self._resume(dict(expected))
 
@@ -311,36 +214,61 @@ class WindowsProfileStore:
         if not self._ready:
             raise ProfileUnavailable('PROFILE_STORE_SETUP_UNAVAILABLE', owner=self)
         with self._transaction():
-            row = self._binding()
+            self._require_idle()
+            try:
+                row = self._binding()
+            except ProfileUnavailable as error:
+                if error.code != 'PROFILE_METADATA_SHAPE':
+                    raise
+                raise ProfileUnavailable('PROFILE_RECOVERY_REQUIRED', owner=self) from error
             if row is None:
+                finish.require_no_finish(self)
                 raise ProfileUnavailable('PROFILE_MISSING')
             if expected is not None and row != expected:
                 raise ProfileUnavailable('PROFILE_CHANGED')
+            previous = self._partial
             if row['state'] != 'retained':
                 raise ProfileUnavailable('PROFILE_RECOVERY_REQUIRED')
+            if previous is not None:
+                # A renewed cold reservation needs its own published witness before another admission.
+                if previous._row != row or previous._reserved_attempt is not None or previous._legacy_recovery:
+                    raise ProfileUnavailable('PROFILE_RECOVERY_REQUIRED')
+                previous._binding.check(row)
+            elif row['version'] == 1 and expected is not None:
+                # The explicit manual handoff still requires its own live Store.
+                raise ProfileUnavailable('PROFILE_RECOVERY_REQUIRED')
             lease = WindowsProfileLease.__new__(WindowsProfileLease)
-            self._partial = lease
-            lease._initialize(self, row['token'], row)
+            lease._initialize(self, row['token'], row, binding=previous._binding if previous else None)
+            lease._cold_unadmitted = previous is None
+            self._partial = lease  # The old owner stays published until the handoff is reachable here.
             try:
-                lease._open(create=False)
-                # A crash after reopening must never leave a resumable 'retained' binding.
-                lease._row = dict(row, state='pending')
-                self._write(lease._row)
-                return lease
+                if lease._cold_unadmitted:
+                    if row['version'] == 1:
+                        finish.admit_legacy(self, lease)
+                    else:
+                        finish.admit_finish(self, lease)
+                else:
+                    lease._open(create=False)
+                    lease._transition('pending')
             except BaseException as error:
                 _retain(error, lease)
                 raise
+        lease._cold_unadmitted = False  # Only after both admission locks have settled.
+        return lease
 
     def close(self):
         if self._closed:
             return
         if self._close_failed:
             raise ProfileUnavailable('PROFILE_STORE_CLOSE_UNPROVED', owner=self)
-        if self._uncertain:
+        if self._uncertain or self._registry_replace.uncertain:
             raise ProfileUnavailable('PROFILE_METADATA_CLOSE_UNPROVED', owner=self)
         if self._partial is not None and (type(self._partial) is not WindowsProfileLease or not self._partial._released):
             raise ProfileUnavailable('PROFILE_LEASE_STILL_OWNED', owner=self._partial)
         try:
+            if self._partial is not None and self._partial._row['state'] == 'retained':
+                if not self._partial._cold_unadmitted:
+                    finish.close_retained_binding(self, self._partial)
             if self._setup is not None:
                 if self._setup._store_owner is not self:
                     raise ProfileUnavailable('PROFILE_STORE_OWNER_REQUIRED', owner=self)
@@ -353,14 +281,18 @@ class WindowsProfileStore:
 
 
 class WindowsProfileLease:
-    def _initialize(self, store, token, row=None):
+    def _initialize(self, store, token, row=None, *, binding=None):
         self.store, self.generation = store, token
         self.path = store.scratch / (private_roots.FAB_BROWSER_PREFIX + token)
         self.identity = None
         self._root = self._browser = None
+        self._binding = _ProfileBinding(store, BINDING) if binding is None else binding
         self._handles = []
         self._lock_identity = self._marker_identity = None
         self._released = False
+        self._cold_unadmitted, self._reserved_attempt = False, None
+        self._legacy_recovery = False
+        self._root_released = self._profile_removed = self._purging = False
         self._row = dict(row) if row is not None else None
 
     def _hold(self, name, *, create, write=False):
@@ -376,15 +308,19 @@ class WindowsProfileLease:
     def _open(self, *, create):
         self._root = self.store._factory.__new__(self.store._factory)
         self.store._factory.__init__(self._root, self.path, create=create)
-        self.identity = self._root.identity
+        identity = self._root.identity
         if self._row is None:
-            self._row = dict(version=1, sid=self._root._sid, path=str(self.path), volume=self.identity[0],
-                             file_id=self.identity[1].hex(), token=self.generation, state='pending')
-        elif self.identity != (self._row['volume'], bytes.fromhex(self._row['file_id'])):
+            self._row = dict(version=1, sid=self._root._sid, path=str(self.path), volume=identity[0],
+                             file_id=identity[1].hex(), token=self.generation, state='pending')
+        elif (identity != (self._row['volume'], bytes.fromhex(self._row['file_id'])) or
+                str(self._root.path) != self._row['path']):
             raise ProfileUnavailable('PROFILE_CHANGED', owner=self)
-        lock, self._lock_identity = self._hold(PROFILE_LOCK, create=create, write=True)
+        self.identity = identity
+        lock, lock_identity = self._hold(PROFILE_LOCK, create=create, write=True)
         self._root._api.lock_first_byte(lock)
-        marker, self._marker_identity = self._hold(OWNER_MARKER, create=create, write=create)
+        marker, marker_identity = self._hold(OWNER_MARKER, create=create, write=create)
+        if self._lock_identity is None:
+            self._lock_identity, self._marker_identity = lock_identity, marker_identity
         if create:
             self._root._api.write(marker, self.generation.encode('ascii'))
             self._root._api.rewind(marker)
@@ -417,27 +353,31 @@ class WindowsProfileLease:
             raise ProfileUnavailable('PROFILE_BUSY', owner=self)
         if getattr(browser, '_profile_lease', None) is not self:
             raise ProfileUnavailable('PROFILE_BROWSER_BINDING_UNPROVED', owner=self)
-        self._inactive_observation()
+        if self.store._partial is not self or self._cold_unadmitted or self._row['state'] != 'pending':
+            raise ProfileUnavailable('PROFILE_METADATA_OWNER_REQUIRED', owner=self)
+        self._binding.check(self._row)
+        self._inactive_observation(require_absent=self._legacy_recovery)
         # This does not prove arbitrary external inactivity. DRV must additionally establish exact initial
         # retained-Job/CDP/path ownership after spawn before any account/approval or retained reuse is accepted.
         self._browser = browser
         return self.path
 
-    def _inactive_observation(self):
+    def _inactive_observation(self, *, require_absent=False):
         if self._root._api.observed_busy(self.path):
             raise ProfileUnavailable('PROFILE_IN_USE', owner=self)
         # Chrome holds its own lockfile GENERIC_WRITE/FILE_SHARE_READ/DELETE_ON_CLOSE. A nonmutating
         # held-relative read+DELETE open conflicts with that live owner. Never create its lockfile/mutex,
         # retry a sharing violation, notify another browser, or treat absence as a future inactivity guarantee.
-        with self.store._file(self._root, 'lockfile'):
-            pass
+        with self.store._file(self._root, 'lockfile') as handle:
+            if require_absent and handle is not None:
+                raise ProfileUnavailable('PROFILE_IN_USE', owner=self)
 
     def _release_files(self):
         api = self._root._api
         api.known()
-        for handle in reversed(self._handles):
-            api.close(handle)
-        self._handles.clear()
+        while self._handles:
+            api.close(self._handles[-1])
+            self._handles.pop()
 
     def finish_drained(self, browser, *, retain=False):
         from .fab_browser_process_windows import WindowsBrowserProcess
@@ -445,31 +385,80 @@ class WindowsProfileLease:
                 getattr(browser, '_profile_lease', None) is not self or browser._closed is not True or
                 browser._pipes is not None or type(browser._process) is not ChildProcess or browser._drained is not True):
             raise ProfileUnavailable('PROFILE_DRAIN_UNPROVED', owner=self)
-        self._finish(retain)
+        if retain and browser._retention_revoked is not False:
+            raise ProfileUnavailable('PROFILE_RETENTION_POLICY', owner=self)
+        self._finish(retain, cold=retain and browser._manual_login is False)
 
-    def _finish(self, retain, *, allow_missing=False):
-        self.verify()
+    def _transition(self, state, *, cold=False):
+        updated = dict(self._row, state=state, version=2 if cold else 1)
+        updated.pop('finish_attempt', None)
+        if cold:
+            updated['finish_attempt'] = uuid.uuid4().hex
+            if updated['finish_attempt'] == self._reserved_attempt:
+                raise ProfileUnavailable('PROFILE_RECOVERY_REQUIRED', owner=self)
+        self._binding.transition(self._row, updated)
+        self._row = updated
+        self._binding.check(updated)
+
+    def _finish(self, retain, *, cold=False, unspawned=False):
+        if self._released or self.store._partial is not self or self._row is None:
+            raise ProfileUnavailable('PROFILE_METADATA_OWNER_REQUIRED', owner=self)
+        # Generic cleanup of a cold reservation must keep the profile and both registry copies intact.
+        if not retain and (self._reserved_attempt is not None or self._legacy_recovery) and not self._purging:
+            raise ProfileUnavailable('PROFILE_RECOVERY_REQUIRED', owner=self)
         with self.store._transaction():
-            current = self.store._binding()
-            if current != self._row and not (allow_missing and current is None):
-                raise ProfileUnavailable('PROFILE_METADATA_CHANGED', owner=self)
-            # Never publish resumable metadata before every profile-owned native close is known successful.
-            updated = dict(self._row, state='cleanup_required')
-            self.store._write(updated)
-            self._row = updated
-            self._release_files()
+            self._binding.check(self._row)
+            state = self._row['state']
+            # A same-Store admission can fail before writing pending. Its
+            # pre-spawn cleanup still requires the new lease's verified root.
+            starting = state == 'pending' or (state == 'retained' and not retain and not self._root_released)
+            if starting:
+                self.verify()
+            elif state != 'cleanup_required' and not (state == 'retained' and retain and self._root_released):
+                raise ProfileUnavailable('PROFILE_RECOVERY_REQUIRED', owner=self)
+            if unspawned:
+                finish.check_unspawned_reservation(self)
             if retain:
-                self._root.release()
-                updated = dict(self._row, state='retained')
-                self.store._write(updated)  # Verifies independent metadata/scratch roots, not released profile pins.
-                self._row = updated
+                if self._purging:
+                    raise ProfileUnavailable('PROFILE_RETENTION_POLICY', owner=self)
             else:
-                self._root.remove(time.monotonic() + 5)
-                with self.store._file(self.store._metadata, BINDING) as handle:
-                    if handle is None:
-                        raise ProfileUnavailable('PROFILE_METADATA_CHANGED', owner=self)
-                    self.store._metadata._api.mark_delete(handle)
-                self.store._remember()
+                # The binding pin cannot reacquire authority over a released profile root.
+                if self._root_released:
+                    raise ProfileUnavailable('PROFILE_RECOVERY_REQUIRED', owner=self)
+                self._purging = True
+                try:
+                    prune_registry = private_roots.prepare_profile_prune(
+                        self.store.directory, self.path, reader=self.store._registry_reader,
+                        writer=self.store._registry_writer)
+                except private_roots.RetainedUnknown:
+                    raise ProfileUnavailable('PROFILE_PRIVACY_REGISTRATION_FAILED', owner=self) from None
+            if starting:
+                self._transition('cleanup_required')
+            elif not retain:
+                self._binding.check(self._row)
+            if not self._profile_removed:
+                self._release_files()
+            if retain:
+                if not self._root_released:
+                    self._root.release()
+                    self._root_released = True
+                if state != 'retained':
+                    self._transition('retained', cold=cold)
+                self._binding.retain()
+            else:
+                if not self._profile_removed:
+                    self._root.remove(time.monotonic() + 5)
+                    self._profile_removed = True
+                self._binding.check(self._row)
+                try:
+                    prune_registry()
+                except OSError as error:
+                    raise ProfileUnavailable('PROFILE_PRIVACY_REGISTRATION_FAILED', owner=self) from error
+                self._binding.check(self._row)
+                self.store._metadata._api.mark_binding_delete(self._binding.handle)
+                self._binding.close()
+                if self.store._binding() is not None:
+                    raise ProfileUnavailable('PROFILE_METADATA_CHANGED', owner=self)
         self._browser, self._released = None, True
 
     def abort_claim_before_spawn(self, browser):
@@ -479,17 +468,25 @@ class WindowsProfileLease:
                 getattr(browser, '_spawn_attempted', None) is not False or browser._process is not None or
                 browser._closed is not True or browser._pipes is not None):
             raise ProfileUnavailable('PROFILE_PRE_SPAWN_UNPROVED', owner=self)
-        self._inactive_observation()
-        self._finish(False)
+        self._cancel_before_spawn()
 
     def cancel_pending(self):
         if self._browser is not None:
             raise ProfileUnavailable('PROFILE_BUSY', owner=self)
+        self._cancel_before_spawn()
+
+    def _cancel_before_spawn(self):
+        if self._reserved_attempt is not None or self._legacy_recovery:
+            self._finish(True, cold=not self._legacy_recovery, unspawned=True)
+            return
+        if self._cold_unadmitted:
+            finish.release_unadmitted(self)
+            return
         # Definitely pre-spawn only. A claimed/failed native launch belongs to its browser cleanup owner.
-        if self._row is None or self._row['state'] != 'pending':
-            raise ProfileUnavailable('PROFILE_RECOVERY_REQUIRED', owner=self)
-        self._inactive_observation()
-        self._finish(False, allow_missing=True)
+        if self._row is not None and self._row['state'] in ('pending', 'retained') and not self._root_released:
+            self.verify()
+            self._inactive_observation()
+        self._finish(False)
 
     def close(self):
         if self._released:

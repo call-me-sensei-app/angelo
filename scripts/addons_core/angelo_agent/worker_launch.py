@@ -8,6 +8,8 @@ callers and its tests' stand-ins (``worker_process.start_process``, ``worker_pro
 import subprocess
 from pathlib import Path
 
+from . import app_launch
+
 
 def worker_command(binary, script, part, channel, private):
     return [str(binary), "--background", "--factory-startup", "--disable-autoexec", "--offline-mode",
@@ -28,7 +30,10 @@ def default_script():
 
 
 def start_process(command, options, platform):
-    """Start a worker's process: Python's own start (Windows: a Job Object, so stopping ends its whole tree)."""
+    """Start a worker's process: Python's own start (Windows: a Job Object, so stopping ends its whole tree), with the
+    environment another Angelo needs (app_launch.child_environment: on Linux the launcher's library folder and
+    preload)."""
+    options = dict(options, env=app_launch.child_environment(options.get("env"), command[0], platform))
     if platform == "win32":
         from .child_process import popen
         return popen(command, **options)

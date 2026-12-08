@@ -110,18 +110,20 @@ void BKE_light_linking_collection_assign(struct Main *bmain,
  * Add receiver to the given light linking collection.
  * The ID is expected to either be collection or an object.
  * Passing other types of IDs has no effect.
+ * Angelo: each returns whether the receiver is in the collection afterwards: not for another type
+ * of ID, an object with no geometry (not ordered), or an add refused for a dependency cycle.
  */
-void BKE_light_linking_add_receiver_to_collection(struct Main *bmain,
+bool BKE_light_linking_add_receiver_to_collection(struct Main *bmain,
                                                   struct Collection *collection,
                                                   struct ID *receiver,
                                                   const eCollectionLightLinkingState link_state);
-void BKE_light_linking_add_receiver_to_collection_before(
+bool BKE_light_linking_add_receiver_to_collection_before(
     struct Main *bmain,
     struct Collection *collection,
     struct ID *receiver,
     const struct ID *before,
     const eCollectionLightLinkingState link_state);
-void BKE_light_linking_add_receiver_to_collection_after(
+bool BKE_light_linking_add_receiver_to_collection_after(
     struct Main *bmain,
     struct Collection *collection,
     struct ID *receiver,

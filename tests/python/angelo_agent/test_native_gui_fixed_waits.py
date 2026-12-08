@@ -86,7 +86,7 @@ class ClicksBeforeEffectsTests(unittest.TestCase):
         bpy = SimpleNamespace(app=SimpleNamespace(timers=SimpleNamespace(
             register=lambda callback, first_interval, **_options: registered.append(callback))),
             context=SimpleNamespace(window_manager=SimpleNamespace(windows=[])))
-        window = SimpleNamespace(as_pointer=lambda: 1, event_simulate=lambda **event: None)
+        window = SimpleNamespace(as_pointer=lambda: 1, session_uid=1, event_simulate=lambda **event: None)
         calls = []
         tick = qa_input.after_clicks(lambda: calls.append(1) or .5)
         with mock.patch.dict(sys.modules, {"bpy": bpy}):

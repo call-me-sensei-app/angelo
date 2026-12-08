@@ -7,8 +7,11 @@ Paths are real files in temporary folders, links included; the parent and the cl
 """
 import suite_isolation  # noqa: F401
 import team_library_fixtures as fixtures  # Puts the add-on on the path.
+import hashlib
+import json
 import os
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 
@@ -178,6 +181,29 @@ class PrescanTests(unittest.TestCase):
                     ('RelativeFilename', [('S', raw)], [])])])]))
                 self.assertIn('another computer', self.refused([('m.fbx', 'fbx')]))
 
+    def test_older_binary_and_ascii_fbx_paths_are_checked_the_same_way(self):
+        """The native importer reads FBX 5.0-7.0 binary and the ASCII form: their texture paths get the same check."""
+        from angelo_agent import fab_convert
+        for version in (5000, 6100, 7700):
+            with self.subTest(version=version):
+                (self.folder / 'm.fbx').write_bytes(fixtures.fbx([('Objects', [], [('Video', [], [
+                    ('RelativeFilename', [('S', b'//attacker/share/wood.png')], [])])])], version))
+                self.assertIn('another computer', self.refused([('m.fbx', 'fbx')]))
+                (self.folder / 'm.fbx').write_bytes(fixtures.fbx([('Objects', [], [('Video', [], [
+                    ('RelativeFilename', [('S', b'textures/wood.png')], [])])])], version))
+                fab_convert.prescan(self.folder, [('m.fbx', 'fbx')])
+        ascii_fbx = ('\ufeff; FBX 6.1.0 project file\nObjects:  {\n\tTexture: "Texture::w", "" {\n'
+                     '\t\tFileName: "{path}"\n\t\tRelativeFilename: "textures\\w.png"\n\t}\n}\n')
+        for raw, refused in (('\\\\attacker\\share\\w.png', True), ('//attacker/share/w.png', True),
+                             ('textures/CON.png', True), ('C:\\Users\\author\\w.png', False),
+                             ('textures/w.png', False)):
+            with self.subTest(ascii=raw):
+                (self.folder / 'm.fbx').write_text(ascii_fbx.replace('{path}', raw), encoding='utf-8')
+                if refused:
+                    self.assertIn('another computer', self.refused([('m.fbx', 'fbx')]))
+                else:
+                    fab_convert.prescan(self.folder, [('m.fbx', 'fbx')])
+
     def test_fbx_with_an_author_disk_path_and_odd_embedded_texture_passes(self):
         from angelo_agent import fab_convert
         (self.folder / 'm.fbx').write_bytes(fixtures.fbx([('Objects', [], [('Video', [], [
@@ -185,9 +211,104 @@ class PrescanTests(unittest.TestCase):
             ('Content', [('R', b'\x00\x00\x02' + bytes(40))], [])])])]))   # A TGA-like blob: not judged here.
         fab_convert.prescan(self.folder, [('m.fbx', 'fbx')])
 
-    def texture(self, node, name, children):
-        return fixtures.fbx([('Objects', [], [(node, [('I', 1), ('S', name + b'\x00\x01' + node.encode()),
-                                                       ('S', b'')], children)])])
+    def test_all_media_path_fields_are_checked_including_duplicates(self):
+        from angelo_agent import fab_convert
+
+        path = self.folder / 'map.fbx'
+        members = [('map.fbx', 'fbx')]
+        for node in ('Texture', 'Video'):
+            for field in ('FileName', 'Filename', 'RelativeFileName', 'RelativeFilename'):
+                for value, accepted in ((b'maps/clay.png', True), (b'maps/AUX.png', False)):
+                    # A binary raw-string property is also a string to ufbx.
+                    fields = [(field, [('S', b'maps/first.png')], []), (field, [('R', value)], [])]
+                    binary = fixtures.fbx([('Objects', [], [(node, [], fields)])], 7500)
+                    key = field.encode()
+                    ascii_file = (b'; FBX 7.4.0 project file\nObjects: {' + node.encode() + b': 1,"map","" { '
+                                  b'Version: 1 ' + key + b': "maps/first.png" ' + key + b'; field separator\n: ; value\n, '
+                                  b'; optional separator\n"' + value + b'" } }\n')
+                    for data in (binary, ascii_file):
+                        with self.subTest(node=node, field=field, accepted=accepted, ascii=data is ascii_file):
+                            path.write_bytes(data)
+                            if accepted:
+                                fab_convert.prescan(self.folder, members)
+                            else:
+                                self.assertIn('another computer', self.refused(members))
+
+    def test_fbx_string_grammar_and_file_backed_shader_inputs(self):
+        from angelo_agent import fab_convert
+
+        path = self.folder / 'catalog.fbx'
+        members = [('catalog.fbx', 'fbx')]
+        header = b';FBX\t6.1.0 project file\n'
+        path.write_bytes(header + b'''Objects: {
+            ; RelativeFileName: "CON.png"
+            Texture: "Texture::Wood", "" { Label: "Example FileName: &quot;NUL.png&quot;" Filename: "maps/oak.png" }
+        }
+''')
+        fab_convert.prescan(self.folder, members)
+
+        for value in (b'maps/&quot;sample&quot;.png', b'maps/line&lf;break.png', b'maps/LPT4.png'):
+            path.write_bytes(header + b'''Objects: { Texture: "Texture::Wood", "" { Properties60: {
+                Property: "OSLBitmap|Filename", "KString", "", "''' + value + b'" } } }')
+            self.assertIn('another computer', self.refused(members))
+
+        shaders = [('Properties70', [], [('P', [('S', b'ai_image|filename'), ('S', b'KString'), ('S', b''),
+                                                 ('S', b''), ('I', 0), ('S', b'maps/PRN.png')], [])])]
+        path.write_bytes(fixtures.fbx([('Objects', [], [('Texture', [], shaders)])]))
+        self.assertIn('another computer', self.refused(members))
+
+    def test_big_endian_binary_prescan_checks_only_explicit_paths(self):
+        from angelo_agent import fab_convert, fbx_import
+
+        def string(value):
+            return b'S' + struct.pack('>I', len(value)) + value
+
+        def node(record, start, name, values=(), children=b''):
+            properties = b''.join(values)
+            end = start + record.size + len(name) + len(properties) + len(children)
+            return record.pack(end, len(values), len(properties), len(name)) + name + properties + children
+
+        path, members = self.folder / 'catalog.fbx', [('catalog.fbx', 'fbx')]
+        for version in (7400, 7500):
+            header = b'Kaydara FBX Binary  \x00\x1a\x01' + struct.pack('>I', version)
+            record = struct.Struct('>QQQB' if version >= 7500 else '>IIIB')
+            start = len(header) + record.size + len(b'Objects')
+            texture_properties = (b'L' + struct.pack('>q', 1), string(b'Glaze: ochre\x00\x01Texture'), string(b''))
+            for filename in (None, b'photos/AUX.png'):
+                with self.subTest(version=version, filename=filename):
+                    children = b''
+                    if filename is not None:
+                        field_start = start + record.size + len(b'Texture') + sum(map(len, texture_properties))
+                        field = node(record, field_start, b'RelativeFileName', (string(filename),))
+                        children = field + bytes(record.size)
+                    texture = node(record, start, b'Texture', texture_properties, children)
+                    objects = node(record, len(header), b'Objects', children=texture + bytes(record.size))
+                    path.write_bytes(header + objects + bytes(record.size))
+                    self.assertEqual(fbx_import.importer_for(path), 'NATIVE')
+                    if filename is not None:
+                        self.assertIn('another computer', self.refused(members))
+                    else:
+                        fab_convert.prescan(self.folder, members)
+
+    def texture(self, node, name, children, *, version=7400):
+        properties = [('S', name + b'\x00\x01' + node.encode()), ('S', b'Clip' if node == 'Video' else b'')]
+        if version >= 7000:
+            properties.insert(0, ('I', 1))
+        return fixtures.fbx([('Objects', [], [(node, properties, children)])], version)
+
+    def test_little_endian_binary_name_fallback_follows_the_importer_route(self):
+        from angelo_agent import fab_convert, fbx_import
+
+        path, members = self.folder / 'm.fbx', [('m.fbx', 'fbx')]
+        for node, name in (('Video', b'Swatch: pearl'), ('Texture', b'Veneer: quarter cut')):
+            for version, importer in ((6100, 'NATIVE'), (7000, 'NATIVE'), (7100, 'PYTHON'), (7500, 'PYTHON')):
+                with self.subTest(node=node, version=version):
+                    path.write_bytes(self.texture(node, name, [], version=version))
+                    self.assertEqual(fbx_import.importer_for(path), importer)
+                    if importer == 'PYTHON':
+                        self.assertIn('another computer', self.refused(members))
+                    else:
+                        fab_convert.prescan(self.folder, members)
 
     def test_fbx_texture_name_is_checked_when_the_importer_would_open_it(self):
         """Re-review r3 G1: with no RelativeFilename/FileName/Filename, Blender's FBX importer opens the Texture or
@@ -205,6 +326,46 @@ class PrescanTests(unittest.TestCase):
             ('RelativeFilename', [('S', b'textures/wood.png')], [])]))
         fab_convert.prescan(self.folder, [('m.fbx', 'fbx')])
 
+    def test_fbx_first_field_per_spelling_controls_the_name_fallback(self):
+        from angelo_agent import fab_convert, team_library_files
+
+        path, members = self.folder / 'm.fbx', [('m.fbx', 'fbx')]
+        name = b'catalog:cover.png'  # A label can contain a colon, a local texture path cannot.
+        local = [('S', b'plates/clay.png')]
+        for node, spelling in (('Texture', 'FileName'), ('Video', 'Filename'),
+                               ('Texture', 'RelativeFileName'), ('Video', 'RelativeFilename')):
+            for first in ([], [('S', b'')]):
+                duplicate = [(spelling, first, []), (spelling, local, [])]
+                other = 'RelativeFilename' if spelling == 'FileName' else 'FileName'
+                for has_path in (False, True):
+                    fields = duplicate + ([(other, local, [])] if has_path else [])
+                    with self.subTest(node=node, spelling=spelling, first=first, has_path=has_path):
+                        path.write_bytes(self.texture(node, name, fields))
+                        if has_path:
+                            fab_convert.prescan(self.folder, members)
+                        else:
+                            self.assertIn('another computer', self.refused(members))
+                            with self.assertRaises(team_library_files.Refused):
+                                team_library_files.inspect(str(path), 'model')
+
+    def test_ascii_media_labels_do_not_supply_filenames(self):
+        from angelo_agent import fab_convert, fbx_import
+
+        path, members = self.folder / 'm.fbx', [('m.fbx', 'fbx')]
+        cases = {
+            'legacy leaf': (b'\xef\xbb\xbf; FBX 6.1.0 project file\n'
+                            b'Objects: { Video: "Video::Paper: deckled", "Clip" }'),
+            'nested filename': (b'Objects: { Texture: 1,"Texture::Stone: matte","" '
+                                b'{ Metadata: { Filename: "maps/slate.png" } } }'),
+            'embedded video': (b'; FBX 7.4.0 project file\n'
+                               b'Objects: { Video: 2,"Video::Archive: sample","Clip" { Content: ,"AAEC" } }'),
+        }
+        for case, data in cases.items():
+            with self.subTest(case=case):
+                path.write_bytes(data)
+                self.assertEqual(fbx_import.importer_for(path), 'NATIVE')
+                fab_convert.prescan(self.folder, members)
+
     def test_continued_obj_lines_are_read_as_blender_joins_them(self):
         """Re-review r3 G2: Blender's OBJ reader joins a line ending in a backslash with the next, so the check reads
         the joined statement: a continued library name is checked whole, and a legitimate one is not refused."""
@@ -221,6 +382,24 @@ class PrescanTests(unittest.TestCase):
         (self.folder / 'a.mtl').write_text('newmtl Wood\nmap_Kd C:\\author\\wood.png\nbump -bm 0.5 tex/bump.png\n')
         from angelo_agent import fab_convert
         fab_convert.prescan(self.folder, [('a.obj', 'obj'), ('a.mtl', 'mtl')])
+
+
+class ConversionReceiptTests(Folders):
+    def test_receipts_from_the_previous_texture_policy_are_stale(self):
+        from angelo_agent import fab_convert
+
+        output = self.folder / 'converted.blend'
+        output.write_bytes(b'conversion fixture')
+        content = output.read_bytes()
+        receipt = self.folder / 'converted.json'
+        saved = {'version': 4, 'download': 'download fixture', 'bytes': len(content),
+                 'sha256': hashlib.sha256(content).hexdigest(), 'result': {'objects': 1}}
+        receipt.write_text(json.dumps(saved), encoding='utf-8')
+        self.assertIsNone(fab_convert._receipt(self.folder, saved['download']))
+        saved['version'] = fab_convert.VERSION
+        receipt.write_text(json.dumps(saved), encoding='utf-8')
+        self.assertEqual(fab_convert._receipt(self.folder, saved['download']),
+                         (output, saved['bytes'], saved['sha256'], saved['result']))
 
 
 class FollowUpTests(unittest.TestCase):

@@ -21,7 +21,8 @@ from pathlib import Path
 import bpy
 
 from . import color_spaces
-from .bake_maps_spec import DIRECTX
+from .bake_maps_graph import LAYER_INPUTS
+from .bake_maps_spec import DIRECTX, LAYER_FILES
 
 GAP = 300.0
 
@@ -88,8 +89,14 @@ def create(target_name, entries, folder, request, channels, facts, uv_map=None):
         uv = nodes.new("ShaderNodeUVMap")
         uv.uv_map, uv.location = uv_map, (-4 * GAP, 0.0)
     occlusion = None   # The socket that holds the baked ambient occlusion, if the set has it.
+    from .bake_maps_spec import files
+    # Wired by role: only the files the packing itself writes, never a custom packed map that shares a name (a custom
+    # "Alpha" of AO would have made the material transparent where it is dark: 2.2.0 bake review, S5).
+    own = {name for name, _slots, _colour in files(packing, channels)}
 
     def texture(name, colour):
+        if name not in own:
+            return None
         image = _image(folder, entries, name, colour, image_format)
         if image is None:
             return None
@@ -154,6 +161,10 @@ def create(target_name, entries, folder, request, channels, facts, uv_map=None):
             colour = join.outputs[0]
         links.new(colour, mapping.inputs["Color"])
         links.new(mapping.outputs[0], bsdf.inputs["Normal"])
+    for layer, file_name in LAYER_FILES.items():   # Its Principled input: glTF's exporter writes the extension.
+        node = texture(file_name, False)
+        if node is not None:
+            links.new(node.outputs["Color"], bsdf.inputs[LAYER_INPUTS[layer][0]])
     emission = texture("Emission", True)
     if emission is not None:
         links.new(emission.outputs["Color"], bsdf.inputs["Emission Color"])

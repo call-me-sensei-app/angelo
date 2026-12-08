@@ -191,12 +191,12 @@ class CleanupGateTests(unittest.TestCase):
 
     def test_the_cleanup_refusal_says_nothing_of_this_edit_was_applied(self):
         from unittest.mock import patch
-        from angelo_agent import program_storage
+        from angelo_agent import program_cleanup
         from angelo_agent.refusal_codes import error_result
-        with patch.dict(program_storage._pending_cleanup, {"stage": program_storage.CleanupRecord({})}), \
-                patch.object(program_storage, "cleanup_pending", return_value=True):
+        with patch.dict(program_cleanup._pending_cleanup, {"stage": program_cleanup.CleanupRecord({})}), \
+                patch.object(program_cleanup, "cleanup_pending", return_value=True):
             with self.assertRaises(Exception) as caught:
-                program_storage.require_cleanup_complete()
+                program_cleanup.require_cleanup_complete()
         result = error_result(caught.exception, **stale_binding.NOT_STARTED)   # As _execute_tool reports it.
         self.assertEqual((result["error_code"], result["scene_changed"]), ("CLEANUP_FAILED", False))
         self.assertTrue(result["error"].startswith("Nothing of this call was applied to the scene: temporary data"))

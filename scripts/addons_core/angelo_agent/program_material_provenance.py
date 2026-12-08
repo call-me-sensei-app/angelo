@@ -10,6 +10,7 @@ MARKER = "_angelo_obligation_resource"
 REGISTRY = "obligation_resources"
 CLONE_MARKER = "_angelo_obligation_clone"
 CLONES = "obligation_clones"
+COPY_MARKER = "_angelo_material_copy"
 
 
 def _uid(block):
@@ -41,7 +42,7 @@ def record_clone(stage, source, private, prefix):
     stage.extras.setdefault(CLONES, []).append(entry)
     if not hasattr(stage, "_obligation_clone_ids"):
         stage._obligation_clone_ids = {}
-    stage._obligation_clone_ids[marker] = (private.as_pointer(), _uid(private))
+    stage._obligation_clone_ids[marker] = _uid(private)
 
 
 def initialize_clones(stage):
@@ -58,7 +59,7 @@ def _clone_matches(context, block, token):
     """Source text only corroborates a captured copy, never establishes it."""
     from .node_edit_spec import SOURCE
     marker = block.get(CLONE_MARKER)
-    identity = (block.as_pointer(), _uid(block))
+    identity = _uid(block)
     if not marker or getattr(context, "_obligation_clone_ids", {}).get(marker) != identity:
         return False
     if identity in getattr(context, "_obligation_id_tokens", {}):
@@ -76,7 +77,7 @@ def _registered(context, block):
     marker = block.get(MARKER)
     if marker is None or not _owned(context, block):
         return None
-    identity = (block.as_pointer(), _uid(block))
+    identity = _uid(block)
     token = getattr(context, "_obligation_id_tokens", {}).get(identity)
     entry = context.extras.get(REGISTRY, {}).get(token)
     if entry is not None and entry["marker"] == marker and _transfer_matches(block, entry.get("transfer")):
@@ -131,11 +132,11 @@ def record_copy(context, previous, private, name):
     _register(context, token, private, name)
     if not hasattr(context, "_obligation_copy_sources"):
         context._obligation_copy_sources = {}
-    context._obligation_copy_sources[token] = (previous.as_pointer(), _uid(previous))
+    context._obligation_copy_sources[token] = _uid(previous)
 
 
 def _from_source(context, block, source):
-    if (block.as_pointer(), _uid(block)) == source:
+    if _uid(block) == source:
         return True
     registered = _registered(context, block)
     return (registered is not None and registered[0].startswith("pending:") and
@@ -161,7 +162,7 @@ def _register(context, token, block, name, transfer=None):
         context._obligation_id_tokens = {}
     old = context._obligation_ids.get(token)
     context._obligation_id_tokens.pop(old, None)
-    context._obligation_ids[token] = (block.as_pointer(), _uid(block))
+    context._obligation_ids[token] = _uid(block)
     context._obligation_id_tokens[context._obligation_ids[token]] = token
 
 
@@ -196,7 +197,7 @@ def begin_operation(stage, operation):
     if effect and effect.get("append"):
         from .program_material_slots import appended_where_planned
         appended_where_planned(stage, operation, effect, index)
-    before = {block.as_pointer() for block in context.owned_ids} if effect else set()
+    before = {_uid(block) for block in context.owned_ids} if effect else set()
     source_identity = None
     tree_identity = None
     if effect and effect.get("source"):
@@ -207,13 +208,13 @@ def begin_operation(stage, operation):
             source = _slot(context, effect["target"], effect["slot"])
         if not matches_resource(context, source, effect["source"]):
             raise ProgramError("Material operation no longer has its bound source identity", code="UNKNOWN")
-        source_identity = (source.as_pointer(), _uid(source))
+        source_identity = _uid(source)
         if effect.get("tree_source"):
             node = source.node_tree.nodes.get(operation["parameters"]["group"]) if source.node_tree else None
             tree = node.node_tree if node is not None and node.bl_idname == "ShaderNodeGroup" else None
             if not matches_resource(context, tree, effect["tree_source"]):
                 raise ProgramError("Material operation no longer has its selected group identity", code="UNKNOWN")
-            tree_identity = (tree.as_pointer(), _uid(tree))
+            tree_identity = _uid(tree)
     return index, effect, before, source_identity, tree_identity
 
 
@@ -229,7 +230,7 @@ def finish_operation(stage, operation, proof):
         if source_identity is not None and not _from_source(context, material, source_identity):
             raise ProgramError("Material operation did not retain its actual native source or copied lineage", code="UNKNOWN")
         if mode in {"create", "copy"} or mode == "isolate" and not str(effect.get("source")).startswith("live:"):
-            if material.as_pointer() in before or not _owned(context, material):
+            if _uid(material) in before or not _owned(context, material):
                 raise ProgramError("Material operation did not produce its required distinct native ID", code="UNKNOWN")
         elif mode == "isolate":
             from .node_edit_spec import EDITED, MODE
@@ -239,7 +240,7 @@ def finish_operation(stage, operation, proof):
             raise ProgramError("Material operation changed its bound native identity", code="UNKNOWN")
         from .node_edit import logical_name
         name = logical_name(context, effect["target"], material)
-        if material.as_pointer() not in before and CLONE_MARKER in material.keys():
+        if _uid(material) not in before and CLONE_MARKER in material.keys():
             del material[CLONE_MARKER]
         if mode in {"create", "copy", "isolate", "edit"} or token not in context.extras.get(REGISTRY, {}):
             _register(context, token, material, name, _transfer(token, effect.get("source"), mode, context))
@@ -251,7 +252,7 @@ def finish_operation(stage, operation, proof):
                 raise ProgramError("Material operation lost its selected group", code="UNKNOWN")
             if not _from_source(context, tree, tree_identity):
                 raise ProgramError("Material group did not retain its exact native source or copied lineage", code="UNKNOWN")
-            if tree.as_pointer() not in before and CLONE_MARKER in tree.keys():
+            if _uid(tree) not in before and CLONE_MARKER in tree.keys():
                 del tree[CLONE_MARKER]
             if tree_token != effect.get("tree_source"):
                 from .node_edit_spec import EDITED, MODE
@@ -259,7 +260,7 @@ def finish_operation(stage, operation, proof):
                 live_source = effect["tree_source"].startswith("group:")
                 uid = int(effect["tree_source"].split(":", 1)[1]) if live_source else None
                 if (not _owned(context, tree) or live_source and source_uid(tree) != uid or
-                        tree.as_pointer() in before and (tree.get(EDITED) != uid or tree.get(MODE) != "ASSIGN")):
+                        _uid(tree) in before and (tree.get(EDITED) != uid or tree.get(MODE) != "ASSIGN")):
                     raise ProgramError("Material group isolation did not create its required native ID", code="UNKNOWN")
             tree_mode = "isolate" if tree_token != effect.get("tree_source") else "edit"
             _register(context, tree_token, tree, tree.name,
@@ -294,7 +295,7 @@ def _index(context):
             material = slot.material
             if material is None:
                 continue
-            identity = (material.as_pointer(), _uid(material))
+            identity = _uid(material)
             index["owners"].setdefault(identity, []).append([target, slot_index])
             if groups and material.node_tree is not None:
                 if identity not in group_edges:
@@ -303,7 +304,7 @@ def _index(context):
                         _charge(budget)
                         tree = node.node_tree if node.bl_idname == "ShaderNodeGroup" else None
                         if tree is not None:
-                            edges.append(((tree.as_pointer(), _uid(tree)), node.name))
+                            edges.append((_uid(tree), node.name))
                 for group, name in group_edges[identity]:
                     _charge(budget)
                     index["owners"].setdefault(group, []).append([target, slot_index, name])
@@ -348,7 +349,7 @@ def _clone_provenance(stage, index, *, restore=False):
         if (entry["resource"] not in manifest or len(blocks) != 1 or blocks[0].name != entry["locator"]
                 or blocks[0].id_type != entry["type"]):
             raise ProgramError("The stage lost a captured native material clone", code="UNKNOWN")
-        identity = (blocks[0].as_pointer(), _uid(blocks[0]))
+        identity = _uid(blocks[0])
         from .node_edit_spec import SOURCE
         transfer = registered.get(blocks[0].get(MARKER))
         if ((transfer is None and blocks[0].get(SOURCE) != int(entry["resource"].split(":", 1)[1])) or
@@ -411,7 +412,7 @@ def restore_provenance(stage):
         if (token not in manifest or len(blocks) != 1 or blocks[0].name != entry["locator"]
                 or blocks[0].id_type != entry["type"] or not _transfer_matches(blocks[0], entry.get("transfer"))):
             raise ProgramError("Hydrated material provenance does not match its retained native identity", code="UNKNOWN")
-        identities[token] = (blocks[0].as_pointer(), _uid(blocks[0]))
+        identities[token] = _uid(blocks[0])
     stage.context._obligation_ids = identities
     stage.context._obligation_id_tokens = {identity: token for token, identity in identities.items()}
     for token, entry in registry.items():
@@ -432,6 +433,8 @@ def guard_material(stage, check, guard):
                             "status": "pass" if tree_passed else "fail"}]
         proof["passed"] = passed and tree_passed
         proof["status"] = "pass" if proof["passed"] else "fail"
+    if not proof["passed"]:   # Its object, for the notice; a passing row stays untargeted (handoff attribution).
+        proof["target"] = check["target"]
     return material, proof
 
 

@@ -87,6 +87,18 @@ def _cyclic(action):
     return moves
 
 
+def play_range(obj):
+    """[first, last] frame the object's animation plays (its active action's range and every unmuted NLA strip),
+    or None: what a one-take FBX export must hold within the scene's frame range."""
+    animation = obj.animation_data
+    if animation is None:
+        return None
+    spans = [tuple(animation.action.frame_range)] if animation.action is not None else []
+    spans += [(strip.frame_start, strip.frame_end) for track in animation.nla_tracks if not track.mute
+              for strip in track.strips if not strip.mute and strip.action is not None]
+    return [min(low for low, _ in spans), max(high for _, high in spans)] if spans else None
+
+
 def id_key(block):
     """A data block's name as the findings name it: its name, and its library's file name when it is linked (a local
     and a linked block may share a name)."""
@@ -154,6 +166,12 @@ def _smooth(modifier):
     group = getattr(modifier, "node_group", None)
     return modifier.type == "NODES" and group is not None and any(
         node.bl_idname == "GeometryNodeSetShadeSmooth" for node in group.nodes)
+
+
+def _shape_key_count(obj):
+    """The shape keys of a mesh beyond its basis (what an engine imports as morph targets)."""
+    keys = getattr(getattr(obj, "data", None), "shape_keys", None) if obj.type == "MESH" else None
+    return max(0, len(keys.key_blocks) - 1) if keys is not None else 0
 
 
 def _modifiers(obj):
@@ -308,7 +326,7 @@ def _object(obj, view_layer, in_layer, by_object, depsgraph, geometry, omi=None)
                         if constraint.enabled and constraint.influence > 0],
         "bone_constraints": bone_constraints,
         "animated": bool(animation is not None and (animation.action is not None or len(animation.nla_tracks))),
-        "actions": [id_key(action) for action in by_object.get(obj.name, ())],
+        "actions": [id_key(action) for action in by_object.get(obj.name, ())], "play_range": play_range(obj),
         "modifiers": _modifiers(obj), "faces": _faces(obj, depsgraph),
         "geometry_key": geometry.get(obj.name), "link_safe": obj.library is None and obj.override_library is None,
         "apply_scale_safe": obj.type == "MESH" and _editable(obj),
@@ -316,6 +334,7 @@ def _object(obj, view_layer, in_layer, by_object, depsgraph, geometry, omi=None)
         "replace_safe": obj.type == "EMPTY" and _replace_safe(obj),
         "path_properties": _path_properties(obj, data),
         "omi_physics": bool(omi is not None and omi(obj)),
+        "shape_keys": _shape_key_count(obj), "deformed": deform_armature(obj) is not None,
     }
 
 
@@ -430,7 +449,8 @@ def gather(scene, view_layer, fmt, options, selection_only=False, depsgraph=None
                         "owners": by_action[name], "cyclic": _cyclic(action),
                         "editable": action.library is None and action.override_library is None})
     return {
-        "scene": {"unit_scale": scene.unit_settings.scale_length, "unit_system": scene.unit_settings.system},
+        "scene": {"unit_scale": scene.unit_settings.scale_length, "unit_system": scene.unit_settings.system,
+                  "frame_start": scene.frame_start, "frame_end": scene.frame_end},
         "exported": [obj.name for obj in exported],
         "objects": [_object(obj, view_layer, in_layer, by_object, depsgraph, geometry, omi) for obj in exported],
         "armatures": [_armature(obj, by_object, scene) for obj in exported if obj.type == "ARMATURE"],

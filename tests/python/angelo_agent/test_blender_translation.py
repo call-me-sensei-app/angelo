@@ -149,7 +149,7 @@ def approval_call(identity, name, arguments):
 
 def hits():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {}).get("hits", [])
+    return chat_view._views.get(chat()[0].session_uid, {}).get("hits", [])
 
 
 def preferences_window():
@@ -230,7 +230,7 @@ def tick():
             return .4
         if phase == "mirror_check":
             from angelo_agent import chat_view
-            view_state = chat_view._views.get(chat()[0].as_pointer(), {})
+            view_state = chat_view._views.get(chat()[0].session_uid, {})
             locale_report()["checks"]["mirrored_pointer_reaches_the_drawn_button"] = (
                 view_state.get("hover") == state.pop("expected_hover"))
             capture("1-connect-hover")

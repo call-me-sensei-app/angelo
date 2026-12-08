@@ -105,9 +105,10 @@ def tick():
             environ = dict(os.environ, ANGELO_CONSOLE_URL=console.url, ANGELO_GATEWAY_URL="http://127.0.0.1:9")
             assert team_account_ui.start(ui, background=False, environ=environ)
             account = team_account_ui.account()
-            state["checks"]["signed_out_item_offers_sign_in"] = status_text() == ("Sign in", "USER")
+            # A profile that never signed in to a team: no team item at all (2.1.0 offered "Sign in" to everyone).
+            state["checks"]["first_launch_shows_no_team_item"] = status_text() == ("", "NONE")
             url = account.begin_sign_in(device="Angelo QA")
-            state["checks"]["signing_in_item"] = status_text() == ("Signing in…", "TIME")
+            state["checks"]["signing_in_item"] = status_text() == ("Signing In…", "TIME")
             DIRECT.open(console.callback(url), timeout=10).close()
             state["phase"] = "signing_in"
             return .2
@@ -210,7 +211,7 @@ def tick():
             if not console.revoked and time.monotonic() < revoke_deadline[0]:
                 return .1
             ui.pump()
-            state["checks"]["signed_out_item_warns_in_a_team_only_policy"] = status_text() == ("Sign in", 'ERROR')
+            state["checks"]["signed_out_item_warns_in_a_team_only_policy"] = status_text() == ("Sign In", 'ERROR')
             state["checks"]["revoked_on_the_console"] = bool(console.revoked)
             state["phase"] = "signed_out_capture"
             return .4

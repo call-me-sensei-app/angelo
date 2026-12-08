@@ -24,6 +24,7 @@ import time
 from .view_png import encode_png
 
 MAX_VERTICES = 500_000   # In all targets: weights are read one vertex at a time.
+MAX_WEIGHT_MEMBERSHIPS = 2_000_000  # ~24 MB cap before materializing all vertex-group memberships natively.
 BACKGROUND = (0.05, 0.05, 0.055, 1.0)  # view_capture.BACKGROUND.
 AMBIENT = 0.35           # Shade of a face seen edge-on; a face seen square-on is fully lit.
 NOTE = ("Vertex weights drawn by the host (Blender shows them only in Weight Paint): blue 0, cyan 0.25, green 0.5, "
@@ -52,7 +53,22 @@ def group_weights(obj, group_name):
         raise RuntimeError("'%s' has no vertex group %s. Its groups: %s" % (
             obj.name[:64], repr(group_name[:64]) if group_name is not None else "that is active", names))
     index, mesh = group.index, obj.data
-    weights = numpy.full(len(mesh.vertices), numpy.nan, dtype=numpy.float32)
+    n_verts = len(mesh.vertices)
+    weights = numpy.full(n_verts, numpy.nan, dtype=numpy.float32)
+    native = (getattr(mesh, "angelo_vertex_group_weights", None)
+              if n_verts * max(len(groups), 1) <= MAX_WEIGHT_MEMBERSHIPS else None)
+    if isinstance(native, (bytes, bytearray, memoryview)) and len(native) % 12 == 0:
+        if len(native):
+            dtype = numpy.dtype([("v", "=i4"), ("g", "=i4"), ("w", "=f4")])
+            records = numpy.frombuffer(native, dtype=dtype)
+            hits = records[records["g"] == index]
+            if len(hits):
+                # Reverse order preserves first-entry precedence (matching ``break`` in the Python loop).
+                hits = hits[::-1]
+                v_idx = hits["v"]
+                valid = (v_idx >= 0) & (v_idx < n_verts)
+                weights[v_idx[valid]] = hits["w"][valid]
+        return weights, group.name
     for vertex in mesh.vertices:
         for element in vertex.groups:
             if element.group == index:
@@ -111,21 +127,44 @@ def shaded_colours(geometry, camera):
     else:
         forward = world[:3, 2] / max(numpy.linalg.norm(world[:3, 2]), 1e-12)
         facing = numpy.abs(geometry["normals"] @ forward)
-    rgb = ramp(geometry["weights"]) * (AMBIENT + (1.0 - AMBIENT) * facing)[:, None]
-    return numpy.concatenate([rgb, numpy.ones((len(rgb), 1), numpy.float32)], axis=1).astype(numpy.float32)
+    weights = geometry["weights"]
+    base = geometry.get("_ramp")
+    if base is None or geometry.get("_ramp_src") is not weights:
+        base = ramp(weights)
+        geometry["_ramp"] = base
+        geometry["_ramp_src"] = weights
+    shade = (AMBIENT + (1.0 - AMBIENT) * facing).astype(numpy.float32)
+    rgba = geometry.get("_rgba_buf")
+    if rgba is None or rgba.shape[0] != len(base):
+        rgba = numpy.empty((len(base), 4), dtype=numpy.float32)
+        rgba[:, 3] = 1.0
+        geometry["_rgba_buf"] = rgba
+    numpy.multiply(base, shade[:, None], out=rgba[:, :3])
+    return rgba
 
 
-def _draw(geometries, camera, width, height, colours=None):
+def _draw(geometries, camera, width, height, colours=None, *, offscreens=None, cache=None):
     """Raw RGBA8 bytes (bottom row first) of the targets drawn at one camera. ``colours(geometry, camera)`` gives
     each vertex's RGBA (default: the weight ramp, ``shaded_colours``); the hand-rig pictures pass their own."""
     import gpu
     from gpu_extras.batch import batch_for_shader
     from mathutils import Matrix
-    shader = gpu.shader.from_builtin("SMOOTH_COLOR")
-    offscreen = gpu.types.GPUOffScreen(width, height)
+    shader = cache.get("shader") if cache is not None else None
+    if shader is None:
+        shader = gpu.shader.from_builtin("SMOOTH_COLOR")
+        if cache is not None:
+            cache["shader"] = shader
+    owned = offscreens is None
+    if owned:
+        offscreen = gpu.types.GPUOffScreen(width, height)
+    else:
+        offscreen = offscreens.get((width, height))
+        if offscreen is None:
+            offscreen = offscreens[(width, height)] = gpu.types.GPUOffScreen(width, height)
     try:
         with offscreen.bind():
             gpu.state.active_framebuffer_get().clear(color=BACKGROUND, depth=1.0)
+            test, write = gpu.state.depth_test_get(), gpu.state.depth_mask_get()
             gpu.state.depth_test_set("LESS_EQUAL")
             gpu.state.depth_mask_set(True)
             try:
@@ -139,13 +178,17 @@ def _draw(geometries, camera, width, height, colours=None):
                                                      indices=geometry["indices"])
                             batch.draw(shader)
             finally:
-                gpu.state.depth_test_set("NONE")
-                gpu.state.depth_mask_set(False)
+                gpu.state.depth_test_set(test)
+                gpu.state.depth_mask_set(write)
         buffer = offscreen.texture_color.read()
         buffer.dimensions = width * height * 4
-        return bytes(buffer)
+        return memoryview(buffer).cast("B").tobytes()
     finally:
-        offscreen.free()
+        if owned:
+            offscreen.free()
+
+
+_DEFAULT_DRAW = _draw
 
 
 def capture(window, plans, objects, checked):
@@ -154,15 +197,24 @@ def capture(window, plans, objects, checked):
     if sum(len(obj.data.vertices) for obj in objects if obj.type == "MESH") > MAX_VERTICES:
         raise RuntimeError("The targets have more than %d vertices in all; view fewer targets" % MAX_VERTICES)
     geometries = [target_geometry(window, obj, checked.get("group")) for obj in objects]
-    encoded = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(plans) or 1, thread_name_prefix="AngeloViewPNG") as pool:
-        # plan["encode"]: encode_png, or a reference pair's (view_compare.encoder).
-        futures = {index: pool.submit(plan.get("encode", encode_png),
-                                      _draw(geometries, plan["camera"], plan["width"], plan["height"]),
-                                      plan["width"], plan["height"])
-                   for index, plan in enumerate(plans)}
-        drawn = time.perf_counter()
-        encoded = {index: future.result() for index, future in futures.items()}
+    encoded, offscreens, cache = {}, {}, {}
+    reuse = _draw is _DEFAULT_DRAW
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(plans) or 1, thread_name_prefix="AngeloViewPNG") as pool:
+            # plan["encode"]: encode_png, or a reference pair's (view_compare.encoder).
+            futures = {}
+            for index, plan in enumerate(plans):
+                if reuse:
+                    rgba = _draw(geometries, plan["camera"], plan["width"], plan["height"],
+                                 offscreens=offscreens, cache=cache)
+                else:
+                    rgba = _draw(geometries, plan["camera"], plan["width"], plan["height"])
+                futures[index] = pool.submit(plan.get("encode", encode_png), rgba, plan["width"], plan["height"])
+            drawn = time.perf_counter()
+            encoded = {index: future.result() for index, future in futures.items()}
+    finally:
+        for offscreen in offscreens.values():
+            offscreen.free()
     uncertainty = []
     if any(not geometry["facts"]["deformed"] for geometry in geometries):
         uncertainty.append({"code": "weights_undeformed", "detail": (

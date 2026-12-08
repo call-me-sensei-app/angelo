@@ -7,6 +7,7 @@
  */
 
 #include <cstdlib>
+#include <optional>
 
 #include "CLG_log.h"
 
@@ -67,6 +68,7 @@ struct LibraryForeachIDData {
    * pointers for current data.
    */
   int status;
+  const FunctionRef<bool(int, int64_t)> *visit_property;
 
   /* To handle recursion. */
   /* All IDs that are either already done, or still in ids_todo stack. */
@@ -159,7 +161,8 @@ static bool library_foreach_ID_link(Main *bmain,
                                     FunctionRef<LibraryIDLinkCallback> callback,
                                     void *user_data,
                                     LibraryForeachIDFlag flag,
-                                    LibraryForeachIDData *inherit_data);
+                                    LibraryForeachIDData *inherit_data,
+                                    const FunctionRef<bool(int, int64_t)> *visit_property = nullptr);
 
 void BKE_lib_query_idpropertiesForeachIDLink_callback(IDProperty *id_prop, void *user_data)
 {
@@ -224,10 +227,23 @@ static bool library_foreach_ID_link(Main *bmain,
                                     FunctionRef<LibraryIDLinkCallback> callback,
                                     void *user_data,
                                     LibraryForeachIDFlag flag,
-                                    LibraryForeachIDData *inherit_data)
+                                    LibraryForeachIDData *inherit_data,
+                                    const FunctionRef<bool(int, int64_t)> *visit_property)
 {
   LibraryForeachIDData data{};
   data.bmain = bmain;
+  data.visit_property = inherit_data ? inherit_data->visit_property : visit_property;
+  const auto account_property = [&](const int depth, const int64_t items) {
+    if ((*data.visit_property)(depth, items)) {
+      return true;
+    }
+    data.status |= IDWALK_STOP;
+    return false;
+  };
+  std::optional<IDPropertyWalkScope> property_scope;
+  if (data.visit_property != nullptr) {
+    property_scope.emplace(account_property);
+  }
 
   BLI_assert(inherit_data == nullptr || data.bmain == inherit_data->bmain);
   /* `IDWALK_NO_ORIG_POINTERS_ACCESS` is mutually exclusive with `IDWALK_RECURSE`. */
@@ -455,6 +471,15 @@ void BKE_library_foreach_ID_link(Main *bmain,
   library_foreach_ID_link(bmain, nullptr, id, callback, user_data, flag, nullptr);
 }
 
+void BKE_library_foreach_ID_link_bounded(
+    ID *id,
+    FunctionRef<LibraryIDLinkCallback> callback,
+    FunctionRef<bool(int depth, int64_t items)> visit_property)
+{
+  library_foreach_ID_link(
+      nullptr, nullptr, id, callback, nullptr, IDWALK_READONLY, nullptr, &visit_property);
+}
+
 void BKE_library_update_ID_link_user(ID *id_dst, ID *id_src, const int cb_flag)
 {
   if (cb_flag & IDWALK_CB_USER) {
@@ -619,18 +644,29 @@ static bool library_ID_is_used(Main *bmain, void *idv, const bool check_linked)
   ID *id = static_cast<ID *>(idv);
   bool is_defined = false;
 
+  const uint64_t target_filter_id = BKE_idtype_idcode_to_idfilter(id->id_type());
   iter.id = id;
   iter.count_direct = iter.count_indirect = 0;
   while (i-- && !is_defined) {
     ID *id_curr = lb_array[i]->first();
 
-    if (!id_curr || !BKE_library_id_can_use_idtype(id_curr, id->id_type())) {
+    if (!id_curr) {
       continue;
     }
+    const IDTypeInfo *owner_id_type = BKE_idtype_get_info_from_id(id_curr);
 
     for (; id_curr && !is_defined; id_curr = static_cast<ID *>(id_curr->next)) {
       if (id_curr == id) {
         /* We are not interested in self-usages (mostly from drivers or bone constraints...). */
+        continue;
+      }
+      if (check_linked ? !ID_IS_LINKED(id_curr) : ID_IS_LINKED(id_curr)) {
+        /* `IDWALK_CB_INDIRECT_USAGE` is set strictly for linked owner IDs. */
+        continue;
+      }
+      if ((BKE_library_id_can_use_filter_id(id_curr, false, owner_id_type) & target_filter_id) ==
+          0)
+      {
         continue;
       }
       iter.curr_id = id_curr;
@@ -654,6 +690,91 @@ bool BKE_library_ID_is_indirectly_used(Main *bmain, void *idv)
   return library_ID_is_used(bmain, idv, true);
 }
 
+namespace {
+
+struct IDBatchIndirectUsersIter {
+  const Set<ID *> *candidate_ids;
+  Set<ID *> *indirectly_used;
+  ID *curr_id;
+};
+
+int foreach_libblock_id_batch_indirect_users_callback(LibraryIDLinkCallbackData *cb_data)
+{
+  ID **id_p = cb_data->id_pointer;
+  const LibraryForeachIDCallbackFlag cb_flag = cb_data->cb_flag;
+  IDBatchIndirectUsersIter *iter = static_cast<IDBatchIndirectUsersIter *>(cb_data->user_data);
+
+  if (*id_p == nullptr || (cb_flag & IDWALK_CB_LOOPBACK) != 0) {
+    return IDWALK_RET_NOP;
+  }
+
+  if ((cb_flag & IDWALK_CB_INDIRECT_USAGE) != 0 && *id_p != iter->curr_id &&
+      iter->candidate_ids->contains(*id_p))
+  {
+    iter->indirectly_used->add(*id_p);
+    if (iter->indirectly_used->size() == iter->candidate_ids->size()) {
+      return IDWALK_RET_STOP_ITER;
+    }
+  }
+
+  return IDWALK_RET_NOP;
+}
+
+}  // namespace
+
+Set<ID *> BKE_library_IDs_indirectly_used_find(Main *bmain, const Set<ID *> &candidate_ids)
+{
+  Set<ID *> indirectly_used;
+  if (candidate_ids.is_empty()) {
+    return indirectly_used;
+  }
+
+  uint64_t candidate_filter_id = 0;
+  for (const ID *id : candidate_ids) {
+    if (id != nullptr) {
+      candidate_filter_id |= BKE_idtype_idcode_to_idfilter(id->id_type());
+    }
+  }
+  if (candidate_filter_id == 0) {
+    return indirectly_used;
+  }
+
+  MainListsArray lb_array = BKE_main_lists_get(*bmain);
+  IDBatchIndirectUsersIter iter;
+  iter.candidate_ids = &candidate_ids;
+  iter.indirectly_used = &indirectly_used;
+
+  int i = lb_array.size();
+  while (i-- && indirectly_used.size() < candidate_ids.size()) {
+    ID *id_curr = lb_array[i]->first();
+    if (id_curr == nullptr) {
+      continue;
+    }
+    const IDTypeInfo *owner_id_type = BKE_idtype_get_info_from_id(id_curr);
+
+    for (; id_curr != nullptr && indirectly_used.size() < candidate_ids.size();
+         id_curr = static_cast<ID *>(id_curr->next))
+    {
+      if (!ID_IS_LINKED(id_curr)) {
+        continue;
+      }
+      if ((BKE_library_id_can_use_filter_id(id_curr, false, owner_id_type) &
+           candidate_filter_id) == 0)
+      {
+        continue;
+      }
+      iter.curr_id = id_curr;
+      BKE_library_foreach_ID_link(bmain,
+                                  id_curr,
+                                  foreach_libblock_id_batch_indirect_users_callback,
+                                  &iter,
+                                  IDWALK_READONLY);
+    }
+  }
+
+  return indirectly_used;
+}
+
 void BKE_library_ID_test_usages(Main *bmain,
                                 void *idv,
                                 bool *r_is_used_local,
@@ -665,18 +786,25 @@ void BKE_library_ID_test_usages(Main *bmain,
   ID *id = static_cast<ID *>(idv);
   bool is_defined = false;
 
+  const uint64_t target_filter_id = BKE_idtype_idcode_to_idfilter(id->id_type());
   iter.id = id;
   iter.count_direct = iter.count_indirect = 0;
   while (i-- && !is_defined) {
     ID *id_curr = lb_array[i]->first();
 
-    if (!id_curr || !BKE_library_id_can_use_idtype(id_curr, id->id_type())) {
+    if (!id_curr) {
       continue;
     }
+    const IDTypeInfo *owner_id_type = BKE_idtype_get_info_from_id(id_curr);
 
     for (; id_curr && !is_defined; id_curr = static_cast<ID *>(id_curr->next)) {
       if (id_curr == id) {
         /* We are not interested in self-usages (mostly from drivers or bone constraints...). */
+        continue;
+      }
+      if ((BKE_library_id_can_use_filter_id(id_curr, false, owner_id_type) & target_filter_id) ==
+          0)
+      {
         continue;
       }
       iter.curr_id = id_curr;

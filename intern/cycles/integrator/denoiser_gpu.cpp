@@ -106,7 +106,14 @@ bool DenoiserGPU::denoise_buffer(const BufferParams &buffer_params,
   }
 
   if (local_buffer_used) {
-    local_render_buffers.copy_from_device();
+    /* Angelo: the denoise succeeded only if its passes reach the buffer the output reads. A copy
+     * that could not start, or a device error the copy or the denoise recorded (the device keeps
+     * it; the calls don't return it), is a failure, so the caller shows the noisy pass instead of
+     * a never-delivered denoised one (deferred-items audit #136). */
+    if (!local_render_buffers.copy_from_device() || denoiser_device->have_error()) {
+      LOG_ERROR << "Error copying the denoised passes from the denoiser device.";
+      return false;
+    }
 
     render_buffers_host_copy_denoised(render_buffers,
                                       denoised_buffer_params,
@@ -116,7 +123,7 @@ bool DenoiserGPU::denoise_buffer(const BufferParams &buffer_params,
     render_buffers->copy_to_device();
   }
 
-  return true;
+  return !denoiser_device->have_error();
 }
 
 bool DenoiserGPU::denoise_ensure(DenoiseContext &context)

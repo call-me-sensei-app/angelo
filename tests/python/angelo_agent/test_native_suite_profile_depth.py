@@ -95,5 +95,45 @@ class ProfileTests(unittest.TestCase):
         self.assertTrue(any(reason.startswith("crash log written") for reason in reasons), reasons)
 
 
+class SocketTests(unittest.TestCase):
+    """Angelo's CLI socket in a suite is as short as a person's, however deep the run's ``--output`` (Mac 1 slot of
+    238b8be20ef: every AI Providers capture said "socket path is longer than 103 bytes")."""
+    setUp, plan = ProfileTests.setUp, ProfileTests.plan
+
+    def socket(self, plan):
+        return Path(plan["env"].get("ANGELO_CLI_RUNTIME_DIR") or Path(plan["env"]["TMPDIR"], "angelo-0"),
+                    native_suite_paths.CLI_SOCKET_NAME)
+
+    def test_a_deep_output_gets_a_short_socket_folder_on_macos(self):
+        deep = self.run_dir / ("d" * 120)
+        plans = [self.plan(LANES, run_dir=deep, platform="darwin"),
+                 self.plan("test_blender_app_policy@en", run_dir=deep, platform="darwin")]
+        for plan in plans:
+            self.assertEqual(plan["env"]["ANGELO_CLI_RUNTIME_DIR"], str(plan["runtime"]))
+            if sys.platform != "win32":   # The short root of macOS and Linux; Windows has no socket.
+                self.assertLessEqual(len(str(self.socket(plan)).encode()), native_suite_paths.SUN_PATH_LIMIT)
+            self.assertTrue(plan["runtime"].is_relative_to(native_suite_paths.short_temp_root()))
+        self.assertNotEqual(plans[0]["runtime"], plans[1]["runtime"], "one folder per suite")
+
+    def test_the_default_stays_where_it_fits_or_is_not_a_socket(self):
+        decide = native_suite_paths.suite_cli_runtime
+        self.assertIsNone(decide({"TMPDIR": "/t"}, "key", "darwin"), "a short TMPDIR: Angelo's own default")
+        deep = {"TMPDIR": "/" + "d" * 200}
+        self.assertIsNotNone(decide(deep, "key", "darwin"))
+        for platform in ("linux", "win32"):   # $XDG_RUNTIME_DIR (inherited, short); a named pipe.
+            self.assertIsNone(decide(deep, "key", platform))
+        windows = self.plan(LANES, run_dir=self.run_dir / ("d" * 120), platform="win32")
+        self.assertNotIn("ANGELO_CLI_RUNTIME_DIR", windows["env"])
+        self.assertIsNone(windows["runtime"])
+
+    def test_the_run_removes_the_folder_outside_its_own(self):
+        plan = self.plan(LANES, run_dir=self.run_dir / ("d" * 120), platform="darwin")
+        plan["runtime"].mkdir(parents=True)
+        self.addCleanup(lambda: plan["runtime"].exists() and plan["runtime"].rmdir())
+        plan["preconditions"] = ["a precondition, so nothing launches"]
+        native_suite_process.run_plan(plan)
+        self.assertFalse(plan["runtime"].exists())
+
+
 if __name__ == "__main__":
     unittest.main()

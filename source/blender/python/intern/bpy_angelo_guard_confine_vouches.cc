@@ -20,9 +20,10 @@
  *   folder, a library folder the environment names): no script could have chosen it.
  *
  * An existing file's identity (device and file number) is kept: a file at a named name that has other names too (a
- * hard link a script made to a file of the person's) is written only when it is that very file (writable.cc).
+ * hard link a script made to a file of the person's) is written only when it is that very file (writable_access.cc).
  */
 
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <regex>
@@ -38,7 +39,17 @@
 #include "BLI_file_time.hh"
 
 #include "bpy_angelo_guard_confine_vouches.hh"
+#include "bpy_angelo_guard_confine_links.hh"
 #include "bpy_angelo_guard_confine_remote.hh"
+
+#ifdef _WIN32
+static_assert(blender::angelo_guard::links::kWindowsFileAttributeReparsePoint ==
+              uint32_t(FILE_ATTRIBUTE_REPARSE_POINT));
+static_assert(IsReparseTagNameSurrogate(blender::angelo_guard::links::kWindowsReparseTagNameSurrogate) != 0u);
+static_assert(IsReparseTagNameSurrogate(uint32_t(IO_REPARSE_TAG_SYMLINK)) != 0u);
+static_assert(IsReparseTagNameSurrogate(uint32_t(IO_REPARSE_TAG_MOUNT_POINT)) != 0u);
+static_assert(IsReparseTagNameSurrogate(0x9000101Au) == 0u);
+#endif
 
 namespace blender::angelo_guard::vouches {
 
@@ -60,10 +71,22 @@ struct Entry {
   Scope scope = Scope::Session;
   std::string tag; /* TYPED: the property it came from. */
   Facts facts;     /* An existing file's identity when it was named. */
+  std::string setting;  /* Typed spelling, including a render pattern's trailing slash. */
+  std::string document; /* A template's document path context. */
+  bool changed = false; /* True when this typed edit changed the property from a different destination. */
 };
 
 std::mutex lock;
 std::vector<Entry> entries;
+std::atomic<size_t> typed_count{0};
+
+std::vector<Entry>::iterator erase_entry(std::vector<Entry>::iterator it)
+{
+  if (it->scope == Scope::Typed) {
+    typed_count.fetch_sub(1, std::memory_order_release);
+  }
+  return entries.erase(it);
+}
 
 std::string parent_of(const std::string &key)
 {
@@ -74,13 +97,22 @@ std::string parent_of(const std::string &key)
   return key.substr(0, cut);
 }
 
-/** The oldest entries past KEPT go, never a program's (Scope::Run): its captured facts are what refuses a program
- * changed since, and one dropped would be recorded afresh when Angelo finds it again (the re-review of 4be92cfb84f,
- * S-1). Programs are bounded on their own (PROGRAMS_KEPT). */
+/** Entries made only before any script region, which nothing can make again in this process: a program's record
+ * (Scope::Run: its captured facts are what refuses a program changed since, and one dropped would be recorded afresh
+ * when Angelo finds it again, the re-review of 4be92cfb84f, S-1) and a fixed folder Angelo's writers use
+ * (Scope::Root, `register_writable`: dropped, its writers would be refused until a restart, the break-it of
+ * bf9e33456ea, SHOULD-1). Neither is forgotten or trimmed. Programs are bounded on their own (PROGRAMS_KEPT); fixed
+ * folders by being registered at startup only. */
+bool kept_for_the_process(const Entry &entry)
+{
+  return entry.scope == Scope::Run || entry.scope == Scope::Root;
+}
+
+/** The oldest entries past KEPT go, never one kept for the process (`kept_for_the_process`). */
 void trim()
 {
   for (auto it = entries.begin(); entries.size() > KEPT && it != entries.end();) {
-    it = it->scope == Scope::Run ? it + 1 : entries.erase(it);
+    it = kept_for_the_process(*it) ? it + 1 : erase_entry(it);
   }
 }
 
@@ -178,7 +210,7 @@ bool entry_matches(const Entry &entry, const std::string &key, const Facts & /*n
 {
   if (!entry.folder) {
     /* By its resolved name. Its identity decides only whether a file with other names (hard links) may be written
-     * (`identity_named`, writable.cc): a single-linked file at the name names nothing else, and Angelo's own
+     * (`identity_named`, writable_access.cc): a single-linked file at the name names nothing else, and Angelo's own
      * rewrites (a temporary renamed onto it, an editor's save) give it a new identity legitimately. */
     return key == entry.key;
   }
@@ -206,7 +238,20 @@ Facts facts_of(const std::string &path)
   if (GetFileInformationByHandle(handle, &info)) {
     facts.exists = true;
     facts.directory = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    facts.link = (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    uint32_t file_attributes = info.dwFileAttributes;
+    bool tag_lookup_ok = false;
+    uint32_t reparse_tag = 0;
+    if ((file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+      FILE_ATTRIBUTE_TAG_INFO tag = {};
+      if (!links::fail_tag_lookup_for_test() &&
+          GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof(tag)))
+      {
+        file_attributes = tag.FileAttributes;
+        reparse_tag = tag.ReparseTag;
+        tag_lookup_ok = true;
+      }
+    }
+    facts.link = links::reparse_is_link(file_attributes, tag_lookup_ok, reparse_tag);
     facts.links = info.nNumberOfLinks;
     facts.device = info.dwVolumeSerialNumber;
     facts.number[0] = (uint64_t(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
@@ -241,7 +286,18 @@ Facts facts_of(const std::string &path)
   return facts;
 }
 
-bool add(const std::string &key, const Facts &facts, bool folder, bool recursive, Scope scope, const std::string &tag)
+bool add(const std::string &key,
+         const Facts &facts,
+         bool folder,
+         bool recursive,
+         Scope scope,
+         const std::string &tag,
+         const std::string &setting,
+         const std::string &document,
+         bool changed,
+         const std::string &previous_key,
+         const std::string &previous_setting,
+         const std::string &previous_document)
 {
   if (key.empty() || facts.link) {
     return false;
@@ -249,7 +305,19 @@ bool add(const std::string &key, const Facts &facts, bool folder, bool recursive
   std::lock_guard<std::mutex> guard(lock);
   if (scope == Scope::Typed) { /* A property holds one value: what was typed before is no longer the target. */
     for (auto it = entries.begin(); it != entries.end();) {
-      it = (it->scope == Scope::Typed && it->tag == tag) ? entries.erase(it) : it + 1;
+      if (it->scope == Scope::Typed && it->tag == tag) {
+        const bool matches_new = it->key == key && it->setting == setting && it->document == document;
+        const bool matches_previous = !previous_key.empty() && it->key == previous_key &&
+                                      it->setting == previous_setting &&
+                                      it->document == previous_document;
+        if (it->changed && (matches_new || matches_previous)) {
+          changed = true;
+        }
+        it = erase_entry(it);
+      }
+      else {
+        ++it;
+      }
     }
   }
   for (auto it = entries.begin(); it != entries.end(); ++it) {
@@ -259,7 +327,10 @@ bool add(const std::string &key, const Facts &facts, bool folder, bool recursive
       return true;
     }
   }
-  entries.push_back(Entry{key, folder, recursive, scope, tag, facts});
+  entries.push_back(Entry{key, folder, recursive, scope, tag, facts, setting, document, changed});
+  if (scope == Scope::Typed) {
+    typed_count.fetch_add(1, std::memory_order_release);
+  }
   trim();
   return true;
 }
@@ -279,10 +350,45 @@ bool matches(const std::string &key, const Facts &now, const bool picks)
 
 bool matches_typed(const std::string &key, const std::string &tag)
 {
+  if (!has_any_typed()) {
+    return false;
+  }
   std::lock_guard<std::mutex> guard(lock);
   for (const Entry &entry : entries) {
     if (entry.scope == Scope::Typed && entry.tag == tag &&
-        (entry_matches(entry, key, Facts()) || (!entry.folder && pattern_matches(entry.key, key))))
+        typed_path_covers(key, entry.key, entry.folder))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool has_any_typed()
+{
+  return typed_count.load(std::memory_order_acquire) != 0;
+}
+
+bool typed_path_covers(const std::string &key, const std::string &setting, const bool folder)
+{
+  return !key.empty() && !setting.empty() &&
+         (key == setting || (folder ? parent_of(key) == setting : pattern_matches(setting, key)));
+}
+
+bool matches_typed_value(const std::string &key,
+                         const std::string &tag,
+                         const std::string &setting,
+                         const std::string &document,
+                         const bool require_change)
+{
+  if (!has_any_typed()) {
+    return false;
+  }
+  std::lock_guard guard(lock);
+  for (const Entry &entry : entries) {
+    if (entry.scope == Scope::Typed && entry.tag == tag && entry.key == key &&
+        entry.setting == setting && entry.document == document &&
+        (!require_change || entry.changed))
     {
       return true;
     }
@@ -347,7 +453,7 @@ bool add_program(const std::string &key, const Facts &facts, const bool keep_cap
   if (programs >= PROGRAMS_KEPT) {
     return false; /* Never evicted to make room: a program past the bound is not recorded, so it does not run. */
   }
-  entries.push_back(Entry{key, false, false, Scope::Run, "", facts});
+  entries.push_back(Entry{key, false, false, Scope::Run, "", facts, {}, {}});
   trim();
   return true;
 }
@@ -367,11 +473,11 @@ void forget(const std::string &key, bool folder, bool calls_only)
 {
   std::lock_guard<std::mutex> guard(lock);
   for (auto it = entries.begin(); it != entries.end();) {
-    /* Never a program's record (Scope::Run): narrowing is anyone's, and a program forgotten would be recorded afresh,
-     * changed, when Angelo finds it again (the re-review of 4be92cfb84f, S-1). A program never widens writing. */
-    const bool match = it->key == key && it->folder == folder && it->scope != Scope::Run &&
+    /* Never one kept for the process (a program's record, a fixed folder: `kept_for_the_process`): narrowing is
+     * anyone's (a script's unvouch_path), and neither could be made again after a script region. */
+    const bool match = it->key == key && it->folder == folder && !kept_for_the_process(*it) &&
                        (!calls_only || it->scope == Scope::Call);
-    it = match ? entries.erase(it) : it + 1;
+    it = match ? erase_entry(it) : it + 1;
   }
 }
 
@@ -379,15 +485,18 @@ void forget_scope(Scope scope)
 {
   std::lock_guard<std::mutex> guard(lock);
   for (auto it = entries.begin(); it != entries.end();) {
-    it = it->scope == scope ? entries.erase(it) : it + 1;
+    it = it->scope == scope ? erase_entry(it) : it + 1;
   }
 }
 
 void forget_tag(const std::string &tag)
 {
+  if (!has_any_typed()) {
+    return;
+  }
   std::lock_guard<std::mutex> guard(lock);
   for (auto it = entries.begin(); it != entries.end();) {
-    it = (it->scope == Scope::Typed && it->tag == tag) ? entries.erase(it) : it + 1;
+    it = (it->scope == Scope::Typed && it->tag == tag) ? erase_entry(it) : it + 1;
   }
 }
 

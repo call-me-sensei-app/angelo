@@ -52,6 +52,8 @@ def card(state, action):
     if model is None:
         raise ValueError(iface_(me.NO_MODEL))
     state.edit_model = model
+    from .studio_ops import binding_scope
+    state.edit_scope = binding_scope(model)   # The key this question shows; the edit is sent only on it (start_job).
     return me.TITLES[action], me.card_lines(action, model, state.session.doc.size), me.RUN[action]
 
 
@@ -165,7 +167,7 @@ def _start(state, action, model, reference, temporary=None):
             state.controller.references.discard_observation(temporary)
     try:
         asset = studio_ops.start_job("IMAGE", me.prompt(action), model, "", me.options(model, action,
-                                     state.session.doc.size), [reference])
+                                     state.session.doc.size), [reference], scope=getattr(state, "edit_scope", None))
     except Exception as error:   # Refused before anything was billed: said in the viewer.
         ended()
         state.working = ""

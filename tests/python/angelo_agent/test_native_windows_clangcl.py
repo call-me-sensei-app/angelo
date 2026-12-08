@@ -388,7 +388,7 @@ class MachineTests(unittest.TestCase):
         tools_end = BOOTSTRAP.index('Stage-Mark "tools"')
         call = BOOTSTRAP.index("\n    Add-MissingVsParts\n", tools_end)
         self.assertLess(BOOTSTRAP.index("\n    }\n", tools_end), call)
-        self.assertLess(call, BOOTSTRAP.index("# --- 3. Source"))
+        self.assertLess(call, BOOTSTRAP.index('\n    $src = Join-Path $root "src"\n'))
 
 
 if __name__ == "__main__":

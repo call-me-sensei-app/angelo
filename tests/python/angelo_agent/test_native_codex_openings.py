@@ -157,8 +157,9 @@ class EagerResumeTests(OpeningCase):
         self.assertTrue(wait_for(lambda: self.base(runtime)["state"] == "ready"))
         sent = methods(process)
         self.prepare()
-        self.assertEqual(methods(process)[len(sent):], ["account/read", "config/read", "model/list"],
-                         "Only the connection checks; no resume, warm-up or second process")
+        self.assertEqual(methods(process)[len(sent):], ["account/read", "config/read"],
+                         "Warm check cache reuses model/list and ready base while keeping local config/read "
+                         "and live keyring account/read")
 
     def test_a_resume_expected_within_the_saving_is_waited_for(self):
         base = self.remembered()
@@ -364,7 +365,7 @@ class ControllerHookTests(OpeningCase):
 
     def test_an_opening_on_another_runtime_kind_or_own_process_does_nothing(self):
         controller = self.controller()
-        for mode in ("claude_subscription", "codex_api", "team_codex"):
+        for mode in ("claude_subscription", "team_codex", "openrouter_api"):
             controller.state["provider"] = mode
             self.assertIsNone(codex_opening.prepare(controller), mode)
         self.assertEqual(self.processes, [], "No process, no catalog request")

@@ -7,6 +7,8 @@
 #include "BKE_gtest_base.hh"
 #include "BKE_idprop.hh"
 
+#include "MEM_guardedalloc.h"
+
 #include "testing/testing.h"
 
 namespace blender::bke::tests {
@@ -216,6 +218,55 @@ TEST_F(IDPropertyTest, ReprGroup)
             "}");
 
   IDP_FreeProperty(group);
+}
+
+/* Angelo: a float property's UI data converted to a string or ID property's is freed, as every other source type's
+ * is: the float branch returned the converted data and leaked its source, 76 bytes each time (gap-twist-220,
+ * `ob["k"] = 1.0; ob.id_properties_ui("k").update(subtype='ANGLE'); ob["k"] = "abc"`). Upstream main has it too. */
+TEST_F(IDPropertyTest, TryConvertUIDataFreesEverySource)
+{
+  struct Case {
+    decltype(idprop::create("x", 1.0)) source;
+    eIDPropertyUIDataType from;
+    int default_len; /* > 0: an array property whose UI data holds a default array of this length. */
+  };
+  /* Review 11 of 1ca9cd9ff1f: array sources too, their UI default allocated (a float-array custom property
+   * replaced by a string or an ID one): a shallow free of the source would leak the default array. */
+  const double doubles[] = {1.0, 2.0, 3.0};
+  const int32_t ints[] = {1, 2};
+  for (const eIDPropertyUIDataType to : {IDP_UI_DATA_TYPE_STRING, IDP_UI_DATA_TYPE_ID}) {
+    Case cases[] = {{idprop::create("f", 1.0), IDP_UI_DATA_TYPE_FLOAT, 0},
+                    {idprop::create("i", int32_t(1)), IDP_UI_DATA_TYPE_INT, 0},
+                    {idprop::create_bool("b", true), IDP_UI_DATA_TYPE_BOOLEAN, 0},
+                    {idprop::create("fa", Span<double>(doubles, 3)), IDP_UI_DATA_TYPE_FLOAT, 3},
+                    {idprop::create("ia", Span<int32_t>(ints, 2)), IDP_UI_DATA_TYPE_INT, 2}};
+    for (Case &item : cases) {
+      IDPropertyUIData *src = IDP_ui_data_ensure(item.source.get());
+      if (item.default_len > 0 && item.from == IDP_UI_DATA_TYPE_FLOAT) {
+        auto *data = reinterpret_cast<IDPropertyUIDataFloat *>(src);
+        data->default_array = MEM_new_array_uninitialized<double>(size_t(item.default_len), __func__);
+        data->default_array_len = item.default_len;
+      }
+      else if (item.default_len > 0 && item.from == IDP_UI_DATA_TYPE_INT) {
+        auto *data = reinterpret_cast<IDPropertyUIDataInt *>(src);
+        data->default_array = MEM_new_array_uninitialized<int>(size_t(item.default_len), __func__);
+        data->default_array_len = item.default_len;
+      }
+      item.source->ui_data = nullptr; /* Owned by the conversion from here. */
+      /* Made before counting: only the conversion's own allocations and frees are counted. */
+      auto holder = to == IDP_UI_DATA_TYPE_STRING ? idprop::create("s", StringRefNull("abc")) :
+                                                    idprop::create("d", static_cast<ID *>(nullptr));
+      const uint blocks = MEM_get_memory_blocks_in_use();
+      IDPropertyUIData *dst = IDP_TryConvertUIData(src, item.from, to);
+      ASSERT_NE(dst, nullptr);
+      holder->ui_data = dst;
+      IDP_ui_data_free(holder.get());
+      /* The source is gone (its default array too) and the converted data with it. */
+      const uint freed = item.default_len > 0 ? 2 : 1;
+      EXPECT_EQ(MEM_get_memory_blocks_in_use(), blocks - freed)
+          << "from " << int(item.from) << " (default array " << item.default_len << ") to " << int(to);
+    }
+  }
 }
 
 }  // namespace blender::bke::tests

@@ -29,6 +29,8 @@
 #include <cstdint>
 namespace blender {
 
+struct PointerRNA;
+
 #ifndef PATH_MAX
 #  define PATH_MAX 4096
 #endif
@@ -145,9 +147,9 @@ struct BLI_FileGate {
    * it was read from (an open, append or link), null when it was made or copied: everything it holds is the
    * script's when it was made, or its file is script-made. Null: nothing recorded. */
   void (*script_id_made)(unsigned int session_uid, const char *source_file);
-  /** A confined thread set the property `identifier` of data of the RNA type `struct_type` (a `const StructRNA *`,
-   * the data's refined type) in the data-block `owner_session_uid`. */
-  void (*script_property_set)(unsigned int owner_session_uid, const void *struct_type, const char *identifier);
+  /** A confined thread set `identifier` on this instance. The gate uses the owner and RNA
+   * ancestry to find its stable identity. */
+  void (*script_property_set)(const PointerRNA &ptr, const char *identifier);
   /** Whether a lookup of `path` (an exists, stat, folder or file test; `follow_last`: its last component followed)
    * would reach the network for a confined thread: a remote name, a link to a share nobody connected, a folder of
    * the automounter's maps of any host (break-it-confine-reparse-b7d499c M7). Null: never. */
@@ -163,6 +165,9 @@ struct BLI_FileGate {
 void BLI_fileops_gate_set(const BLI_FileGate *gate);
 /** Whether the gate refuses a lookup of `path` (`BLI_FileGate::lookup_refused`); `errno` is EACCES when it does. */
 bool BLI_fileops_gate_refuses_lookup(const char *path, bool follow_last);
+/** Whether the gate refuses moving `path` to the trash: what the move would carry (`move_refused`), and the path as a
+ * write; `errno` is EACCES when it does. */
+bool BLI_fileops_gate_refuses_trash(const char *path);
 const BLI_FileGate *BLI_fileops_gate_get();
 
 /**

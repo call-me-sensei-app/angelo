@@ -42,6 +42,7 @@ class BlenderMaterialIdentifier:
         self.all_nodes = None
         self.all_nodes_tmp = []
         self.nodes = {}  # Cache by type
+        self._node_sockets_by_type = {}
         self.gltf_material_node = -1
         self.gltf_material_node_group_path = None
         self.active_output_node = None
@@ -89,6 +90,7 @@ class BlenderMaterialIdentifier:
         # We will use inline material, let's clear the node cache
         self.all_nodes = None
         self.nodes = {}
+        self._node_sockets_by_type = {}
         self.gltf_material_node = None
         self.gltf_material_node_group_path = None
         self.active_output_node = None
@@ -129,13 +131,21 @@ class BlenderMaterialIdentifier:
         return NodeSocket(None, None)
 
     def get_node_socket(self, node_type, socket_name):
-        if node_type not in self.nodes.keys():
-            self.set_material_nodes(node_type)
+        sockets_map = self._node_sockets_by_type.get(node_type)
+        if sockets_map is None:
+            if node_type not in self.nodes:
+                self.set_material_nodes(node_type)
+            sockets_map = {}
+            for node in self.nodes[node_type]:
+                group_path = node[1]
+                for inp in node[0].inputs:
+                    if inp.name not in sockets_map:
+                        sockets_map[inp.name] = (inp, group_path)
+            self._node_sockets_by_type[node_type] = sockets_map
 
-        inputs = sum([[(input, node[1]) for input in node[0].inputs if input.name == socket_name]
-                     for node in self.nodes[node_type]], [])
-        if inputs:
-            return NodeSocket(inputs[0][0], inputs[0][1])
+        found = sockets_map.get(socket_name)
+        if found is not None:
+            return NodeSocket(found[0], found[1])
         return NodeSocket(None, None)
 
     def set_material_nodes(self, node_type):
@@ -144,6 +154,7 @@ class BlenderMaterialIdentifier:
         """
         nodes = self.get_all_nodes_of_type(node_type)
         self.nodes[node_type] = [n for n in nodes if self.__check_if_is_linked_to_active_output_node(n) is True]
+        self._node_sockets_by_type.pop(node_type, None)
 
     def __check_if_is_linked_to_active_output_node(self, node):
         if self.used == "INLINE":

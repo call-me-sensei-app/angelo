@@ -123,13 +123,13 @@ def endpoint_entry(receipt):
     """``((endpoint, format, model, profile), (tasks, *tokens))`` of a finished request on a custom endpoint, else
     None: the server's model name and the Angelo model it maps to ("" when untested); a task only when it
     completed; the request's own tokens whatever its status. Nothing else is read."""
-    from .endpoint_connections import parse_mode
+    from .endpoint_connections import is_personal, parse_mode
     from .provider_registry import spec_for
     if not isinstance(receipt, dict):
         return None
     route, phases = receipt.get("route") or {}, receipt.get("phases") or {}
     parsed = parse_mode(route.get("mode"))
-    if parsed is None:
+    if parsed is None or is_personal(route["mode"]):   # A person's own server is never the organization's to count.
         return None
     format_id, endpoint_id = parsed
     spec = spec_for(route["mode"])
@@ -255,28 +255,33 @@ class UsageReportTasks:
         with self._lock:
             view = self._view
             owner = owner_of(self.console_url, view) if view.signed_in and "api" in view.scopes else None
+            # The batches are the owner's: sent only with a bearer of this sign-in of that account.
+            expect = {"epoch": self._epoch, "sid": self._sid, "org": view.org_id, "user": view.user_id}
         try:
             for index in range(MAX_BATCHES if owner else 0):
                 # Only the first waits for the shared schedule; the rest follow a delivered batch at once.
                 batch = self._usage_buffer.take(owner, self._clock(), scheduled=index == 0)
                 if batch is None:
                     return
-                delivered, more = self._send_usage(owner, batch)
+                delivered, more = self._send_usage(owner, batch, expect=expect)
                 if not (delivered and more):
                     return
         except (LockTimeout, OSError):
             return  # The next scheduled report tries again.
 
-    def _send_usage(self, owner, batch, token=None):
-        """Send one batch and record the outcome: ``(delivered, more waiting)``. ``token``: the exit path's."""
+    def _send_usage(self, owner, batch, token=None, expect=None):
+        """Send one batch and record the outcome: ``(delivered, more waiting)``. ``token``: the exit path's.
+        ``expect``: the sign-in and account the batch was taken for (another's bearer: kept for its own account)."""
         body = json.dumps(batch, separators=(",", ":")).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         status, hold = None, 0
         try:
             if token is None:
-                self._authorized("POST", report_path(owner[1]), body, headers)
+                self._authorized("POST", report_path(owner[1]), body, headers, expect=expect)
                 status = 200
             else:
+                if not self._quit_binding_live(expect):
+                    return False, True   # Admission failed after take(): leave batch queued, send nothing.
                 headers.update(Authorization="Bearer " + token, Accept="application/json")
                 url = net_integrity.checked(self.console_url) + report_path(owner[1])   # A console Angelo named.
                 status, answer, _data = self._transport("POST", url, headers, body)
@@ -313,6 +318,17 @@ class UsageReportTasks:
         self._exit_report = thread  # ``join``: a caller that keeps running waits for it; quit never does.
         thread.join(timeout)  # A daemon left sending is ended with the process; its batch stays for the next start.
 
+    def _quit_binding_live(self, expect):
+        """Whether the captured quit-report binding is still this window's live sign-in (checked right before
+        transport, after ``UsageBuffer.take`` releases its file lock)."""
+        if expect is None:
+            return True
+        with self._lock:
+            same = (self._epoch == expect["epoch"] and self._sid == expect["sid"]
+                    and self._view.org_id == expect["org"] and self._view.user_id == expect["user"]
+                    and self._view.signed_in and "api" in self._view.scopes)
+        return same and not self._sid_ended_now(expect["sid"])
+
     def _report_at_exit(self):
         try:
             if not self._save_usage():
@@ -322,8 +338,11 @@ class UsageReportTasks:
                 usable = self._access and self._access_expiry - self._monotonic() > 5  # No refresh at quit.
                 token = self._access if usable and view.signed_in and "api" in view.scopes else ""
                 owner = owner_of(self.console_url, view)
-            batch = self._usage_buffer.take(owner, self._clock(), scheduled=False, lease=0) if token and owner else None
-            if batch is not None:
-                self._send_usage(owner, batch, token)
+                expect = {"epoch": self._epoch, "sid": self._sid, "org": view.org_id, "user": view.user_id}
+            if not (token and owner) or not self._quit_binding_live(expect):
+                return   # Ended in another window (a Sign Out): the batch waits for the next sign-in of its account.
+            batch = self._usage_buffer.take(owner, self._clock(), scheduled=False, lease=0)
+            if batch is not None and self._quit_binding_live(expect):
+                self._send_usage(owner, batch, token, expect=expect)
         except Exception:  # noqa: BLE001 - quitting must never fail for a usage report.
             pass

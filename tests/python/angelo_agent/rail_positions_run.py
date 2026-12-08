@@ -53,11 +53,20 @@ def order():
 
 
 def plan():
-    """The plan the rail last drew in its view (``session_rail_draw.last``), or None."""
-    from angelo_agent import session_rail_draw
-    placed = session_rail_draw.last.get(S.window.as_pointer())
+    """The plan the rail last drew in its view (``session_rail_draw.last``), where it was drawn on screen (mirrored
+    back in a right-to-left language: ``session_rail_place.on_screen``), or None."""
+    from angelo_agent import session_rail_draw, session_rail_place
+    placed = session_rail_draw.last.get(S.window.session_uid)
     area, _region = fx.window_region(S.window)
-    return placed[1] if placed and area is not None and placed[0] == area.as_pointer() else None
+    here = placed and area is not None and placed[0] == area.session_uid
+    return session_rail_place.on_screen(placed[1], placed[2]) if here else None
+
+
+def right_to_left():
+    """True when the rail was last drawn mirrored (a right-to-left language: ``session_rail_draw.last``)."""
+    from angelo_agent import session_rail_draw
+    placed = session_rail_draw.last.get(S.window.session_uid)
+    return bool(placed) and placed[2] is not None
 
 
 def drawn_since(mark, test=lambda p: True):
@@ -121,7 +130,7 @@ def geometry_of(tag, stage, live=None):
     found, readings = fx.obstacles(S.window, live)
     rules(tag, geometry.plan_rules(placed, (region.width, region.height), found, parallel_setting.rail_position(),
                                    order(), fx.waiting(order()), live_view_label.room(chat_view.ui_scale()),
-                                   least_pixels()), stage)
+                                   least_pixels(), right_to_left()), stage)
     gizmo(tag, readings, stage)
     report['readings'].setdefault(tag, {})[stage] = dict(readings, panel=placed.panel, first=placed.first,
                                                          hidden=placed.hidden, paged=placed.paged,

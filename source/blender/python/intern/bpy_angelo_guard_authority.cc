@@ -51,6 +51,7 @@
 
 #include "bpy_angelo_guard_authority.hh"
 #include "bpy_angelo_guard_authority_core.hh"
+#include "bpy_angelo_guard_authority_py.hh"
 #include "bpy_angelo_guard_confine.hh"
 
 namespace blender {
@@ -60,92 +61,6 @@ using angelo_guard::RegionSpec;
 using angelo_guard::Scope;
 using angelo_guard::SetResult;
 using angelo_guard::Value;
-
-static constexpr const char *SCRIPT_RUNS = "Not while an agent script is running.";
-static constexpr const char *NOT_CLICKED = "Only your own click in Angelo can do this.";
-
-static double now()
-{
-  return BLI_time_now_seconds();
-}
-
-static bool confined()
-{
-  return BPY_angelo_guard_confined();
-}
-
-static bool text_of(PyObject *object, std::string &r_text, const char *what)
-{
-  if (!PyUnicode_CheckExact(object)) {
-    PyErr_Format(PyExc_TypeError, "%s must be a str", what);
-    return false;
-  }
-  Py_ssize_t size = 0;
-  const char *data = PyUnicode_AsUTF8AndSize(object, &size);
-  if (data == nullptr) {
-    return false;
-  }
-  r_text.assign(data, size_t(size));
-  return true;
-}
-
-/** Exactly None, bool, int, float or str: a subclass could answer differently each time it is read. */
-static bool value_of(PyObject *object, Value &r_value)
-{
-  if (object == Py_None) {
-    r_value = Value();
-  }
-  else if (PyBool_Check(object)) {
-    r_value = Value(object == Py_True);
-  }
-  else if (PyLong_CheckExact(object)) {
-    int overflow = 0;
-    const long long number = PyLong_AsLongLongAndOverflow(object, &overflow);
-    if (overflow != 0 || (number == -1 && PyErr_Occurred())) {
-      PyErr_SetString(PyExc_ValueError, "an int in the ledger fits 64 bits");
-      return false;
-    }
-    r_value = Value(int64_t(number));
-  }
-  else if (PyFloat_CheckExact(object)) {
-    r_value = Value(PyFloat_AS_DOUBLE(object));
-  }
-  else if (PyUnicode_CheckExact(object)) {
-    std::string text;
-    if (!text_of(object, text, "value")) {
-      return false;
-    }
-    r_value = Value(std::move(text));
-  }
-  else {
-    PyErr_SetString(PyExc_TypeError, "a ledger value is exactly None, bool, int, float or str");
-    return false;
-  }
-  return true;
-}
-
-static PyObject *python_of(const Value &value)
-{
-  if (const bool *flag = std::get_if<bool>(&value)) {
-    return PyBool_FromLong(*flag);
-  }
-  if (const int64_t *number = std::get_if<int64_t>(&value)) {
-    return PyLong_FromLongLong(*number);
-  }
-  if (const double *real = std::get_if<double>(&value)) {
-    return PyFloat_FromDouble(*real);
-  }
-  if (const std::string *text = std::get_if<std::string>(&value)) {
-    return PyUnicode_FromStringAndSize(text->data(), Py_ssize_t(text->size()));
-  }
-  Py_RETURN_NONE;
-}
-
-static PyObject *refuse(const char *message)
-{
-  PyErr_SetString(PyExc_PermissionError, message);
-  return nullptr;
-}
 
 static PyObject *guard_consent_regions(PyObject * /*self*/, PyObject *args)
 {
@@ -160,7 +75,11 @@ static PyObject *guard_consent_regions(PyObject * /*self*/, PyObject *args)
     PyErr_SetString(PyExc_ValueError, "consent regions need the region they are drawn in");
     return nullptr;
   }
-  if (confined()) {
+  const Py_ssize_t count = PyTuple_GET_SIZE(regions_object);
+  /* Angelo: clearing a surface's regions only narrows (nothing can be pressed there any more), so it is taken even
+   * while an agent script runs: a card closed by a script's file load leaves nothing armed (card-rtl-corner review
+   * of 1d7aaec1bc0, N3). Registering any region stays refused. */
+  if (confined() && count > 0) {
     return refuse(SCRIPT_RUNS);
   }
   std::string surface;
@@ -168,7 +87,6 @@ static PyObject *guard_consent_regions(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
   std::vector<RegionSpec> regions;
-  const Py_ssize_t count = PyTuple_GET_SIZE(regions_object);
   if (count > angelo_guard::MAX_REGIONS_PER_SURFACE) {
     PyErr_SetString(PyExc_ValueError, "too many consent regions");
     return nullptr;
@@ -195,15 +113,6 @@ static PyObject *guard_consent_regions(PyObject * /*self*/, PyObject *args)
     regions.push_back(std::move(spec));
   }
   return PyBool_FromLong(authority().set_regions(uintptr_t(window), surface, regions, now(), owner));
-}
-
-static bool two_texts(PyObject *args, const char *format, std::string &a, std::string &b)
-{
-  PyObject *first = nullptr, *second = nullptr;
-  if (!PyArg_ParseTuple(args, format, &first, &second)) {
-    return false;
-  }
-  return text_of(first, a, "first argument") && text_of(second, b, "second argument");
 }
 
 static PyObject *guard_take(PyObject * /*self*/, PyObject *args)
@@ -304,44 +213,6 @@ static PyObject *guard_peek(PyObject * /*self*/, PyObject *args)
   return PyBool_FromLong(!confined() && authority().peek(idname, digest, now()));
 }
 
-static PyObject *guard_window_state(PyObject * /*self*/, PyObject *arg)
-{
-  const unsigned long long key = PyLong_AsUnsignedLongLong(arg);
-  if (PyErr_Occurred()) {
-    return nullptr;
-  }
-  if (confined()) {
-    Py_RETURN_NONE; /* An agent script reads nothing of the person's presses. */
-  }
-  const angelo_guard::WindowKey window = uintptr_t(key);
-  return Py_BuildValue("(KOO)",
-                       static_cast<unsigned long long>(authority().epoch(window)),
-                       authority().returning(window) ? Py_True : Py_False,
-                       authority().press_activating(window) ? Py_True : Py_False);
-}
-
-static PyObject *guard_unarmed(PyObject * /*self*/, PyObject *args)
-{
-  std::string idname, digest;
-  if (!two_texts(args, "UU:unarmed", idname, digest)) {
-    return nullptr;
-  }
-  if (confined()) {
-    Py_RETURN_NONE; /* An agent script reads nothing of the person's presses. */
-  }
-  const std::optional<angelo_guard::Authority::Unarmed> press = authority().take_unarmed(
-      idname, digest, now());
-  if (!press) {
-    Py_RETURN_NONE;
-  }
-  return Py_BuildValue("(Kiiii)",
-                       static_cast<unsigned long long>(press->window),
-                       press->x,
-                       press->y,
-                       press->width,
-                       press->height);
-}
-
 static PyObject *guard_carry(PyObject * /*self*/, PyObject *args)
 {
   PyObject *idname = nullptr, *from = nullptr, *to = nullptr;
@@ -414,108 +285,12 @@ static PyObject *guard_allow_automatic(PyObject * /*self*/, PyObject *arg)
   Py_RETURN_NONE;
 }
 
-static PyObject *guard_focus(PyObject * /*self*/, PyObject *args)
-{
-  unsigned long long window = 0;
-  PyObject *surface = nullptr, *idname = nullptr, *digest = nullptr;
-  int moves = 0;
-  if (!PyArg_ParseTuple(args, "KUUU|p:focus", &window, &surface, &idname, &digest, &moves)) {
-    return nullptr;
-  }
-  if (confined()) {
-    return refuse(SCRIPT_RUNS);
-  }
-  std::string s, i, d;
-  if (!text_of(surface, s, "surface") || !text_of(idname, i, "idname") ||
-      !text_of(digest, d, "digest"))
-  {
-    return nullptr;
-  }
-  return PyBool_FromLong(authority().focus(uintptr_t(window), s, i, d, now(), moves != 0));
-}
-
-/** A popover or list `surface` the person opened: only in the scope of their own ticketed press or
- * key (a popover code opens has no such scope), never from agent code. */
-static PyObject *guard_open_surface(PyObject * /*self*/, PyObject *args)
-{
-  unsigned long long window = 0;
-  PyObject *surface = nullptr;
-  if (!PyArg_ParseTuple(args, "KU:open_surface", &window, &surface)) {
-    return nullptr;
-  }
-  std::string s;
-  if (!text_of(surface, s, "surface")) {
-    return nullptr;
-  }
-  if (confined() || !Scope::person()) {
-    Py_RETURN_FALSE;
-  }
-  authority().open_surface(uintptr_t(window), s);
-  Py_RETURN_TRUE;
-}
-
-/** The popover or list closed (narrowing). */
-static PyObject *guard_close_surface(PyObject * /*self*/, PyObject *args)
-{
-  unsigned long long window = 0;
-  PyObject *surface = nullptr;
-  if (!PyArg_ParseTuple(args, "KU:close_surface", &window, &surface)) {
-    return nullptr;
-  }
-  std::string s;
-  if (!text_of(surface, s, "surface")) {
-    return nullptr;
-  }
-  if (confined()) {
-    return refuse(SCRIPT_RUNS);
-  }
-  authority().close_surface(uintptr_t(window), s);
-  Py_RETURN_NONE;
-}
-
-static PyObject *guard_cover(PyObject * /*self*/, PyObject *args)
-{
-  unsigned long long window = 0, owner = 0;
-  PyObject *surface = nullptr, *rect = nullptr;
-  if (!PyArg_ParseTuple(args, "KUO|K:cover", &window, &surface, &rect, &owner)) {
-    return nullptr;
-  }
-  std::string s;
-  if (!text_of(surface, s, "surface")) {
-    return nullptr;
-  }
-  if (confined()) {
-    return refuse(SCRIPT_RUNS);
-  }
-  int x = 0, y = 0, width = 0, height = 0;
-  if (rect != Py_None) {
-    if (!PyTuple_Check(rect)) {
-      PyErr_SetString(PyExc_TypeError, "a cover is None or (x, y, width, height)");
-      return nullptr;
-    }
-    if (!PyArg_ParseTuple(rect, "iiii", &x, &y, &width, &height)) {
-      return nullptr;
-    }
-    if (owner == 0) { /* The region it is drawn in: the draw sync drops it once that region is gone. */
-      PyErr_SetString(PyExc_ValueError, "a cover needs the region it is drawn in");
-      return nullptr;
-    }
-  }
-  authority().surface_cover(uintptr_t(window), s, x, y, width, height, now(), owner);
-  Py_RETURN_NONE;
-}
-
 static PyObject *guard_automatic(PyObject * /*self*/, PyObject *args, PyObject *kwargs)
 {
   if (confined()) {
     return refuse(SCRIPT_RUNS);
   }
   return call_in_scope(args, 0, kwargs);
-}
-
-static bool granting()
-{
-  return Scope::active() && !confined();
 }
 
 static PyObject *guard_granting(PyObject * /*self*/, PyObject * /*args*/)
@@ -535,113 +310,6 @@ static PyObject *guard_outside_work(PyObject * /*self*/, PyObject * /*args*/)
   /* Narrowing only, as agent_changed: it ends held consent and vouches for nothing. */
   authority().note_outside_work();
   Py_RETURN_NONE;
-}
-
-static PyObject *guard_define(PyObject * /*self*/, PyObject *args)
-{
-  PyObject *name_object = nullptr, *narrow_object = nullptr;
-  if (!PyArg_ParseTuple(args, "UO:define", &name_object, &narrow_object)) {
-    return nullptr;
-  }
-  if (confined()) {
-    return refuse(SCRIPT_RUNS);
-  }
-  std::string name;
-  Value narrow;
-  if (!text_of(name_object, name, "namespace") || !value_of(narrow_object, narrow)) {
-    return nullptr;
-  }
-  return PyBool_FromLong(authority().define(name, narrow));
-}
-
-static PyObject *guard_get(PyObject * /*self*/, PyObject *args)
-{
-  PyObject *name_object = nullptr, *key_object = nullptr, *fallback = Py_None;
-  if (!PyArg_ParseTuple(args, "UU|O:get", &name_object, &key_object, &fallback)) {
-    return nullptr;
-  }
-  std::string name, key;
-  if (!text_of(name_object, name, "namespace") || !text_of(key_object, key, "key")) {
-    return nullptr;
-  }
-  const std::optional<Value> value = authority().get(name, key);
-  return value ? python_of(*value) : Py_NewRef(fallback);
-}
-
-static PyObject *guard_items(PyObject * /*self*/, PyObject *args)
-{
-  PyObject *name_object = nullptr;
-  if (!PyArg_ParseTuple(args, "U:items", &name_object)) {
-    return nullptr;
-  }
-  std::string name;
-  if (!text_of(name_object, name, "namespace")) {
-    return nullptr;
-  }
-  const auto items = authority().items(name);
-  PyObject *result = PyTuple_New(Py_ssize_t(items.size()));
-  if (result == nullptr) {
-    return nullptr;
-  }
-  for (size_t i = 0; i < items.size(); i++) {
-    PyObject *key = PyUnicode_FromStringAndSize(items[i].first.data(),
-                                                Py_ssize_t(items[i].first.size()));
-    PyObject *value = key ? python_of(items[i].second) : nullptr;
-    PyObject *pair = value ? PyTuple_Pack(2, key, value) : nullptr;
-    Py_XDECREF(key);
-    Py_XDECREF(value);
-    if (pair == nullptr) {
-      Py_DECREF(result);
-      return nullptr;
-    }
-    PyTuple_SET_ITEM(result, Py_ssize_t(i), pair);
-  }
-  return result;
-}
-
-static PyObject *guard_set(PyObject * /*self*/, PyObject *args)
-{
-  PyObject *name_object = nullptr, *key_object = nullptr, *value_object = nullptr;
-  if (!PyArg_ParseTuple(args, "UUO:set", &name_object, &key_object, &value_object)) {
-    return nullptr;
-  }
-  std::string name, key;
-  Value value;
-  if (!text_of(name_object, name, "namespace") || !text_of(key_object, key, "key") ||
-      !value_of(value_object, value))
-  {
-    return nullptr;
-  }
-  if (confined()) {
-    return refuse(SCRIPT_RUNS); /* Either direction: narrowing would withdraw the person's consents. */
-  }
-  switch (authority().set(name, key, value, granting())) {
-    case SetResult::Set:
-      Py_RETURN_TRUE;
-    case SetResult::Unchanged:
-      Py_RETURN_FALSE;
-    case SetResult::Refused:
-      return refuse(confined() ? SCRIPT_RUNS : NOT_CLICKED);
-    case SetResult::UnknownNamespace:
-      PyErr_Format(PyExc_KeyError, "no ledger namespace %R", name_object);
-      return nullptr;
-    case SetResult::Full:
-      PyErr_SetString(PyExc_ValueError, "the ledger is full or the text too long");
-      return nullptr;
-  }
-  return nullptr;
-}
-
-static PyObject *guard_remove(PyObject * /*self*/, PyObject *args)
-{
-  std::string name, key;
-  if (!two_texts(args, "UU:remove", name, key)) {
-    return nullptr;
-  }
-  if (confined()) {
-    return refuse(SCRIPT_RUNS); /* Narrowing, yet the person's consents and approvals are theirs to withdraw. */
-  }
-  return PyBool_FromLong(authority().remove(name, key)); /* Narrowing: open to Angelo's own code. */
 }
 
 /* -------------------------------------------------------------------- */
@@ -750,8 +418,9 @@ static PyMethodDef methods[] = {
      "surface's arming reads, so two handlers of one press agree."},
     {"unarmed", guard_unarmed, METH_VARARGS,
      "unarmed(idname, digest): the person's press on that control, not yet armed (too soon "
-     "after it was shown, or no move onto it since), as (window, x, y, width, height) in window "
-     "pixels, or None; taken once. The guard answers it quietly with a hint on the control."},
+     "after it was shown, or no move onto it since), as (window, x, y, width, height, key) in "
+     "window pixels (key: an activation key on the focused control, not a pointer press), or "
+     "None; taken once. The guard answers it quietly with a hint on the control."},
     {"carry", guard_carry, METH_VARARGS,
      "carry(idname, from, to, browse=False): the press ticket becomes its dialog's (digest to), "
      "for the confirm; a file browser (browse) longer; an agent run ends it."},
@@ -774,6 +443,10 @@ static PyMethodDef methods[] = {
      "width, height window pixels) in region (its pointer, required with a rect), or rect None: gone. Other "
      "surfaces' consent regions under it take no move or press, and start again when it goes or moves; it "
      "goes by itself once its region does; it only ever refuses or restarts."},
+    {"take_tab", guard_take_tab, METH_VARARGS,
+     "take_tab(window, surface): the person's Tab being handled now is this surface's own "
+     "(only while a modal handles a real Tab); its focus report right after counts as "
+     "theirs."},
     {"focus", guard_focus, METH_VARARGS,
      "focus(window, surface, idname, digest, moves=False): the control with focus now; the "
      "person's only right after their own Tab or press on it. moves: a movement key acts on it "
@@ -805,224 +478,6 @@ void BPY_angelo_guard_authority_add(PyObject *module)
   if (PyModule_AddFunctions(module, methods) != 0) {
     PyErr_Print();
   }
-}
-
-void BPY_angelo_guard_note_input(
-    const void *window, int x, int y, int event_type, int event_value, const void *target)
-{
-  if (BPY_angelo_guard_thread_confined()) {
-    return; /* Input an agent script's own run feeds in never counts. */
-  }
-  const uintptr_t key = uintptr_t(window);
-  if (event_type == MOUSEMOVE) {
-    authority().note_move(key, x, y, uint64_t(uintptr_t(target)), now());
-  }
-  else if (event_type == WINDEACTIVATE) {
-    authority().note_deactivate(key, now());
-  }
-  else if (event_type == LEFTMOUSE && event_value == KM_PRESS) {
-    authority().note_press(key, x, y, uint64_t(uintptr_t(target)), now());
-  }
-  else if (event_type == LEFTMOUSE && event_value == KM_RELEASE) {
-    authority().note_release(key, now()); /* A drag's hold ends at the next move. */
-  }
-  else if (ISKEYBOARD(event_type) && event_value == KM_PRESS) {
-    authority().note_key(key, event_type, now()); /* Tab, or an activation key on a focused control. */
-  }
-}
-
-void BPY_angelo_guard_note_activate(const void *window)
-{
-  if (BPY_angelo_guard_thread_confined()) {
-    return;
-  }
-  authority().note_activate(uintptr_t(window), now());
-}
-
-void BPY_angelo_guard_agent_ran()
-{
-  authority().note_agent_run();
-}
-
-void BPY_angelo_guard_forget_window(const void *window)
-{
-  authority().forget_window(uintptr_t(window));
-}
-
-void BPY_angelo_guard_note_warp(const void *window, const int x, const int y)
-{
-  authority().note_warp(uintptr_t(window), x, y, now());
-}
-
-bool BPY_angelo_guard_warped_into(
-    const void *window, const int x, const int y, const int width, const int height)
-{
-  return authority().warped_into(uintptr_t(window), x, y, width, height);
-}
-
-bool BPY_angelo_guard_moved_here_since(const void *window,
-                                       const int x,
-                                       const int y,
-                                       const double since)
-{
-  return authority().moved_here_since(uintptr_t(window), x, y, since);
-}
-
-double BPY_angelo_guard_arm_seconds()
-{
-  return angelo_guard::ARM_SECONDS;
-}
-
-void BPY_angelo_guard_note_presented(const void *window)
-{
-  authority().note_presented(uintptr_t(window), now());
-}
-
-uint64_t BPY_angelo_guard_drawing_frame(const void *window)
-{
-  return authority().drawing_frame(uintptr_t(window));
-}
-
-uint64_t BPY_angelo_guard_window_epoch(const void *window)
-{
-  return authority().epoch(uintptr_t(window));
-}
-
-void BPY_angelo_guard_set_cover(
-    const void *window, const void *key, const int x, const int y, const int width, const int height)
-{
-  authority().set_cover(uintptr_t(window), uint64_t(uintptr_t(key)), x, y, width, height, now());
-}
-
-void BPY_angelo_guard_clear_cover(const void *window, const void *key)
-{
-  authority().clear_cover(uintptr_t(window), uint64_t(uintptr_t(key)), now());
-}
-
-std::vector<BPY_AngeloUncovered> BPY_angelo_guard_sync_covers(const void *window,
-                                                              const void *const *keys,
-                                                              const int *rects,
-                                                              const bool *restart_only,
-                                                              const int count,
-                                                              const void *const *visible,
-                                                              const int visible_count)
-{
-  std::vector<angelo_guard::Authority::DrawnCover> drawn;
-  drawn.reserve(size_t(std::max(count, 0)));
-  for (int i = 0; i < count; i++) {
-    const int *rect = rects + 4 * i;
-    drawn.push_back({uint64_t(uintptr_t(keys[i])), rect[0], rect[1], rect[2], rect[3], restart_only[i]});
-  }
-  std::vector<BPY_AngeloUncovered> uncovered;
-  std::vector<uint64_t> shown;
-  shown.reserve(size_t(std::max(visible_count, 0)));
-  for (int i = 0; i < visible_count; i++) {
-    shown.push_back(uint64_t(uintptr_t(visible[i])));
-  }
-  for (const angelo_guard::Authority::Rect &rect :
-       authority().sync_covers(uintptr_t(window), drawn, shown, now()))
-  {
-    uncovered.push_back({reinterpret_cast<const void *>(uintptr_t(rect.key)),
-                         {rect.x, rect.y, rect.width, rect.height}});
-  }
-  return uncovered;
-}
-
-double BPY_angelo_guard_window_epoch_changed(const void *window)
-{
-  return authority().epoch_changed(uintptr_t(window));
-}
-
-double BPY_angelo_guard_window_restart_from(const void *window)
-{
-  return authority().restart_from(uintptr_t(window), now());
-}
-
-double BPY_angelo_guard_shown(const void *window, const uint64_t frame, const double drawn)
-{
-  return authority().shown(uintptr_t(window), frame, drawn);
-}
-
-PyObject *BPY_angelo_guard_readout(const void *window)
-{
-  const angelo_guard::Authority::Readout r = authority().readout(uintptr_t(window));
-  if (!r.known) {
-    Py_RETURN_NONE;
-  }
-  return Py_BuildValue(
-      "{s:K,s:d,s:K,s:i,s:d,s:d,s:d,s:(ii),s:(ii),s:O,s:O,s:O,s:O,s:d}",
-      "epoch", static_cast<unsigned long long>(r.epoch),
-      "epoch_changed", r.changed,
-      "frame", static_cast<unsigned long long>(r.frame),
-      "presented", r.presented,
-      "last_present", r.last_present,
-      "activated", r.activated,
-      "real_move_at", r.real_move_at,
-      "real_xy", r.real_x, r.real_y,
-      "pointer_xy", r.px, r.py,
-      "active", r.active ? Py_True : Py_False,
-      "returning", r.returning ? Py_True : Py_False,
-      "activation_move", r.activation_move ? Py_True : Py_False,
-      "pointer_known", r.pointer_known ? Py_True : Py_False,
-      "now", now());
-}
-
-void BPY_angelo_guard_note_unarmed_button(const void *window,
-                                          const char *idname,
-                                          const int x,
-                                          const int y,
-                                          const int width,
-                                          const int height)
-{
-  if (idname == nullptr || BPY_angelo_guard_thread_confined()) {
-    return;
-  }
-  /* An operator's button holds its C idname; the guard asks by the Python one, as for its ticket
-   * (`BPY_angelo_guard_note_button`). A property's ("prop.<name>") is already the guard's. */
-  char py_idname[OP_MAX_TYPENAME];
-  if (strncmp(idname, "prop.", 5) != 0) {
-    WM_operator_py_idname(py_idname, idname);
-    idname = py_idname;
-  }
-  authority().note_unarmed_button(uintptr_t(window), idname, x, y, width, height, now());
-}
-
-void BPY_angelo_guard_note_button(const char *idname, const bool property, const int event_type)
-{
-  if (idname == nullptr || event_type != LEFTMOUSE || BPY_angelo_guard_thread_confined()) {
-    return;
-  }
-  if (property) {
-    authority().mint(std::string("prop.") + idname, "ui", now());
-    return;
-  }
-  /* A button holds its operator's C idname (ANGELO_OT_trusted_scripts); the guard asks by the
-   * Python one (angelo.trusted_scripts), as `is_grant_operator` does. */
-  char py_idname[OP_MAX_TYPENAME];
-  WM_operator_py_idname(py_idname, idname);
-  authority().mint(py_idname, "ui", now());
-}
-
-bool BPY_angelo_guard_draw_refuses(const char *idname)
-{
-  if (idname == nullptr || !BPY_angelo_guard_is_grant_operator(idname)) {
-    return false;
-  }
-  if (BPY_angelo_guard_thread_confined()) {
-    return true;
-  }
-  if (!Py_IsInitialized() || !PyGILState_Check()) {
-    return false; /* C's own drawing, with no Python frame: not a script's. */
-  }
-  return BPY_angelo_guard_confined();
-}
-
-bool BPY_angelo_guard_authority_admits(const char *call_id, const uint8_t digest[32])
-{
-  if (call_id == nullptr || digest == nullptr) {
-    return false;
-  }
-  return authority().admits(call_id, angelo_guard::to_hex(digest));
 }
 
 }  // namespace blender

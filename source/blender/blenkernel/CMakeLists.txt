@@ -32,12 +32,16 @@ set(SRC
   intern/action_bones.cc
   intern/action_mirror.cc
   intern/addon.cc
+  intern/angelo_document_replacement.cc
   intern/angelo_fcurve_digest.cc
+  intern/angelo_id_ownership.cc
   intern/angelo_image_source.cc
   intern/angelo_legacy_names.cc
   intern/angelo_sculpt.cc
   intern/angelo_stage_copies.cc
   intern/angelo_stage_links.cc
+  intern/angelo_struct_lifetime.cc
+  intern/angelo_ui_session_uid.cc
   intern/anim_data.cc
   intern/anim_data_bmain_utils.cc
   intern/anim_path.cc
@@ -85,6 +89,9 @@ set(SRC
   intern/cachefile.cc
   intern/callbacks.cc
   intern/camera.cc
+  intern/camera_autofocus.cc
+  intern/camera_autofocus_sample.cc
+  intern/camera_autofocus_stage.cc
   intern/cloth.cc
   intern/collection.cc
   intern/collision.cc
@@ -245,6 +252,12 @@ set(SRC
   intern/node_tree_update.cc
   intern/node_tree_zones.cc
   intern/object.cc
+  intern/object_angelo_frame.cc
+  intern/object_angelo_frame_enroll.cc
+  intern/object_angelo_frame_apply.cc
+  intern/object_angelo_frame_entries.cc
+  intern/object_angelo_frame_quiet.cc
+  intern/object_angelo_frame_record.cc
   intern/object_deform.cc
   intern/object_dupli.cc
   intern/object_update.cc
@@ -331,14 +344,20 @@ set(SRC
 
   BKE_action.hh
   BKE_addon.h
+  BKE_angelo_document_replacement.hh
   BKE_angelo_fcurve_digest.hh
   BKE_angelo_image_source.hh
+  BKE_angelo_document_resume.hh
+  BKE_angelo_free_watch.hh
   BKE_angelo_job_deadline.hh
   BKE_angelo_job_progress.hh
   BKE_angelo_legacy_names.hh
   BKE_angelo_own_properties.hh
   BKE_angelo_sculpt.hh
+  BKE_angelo_id_ownership.hh
   BKE_angelo_stage_links.hh
+  BKE_angelo_struct_lifetime.hh
+  BKE_angelo_ui_session_uid.hh
   BKE_anim_data.hh
   BKE_anim_path.h
   BKE_anim_visualization.h
@@ -386,6 +405,7 @@ set(SRC
   BKE_cachefile.hh
   BKE_callbacks.hh
   BKE_camera.h
+  BKE_camera_autofocus.hh
   BKE_ccg.hh
   BKE_cloth.hh
   BKE_collection.hh
@@ -510,6 +530,7 @@ set(SRC
   BKE_node_tree_update.hh
   BKE_node_tree_zones.hh
   BKE_object.hh
+  BKE_object_angelo_frame.hh
   BKE_object_deform.h
   BKE_object_types.hh
   BKE_ocean.h
@@ -794,10 +815,16 @@ add_dependencies(bf_blenkernel bf_rna)
 
 if(WITH_GTESTS)
   set(TEST_SRC
+    intern/angelo_bake_matrix_test.cc
+    intern/angelo_constraint_twist_test.cc
+    intern/angelo_document_replacement_test.cc
+    intern/angelo_free_watch_test.cc
     intern/angelo_fcurve_digest_test.cc
     intern/anim_data_test.cc
     intern/armature_deform_test.cc
     intern/armature_test.cc
+    intern/camera_autofocus_test.cc
+    intern/camera_autofocus_sample_test.cc
     intern/asset_metadata_test.cc
     intern/attribute_storage_test.cc
     intern/bake_items_serialize_test.cc
@@ -805,6 +832,7 @@ if(WITH_GTESTS)
     intern/bpath_test.cc
     intern/brush_test.cc
     intern/bvh_test.cc
+    intern/collection_repair_users_test.cc
     intern/cryptomatte_test.cc
     intern/curves_geometry_test.cc
     intern/deform_test.cc
@@ -813,16 +841,23 @@ if(WITH_GTESTS)
     intern/grease_pencil_test.cc
     intern/idprop_serialize_test.cc
     intern/idprop_test.cc
+    intern/angelo_batch_delete_test.cc
     intern/angelo_image_source_test.cc
     intern/id_hash_test.cc
     intern/image_test.cc
+    intern/image_save_render_test.cc
     intern/key_test.cc
     intern/lattice_deform_test.cc
     intern/layer_test.cc
     intern/lib_id_remapper_test.cc
     intern/lib_id_test.cc
     intern/lib_query_test.cc
+    intern/angelo_id_ownership_test.cc
     intern/angelo_stage_links_test.cc
+    intern/angelo_struct_lifetime_test.cc
+    intern/angelo_ui_session_uid_test.cc
+    intern/lib_remap_collection_test.cc
+    intern/lib_remap_mball_test.cc
     intern/lib_remap_test.cc
     intern/main_namemap_test.cc
     intern/main_test.cc

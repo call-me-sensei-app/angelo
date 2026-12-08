@@ -12,6 +12,7 @@
 
 #include "IMB_imbuf.hh"
 
+#include "BKE_angelo_free_watch.hh"
 #include "BKE_callbacks.hh"
 #include "BKE_compositor.hh"
 #include "BKE_context.hh"
@@ -110,8 +111,17 @@ static void compositor_job_start(void *compositor_job_data, wmJobWorkerStatus *w
     return *static_cast<bool *>(should_stop) || G.is_break;
   });
 
-  BKE_callback_exec_id(
-      compositor_job->bmain, &compositor_job->scene->id, BKE_CB_EVT_COMPOSITE_PRE);
+  {
+    /* Angelo: a compositing_pre handler can remove the scene (and its compositor graph): the job
+     * then composites nothing (BKE_angelo_free_watch.hh). */
+    const bke::angelo::FreeWatch watch(compositor_job->scene);
+    BKE_callback_exec_id(
+        compositor_job->bmain, &compositor_job->scene->id, BKE_CB_EVT_COMPOSITE_PRE);
+    if (watch.freed()) {
+      compositor_job->scene = nullptr;
+      return;
+    }
+  }
 
   bke::CompositorRuntime &compositor_runtime = compositor_job->scene->runtime->compositor;
   Scene *evaluated_scene = DEG_get_evaluated_scene(compositor_runtime.preview_depsgraph);
@@ -142,7 +152,18 @@ static void compositor_job_complete(void *compositor_job_data)
   CompositorJob *compositor_job = static_cast<CompositorJob *>(compositor_job_data);
 
   Scene *scene = compositor_job->scene;
-  BKE_callback_exec_id(compositor_job->bmain, &scene->id, BKE_CB_EVT_COMPOSITE_POST);
+  if (scene != nullptr) {
+    /* Angelo: a compositing_post handler can remove the scene: its log is then gone with it. */
+    const bke::angelo::FreeWatch watch(scene);
+    BKE_callback_exec_id(compositor_job->bmain, &scene->id, BKE_CB_EVT_COMPOSITE_POST);
+    if (watch.freed()) {
+      scene = nullptr;
+    }
+  }
+  if (scene == nullptr) {
+    set_animation_playback(compositor_job->window_manager, true);
+    return;
+  }
 
   Scene *evaluated_scene = DEG_get_evaluated_scene(scene->runtime->compositor.preview_depsgraph);
   scene->runtime->compositor.nodes_evaluation_log = std::move(
@@ -159,7 +180,9 @@ static void compositor_job_cancel(void *compositor_job_data)
   CompositorJob *compositor_job = static_cast<CompositorJob *>(compositor_job_data);
 
   Scene *scene = compositor_job->scene;
-  BKE_callback_exec_id(compositor_job->bmain, &scene->id, BKE_CB_EVT_COMPOSITE_CANCEL);
+  if (scene != nullptr) {   /* Angelo: null when a compositing_pre handler removed it. */
+    BKE_callback_exec_id(compositor_job->bmain, &scene->id, BKE_CB_EVT_COMPOSITE_CANCEL);
+  }
 
   /* Resume animation playback (if any) after the compositor is done. */
   set_animation_playback(compositor_job->window_manager, true);

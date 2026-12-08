@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Every angelo_agent module, and every Angelo module Blender loads from ``scripts/modules`` and
-``scripts/startup`` (``angelo_*``), stays at or under 500 lines.
+``scripts/startup`` (``angelo_*``), stays at or under 500 lines. The writable confinement
+sources and headers stay under 500 lines.
 
 The listed exceptions predate the limit's enforcement: the chat controller,
 provider adapters, UI drawing, Studio and sculpt modules are single cohesive
@@ -19,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 ADDON = ROOT / "scripts/addons_core/angelo_agent"
+PYTHON_INTERN = ROOT / "source/blender/python/intern"
 LIMIT = 500
 EXCEPTIONS = {"controller.py": 2571, "ui.py": 2250, "providers.py": 1388, "chat_view.py": 1286,
               "sculpt.py": 753, "telemetry.py": 617, "identifiers.py": 540}
@@ -49,6 +51,14 @@ class ModuleSizeTests(unittest.TestCase):
         for name, pinned in EXCEPTIONS.items():
             with self.subTest(module=name):
                 self.assertGreater(len((ADDON / name).read_text(encoding="utf-8").splitlines()), LIMIT)
+
+    def test_writable_confinement_files_stay_under_the_limit(self):
+        files = sorted(path for path in PYTHON_INTERN.glob("bpy_angelo_guard_confine_writable*")
+                       if path.suffix in {".cc", ".hh"})
+        self.assertTrue(files)
+        for path in files:
+            with self.subTest(file=path.name):
+                self.assertLess(len(path.read_text(encoding="utf-8").splitlines()), LIMIT)
 
 
 if __name__ == "__main__":

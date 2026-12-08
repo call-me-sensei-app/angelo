@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <thread>
 
 #ifdef _WIN32
 #  include <io.h>
@@ -81,6 +82,7 @@
 #ifdef WITH_PYTHON
 #  include "BPY_extern_python.hh"
 #  include "BPY_extern_run.hh"
+#  include "intern/bpy_angelo_draw_scope.hh"
 #  include "intern/bpy_angelo_guard_confine.hh"
 #endif
 
@@ -187,12 +189,17 @@ static void wm_gpu_refused(const char *why)
   CLOG_WARN(&LOG_GPU_INIT, "%s: GPU features (such as the GPU compositor) are unavailable", why);
 }
 
-void WM_init_gpu_offscreen()
+/** \a leave_unbound (Angelo, #WM_angelo_background_draw_context_enter): end the start with nothing bound on this
+ * thread, unbound while the start still holds the draw locks, instead of leaving the viewport context bound for a
+ * background caller (a renderer that takes the locks next activates that same context: it must not still be current
+ * here). */
+static bool wm_init_gpu_offscreen_ex(const bool leave_unbound)
 {
-  /* Runs once: a second caller (another thread that asked meanwhile) finds it done. */
+  /* Runs once: a second caller (another thread that asked meanwhile) finds it done. Returns whether this call
+   * initialized the GPU (Angelo: the draw scope's QA contention follows only its own start). */
   std::scoped_lock lock(gpu_init_mutex);
   if (gpu_is_init || gpu_context_unavailable) {
-    return;
+    return false;
   }
 
   if (G.background) {
@@ -205,14 +212,14 @@ void WM_init_gpu_offscreen()
 
   if (!GPU_backend_supported()) {
     wm_gpu_refused("The GPU backend is not supported");
-    return;
+    return false;
   }
 
   /* Needs to be first to have an OpenGL context bound. Without a context the GPU module stays
    * uninitialized, so GPU users take their CPU path or report the GPU as unavailable. */
   if (gpu_refused_for_qa || !DRW_gpu_context_create()) {
     wm_gpu_refused("Unable to create a GPU context");
-    return;
+    return false;
   }
 
   GPU_init();
@@ -222,9 +229,89 @@ void WM_init_gpu_offscreen()
   }
 
   /* Some part of the code assumes no context is left bound. */
-  DRW_gpu_context_disable_ex(true);
+  if (leave_unbound) {
+    DRW_angelo_gpu_context_disable_unbound();
+  }
+  else {
+    DRW_gpu_context_disable_ex(true);
+  }
 
   gpu_is_init = true;
+  return true;
+}
+
+void WM_init_gpu_offscreen()
+{
+  wm_init_gpu_offscreen_ex(false);
+}
+
+/** Angelo: the binding #WM_angelo_background_draw_context_enter found, restored by its exit; set while entered. */
+static GPUContext *angelo_draw_previous = nullptr;
+static bool angelo_draw_entered = false;
+
+/** Angelo QA (`ANGELO_QA_CONTEND_DRAW_SCOPE`, background only, read once as #WM_init starts, before Python runs):
+ * the first scope that starts the GPU meets a draw lock another thread took right after the start, as a renderer
+ * may (test_blender_view_pool_exit, case cold_refused). One-shot. */
+static bool angelo_contend_for_qa = false;
+
+/** Try the scope with the draw lock held by another thread for the attempt (#angelo_contend_for_qa). The holder only
+ * tries the lock: should a renderer hold it already (one that may be waiting for the GIL this thread holds), the
+ * holder reports at once and the attempt meets that renderer's lock instead; either way the scope is refused. */
+static bool angelo_try_enter_contended(GPUContext *previous)
+{
+  std::atomic<bool> tried = false, release = false;
+  std::thread holder([&]() {
+    const bool took = DRW_angelo_lock_try_start();
+    tried = true;
+    while (!release.load()) {
+      std::this_thread::yield();
+    }
+    if (took) {
+      DRW_lock_end();
+    }
+  });
+  while (!tried.load()) {
+    std::this_thread::yield();
+  }
+  const bool entered = DRW_angelo_gpu_context_try_enter(previous);
+  release = true;
+  holder.join();
+  return entered;
+}
+
+bool WM_angelo_background_draw_context_enter(const bool allow_init)
+{
+  if (!G.background || !BLI_thread_is_main() || angelo_draw_entered) {
+    return false;
+  }
+  /* What the caller had bound, read before a GPU start. */
+  GPUContext *previous = GPU_context_active_get();
+  /* A GPU start never changes the caller's binding, whether the scope is then entered or refused (a render may
+   * take the draw lock right after the start): with nothing bound before it, the start ends unbound, inside its own
+   * locks (review r8). `started_here`: this call initialized the GPU (another thread may have won the start). */
+  const bool started_here = allow_init && !gpu_is_init.load() && !gpu_context_unavailable &&
+                            wm_init_gpu_offscreen_ex(previous == nullptr);
+  if (!gpu_is_init.load()) {
+    return false; /* A drain never starts the GPU: nothing drew without it. */
+  }
+  const bool contend = started_here && angelo_contend_for_qa;
+  angelo_contend_for_qa = angelo_contend_for_qa && !contend;
+  if (!(contend ? angelo_try_enter_contended(previous) : DRW_angelo_gpu_context_try_enter(previous))) {
+    return false;
+  }
+  angelo_draw_previous = previous;
+  angelo_draw_entered = true;
+  return true;
+}
+
+void WM_angelo_background_draw_context_exit()
+{
+  if (!BLI_thread_is_main() || !angelo_draw_entered) {
+    return; /* The scope belongs to the main thread: no other thread ends it or touches its locks. */
+  }
+  angelo_draw_entered = false;
+  DRW_angelo_gpu_context_leave(angelo_draw_previous);
+  angelo_draw_previous = nullptr;
 }
 
 bool WM_gpu_is_available()
@@ -278,6 +365,7 @@ static void sound_jack_sync_callback(Main *bmain, int mode, double time)
 void WM_init(bContext *C, int argc, const char **argv)
 {
   gpu_refused_for_qa = G.background && BLI_getenv("ANGELO_QA_REFUSE_GPU_CONTEXT") != nullptr;
+  angelo_contend_for_qa = G.background && BLI_getenv("ANGELO_QA_CONTEND_DRAW_SCOPE") != nullptr;
 
   if (!G.background) {
     wm_ghost_init(C); /* NOTE: it assigns C to ghost! */
@@ -299,6 +387,7 @@ void WM_init(bContext *C, int argc, const char **argv)
   ED_undosys_type_init();
 
   BKE_library_callback_free_notifier_reference_set(WM_main_remove_notifier_reference);
+  BKE_library_callback_free_notifier_references_set(WM_main_remove_notifier_references);
   BKE_region_callback_free_gizmomap_set(wm_gizmomap_remove);
   BKE_region_callback_refresh_tag_gizmomap_set(WM_gizmomap_tag_refresh);
   BKE_library_callback_remap_editor_id_reference_set(WM_main_remap_editor_id_reference);
@@ -524,7 +613,7 @@ bool wm_init_last_project_on_startup(Main *bmain)
   return BKE_blender_project_init_from_root_path(bmain, root_path);
 }
 
-static void wm_exit_project_data_store(Main *bmain)
+void wm_exit_project_data_store(Main *bmain)
 {
   BKE_blender_project_config_autosave(bmain);
 
@@ -606,6 +695,32 @@ void wm_exit_schedule_delayed(const bContext *C)
 
 void UV_clipboard_free();
 
+/**
+ * Write the session recovery file (#BLENDER_QUIT_FILE, File > Recover > Last Session): what a quit
+ * keeps, and what a lost display connection keeps (#wm_ghost_display_lost). Needs no window and no
+ * GPU: the edits are flushed into the data, which is written as it is.
+ */
+bool wm_exit_session_recovery_write(Main *bmain)
+{
+  char filepath[FILE_MAX];
+  const int fileflags = G.fileflags | G_FILE_COMPRESS | G_FILE_RECOVER_WRITE;
+
+  BLI_path_join(filepath, sizeof(filepath), BKE_tempdir_base(), BLENDER_QUIT_FILE);
+
+  ED_editors_flush_edits(bmain);
+  ED_image_internal_autosave_flush(bmain);
+
+  BlendFileWriteParams blend_file_write_params{};
+  blend_file_write_params.use_durable = true;
+  if (!BLO_write_file(bmain, filepath, fileflags, &blend_file_write_params, nullptr)) {
+    return false;
+  }
+  CLOG_INFO_NOCHECK(&LOG_BLEND, "Saved session recovery to \"%s\"", filepath);
+  /* Angelo: the session's unconfirmed Save over a restored document is asked again. */
+  WM_angelo_recovery_note_write(bmain, filepath);
+  return true;
+}
+
 void WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_actions)
 {
   wmWindowManager *wm = C ? CTX_wm_manager(C) : nullptr;
@@ -633,22 +748,7 @@ void WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_
       wm_exit_project_data_store(CTX_data_main(C));
 
       /* Save quit.blend. */
-      Main *bmain = CTX_data_main(C);
-      char filepath[FILE_MAX];
-      const int fileflags = G.fileflags | G_FILE_COMPRESS | G_FILE_RECOVER_WRITE;
-
-      BLI_path_join(filepath, sizeof(filepath), BKE_tempdir_base(), BLENDER_QUIT_FILE);
-
-      ED_editors_flush_edits(bmain);
-      ED_image_internal_autosave_flush(bmain);
-
-      BlendFileWriteParams blend_file_write_params{};
-      blend_file_write_params.use_durable = true;
-      if (BLO_write_file(bmain, filepath, fileflags, &blend_file_write_params, nullptr)) {
-        CLOG_INFO_NOCHECK(&LOG_BLEND, "Saved session recovery to \"%s\"", filepath);
-        /* Angelo: the session's unconfirmed Save over a restored document is asked again. */
-        WM_angelo_recovery_note_write(bmain, filepath);
-      }
+      wm_exit_session_recovery_write(CTX_data_main(C));
     }
 
     WM_jobs_kill_all(wm);
@@ -677,6 +777,13 @@ void WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_
       wm_test_autorun_revert_action_set(nullptr, nullptr);
     }
   }
+
+#ifdef WITH_PYTHON
+  /* Angelo: on every exit path (with or without a context; after the jobs stopped above, before Blender's data, render
+   * engines and draw caches are freed), GPU objects the add-on still pools are freed: what ``exit_pre`` could not
+   * (a job held the draw lock) or never saw (a script cleared it) (bpy_angelo_draw_scope.hh). */
+  BPY_angelo_exit_drain();
+#endif
 
 #if defined(WITH_PYTHON) && !defined(WITH_PYTHON_MODULE)
   /* Without this, we there isn't a good way to manage false-positive resource leaks

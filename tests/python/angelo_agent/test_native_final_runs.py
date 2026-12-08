@@ -77,7 +77,7 @@ class OrderTests(unittest.TestCase):
                              "the rest in Auto")
 
     def test_models_cover_their_task_sets(self):
-        steps = plan.campaign("macos")
+        steps = [s for s in plan.campaign("macos") if not s.get("opt_in")]   # The release campaign.
         ids = {s["id"] for s in steps}
         for model in ("sol", "astra"):
             for name in ("default", "long", *plan.MINIS, *plan.SCENES, *plan.HEAVY):
@@ -90,7 +90,7 @@ class OrderTests(unittest.TestCase):
         self.assertEqual(len(steps), 60)
         for model in ("sol", "astra"):
             self.assertIn("--returning-user", next(s for s in steps if s["id"] == "returning-%s-default" % model)["args"])
-        windows = plan.campaign("windows")
+        windows = [s for s in plan.campaign("windows") if not s.get("opt_in")]
         self.assertFalse([s for s in windows if s["tool"] == "pilot"], "The pilot adapter is macOS only")
         self.assertEqual(len(windows), 62, "52 and Carbon's and Neon's five gate steps each, Windows only")
 
@@ -121,6 +121,15 @@ class CommandTests(unittest.TestCase):
 
     def line(self, step_id, billed=True):
         return runs.command(self.steps[step_id], self.config, Path(self.folder.name) / step_id, billed=billed)
+
+    def test_a_live_eval_step_runs_the_trials_it_plans(self):
+        """The attachment steps plan two trials (final_runs_plan.targeted_steps); the eval command ran one whatever the
+        plan said, so a Windows campaign recorded planned 2 and ran 1 (ref-attach, 2026-11-26)."""
+        for step in [s for s in plan.campaign("macos") if s["tool"] == "eval"] + plan.targeted_steps():
+            with self.subTest(step=step["id"]):
+                line = runs.command(step, self.config, Path(self.folder.name) / step["id"], billed=True)
+                self.assertEqual(line[line.index("--trials") + 1], str(step["trials"]))
+        self.assertIn(2, {step["trials"] for step in plan.targeted_steps()})
 
     def test_billed_bench_runs_one_trial_per_call_and_resumes(self):
         line = self.line("h2h-sol-default")
@@ -274,6 +283,62 @@ class CheckpointTests(unittest.TestCase):
         (entry / "SUPERVISION.json").write_text(json.dumps({"completed_entries": 1,
                                                             "stop_reason": "provider_rate_or_usage_limit"}))
         self.assertEqual(runs.completed(pilot, self.folder / pilot["id"]), set())
+
+    def test_a_refused_account_stops_the_campaign_loudly_and_its_trial_runs_again(self):
+        """A trial invalid as provider_refused (an expired sign-in) is no finished trial, and the run stops with exit 7
+        saying which account on which machine, instead of going on step after step (2026-11-26)."""
+        step = self.steps["smoke-opus-gate7"]
+        folder = self.folder / step["id"]
+        folder.mkdir()
+        (folder / "eval-live-agent.json").write_text(json.dumps({"trials": [{"invalid": "provider_refused"}]}))
+        self.assertEqual(runs.completed(step, folder), set())
+        calls = []
+
+        def refused(step, config, campaign_dir, state, deadline=None):
+            calls.append(step["id"])
+            state["steps"].setdefault(step["id"], {"trials": {}})
+            return "refused"
+        steps = [step, self.steps["smoke-sol-gate7"]]
+        with mock.patch.object(runs, "run_step", side_effect=refused), \
+                mock.patch.object(runs.quiet, "load", return_value=[1, 1, 1]), \
+                mock.patch.dict(os.environ, {"COMPUTERNAME": "win-test-host-a"}), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as said:
+            code = runs.run({}, self.folder, steps)
+        self.assertEqual((code, calls), (runs.EXIT_PROVIDER_REFUSED, [step["id"]]))   # Nothing after it.
+        self.assertIn("PROVIDER REFUSED on win-test-host-a: the %s account" % step["account"], said.getvalue())
+        events = [json.loads(line) for line in (self.folder / runs.JOURNAL).read_text().splitlines()]
+        self.assertEqual(events[-1]["event"], "provider_refused")
+        state = json.loads((self.folder / runs.STATE).read_text())
+        self.assertEqual(state["steps"][step["id"]]["status"], "pending")   # Runs again once signed in.
+
+    def test_a_run_whose_steps_sent_nothing_says_so_and_never_finishes(self):
+        """A campaign resumed from a run whose trials all stopped before their first message (STATE.json says done)
+        ends with exit 6 and "nothing_sent", not "finished" (ref-attach 2026-11-26, a Windows arm)."""
+        steps = [self.steps["smoke-sol-gate7"], self.steps["smoke-opus-gate7"]]
+        state = {"steps": {s["id"]: {"status": "done", "trials": {"angelo-1": {"exit_code": 1}}} for s in steps},
+                 "blocked": {}}
+        (self.folder / runs.STATE).write_text(json.dumps(state))
+        for step, sent in zip(steps, (0, 0)):
+            (self.folder / step["id"]).mkdir()
+            (self.folder / step["id"] / "eval-live-agent.json").write_text(json.dumps(
+                {"messages_sent": sent, "trials": [{"success": False}]}))
+        with mock.patch.object(runs, "run_step") as run_step, \
+                mock.patch.object(runs.quiet, "load", return_value=[1, 1, 1]), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as said:
+            code = runs.run({}, self.folder, steps)
+        run_step.assert_not_called()   # Nothing pending: the resume itself sends nothing.
+        self.assertEqual(code, runs.EXIT_NOTHING_SENT)
+        self.assertIn("NOTHING SENT: 2 of 2 steps", said.getvalue())
+        events = [json.loads(line) for line in (self.folder / runs.JOURNAL).read_text().splitlines()]
+        self.assertEqual([e["event"] for e in events][-1], "nothing_sent")
+        self.assertEqual(events[-1]["steps"], [s["id"] for s in steps])
+        self.assertNotIn("finished", [e["event"] for e in events])
+        # One step that sent its message and one that did not: still said, by name.
+        (self.folder / steps[0]["id"] / "eval-live-agent.json").write_text(json.dumps({"messages_sent": 1}))
+        self.assertEqual(runs.silent_steps(self.folder, steps), [steps[1]["id"]])
+        # A record without the field is not judged.
+        (self.folder / steps[1]["id"] / "eval-live-agent.json").write_text(json.dumps({"trials": []}))
+        self.assertEqual(runs.silent_steps(self.folder, steps), [])
 
     def test_a_rate_limited_account_waits_while_the_other_continues(self):
         steps = [self.steps["gate-sol-default"], self.steps["gate-opus-default"]]
@@ -653,6 +718,135 @@ class SignInTests(unittest.TestCase):
                     runs.discover_connections(folder)
 
 
+    def test_a_kept_sign_in_that_no_longer_works_is_found_by_its_clis_own_check(self):
+        """ab-opus and aids-opus-a (2026-11-26): the sign-in files were there, the logins had expired, and every trial
+        failed in under a second. With the CLIs, the check runs each one's unbilled sign-in check on its profile."""
+        import subprocess
+        answers = {}
+
+        def cli(command, env=None, **kwargs):
+            account = "claude" if command[1:] == ["auth", "status"] else "chatgpt"
+            profile = env["CLAUDE_CONFIG_DIR" if account == "claude" else "CODEX_HOME"]
+            self.assertTrue(profile.endswith(("claude-profile/a", "claude-profile\\a", "codex-profile/b",
+                                              "codex-profile\\b")), profile)   # The connection's own profile.
+            code, out = answers[account]
+            return subprocess.CompletedProcess(command, code, out, "")
+        with tempfile.TemporaryDirectory() as folder, \
+                self.store({"a": "claude_subscription", "b": "codex_subscription"}), \
+                mock.patch("subprocess.run", side_effect=cli):
+            (Path(folder) / "claude-profile/a").mkdir(parents=True)
+            (Path(folder) / "claude-profile/a/.credentials.json").write_text("")
+            (Path(folder) / "codex-profile/b").mkdir(parents=True)
+            (Path(folder) / "codex-profile/b/auth.json").write_text("")
+            clis = {"claude": "claude.exe", "chatgpt": "codex.exe"}
+            answers.update(claude=(0, json.dumps({"loggedIn": True, "authMethod": "claude.ai",
+                                                  "subscriptionType": "max"})),
+                           chatgpt=(0, "Logged in using ChatGPT\n"))
+            self.assertEqual(runs.check_sign_in(folder, "win32", clis=clis)["expired"], {})
+            self.assertTrue(runs.check_sign_in(folder, "win32", clis=clis)["ready"])
+            answers.update(claude=(0, json.dumps({"loggedIn": False})), chatgpt=(1, "Not logged in\n"))
+            result = runs.check_sign_in(folder, "win32", clis=clis)
+            self.assertFalse(result["ready"])
+            self.assertEqual(sorted(result["expired"]), ["chatgpt", "claude"])
+            self.assertIn("loggedIn false", result["expired"]["claude"])
+            self.assertIn("Not logged in", result["expired"]["chatgpt"])
+            # Only the machine's own accounts are asked; without the CLIs, the files alone decide (as before).
+            self.assertTrue(runs.check_sign_in(folder, "win32", accounts=("claude",),
+                                               clis={"claude": "", "chatgpt": "codex.exe"})["ready"])
+            self.assertTrue(runs.check_sign_in(folder, "win32")["ready"])
+
+    def test_the_check_judges_claude_by_the_rule_a_chat_starts_by_with_any_add_on(self):
+        """A before arm runs the release's own add-on, which wrote the rule inline: the check falls back to the same
+        rule, and both agree on every answer that matters."""
+        import subprocess
+        from angelo_agent.claude_transport import subscription_signed_in
+        answers = ({"loggedIn": True, "authMethod": "claude.ai", "subscriptionType": "max"},
+                   {"loggedIn": True, "authMethod": "apiKey", "subscriptionType": "max"},
+                   {"loggedIn": True, "authMethod": "oauth"}, {"loggedIn": False}, {})
+        for answer in answers:
+            done = subprocess.CompletedProcess([], 0, json.dumps(answer), "")
+            with mock.patch("subprocess.run", return_value=done):
+                shared = runs_report.probe_sign_in("claude", "claude", "p")[0]
+                with mock.patch.dict(sys.modules, {"angelo_agent.claude_transport": None}):
+                    inline = runs_report.probe_sign_in("claude", "claude", "p")[0]
+            with self.subTest(answer=answer):
+                self.assertEqual(shared, inline)
+                self.assertEqual(shared, subscription_signed_in(answer))
+
+    def test_the_check_says_which_sign_in_expired_on_which_machine(self):
+        result = {"connections": {}, "signed_in": {"claude": False}, "needed": ["claude"], "ready": False,
+                  "expired": {"claude": "claude auth status: not signed into a subscription (loggedIn false)"}}
+        with mock.patch.object(runs, "check_sign_in", return_value=result), \
+                mock.patch.dict(os.environ, {"COMPUTERNAME": "win-test-host-a"}), \
+                mock.patch("sys.stdout", new_callable=io.StringIO), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as said:
+            code = runs.main(["check-sign-in", "--connections-dir", "x", "--account", "claude",
+                              "--claude", "claude.exe", "--codex", "codex.exe"])
+        self.assertEqual(code, 2)
+        self.assertIn("SIGN-IN EXPIRED on win-test-host-a, claude: claude auth status", said.getvalue())
+
+    def test_a_store_holding_one_subscription_serves_the_steps_that_use_it(self):
+        """a Windows test VM (2026-11-26): a second Claude account was signed in to a store of its own,
+        claude2-connections, holding one Claude connection and no ChatGPT one. Discovery and the sign-in check ask
+        only for the subscriptions the steps use; a run that needs both still needs exactly one of each."""
+        with tempfile.TemporaryDirectory() as folder:
+            with self.store({"a": "claude_subscription"}):
+                self.assertEqual(runs.discover_connections(folder, ["claude"]), {"claude": "a"})
+                self.assertEqual(runs.stored_subscriptions(folder), ["claude"])
+                with self.assertRaises(SystemExit):
+                    runs.discover_connections(folder)   # Both by default: a ChatGPT step has no connection here.
+                (Path(folder) / "claude-profile/a").mkdir(parents=True)
+                (Path(folder) / "claude-profile/a/.credentials.json").write_text("")
+                self.assertTrue(runs.check_sign_in(folder, "win32", accounts=("claude",))["ready"])
+                with self.assertRaises(SystemExit):
+                    runs.check_sign_in(folder, "win32", accounts=("claude", "chatgpt"))
+            with self.store({"a": "claude_subscription", "d": "claude_subscription", "b": "codex_subscription"}):
+                self.assertEqual(runs.stored_subscriptions(folder), ["chatgpt"], "two of a kind: neither is the one")
+
+    def test_a_store_no_marker_names_is_checked_for_what_it_holds_and_marked_when_ready(self):
+        """--stored-accounts checks the subscriptions the store holds (its CLIs' checks included), and --write-marker
+        records them in SIGNED-IN as -SignIn does, so the stage's later modes find the store signed in."""
+        ready = {"connections": {"claude": "a"}, "signed_in": {"claude": True}, "needed": ["claude"], "ready": True,
+                 "expired": {}}
+        with tempfile.TemporaryDirectory() as folder:
+            with mock.patch.object(runs, "stored_subscriptions", return_value=["claude"]), \
+                    mock.patch.object(runs, "check_sign_in", return_value=ready) as checked, \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                code = runs.main(["check-sign-in", "--connections-dir", folder, "--stored-accounts", "--write-marker",
+                                  "--claude", "claude.exe", "--codex", "codex.exe"])
+            self.assertEqual(code, 0)
+            self.assertEqual(checked.call_args.kwargs["accounts"], ["claude"])
+            lines = (Path(folder) / "SIGNED-IN").read_text().splitlines()
+            self.assertEqual(lines[1], "accounts: claude")   # The stage reads "accounts:" and checks those again.
+            self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\dT")
+            (Path(folder) / "SIGNED-IN").unlink()
+            with mock.patch.object(runs, "stored_subscriptions", return_value=["claude"]), \
+                    mock.patch.object(runs, "check_sign_in", return_value=dict(ready, ready=False)), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                code = runs.main(["check-sign-in", "--connections-dir", folder, "--stored-accounts", "--write-marker"])
+            self.assertEqual(code, 2)
+            self.assertFalse((Path(folder) / "SIGNED-IN").exists(), "no marker for a sign-in that did not pass")
+            with mock.patch.object(runs, "stored_subscriptions", return_value=[]), \
+                    mock.patch.object(runs, "check_sign_in") as never, \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as said:
+                code = runs.main(["check-sign-in", "--connections-dir", folder, "--stored-accounts", "--write-marker"])
+            self.assertEqual(code, 2, "a store with no subscription is never ready (all([]) would say it was)")
+            never.assert_not_called()
+            self.assertIn("holds no subscription connection", said.getvalue())
+
+    def test_the_stage_takes_its_store_from_the_request_and_adopts_a_named_one(self):
+        source = (Path(__file__).resolve().parents[3] / "scripts/angelo/windows_final_runs.ps1").read_text(encoding="utf-8")
+        tools = (Path(__file__).resolve().parents[3] / "scripts/angelo/windows_bench_tools.ps1").read_text(encoding="utf-8")
+        self.assertIn("$connections = Join-Path $bench ($storeName = Get-BenchStoreName)", source)
+        self.assertNotIn('$connections = Join-Path $bench "connections"', source)
+        self.assertIn("$name = \"$(Get-Meta 'angelo-bench-connections' '')\".Trim(); if (-not $name) { return \"connections\" }", tools)
+        self.assertIn("-cnotmatch '^([a-z0-9][a-z0-9-]{0,35}-)?connections$') { throw", tools)
+        self.assertIn('if ($Name -eq "connections" -or (Test-Path $Marker)) { return }', tools)   # Default: as before.
+        self.assertIn('"--stored-accounts", "--write-marker")', tools)
+        adopt, kept = source.index("Confirm-NamedStore $facts $storeName $connections $marker"), source.index("$kept = Join-Path $state")
+        self.assertLess(adopt, kept, "adopted before the kept-sign-in check, which then checks it as any other")
+
+
 class PrepareConnectionsTests(unittest.TestCase):
     """A new machine's bench store: one Claude and one ChatGPT subscription, own profiles, nothing signed in."""
 
@@ -741,6 +935,16 @@ class ScopeTests(unittest.TestCase):
         self.assertIn("h2h-sol-default run the MCP side", err.getvalue())
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(runs.main(["plan", "--output", str(self.root / "gates"), "--only", "gate-sol-*"]), 0)
+        status_out = io.StringIO()
+        with contextlib.redirect_stdout(status_out):
+            self.assertEqual(runs.main(["status", "--output", str(self.root / "gates")]), 0)
+        self.assertIn("gate-sol-default", status_out.getvalue())
+        report_out = io.StringIO()
+        with contextlib.redirect_stdout(report_out):
+            self.assertEqual(runs.main(["report", "--output", str(self.root / "gates")]), 0)
+        report_data = json.loads(report_out.getvalue())
+        self.assertIn("rows", report_data)
+        self.assertTrue(any("gate-sol-default" in item for item in report_data.get("n_differs", [])))
 
     def test_the_windows_preparation_installs_the_mcp_side_only_when_a_selected_step_runs_it(self):
         text = (Path(__file__).resolve().parents[3] / "scripts/angelo/windows_final_runs.ps1").read_text()
@@ -753,6 +957,38 @@ class ScopeTests(unittest.TestCase):
         self.assertIn('$bundle $candidateMsi $candidateSha $sources @((Get-Meta "angelo-bench-only" "")', text)
         self.assertIn('if ($facts.stock_blender) { $initArgs += @("--stock-blender"', text)
         self.assertIn('foreach ($glob in @($facts.only)) { if ($glob) { $initArgs += @("--only", $glob) } }', text)
+        self.assertIn('& $py $finalRuns status --output $campaign @select', text)
+        self.assertIn('& $py $finalRuns report --output $campaign @select | Set-Content', text)
+
+    def test_one_shot_steps_on_angelos_side_alone_need_stock_blender_for_their_references(self):
+        accuracy = plan.select(plan.campaign("windows"), ["acc-carbon-*"])
+        self.assertTrue(accuracy and not plan.mcp_side(accuracy))
+        self.assertTrue(plan.stock_blender(accuracy))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):   # The preparation installs stock Blender when needs says mcp_side.
+            self.assertEqual(plan.main(["needs", "--platform", "windows", "--only", "acc-carbon-*"]), 0)
+        needs = json.loads(out.getvalue())
+        self.assertEqual((needs["mcp_side"], needs["stock_blender"]), (True, True))
+        self.assertFalse(plan.stock_blender(plan.select(plan.campaign("windows"), ["gate-sol-*", "smoke-sol-*"])))
+        with self.assertRaises(SystemExit) as refused:
+            self.init("accuracy", "--only", "acc-carbon-*")
+        self.assertIn("stock_blender", str(refused.exception))
+        self.init("accuracy-ok", "--only", "acc-carbon-acc-desk", "--stock-blender", str(self.root / "Blender"))
+        saved = json.loads((self.root / "accuracy-ok" / runs.CONFIG).read_text())
+        self.assertFalse(saved["mcp_side"])
+        step, = plan.select(plan.campaign("windows"), ["acc-carbon-acc-desk"])
+        line = runs.command(step, dict(saved, candidate=str(self.candidate)), self.root / "out", billed=False)
+        self.assertEqual(line[line.index("--stock-blender") + 1], str(self.root / "Blender"))
+        self.assertNotIn("--mcp-server-dir", line)
+
+    def test_accuracy_steps_are_opt_in(self):
+        everything = plan.select(plan.campaign("windows"))
+        self.assertFalse([s for s in everything if s["id"].startswith("acc-")], "no glob: the release campaign")
+        chosen = plan.select(plan.campaign("windows"), ["acc-sol-*"])
+        self.assertEqual(len(chosen), 20)
+        self.assertTrue(all(s["sides"] == ("angelo",) and s["trials"] == plan.ACCURACY_TRIALS for s in chosen))
+        develop = {s["task_set"] for s in chosen if "--ask-why-on-miss" in s["args"]}
+        self.assertEqual(develop, {"oneshot-" + name for name in __import__("scenario_specs").ONESHOT_ACCURACY_DEVELOP})
 
 
 class McpRuntimeTests(unittest.TestCase):
@@ -907,8 +1143,8 @@ class WindowsStageTests(unittest.TestCase):
 
     def test_the_vm_is_always_stopped_and_the_stage_never_competes_with_trials(self):
         gcp = (self.scripts / "gcp_windows_validate.sh").read_text()
-        bench = gcp[gcp.index("bench() {"):gcp.index("down() {")]
-        self.assertIn("wait_off || code=1", bench, "Waits for the run, then confirms the VM is off (stopping it)")
+        bench = gcp[gcp.index("bench() {"):gcp.index('source "$ROOT/scripts/angelo/gcp_windows_provision.sh"')]
+        self.assertIn("wait_off || code=$?", bench, "Waits for the run, then confirms the VM is off (stopping it)")
         self.assertIn("another run may be using it", bench)
         self.assertIn('source "$ROOT/scripts/angelo/gcp_windows_wait.sh"', gcp)
         waiting = (self.scripts / "gcp_windows_wait.sh").read_text()
@@ -944,12 +1180,15 @@ class WindowsBenchSetupTests(unittest.TestCase):
         for item in ('"https://api.github.com/repos/openai/codex/releases/tags/$tag"', '"codex-package-x86_64-pc-windows-msvc.tar.gz"',
                      'if ($actual -ne $published)', '"codex-code-mode-host.exe"', '$signer -ne "OpenAI OpCo, LLC"'):
             self.assertIn(item, codex)
-        self.assertLess(codex.index("if ($actual -ne $published)"), codex.index("tar.exe -xzf"), "checked before unpacking")
+        self.assertLess(codex.index("if ($actual -ne $published)"), codex.index("$BenchTar -xzf"), "checked before unpacking")
         msi = tools[tools.index("function Freeze-MsiCandidate"):]
-        order = [msi.index(marker) for marker in ('"/i `"$Msi`"', '"tests\\python\\angelo_agent\\final_runs.py") freeze',
-                                                   '"/x `"$Msi`"')]
-        self.assertEqual(order, sorted(order), "installed, frozen, uninstalled again")
-        self.assertIn("} finally {", msi, "uninstalled even when the freeze fails")
+        order = [msi.index(marker) for marker in (
+            'Copy-Item -LiteralPath $Msi -Destination $installer -ErrorAction Stop',
+            '(Get-Sha256 $installer) -cne $actual', '"/i `"$installer`"',
+            'freeze-msi $InstallDir $candidate $actual', '} finally {', '"/x `"$installer`"',
+            'Remove-Item -LiteralPath $work')]
+        self.assertEqual(order, sorted(order), "private copy verified before install, frozen with full digest, uninstalled")
+        self.assertIn('verify-msi $InstallDir $candidate $actual', msi)
         for name in ("windows_bench_tools.ps1", "windows_final_runs.ps1"):
             self.assertNotIn("auth.json", self.text(name), "the scripts never name a credential file")
             self.assertNotRegex(self.text(name), r"Get-Content[^\n]*(credentials|auth)", "nor read one")
@@ -1002,7 +1241,7 @@ class WindowsBenchSetupTests(unittest.TestCase):
         gcp = self.text("gcp_windows_validate.sh")
         self.assertIn('send_source "$work" "$nonce" "$base"', gcp[gcp.index("redo() {"):gcp.index("status() {")],
                       "every send, a bench's included, carries its commit")
-        bench = gcp[gcp.index("bench() {"):gcp.index("down() {")]
+        bench = gcp[gcp.index("bench() {"):gcp.index('source "$ROOT/scripts/angelo/gcp_windows_provision.sh"')]
         self.assertIn("agent_runtime.json", bench, "stock Codex at the runtime's pinned version")
         self.assertIn("angelo-bench-candidate-msi=$candidate_meta", bench)
 

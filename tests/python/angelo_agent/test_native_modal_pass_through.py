@@ -130,7 +130,7 @@ class WelcomeTests(unittest.TestCase):
         intro.remember, intro.open_demo = self.choices.append, self.links.append
         self.operator = intro.ANGELO_OT_intro()
         self.operator.token = object()
-        intro._open.update(window=self.fresh.window.as_pointer(), area=11, hover=None, pressed=None, focus=None,
+        intro._open.update(window=self.fresh.window.session_uid, area=11, hover=None, pressed=None, focus=None,
                            token=self.operator.token, plan={"hits": [(START, "start", None), (DEMO, "demo", 0)],
                                                             "card": (300, 200, 600, 400)})
 
@@ -181,7 +181,7 @@ class ShowcaseTests(unittest.TestCase):
         hero = self.hero = self.fresh.connect_hero
         self.operator = hero.ANGELO_OT_connect_hero()
         self.operator.token = object()
-        hero._state.update(window=self.fresh.window.as_pointer(), area=11, fading_since=None, hover=None, pressed=None,
+        hero._state.update(window=self.fresh.window.session_uid, area=11, fading_since=None, hover=None, pressed=None,
                            focus=None, token=self.operator.token, plan={"hits": [(START, "explore", None)]})
 
     def send(self, *events):
@@ -217,7 +217,16 @@ class AuditTests(unittest.TestCase):
               "bake_maps_card.py": "if event.type != 'TIMER':",
               "render_region_draw.py": "input_policy.overlay_passes(event, context.window_manager)",
               "render_region_pills.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "rig_auto_markers.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "scatter_paint_ui.py": "input_policy.overlay_passes(event, context.window_manager)",
               "shape_cut_tool.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "light_place_tool.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "decal_tool.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "helper_wheel.py": "input_policy.overlay_passes(event, context.window_manager)",
+              # One timer tick to report Save Version's numbered copy to the status bar; every other event passes on.
+              "helpers_ui.py": "if event.type != 'TIMER':",
+              # The Pixel Pencil's stroke: it paints on the person's moves and ends on their release or Escape.
+              "pixel_art_ui.py": "input_policy.overlay_passes(event, context.window_manager)",
               # The web export waiting for its World's picture: its own tick; Esc cancels and passes on too.
               "web_export_ui.py": "if event.type != 'TIMER':",
               "markup_overlay.py": "input_policy.overlay_passes(event, context.window_manager)",

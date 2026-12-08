@@ -101,7 +101,9 @@ def _hair(count=1500, points=8):
 def setup():
     window = bpy.context.window_manager.windows[0]
     ctx.update(window=window, area=next(a for a in window.screen.areas if a.type == "VIEW_3D"))
-    check("checkout_modules_loaded", str(ROOT) in scene_queries.__file__)
+    from eval_addon_source import verified_module_origin
+    check("checkout_modules_loaded",
+          bool(verified_module_origin(scene_queries, require_checkout_match=True)))
     scene = window.scene
     scene.render.resolution_x = scene.render.resolution_y = SIZE   # Free cameras draw at the render aspect.
     bpy.data.objects.remove(scene.objects["Cube"])
@@ -130,7 +132,7 @@ def _attach(name, rows):
 def _reference(camera, label):
     """The head drawn through ``camera`` as a reference picture: its id and its RGB rows."""
     view_cache.clear()
-    drawn = yield from view({"views": [dict(camera)], "targets": [ctx["head_handle"]]}, label=label)
+    drawn = yield from view({"views": [dict(camera)], "targets": [ctx["head_handle"]], "resolution": SIZE}, label=label)
     rows = decode(drawn["views"][0]["path"])
     rgba = np.concatenate([rows, np.full(rows.shape[:2] + (1,), 255, np.int16)], axis=2).astype(np.uint8)
     return _attach(label + ".png", rgba), rows
@@ -307,7 +309,7 @@ def cut_out_and_busy_references():
 def overlay():
     reference, rows = ctx["references"]["orthographic"]
     view_cache.clear()
-    plain = decode((yield from view({"views": [dict(FRONT)], "targets": [ctx["head_handle"]]},
+    plain = decode((yield from view({"views": [dict(FRONT)], "targets": [ctx["head_handle"]], "resolution": SIZE},
                                     label="plain"))["views"][0]["path"])
     result = yield from view({"views": [dict(FRONT, reference=reference, compare="OVERLAY")],
                               "targets": [ctx["head_handle"]]}, label="overlay")

@@ -89,7 +89,9 @@ bool BKE_angelo_stage_links(Main &bmain,
  * Every ID the \a roots reach by any link (#BKE_angelo_stage_links, loop-backs not followed),
  * the roots and embedded IDs included, never entering an ID of \a exclude; \a r_animated lists
  * those that hold an Action, NLA tracks or drivers. False (lists incomplete) once more than
- * \a limit IDs are reached, or with \a r_error for an ID not in \a bmain.
+ * \a limit IDs are reached, or with \a r_error for an ID not in \a bmain. Without
+ * \a provenance, a library override's links to what it overrides (its reference and its
+ * operations' sub-item IDs) are not followed: provenance, not something its evaluation reads.
  */
 bool BKE_angelo_stage_reach(Main &bmain,
                             Span<ID *> roots,
@@ -97,7 +99,8 @@ bool BKE_angelo_stage_reach(Main &bmain,
                             int64_t limit,
                             Vector<ID *> &r_reached,
                             Vector<ID *> &r_animated,
-                            std::string &r_error);
+                            std::string &r_error,
+                            bool provenance = true);
 
 /**
  * Whether \a scene is an Angelo agent's private stage scene (its "_angelo_program_stage" ID
@@ -146,13 +149,93 @@ bool BKE_undosys_capture_scope_active();
 ID *BKE_angelo_stage_stand_in(Main &bmain, const ID &like);
 
 /**
- * A plain local copy of \a id in \a bmain with no users: never in a library and never a library
- * override (#LIB_ID_COPY_NO_LIB_OVERRIDE), its shape keys copied. Null when \a id is embedded or
- * its type cannot be copied.
+ * A plain local copy of \a id in \a bmain with no users: never in a library, never a library
+ * override (#LIB_ID_COPY_NO_LIB_OVERRIDE), and never registered with live scene-system
+ * collections such as Rigid Body World object or constraint collections
+ * (#LIB_ID_COPY_RIGID_BODY_NO_COLLECTION_HANDLING), its shape keys copied.
+ *
+ * Precondition: \a id must be an original ID owned by \a bmain (not an out-of-Main, evaluated, or
+ * temporary-Main datablock). Returns null when \a id is not in \a bmain, is embedded, or its type
+ * cannot be copied.
  */
 ID *BKE_angelo_stage_copy_plain(Main &bmain, const ID &id);
 
+/**
+ * Single-pass variant of #BKE_angelo_stage_copy_plain that distinguishes an out-of-Main /
+ * foreign-Main / evaluated / embedded source (\a r_in_main == false) from an in-Main ID whose
+ * type cannot be copied (\a r_in_main == true, returns null), without scanning \a bmain twice.
+ */
+ID *BKE_angelo_stage_copy_plain_checked(Main &bmain, const ID &id, bool &r_in_main);
+
+/**
+ * Batch variant of #BKE_angelo_stage_copy_plain: validates every distinct source in \a sources
+ * against \a bmain in a single pass before allocating anything, then produces \a count plain local
+ * copies of each source in instance-major order (for each 0 <= i < count, one copy per source in
+ * \a sources order).
+ *
+ * Sets \a r_in_main to false (returning false with zero allocations) if any source is null,
+ * embedded, out-of-Main, evaluated, temporary-Main, or not in \a bmain. Sets \a r_in_main to true
+ * and returns false (with zero allocations) if any in-Main source's type is not linkable/copyable,
+ * or if \a count < 0 (or the requested total overflows).
+ */
+bool BKE_angelo_stage_copy_plain_batch(Main &bmain,
+                                       Span<const ID *> sources,
+                                       int64_t count,
+                                       Vector<ID *> &r_copies,
+                                       bool &r_in_main);
+
+/** One aggregated persisted link total between two ID types across a stage root's closure. */
+struct AngeloStageLinkTotal {
+  short owner_type;
+  short target_type;
+  int64_t count;
+};
+
+/** One per-ID persisted link count for a forward-reachable owned stage ID. */
+struct AngeloStageIdLinkCount {
+  const ID *owner;
+  short target_type;
+  int64_t count;
+};
+
+/**
+ * Count persisted non-null ID pointers forward-reachable from \a root across \a owned_ids without
+ * scanning unrelated IDs in \a bmain. Skips non-persisted runtime, loopback, embedded and
+ * read/write/hash-ignored pointers (#IDWALK_CB_LOOPBACK, #IDWALK_CB_INTERNAL, #IDWALK_CB_EMBEDDED,
+ * #IDWALK_CB_EMBEDDED_NOT_OWNING, #IDWALK_CB_READFILE_IGNORE, #IDWALK_CB_WRITEFILE_IGNORE,
+ * #IDWALK_CB_HASH_IGNORE). Fresh direct walk (#IDWALK_NOP), writes nothing.
+ */
+bool BKE_angelo_stage_persisted_link_counts(Main &bmain,
+                                            ID *root,
+                                            Span<ID *> owned_ids,
+                                            Vector<AngeloStageLinkTotal> &r_totals,
+                                            Vector<AngeloStageIdLinkCount> &r_per_id,
+                                            std::string &r_error);
+
 /** Whether every ID of \a ids is in \a bmain (one pass over the lists of the types they have). */
 bool BKE_angelo_stage_in_main(Main &bmain, Span<ID *> ids);
+
+/**
+ * RAII registration of ID addresses owned by a detached private stage Main.
+ *
+ * Detached stage capsules MUST be kept and released on Blender's main thread (their Main
+ * destructor frees IDs and invalidates Python RNA wrappers). Even so, registry membership is
+ * mutex-guarded and tied to this object's destruction so an off-main release or arbitrary teardown
+ * order can never leave stale detached addresses behind.
+ */
+struct AngeloDetachedIDRegistration {
+  Vector<const ID *> ids;
+
+  AngeloDetachedIDRegistration() = default;
+  ~AngeloDetachedIDRegistration();
+  AngeloDetachedIDRegistration(const AngeloDetachedIDRegistration &) = delete;
+  AngeloDetachedIDRegistration &operator=(const AngeloDetachedIDRegistration &) = delete;
+
+  void register_ids(Span<ID *> detached);
+  void clear();
+};
+
+/** Whether \a id is currently registered as residing in a detached private stage Main. */
+bool BKE_angelo_stage_is_detached(const ID *id);
 
 }  // namespace blender

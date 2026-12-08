@@ -133,9 +133,11 @@ def open_link(url):
 
 
 def corner_plan(builder, region_w, region_h):
-    """Places a built card at the 3D view's bottom-right corner."""
+    """Places a built card at the 3D view's bottom-right corner, above an asset shelf covering the view's bottom
+    (``UiState.bottom_inset``)."""
     s = builder.s
-    top = min(20 * s + builder.height(), region_h - 10 * s)   # A card that cannot fit keeps its heading in view.
+    inset = getattr(builder.ui, "bottom_inset", 0.0)
+    top = min(inset + 20 * s + builder.height(), region_h - 10 * s)   # A card that cannot fit keeps its heading in view.
     return builder.place(region_w - builder.width - 20 * s, top, False, (region_w, region_h))
 
 
@@ -413,6 +415,7 @@ class NoticeCard(kit.BaseCard):
     def _build(self, view, scale, region_w, ui):
         width = min(WIDTH * scale, region_w - 40 * scale)
         b = kit.Builder(view, scale, width, ui, padding=22)
+        width = b.width   # A side strip over the view may narrow it (card_room).
         icon = 40 * scale
         b.icon(self.icon, b.pad, b.y, 40)
         text_x = b.pad + icon + 14 * scale

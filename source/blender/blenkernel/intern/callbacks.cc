@@ -11,6 +11,7 @@
 #include <atomic>
 #include <mutex>
 
+#include "BKE_angelo_id_ownership.hh"
 #include "BKE_callbacks.hh"
 #include "BKE_global.hh"
 #include "BKE_undo_system.hh"
@@ -157,6 +158,8 @@ void BKE_callback_exec(Main *bmain, PointerRNA **pointers, const int pointers_nu
   ListBaseT<bCallbackFuncStore> *lb = &callback_slots[evt];
   for (bCallbackFuncStore &funcstore : lb->items_mutable()) {
     ScopedCheckpointCallback callback(funcstore.checkpoint_python_dispatch ? nullptr : bmain);
+    /* Angelo: what a handler allocates is its own, never a span's (BKE_angelo_id_ownership.hh). */
+    blender::bke::angelo::ScopedIDOwnershipCallback owned_by_callback;
     funcstore.func(bmain, pointers, pointers_num, funcstore.arg);
   }
 }

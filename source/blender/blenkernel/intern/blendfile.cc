@@ -39,6 +39,7 @@
 
 #include "IMB_colormanagement.hh"
 
+#include "BKE_angelo_document_replacement.hh"
 #include "BKE_addon.h"
 #include "BKE_appdir.hh"
 #include "BKE_blender.hh"
@@ -48,6 +49,7 @@
 #include "BKE_colorband.hh"
 #include "BKE_context.hh"
 #include "BKE_global.hh"
+#include "BKE_idprop.hh"
 #include "BKE_idtype.hh"
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
@@ -379,7 +381,7 @@ static bool reuse_bmain_move_id(ReuseOldBMainData *reuse_data,
     BKE_main_namemap_remove_id(*old_bmain, *id);
   }
 
-  id->lib = lib;
+  bke::id::id_lib_set(*id, lib);
   BLI_addtail(new_lb, id);
   if (handle_name_map_updates) {
     BKE_id_new_name_validate(
@@ -927,6 +929,8 @@ static void setup_app_data(bContext *C,
                            BlendFileReadWMSetupData *wm_setup_data,
                            BlendFileReadReport *reports)
 {
+  /* Angelo: every read that replaces the document asked the gate first (BKE_angelo_document_replacement.hh). */
+  BLI_assert(blender::bke::document_replacement_refusal() == nullptr);
   Main *bmain = G_MAIN;
   const bool recover = (G.fileflags & G_FILE_RECOVER_READ) != 0;
   enum {
@@ -1381,7 +1385,8 @@ BlendFileData *BKE_blendfile_read(const char *filepath,
     CLOG_INFO_NOCHECK(&LOG_BLEND, "Read blend: \"%s\"", filepath);
   }
 
-  BlendFileData *bfd = BLO_read_from_file(filepath, eBLOReadSkip(params->skip_flags), reports);
+  BlendFileData *bfd = BLO_read_from_file(
+      filepath, eBLOReadSkip(params->skip_flags), reports, params->angelo_expected);
   if (bfd && bfd->main->is_read_invalid) {
     BLO_blendfiledata_free(bfd);
     bfd = nullptr;
@@ -1794,6 +1799,85 @@ void BKE_blendfile_workspace_config_data_free(WorkspaceConfigFileData *workspace
 
 static CLG_LogRef LOG_PARTIALWRITE = {"blend.partial_write"};
 
+bool bke::id::partial_write_keeps_packed_links(const ID &id, const bool make_local)
+{
+  /* A packed dependency that keeps its library must keep its deep hash. */
+  return ID_IS_PACKED(&id) && !make_local;
+}
+
+void bke::id::bake_foreach_export_dependency(
+    const ID &id, FunctionRef<void(LibraryIDLinkCallbackData *)> visit)
+{
+  Set<ID **> removed_links;
+  if (id.id_type() == ID_SCE && id.properties) {
+    /* The scene copy discards these records before the writer walks its links. */
+    for (const char *name : {"_angelo_job_restore",
+                             "_angelo_job_recovery_evidence",
+                             "_angelo_bake_resources",
+                             "_angelo_bake_scratch_images",
+                             "_angelo_bake_ownership"})
+    {
+      IDP_foreach_property(IDP_GetPropertyFromGroup(id.properties, name),
+                           IDP_TYPE_FILTER_ID,
+                           [&](IDProperty *property) {
+                             removed_links.add(reinterpret_cast<ID **>(&property->data.pointer));
+                           });
+    }
+  }
+  BKE_library_foreach_ID_link(
+      nullptr,
+      const_cast<ID *>(&id),
+      [&](LibraryIDLinkCallbackData *link) {
+        if (*link->id_pointer &&
+            !(link->cb_flag & (IDWALK_CB_EMBEDDED | IDWALK_CB_EMBEDDED_NOT_OWNING |
+                               IDWALK_CB_INTERNAL | IDWALK_CB_LOOPBACK)) &&
+            !removed_links.contains(link->id_pointer))
+        {
+          visit(link);
+        }
+        return IDWALK_RET_NOP;
+      },
+      nullptr,
+      IDWALK_READONLY | IDWALK_DO_INTERNAL_RUNTIME_POINTERS);
+}
+
+static void bake_visit_copy_ids(bke::id::BakeCopyRoots visit_roots,
+                                bke::id::BakeCopyLinkFilter include_link,
+                                bke::id::BakeCopyIDVisitor visit_id)
+{
+  VectorSet<const ID *> pending;
+  visit_roots([&](const ID &root) {
+    const ID *id = (root.flag & ID_FLAG_EMBEDDED_DATA) ?
+                       BKE_id_owner_get(const_cast<ID *>(&root), true) :
+                       &root;
+    if (id) {
+      pending.add(id);
+    }
+  });
+  for (int64_t i = 0; i < pending.size(); i++) {
+    const ID &id = *pending[i];
+    visit_id(id);
+    bke::id::bake_foreach_export_dependency(id, [&](LibraryIDLinkCallbackData *link) {
+      if (!include_link || include_link(link)) {
+        pending.add(*link->id_pointer);
+      }
+    });
+  }
+}
+
+bool bke::id::bake_before_copy(BakeCopyRoots visit_roots,
+                              ReportList *reports,
+                              const Main *bmain,
+                              BakeCopyLinkFilter include_link)
+{
+  return bake_before_export(
+      [&](const BakeExportVisitor &visit) {
+        bake_visit_copy_ids(visit_roots, include_link, visit.id);
+      },
+      bmain,
+      reports);
+}
+
 namespace bke::blendfile {
 
 PartialWriteContext::PartialWriteContext(Main &reference_main)
@@ -1809,7 +1893,9 @@ PartialWriteContext::PartialWriteContext(Main &reference_main)
 
 PartialWriteContext::~PartialWriteContext()
 {
-  BKE_main_idmap_destroy(matching_uid_map_);
+  if (matching_uid_map_) {
+    BKE_main_idmap_destroy(matching_uid_map_);
+  }
 };
 
 void PartialWriteContext::preempt_session_uid(ID *ctx_id, uint session_uid)
@@ -1971,7 +2057,7 @@ Library *PartialWriteContext::ensure_library(ID *ctx_id)
     }
   }
 
-  ctx_id->lib = ctx_lib;
+  bke::id::id_lib_set(*ctx_id, ctx_lib);
   return ctx_lib;
 }
 Library *PartialWriteContext::ensure_library(StringRefNull library_absolute_path)
@@ -1996,6 +2082,9 @@ ID *PartialWriteContext::id_add(
 {
   constexpr int make_local_flags = (LIB_ID_MAKELOCAL_INDIRECT | LIB_ID_MAKELOCAL_FORCE_LOCAL |
                                     LIB_ID_MAKELOCAL_LIBOVERRIDE_CLEAR);
+  if (!matching_uid_map_) {
+    return nullptr;
+  }
 
   const bool add_dependencies = (options.operations & ADD_DEPENDENCIES) != 0;
   const bool clear_dependencies = (options.operations & CLEAR_DEPENDENCIES) != 0;
@@ -2007,6 +2096,49 @@ ID *PartialWriteContext::id_add(
   /* Do not directly add an embedded ID. Add its owner instead. */
   if (id->flag & ID_FLAG_EMBEDDED_DATA) {
     id = BKE_id_owner_get(const_cast<ID *>(id), true);
+  }
+  auto dependency_operations = [&](LibraryIDLinkCallbackData *cb_data) {
+    const ID *orig_deps_id = *cb_data->id_pointer;
+    PartialWriteContext::IDAddOperations operations_final = (options.operations & MASK_INHERITED);
+    if (dependencies_filter_cb) {
+      const PartialWriteContext::IDAddOperations operations_per_id = dependencies_filter_cb(
+          cb_data, options);
+      operations_final = ((operations_per_id & MASK_PER_ID_USAGE) |
+                          (operations_final & ~MASK_PER_ID_USAGE));
+      if (bke::id::partial_write_keeps_packed_links(*orig_deps_id, operations_final & MAKE_LOCAL)) {
+        /* To ensure that their deep hash still matches with their 'context' copy, packed IDs that
+         * are not made local (i.e. 'unpacked'):
+         *  - Must also include all of their dependencies.
+         *  - Should never duplicate or clear their dependencies. */
+        operations_final |= ADD_DEPENDENCIES;
+        operations_final &= ~(DUPLICATE_DEPENDENCIES | CLEAR_DEPENDENCIES);
+      }
+    }
+
+    return operations_final;
+  };
+
+  /* Walk originals before taking any snapshots. The writer resolves their links again after
+   * restoration. A visited set bounds each walk to the reachable datablocks. */
+  if (!bke::id::bake_before_export([&](const bke::id::BakeExportVisitor &visit) {
+    if (BKE_main_idmap_lookup_uid(matching_uid_map_, id->session_uid)) {
+      return;
+    }
+    bake_visit_copy_ids(
+        [&](bke::id::BakeCopyIDVisitor root) { root(*id); },
+        [&](LibraryIDLinkCallbackData *link) {
+          const IDAddOperations operations = dependency_operations(link);
+          return (operations & ADD_DEPENDENCIES) &&
+                 ((operations & DUPLICATE_DEPENDENCIES) ||
+                  !BKE_main_idmap_lookup_uid(matching_uid_map_, (*link->id_pointer)->session_uid));
+        },
+        visit.id);
+  })) {
+    /* Invalidate the whole write, including earlier roots. Some callers add several IDs
+     * before checking the writer's result. Leave their detached copies alive until teardown. */
+    BKE_main_idmap_destroy(matching_uid_map_);
+    matching_uid_map_ = nullptr;
+    return nullptr;
   }
 
   /* The given ID may have already been added (either explicitly or as a dependency) before. */
@@ -2047,11 +2179,10 @@ ID *PartialWriteContext::id_add(
 
   VectorSet<ID *> ids_to_process{ctx_root_id};
   auto dependencies_cb = [this,
-                          options,
                           &local_ctx_id_map,
                           &ids_to_process,
                           &post_process_ids_todo,
-                          dependencies_filter_cb](LibraryIDLinkCallbackData *cb_data) -> int {
+                          &dependency_operations](LibraryIDLinkCallbackData *cb_data) -> int {
     ID **id_ptr = cb_data->id_pointer;
     const ID *orig_deps_id = *id_ptr;
 
@@ -2068,21 +2199,7 @@ ID *PartialWriteContext::id_add(
       return IDWALK_RET_NOP;
     }
 
-    PartialWriteContext::IDAddOperations operations_final = (options.operations & MASK_INHERITED);
-    if (dependencies_filter_cb) {
-      const PartialWriteContext::IDAddOperations operations_per_id = dependencies_filter_cb(
-          cb_data, options);
-      operations_final = ((operations_per_id & MASK_PER_ID_USAGE) |
-                          (operations_final & ~MASK_PER_ID_USAGE));
-      if (ID_IS_PACKED(orig_deps_id) && (operations_final & MAKE_LOCAL) == 0) {
-        /* To ensure that their deep hash still matches with their 'context' copy, packed IDs that
-         * are not made local (i.e. 'unpacked'):
-         *  - Must also include all of their dependencies.
-         *  - Should never duplicate or clear their dependencies. */
-        operations_final |= ADD_DEPENDENCIES;
-        operations_final &= ~(DUPLICATE_DEPENDENCIES | CLEAR_DEPENDENCIES);
-      }
-    }
+    const IDAddOperations operations_final = dependency_operations(cb_data);
 
     const bool add_dependencies = (operations_final & ADD_DEPENDENCIES) != 0;
     const bool clear_dependencies = (operations_final & CLEAR_DEPENDENCIES) != 0;
@@ -2194,6 +2311,9 @@ ID *PartialWriteContext::id_create(const short id_type,
 
 void PartialWriteContext::id_delete(const ID *id)
 {
+  if (!matching_uid_map_) {
+    return;
+  }
   if (ID *ctx_id = BKE_main_idmap_lookup_uid(matching_uid_map_, id->session_uid)) {
     BKE_main_idmap_remove_id(matching_uid_map_, ctx_id);
     BKE_id_delete(&this->bmain, ctx_id);
@@ -2202,6 +2322,9 @@ void PartialWriteContext::id_delete(const ID *id)
 
 void PartialWriteContext::remove_unused(const bool clear_extra_user)
 {
+  if (!matching_uid_map_) {
+    return;
+  }
   LibQueryUnusedIDsData parameters;
   parameters.do_local_ids = true;
   parameters.do_linked_ids = true;
@@ -2231,8 +2354,13 @@ void PartialWriteContext::remove_unused(const bool clear_extra_user)
 
 void PartialWriteContext::clear()
 {
-  BKE_main_idmap_clear(*matching_uid_map_);
+  if (matching_uid_map_) {
+    BKE_main_idmap_clear(*matching_uid_map_);
+  }
   BKE_main_clear(this->bmain);
+  if (!matching_uid_map_) {
+    matching_uid_map_ = BKE_main_idmap_create(&this->bmain, false, nullptr, MAIN_IDMAP_TYPE_UID);
+  }
 }
 
 bool PartialWriteContext::is_valid()
@@ -2307,6 +2435,10 @@ bool PartialWriteContext::write_impl(const char *write_filepath,
                                      const BlendFileWriteParams &blend_file_write_params,
                                      ReportList &reports)
 {
+  if (!matching_uid_map_) {
+    BKE_report(&reports, RPT_ERROR, "Job recovery is incomplete");
+    return false;
+  }
   BLI_assert_msg(write_filepath != reference_root_filepath_,
                  "A library blendfile should not overwrite currently edited blendfile");
 

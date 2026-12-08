@@ -11,15 +11,16 @@ review, geometry or language never inherits them.
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import partial
 import copy
 import hashlib
 import json
 import time
 from types import MappingProxyType
 
-from . import live_windows
-from .approvals import _recovery_text, _review_arguments, _review_obligations, approval_details, approval_message
-from .ui_text import iface_, language
+from . import canvas_rtl, live_windows, rtl_isolate, rtl_text
+from .approvals import _recovery_text, _review_arguments, _review_obligations, approval_detail_parts, approval_message
+from .ui_text import FilenameSpan, iface_, is_rtl, language
 
 
 def _immutable(value):
@@ -52,10 +53,45 @@ _PROGRAM_TOOLS = frozenset({"angelo_scene_program", "angelo_apply_recipe"})
 
 
 @dataclass
+class _ApprovalTitle:
+    value: str
+    source: tuple | None = None
+    filename: FilenameSpan | None = None
+    geometry: tuple | None = None
+    header: tuple = ()
+
+    def iter_rows(self, width, size, font, wrap, scale):
+        if self.source is None:
+            yield from wrap(self.value, width, size, font)
+        else:
+            from .canvas_wrap import iter_source_rows
+            yield from iter_source_rows(*self.source, width, size, font, scale, filename=self.filename)
+
+    def rows(self, view, width, size, reserve):
+        from .chat_card_draw import title_room, title_rows
+
+        geometry = (title_room(width, reserve), size, view._font, view._scale)
+        if geometry != self.geometry:
+            with rtl_text.probing():  # Prepared headers never reflow their visual rows.
+                self.header = title_rows(self.value, width, size, reserve, source=self.source, filename=self.filename)
+            self.geometry = geometry
+        return self.header
+
+
+@dataclass(frozen=True)
+class _ReviewSummary:
+    title: _ApprovalTitle
+    preview: tuple
+    body: tuple
+    source: str
+    selectable: tuple
+
+
+@dataclass
 class _ReviewLayout:
     key: tuple
     labels_source: object
-    preview: tuple = ()
+    summary: _ReviewSummary | None = None
     details: tuple = ()
     rows: list = field(default_factory=list)
     iterator: object = None
@@ -64,10 +100,14 @@ class _ReviewLayout:
     # same geometry, drawn until this layout's own rows are published (late labels).
     kept: tuple = ((), ())
 
+    @property
+    def preview(self):
+        return self.summary.preview if self.summary else ()
+
 
 def _shown(layout):
-    """The complete rows a canvas draws: this layout's own, else those it kept."""
-    return layout.preview or layout.kept[0], layout.details or layout.kept[1]
+    """The complete summary and Details, including any kept from the last layout."""
+    return layout.summary or layout.kept[0], layout.details or layout.kept[1]
 
 
 def clear_review(call):
@@ -151,9 +191,9 @@ def review_arguments(call):
     return json.loads(review.encoded) if review is not None else copy.deepcopy(_review_arguments(call))
 
 
-def _detail_lines(name, args, labels, message):
+def _detail_lines(name, args, labels, message, title):
     from .agent_workspace_ui import iter_control_lines
-    yield message["title"]
+    yield title
     if "_recovery" in args:
         explanation = _recovery_text(args, complete=True)
         if explanation:
@@ -171,15 +211,87 @@ def _detail_lines(name, args, labels, message):
     yield message["warning"]
 
 
-def _detail_rows(lines, width, size, font, iter_wrap):
+def _detail_rows(lines, width, size, font, iter_wrap, scale):
     offset = 0
     for line in lines:
-        for text, inner in iter_wrap(line, width, size, font):
+        if isinstance(line, _ApprovalTitle):
+            rows = line.iter_rows(width, size, font, iter_wrap, scale)
+            length = len(line.source[0]) if line.source is not None else len(line.value)
+        else:
+            rows = iter_wrap(line, width, size, font)
+            length = len(line)
+        for text, inner in rows:
             yield text, offset + inner
-        offset += len(line) + 1
+        offset += length + 1
 
 
-def advance_review_layout(call, owner, width, size, font, mono, iter_wrap, deadline):
+def _owned_title(value):
+    """Resolve the formatter result while its logical source is still available by identity."""
+    original = rtl_isolate._source(value)
+    filename = rtl_isolate.filename_span(value)
+    logical = value if original is None else original
+    marked = rtl_text.strip_isolates(logical) != logical
+    if filename is not None:
+        # The formatter supplies explicit units wherever this title needs bidi layout.
+        return _ApprovalTitle(value, (logical, () if marked else None), filename)
+    if marked or canvas_rtl.has_rtl(logical):
+        logical, literals = rtl_text.logical_for_cut(value)
+        return _ApprovalTitle(value, (logical, tuple(literals)))
+    return _ApprovalTitle(value)
+
+
+def _usage_route(call):
+    route = getattr(call, "usage_route", None)
+    if isinstance(route, tuple) and len(route) == 2:
+        return route
+    if getattr(call, "name", "") == "angelo_studio_generate":
+        from . import studio_approvals
+        return studio_approvals.route_from_precondition(getattr(call, "precondition", None))
+    return None
+
+
+def _approval_message_with_title(call, arguments, labels):
+    with rtl_isolate.capture_sources():
+        message = approval_message(call.name, arguments, getattr(call, "usage_label", ""), target_labels=labels,
+                                   chat_id=getattr(call, "chat_id", ""), usage_route=_usage_route(call))
+        return message, _owned_title(message["title"])
+
+
+def _body_text(message):
+    return rtl_text.join_lines(message["body"], "", message["warning"]) if message["warning"] else message["body"]
+
+
+def _summary_rows(message, title, width, size, font, iter_wrap, scale, selectable=None):
+    body = _body_text(message)
+    title_count = 0
+    for row in title.iter_rows(width, size, font, iter_wrap, scale):
+        title_count += 1
+        yield row
+    ordered = (title.source is not None or canvas_rtl.has_rtl(body) or rtl_text.strip_isolates(body) != body)
+    selection_rows = []
+    if selectable is None:
+        rows = iter_wrap(body, width, size, font)
+    else:
+        def with_selection():
+            for row in selectable(body, width, size, font, scale=scale):
+                selection_rows.append(row)
+                yield row.value, row.offset
+        rows = with_selection()
+    for row, offset in rows:
+        yield row, 0 if ordered else len(title.value) + 1 + offset
+    return title, title_count, message, body, tuple(selection_rows)
+
+
+def detail_font(font, mono):
+    """Details use the same font for wrapping and drawing."""
+    return font if is_rtl() else mono
+
+
+def _layout_key(call, width, size, font, details_font):
+    return width, size, font, details_font, language(), getattr(call, "usage_label", ""), _usage_route(call)
+
+
+def advance_review_layout(call, owner, width, size, font, mono, iter_wrap, deadline, *, scale=1.0, selectable=None):
     """Advance one live canvas's layout until the shared monotonic deadline.
 
     Each iterator step formats one bounded control or wraps one visible row.
@@ -190,17 +302,16 @@ def advance_review_layout(call, owner, width, size, font, mono, iter_wrap, deadl
     if review is None:
         return False
     labels = getattr(call, "target_labels", None)
-    key = (width, size, font, mono, language(), getattr(call, "usage_label", ""))
+    details_font = detail_font(font, mono)
+    key = _layout_key(call, width, size, font, details_font)
     layout = review.layouts.get(owner)
     if layout is None or layout.key != key or layout.labels_source is not labels:
-        message = approval_message(call.name, review.arguments, key[-1], target_labels=labels,
-                                   chat_id=getattr(call, "chat_id", ""))
-        preview = message["title"] + "\n" + message["body"]
-        if message["warning"]:
-            preview += "\n\n" + message["warning"]
+        message, title = _approval_message_with_title(call, review.arguments, labels)
         # Rows wrapped for other geometry, fonts or another language would not fit.
         kept = _shown(layout) if layout is not None and layout.key == key else ((), ())
-        layout = _ReviewLayout(key, labels, iterator=iter_wrap(preview, width, size, font), kept=kept)
+        layout = _ReviewLayout(key, labels,
+                               iterator=_summary_rows(message, title, width, size, font, iter_wrap, scale, selectable),
+                               kept=kept)
         review.layouts[owner] = layout
     # At least one step per call: when this call's own work (or a loaded machine) has already spent the shared tick
     # budget, the layout still advances, so an approval card always finishes laying out.
@@ -209,13 +320,14 @@ def advance_review_layout(call, owner, width, size, font, mono, iter_wrap, deadl
         stepped = True
         try:
             layout.rows.append(next(layout.iterator))
-        except StopIteration:
+        except StopIteration as complete:
             if layout.summary_pending:
-                layout.preview, layout.rows, layout.summary_pending = tuple(layout.rows), [], False
-                message = approval_message(call.name, review.arguments, key[-1], target_labels=labels,
-                                           chat_id=getattr(call, "chat_id", ""))
-                lines = _detail_lines(call.name, review.arguments, labels, message)
-                layout.iterator = _detail_rows(lines, width, size - 1, mono, iter_wrap)
+                title, title_count, message, body, selection_rows = complete.value
+                layout.summary = _ReviewSummary(title, tuple(layout.rows), tuple(layout.rows[title_count:]),
+                                                body, selection_rows)
+                layout.rows, layout.summary_pending = [], False
+                lines = _detail_lines(call.name, review.arguments, labels, message, title)
+                layout.iterator = _detail_rows(lines, width, size - 1, details_font, iter_wrap, scale)
             else:
                 layout.details, layout.rows, layout.iterator = tuple(layout.rows), [], None
     if layout.preview:  # Own rows replace kept ones part by part; Details only once complete.
@@ -223,7 +335,19 @@ def advance_review_layout(call, owner, width, size, font, mono, iter_wrap, deadl
     return layout.iterator is not None
 
 
-def review_rows(call, owner, width, size, font, mono, wrap, expanded):
+def _ordinary_details(call, arguments, labels, width, size, font, wrap, scale):
+    with rtl_isolate.capture_sources():
+        before, repeated, after = approval_detail_parts(call.name, arguments, labels, named_attachment=True)
+        title = _owned_title(repeated) if repeated is not None else None
+    if title is None or title.source is None:
+        details = before + (repeated or "") + after if before or repeated else after
+        return wrap(details, width, size, font) if details else ()
+    # Preserve the blank lines around the slot. The title can itself span paragraphs.
+    lines = (before[:-1], title, after[1:]) if before else (title, after[1:])
+    return tuple(_detail_rows(lines, width, size, font, wrap, scale))
+
+
+def review_rows(call, owner, width, size, font, mono, wrap, expanded, *, scale=1.0):
     """Constant-size program lookup: no traversal, hashing, copying or wrapping.
 
     A layout for this geometry whose display labels are outdated still draws its
@@ -232,25 +356,50 @@ def review_rows(call, owner, width, size, font, mono, wrap, expanded):
     if call.name in _PROGRAM_TOOLS:
         review = _current_review(call)
         layout = review.layouts.get(owner) if review else None
-        key = (width, size, font, mono, language(), getattr(call, "usage_label", ""))
+        key = _layout_key(call, width, size, font, detail_font(font, mono))
         if layout is None or layout.key != key:
             return (), ()
-        preview, details = _shown(layout)
-        return preview, details if expanded else ()
-    details = approval_details(call.name, _review_arguments(call), target_labels=getattr(call, "target_labels", None)) \
-        if expanded else ""
-    return wrap(preview_text(call), width, size, font), wrap(details, width, size - 1, mono) if details else ()
+        summary, details = _shown(layout)
+        return summary.preview if summary else (), details if expanded else ()
+    arguments, labels = _review_arguments(call), getattr(call, "target_labels", None)
+    message, title = _approval_message_with_title(call, arguments, labels)
+    details = (_ordinary_details(call, arguments, labels, width, size - 1, detail_font(font, mono), wrap, scale)
+               if expanded else ())
+    return tuple(_summary_rows(message, title, width, size, font, wrap, scale)), details
+
+
+def review_card(call, owner, width, size, font, mono, wrap, expanded, *, scale=1.0, transcript=None):
+    """The prepared title and body of a decision card, plus any complete Details."""
+    if call.name in _PROGRAM_TOOLS:
+        preview, details = review_rows(call, owner, width, size, font, mono, wrap, expanded)
+        if not preview:
+            return None, (), ()
+        summary, _ = _shown(_current_review(call).layouts[owner])
+        if transcript is not None and summary.selectable:
+            transcript["_transcript_text"] = summary.source
+            return summary.title, summary.selectable, details
+        return summary.title, summary.body, details
+    arguments, labels = _review_arguments(call), getattr(call, "target_labels", None)
+    message, title = _approval_message_with_title(call, arguments, labels)
+    details = (_ordinary_details(call, arguments, labels, width, size - 1, detail_font(font, mono), wrap, scale)
+               if expanded else ())
+    body = _body_text(message)
+    if transcript is not None:
+        from . import chat_selection
+        transcript["_transcript_text"] = body
+        # Part of the body; the card also draws it above Approve and offers Approve only while that copy is seen.
+        transcript["disclosure"] = message.get("disclosure") or ""
+        return title, chat_selection.wrap(body, width, size, font, scale), details
+    return title, wrap(body, width, size, font), details
 
 
 def preview_text(call):
     """What an approval card says before its Details: title, body (its usage label included) and warning, as
     ``approval_message`` words them. The plain card a broken one falls back to says the same (``chat_guard``)."""
     message = approval_message(call.name, _review_arguments(call), getattr(call, "usage_label", ""),
-                               target_labels=getattr(call, "target_labels", None), chat_id=getattr(call, "chat_id", ""))
-    preview = message["title"] + "\n" + message["body"]
-    if message["warning"]:
-        preview += "\n\n" + message["warning"]
-    return preview
+                               target_labels=getattr(call, "target_labels", None), chat_id=getattr(call, "chat_id", ""),
+                               usage_route=_usage_route(call))
+    return rtl_text.join_lines(message["title"], _body_text(message))
 
 
 def details_preparing(call, owner):
@@ -268,19 +417,18 @@ def details_preparing(call, owner):
 CANVAS_INSET = 64   # A program card's rows are this much narrower than the chat (chat_card_draw.REVIEW_INSET).
 
 
-def canvas_geometry(area, region):
-    """``(width, size)`` a chat canvas's program review rows are prepared for and looked up by: the region's width in
-    the chat's unscaled pixels (``chat_view.ui_scale``) less the card's inset, and the chat's text size. The timer
-    and anything that asks for those rows (``review_rows``) take it from here, so they agree at every UI scale."""
+def canvas_geometry(area, region, scale=None):
+    """Review width in unscaled canvas units, less the card's inset, and the canvas text size."""
     from . import chat_view
-    return (max(40, region.width / chat_view.ui_scale() - CANVAS_INSET),
+    scale = chat_view.ui_scale() if scale is None else scale
+    return (max(40, region.width / scale - CANVAS_INSET),
             max(12, int(area.spaces.active.font_size * 0.8)))
 
 
 def prepare_canvas_reviews():
     """Existing canvas timer hook; font calls remain on Blender's main thread."""
     import bpy
-    from . import approval_wait, chat_view, console, ui
+    from . import approval_wait, canvas_wrap, chat_view, console, ui
     controller = ui.get_controller()
     call = approval_wait.awaiting(controller) if controller else None   # The call chat_blocks draws a card for.
     review = _current_review(call) if call is not None else None
@@ -289,21 +437,25 @@ def prepare_canvas_reviews():
             clear_review(call)  # Release stale rows outside draw, including their unfinished iterator.
         return False
     areas = [area for _window, area in live_windows.window_areas(bpy.context.window_manager) if console.is_chat(area)]
-    owners = {area.as_pointer() for area in areas}
+    owners = {area.session_uid for area in areas}
     for owner in tuple(review.layouts):
         if owner not in owners:
             del review.layouts[owner]
     working = False
     deadline = time.monotonic() + 0.004
+    # Window RNA does not expose the DPI that Blender applies on making a window drawable.
+    scale = chat_view.ui_scale()
+    iter_wrap = partial(canvas_wrap.iter_wrap, scale=scale)
     for area in areas:
         region = next((region for region in area.regions if region.type == 'WINDOW'), None)
         if region is not None:
-            width, size = canvas_geometry(area, region)   # The width the chat's draw asks for (unscaled pixels).
-            previous = review.layouts.get(area.as_pointer())
+            width, size = canvas_geometry(area, region, scale)
+            previous = review.layouts.get(area.session_uid)
             preview, details = (previous.preview, previous.details) if previous else ((), ())
-            working |= advance_review_layout(call, area.as_pointer(), width, size,
-                                             chat_view._font, chat_view._mono, chat_view.iter_wrap, deadline)
-            current = review.layouts[area.as_pointer()]
+            working |= advance_review_layout(call, area.session_uid, width, size,
+                                             chat_view._font, chat_view._mono, iter_wrap, deadline, scale=scale,
+                                             selectable=canvas_wrap.selectable)
+            current = review.layouts[area.session_uid]
             if current.preview is not preview or current.details is not details:
                 region.tag_redraw()
     return working

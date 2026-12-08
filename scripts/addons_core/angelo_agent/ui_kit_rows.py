@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""List row, provider tile, letter tile and the auto-hiding scrollbar (``ui_kit``).
+"""List row, provider tile, picture tile, letter tile and the auto-hiding scrollbar (``ui_kit``).
 
 API (rects are region pixels ``(x, y, w, h)``, y up; ``ui`` as in ``ui_kit``):
 
@@ -9,10 +9,13 @@ API (rects are region pixels ``(x, y, w, h)``, y up; ``ui`` as in ``ui_kit``):
     draw_list_row(view, rect, scale, ui=None, title="", subtitle="", lead=None, trailing=None, selected=False,
                   action="row", value=None, enabled=True, time=0.0)
         lead:     None | ("letter", "A"[, status]) | ("dot", rgba) | ("check", checked)
-        trailing: None | ("meta", text) | ("check",) | ("chip", kind[, label]) | ("chevron",)
+        trailing: None | ("meta", text) | ("check",) | ("chip", kind[, label]) | ("chevron",) | ("space", px):
+            room kept free at the trailing edge for a control drawn there (scaled)
     tile_size(scale) -> (w, h)                                    a provider tile's natural size
     draw_provider_tile(view, rect, scale, ui=None, letter="", name="", caption="", selected=False,
                        action="provider", value=None, enabled=True)    caption: the one-line billing text
+    draw_picture_tile(view, rect, scale, ui=None, painter=None, selected=False, action="pick", value=None,
+                      enabled=True)    a square tile that shows a picture: painter(rect) draws it, upright
     scrollbar_rects(rect, content, visible, offset, scale) -> (track, thumb) | None   (None: nothing to scroll)
     scrollbar_alpha(idle_seconds, hover=False, dragging=False) -> 0..1    shown while used, fades when idle
     drag_offset(start_offset, pointer_dy, rect, content, visible, scale) -> offset   pointer_dy in pixels, y up
@@ -98,6 +101,8 @@ def draw_list_row(view, rect, scale, ui=None, title="", subtitle="", lead=None, 
             cw, ch = ui_kit_status.chip_size(view, trailing[1], s, label)
             ui_kit_status.draw_chip(view, (right - cw, y + (h - ch) / 2, cw, ch), s, None, trailing[1], label, time)
             right -= cw + 12 * s
+        elif kind == "space":
+            right -= trailing[1] * s
         elif kind == "chevron":
             cx, cy = right - 4 * s, y + h / 2
             view.stroke(cx - 2.5 * s, cy + 4.5 * s, cx + 2 * s, cy, tk.MUTED, 1.6 * s)
@@ -207,6 +212,31 @@ def draw_scrollbar(view, rect, scale, content, visible, offset, alpha=1.0, hover
     view.shape(*thumb, (1, 1, 1, (0.55 if dragging else 0.40 if hover else 0.26) * alpha), thumb[2] / 2)
 
 
+def draw_picture_tile(view, rect, scale, ui=None, painter=None, selected=False, action="pick", value=None,
+                      enabled=True):
+    """A tile of a picture grid (a library of looks): the provider tile's states (hover, pressed, focus ring, the
+    teal outline when chosen) around ``painter``'s picture, inset and drawn upright in a mirrored layout (a picture
+    never reads right to left)."""
+    from . import canvas_rtl
+    x, y, w, h = rect
+    s = scale
+    st = state_for(ui, action, value, enabled)
+    radius = tk.RADIUS_PANEL * s
+    if st.focus:
+        ui_kit.focus_ring(view, rect, radius, s)
+    fill = tk.PANEL_HOVER if st.hover and not st.pressed else tk.LINE_PRESSED if st.pressed else TILE_FILL
+    view.shape(*rect, fill if enabled else dim(fill, 0.5), radius)
+    if selected:
+        ui_kit.outline(rect, radius, max(1.0, 2.0 * s), tk.TEAL)
+    else:
+        ui_kit.outline(rect, radius, max(1.0, s), (1, 1, 1, 0.14 if st.hover else 0.06))
+    if painter is not None:
+        inset = 8 * s
+        with canvas_rtl.upright(x + inset, w - 2 * inset) as left:
+            painter((left, y + inset, w - 2 * inset, h - 2 * inset))
+
+
 register_component("list_row", draw_list_row)
 register_component("provider_tile", draw_provider_tile)
+register_component("picture_tile", draw_picture_tile)
 register_component("scrollbar", draw_scrollbar)

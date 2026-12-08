@@ -28,6 +28,8 @@
 
 #include "MEM_guardedalloc.h"
 
+#include "bpy_angelo_draw_scope.hh"
+
 #include "BLI_math_matrix.hh"
 #include "BLI_math_vector.hh"
 #include "BLI_math_vector_c.hh"
@@ -393,6 +395,8 @@ static PyObject *live_ray_cast(PyObject * /*self*/, PyObject *args)
   return name ? Py_BuildValue("(Ni)", name, int(original->type)) : nullptr;
 }
 
+PyObject *live_framing_points(PyObject *self, PyObject *args);
+
 static PyMethodDef methods[] = {
     {"open",
      reinterpret_cast<PyCFunction>(live_open),
@@ -503,6 +507,16 @@ static PyMethodDef methods[] = {
      METH_O,
      "window_pixels(window): (width, height, RGBA bytes bottom row first) of window drawn again now into an "
      "offscreen, never read from the front buffer."},
+    {"depsgraph_evaluated",
+     reinterpret_cast<PyCFunction>(live_depsgraph_evaluated),
+     METH_VARARGS,
+     "depsgraph_evaluated(scene, view_layer, notifications=True): True when a forced update of the view layer would "
+     "do nothing (read only); notifications=False: only that its depsgraph has no work of its own."},
+    {"depsgraph_update_count",
+     reinterpret_cast<PyCFunction>(live_depsgraph_update_count),
+     METH_VARARGS,
+     "depsgraph_update_count(scene, view_layer): the evaluation generation of that depsgraph (a new value at each "
+     "evaluation that had work), or None when it does not exist (read only)."},
     {"region_tabs",
      reinterpret_cast<PyCFunction>(live_region_tabs),
      METH_O,
@@ -513,6 +527,11 @@ static PyMethodDef methods[] = {
      METH_O,
      "text_info_end(region): region pixels from its bottom to the lowest point of the text info the 3D view drew "
      "in region's last draw (the visible top when it drew none), or None before its first draw."},
+    {"framing_points",
+     reinterpret_cast<PyCFunction>(live_framing_points),
+     METH_VARARGS,
+     "framing_points(depsgraph, view_layer=None, target_uids=None, max_instances=50000): "
+     "(float64_bytes, point_count, truncated, contributed_uids) of visible world-space framing corners."},
     {nullptr, nullptr, 0, nullptr},
 };
 
@@ -530,7 +549,11 @@ static PyModuleDef module = {
 
 PyObject *BPY_angelo_live_module()
 {
-  return PyModule_Create(&module);
+  PyObject *created = PyModule_Create(&module);
+  if (created != nullptr && !BPY_angelo_draw_scope_add(created)) {
+    Py_CLEAR(created);
+  }
+  return created;
 }
 
 }  // namespace blender

@@ -83,6 +83,7 @@ function Invoke-DesktopStage([hashtable]$Reboot) {
                 Remove-CimInstance -ErrorAction SilentlyContinue
             New-LocalUser -Name $guiUser -Password (ConvertTo-SecureString $pw -AsPlainText -Force) -PasswordNeverExpires -AccountNeverExpires | Out-Null
             Add-LocalGroupMember -Group "Administrators" -Member $guiUser
+            if ($ordinary) { Save-OrdinaryDesktopAccount $ordinary (Get-LocalUser -Name $guiUser -ErrorAction Stop).SID.Value }
             Set-ItemProperty $winlogon AutoAdminLogon "1"
             Set-ItemProperty $winlogon DefaultUserName $guiUser
             Set-ItemProperty $winlogon DefaultDomainName $env:COMPUTERNAME
@@ -104,10 +105,16 @@ function Invoke-DesktopStage([hashtable]$Reboot) {
             $system = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
             Set-ItemProperty $system EnableLUA 0 -Type DWord
             $command = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{0}" -SourceDir "{1}" -ResultsDir "{2}"' -f (Join-Path $src "scripts\angelo\windows_gui_checks.ps1"), $src, $guiDir
+            if ($ordinary) { $command += ' -OrdinaryProof' }
             Set-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" AngeloGuiChecks $command
             Stage-Mark "gui-prep"
             Write-Host "restarting so the test user signs in"
             $Reboot.Now = $true
+            return
+        }
+        if ($ordinary) {
+            Invoke-OrdinaryDesktopStage $ordinary $state $guiUser $winlogon $holdMinutes
+            Stage-Mark "gui"
             return
         }
         Write-Host "== stage: desktop session checks (waiting for the signed-in task)"
@@ -142,6 +149,14 @@ function Invoke-DesktopStage([hashtable]$Reboot) {
         Report-Leftovers $src "desktop session"
         Stage-Mark "gui"
       } catch {
+        if ($ordinary) {
+            Set-Content -LiteralPath (Join-Path $state 'validate.exit') '1' -ErrorAction Stop
+            if (-not (Stage-Done 'gui-prep')) {
+                $account = Get-LocalUser -ErrorAction Stop | Where-Object Name -eq $guiUser
+                Remove-OrdinaryDesktop $guiUser $winlogon 0 $account.SID.Value
+            }
+            throw
+        }
         # The desktop-session checks are an extra: a failure here must not lose the results of the others.
         Write-Host "desktop session stage failed: $_"
         Write-Host $_.ScriptStackTrace

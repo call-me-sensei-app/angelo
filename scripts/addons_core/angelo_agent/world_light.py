@@ -37,6 +37,7 @@ ANALYTIC = ("PREETHAM", "HOSEK_WILKIE")
 # Read back as set: a value a script's try/except failed to write shows here as it is.
 SCATTERING_SETTINGS = ("sun_disc", "sun_intensity", "altitude", "air_density", "aerosol_density", "ozone_density")
 ANALYTIC_SETTINGS = ("turbidity", "ground_albedo")
+STAR_SETTINGS = (("sun_temperature", 5772.0), ("limb_darkening", 0.6))   # The Sun's (DNA_node_types.h defaults).
 MAX_SUNS = 4
 # The picture ``shown`` is saved as: uncompressed, 8 bits a channel, in the scene's view transform (display=True).
 SHOWN_FORMAT = {"media_type": "IMAGE", "file_format": "BMP", "color_mode": "RGB"}
@@ -91,6 +92,15 @@ def sky(node):
             facts[name] = value
         elif isinstance(value, (int, float)):
             facts[name] = round(float(value), 4)
+    if node.sky_type not in ANALYTIC:   # The native star, said only when it is not the Sun's (no bytes otherwise).
+        for name, sun in STAR_SETTINGS:
+            value = getattr(node, name, None)
+            if not isinstance(value, float):
+                continue
+            if not math.isfinite(value):   # Stored NaN or infinity (the renderers fall back to the Sun's): said as
+                facts[name] = repr(value)  # text, never a bare NaN a receipt's JSON (allow_nan=False) refuses.
+            elif round(value, 4) != sun:   # Said at the precision it is reported at.
+                facts[name] = round(value, 4)
     turned = _turned(node)
     if turned is not None:
         facts["sun_turned"] = turned

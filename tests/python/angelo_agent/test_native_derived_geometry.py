@@ -194,9 +194,10 @@ class GeometryRuleTests(unittest.TestCase):
         writers = {kind for kind in OPERATION_SCHEMAS
                    if (set(_mutations[kind]) | set(CREATES.get(kind, ()))) & derived_geometry.GEOMETRY_FAMILIES}
         self.assertEqual(writers - derived_geometry.GEOMETRY_KEEPS, {
-            "mesh_bevel", "mesh_delete", "mesh_extrude", "mesh_inset", "mesh_merge_by_distance", "mesh_recalculate_normals",
-            "mesh_separate", "mesh_subdivide", "modifier_apply", "object_join", "object_convert", "operator_run",
-            "curve_points", "mesh_bend"})
+            "mesh_bevel", "mesh_boolean", "mesh_bridge_fill", "mesh_cleanup", "mesh_delete", "mesh_extrude",
+            "mesh_inset", "mesh_merge_by_distance", "mesh_recalculate_normals", "mesh_separate", "mesh_subdivide",
+            "modifier_apply", "object_join", "object_convert", "operator_run", "curve_points", "mesh_bend",
+            "pattern_linear", "pattern_radial"})
         self.assertLessEqual(derived_geometry.GEOMETRY_KEEPS, set(OPERATION_SCHEMAS))
 
     def test_keeping_operators_are_admitted_and_unknown_ones_count(self):

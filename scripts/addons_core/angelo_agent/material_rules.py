@@ -45,8 +45,8 @@ from .refusal_codes import RefusalError
 
 MAX_ALSO = 31  # With the target: 32 objects, a program's operation count.
 ALSO = dict(array(POINTER, 0, MAX_ALSO), uniqueItems=True, default=[])
-KINDS = frozenset({"material_principled", "shader_nodes", "material_assign"})
-STATING_KINDS = frozenset({"material_principled", "shader_nodes"})
+KINDS = frozenset({"material_principled", "shader_nodes", "material_assign", "material_pbr_preset"})
+STATING_KINDS = frozenset({"material_principled", "shader_nodes", "material_pbr_preset"})
 
 
 def not_in_program(name):

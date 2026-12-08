@@ -1,55 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Angelo's model runtimes for the chats its worker Blenders host: launch, probe, kill and prewarm (design A').
+"""Angelo's model runtimes for hosted worker chats: launch, probe, kill and prewarm (design A').
 
-A worker chat's controller and provider Python run in its worker; the model runtime child and every credential stay
-here (doc/angelo/parallel_agents.rst, "Worker chats host their own controller"). The worker asks over its channel
-(``worker_channel``, ``{rseq, request}``) and ``RuntimeService.handle`` answers:
+The worker runs its chat controller/provider; model child processes and credentials stay in Angelo
+(doc/angelo/parallel_agents.rst). Over ``worker_channel``, ``RuntimeService.handle`` serves:
+* ``runtime.launch``: builds command/env from Angelo's own connection records, signs in ``codex_api`` here,
+  adopts a matching prewarm or spawns a child bounded by ``SESSION_CHILDREN``/``WORKER_CHILDREN``, and returns
+  a relayed connection (``runtime_child``).
+* ``runtime.probe``: non-secret catalog, access, endpoint-spec and ``cache_affinity`` probes.
+* ``runtime.kill``: ends the session's child.
 
-* ``runtime.launch`` ``{session, provider_kind, workspace, arguments, session_options, text_only}``: the command and
-  environment are built here with the same code a chat in the window uses (``runtime_launch.codex_command``,
-  ``child_environment``, ``profile_environment``, ``runtime_environment.session_environment`` and, for Claude,
-  ``claude_transport.claude_arguments`` from the worker's arguments, which must be exactly ones it builds), from
-  Angelo's own settings and key for the chat's connection. Nothing the worker sends names a program, a flag outside
-  that grammar or an environment variable. A Codex API-key chat is signed in here (``initialize``, then
-  ``account/login/start``) before the relay opens; the worker's own ``initialize`` is then answered from that one.
-  The answer is ``{ok, relay, pid, warm}``: the relay is a connection of its own (``runtime_child``). A chat has at
-  most ``SESSION_CHILDREN`` live children (a new launch beyond that ends its oldest) and a worker at most
-  ``WORKER_CHILDREN`` (a launch beyond that is refused).
-* ``runtime.probe`` ``{session, what}``: ``coding_models``, ``check_connection``, ``list_models`` (a team or
-  external connection's catalog), ``endpoint_spec`` (a custom endpoint chat's spec) or ``cache_affinity`` (the account's keyed digest, never the secret: a personal
-  one keyed by the account the chat's own child named to ``account/read``, never an identity the worker sends).
-  Only non-secret results return.
-* ``runtime.kill`` ``{session, pid}``: ends that chat's child at once, whatever its worker is doing.
-
-``chats(session)`` names what Angelo knows of a chat this worker hosts (``LaunchChat``), or None: a session the
-worker does not host is refused; ``hosted()`` names the chats it hosts. Each child is bound to its chat's connection,
-mode and key (``runtime_bindings.binding``: the key's fingerprint is Angelo's alone). A child whose chat this worker
-no longer hosts (a closed chat's app-server, kept by the worker's Codex pool) serves only a hosted chat of the same
-binding: the next request or line claims it for that chat (``_serves``), so Stop's ``kill_session`` and the worker's
-``runtime.kill`` reach it; one no hosted chat can claim is refused every line but an interrupt, and ends at the next
-request. A child whose own chat's binding changed (another key present now: ``runtime_bindings.matches``, where a key
-Angelo does not hold this moment is unknown, never a mismatch) ends too, and a connection removed, re-keyed, withdrawn
-or signed out ends all of its children at once (``runtime_bindings.end_connection``). The threads a chat may resume are
-the ones Angelo saw its children open (``runtime_threads``), and a turn's local images must be in the chat's
-reference folders (``LaunchChat.references``), read here and sent inline (``runtime_filter``). A chat starts at most
-``runtime_bindings.LAUNCH_BURST`` children a minute. ``close`` (the worker ended) and Angelo's own exit end every
-child, and ``close``, Stop's ``kill_session`` and a connection's ``end`` also cancel a launch or prewarm at any stage
-for what they end: each is registered before its plan is built, checked after the plan, after the spawn and before it
-is answered or kept warm, and refused (its child ended) once an end or its chat's close reached it. Lines to the
-worker are redacted of every key Angelo holds (``secrets``).
-
+Children stay bound to their connection/key (``runtime_bindings``); ``close``, ``kill_session`` and ``end``
+cancel in-flight launches/prewarms immediately and end their children. Lines to the worker are redacted.
 Standard library only and no ``bpy``.
 """
 
-import atexit
-import os
-import socket
-import subprocess
-import sys
-import threading
-import time
-import weakref
+import atexit, os, socket, subprocess, sys, threading, time, weakref
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -63,6 +29,7 @@ from .runtime_probes import Probes
 
 RELAY_LIMIT = 64 * 1024 * 1024   # One relayed line: a tool result with its pictures fits; a larger one ends the relay.
 PREWARM_SECONDS = 600.0          # A prewarmed child no launch adopted within this ends.
+PREWARM_WAIT_SECONDS = 10.0      # Bounded wait for a matching in-flight prewarm (wakes immediately on cancel/Stop).
 SESSION_CHILDREN = 3   # A chat's live children: its app-server, a model-catalog listing and a prewarm at most.
 WORKER_CHILDREN = 4    # A worker's: its one chat's, and a closed chat's app-server its pool still holds.
 
@@ -86,6 +53,9 @@ class _Launch:
     session: str
     binding: tuple
     cancelled: bool = False
+    prewarm: bool = False
+    key: tuple = None
+    done: threading.Event = field(default_factory=threading.Event)
 
 
 def _log(text):
@@ -137,6 +107,7 @@ class RuntimeService(Plans, Probes):
         self.spawn, self.executable, self.log, self.win32 = spawn, executable, log, win32
         self.secrets = secrets
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
         self._children = {}      # pid -> RuntimeChild, in the order they started
         self._starting = 0       # Launches admitted and still starting (counted against ``WORKER_CHILDREN``)
         self._launching = []     # Their ``_Launch``: an end while one spawns ends it too (audit #3)
@@ -168,6 +139,22 @@ class RuntimeService(Plans, Probes):
             planned = self.plan(request, chat)
             self._live(launch)
             self._claim(request["session"])
+            deadline = time.monotonic() + PREWARM_WAIT_SECONDS
+            with self._lock:
+                while not self._ended(launch):
+                    warming = [a for a in self._launching
+                               if a.prewarm and a.session == request["session"] and not a.cancelled
+                               and (a.key is None or a.key == planned["key"])]
+                    if not warming:
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        for active in warming:
+                            active.cancelled = True
+                        self._cond.notify_all()
+                        break
+                    self._cond.wait(remaining)
+            self._live(launch)
             child, warm = self._adopt(planned["key"]), True
             self._live(launch, child)
             if child is not None and not child.alive():   # It ended since it was adopted: never handed out dead.
@@ -191,8 +178,11 @@ class RuntimeService(Plans, Probes):
         if chat is None or self.closed:
             return False
         try:
-            with self._launch(request["session"], chat) as launch:
+            with self._launch(request["session"], chat, prewarm=True) as launch:
                 planned = self.plan(request, chat)
+                with self._lock:
+                    launch.key = planned["key"]
+                    self._cond.notify_all()
                 self._live(launch)
                 self._claim(request["session"])
                 child = self._start(planned, chat, launch)
@@ -287,21 +277,24 @@ class RuntimeService(Plans, Probes):
         its next check (``_live``) and its child, if any, ends (audit #3, audit2 #3)."""
         for launch in self._launching:
             launch.cancelled = launch.cancelled or bool(which(launch))
+        self._cond.notify_all()
 
     @contextmanager
-    def _launch(self, session, chat):
+    def _launch(self, session, chat, prewarm=False):
         """A launch or prewarm, cancellable from the moment it is asked: registered before its plan, under the lock
         ``close``, ``kill_session`` and ``end`` take, and kept until it returned."""
         with self._lock:
             if self.closed:
                 raise RpcError("Angelo is closing its worker's runtimes")
-            launch = _Launch(session, binding(chat))
+            launch = _Launch(session, binding(chat), prewarm=prewarm)
             self._launching.append(launch)
         try:
             yield launch
         finally:
             with self._lock:
                 self._launching.remove(launch)
+                launch.done.set()
+                self._cond.notify_all()
 
     def _ended(self, launch):
         """Under the lock: whether ``launch`` may not go on (an end reached it, or its chat is no longer hosted)."""
@@ -440,13 +433,11 @@ class RuntimeService(Plans, Probes):
 
     def _opened(self, child, thread):
         chat = self.chats(child.session)
-        if chat is not None and matches(chat, child.binding):
-            self.threads(chat).opened(child.session, thread)
+        if chat is not None and matches(chat, child.binding): self.threads(chat).opened(child.session, thread)
 
     def _based(self, child, thread):
         chat = self.chats(child.session)
-        if chat is not None and matches(chat, child.binding):
-            self.threads(chat).based(child.binding[:2], thread)
+        if chat is not None and matches(chat, child.binding): self.threads(chat).based(child.binding[:2], thread)
 
     def _bases(self, child):
         """The warm-up bases of ``child``'s connection: only ever forked, never given another turn (``Filter``)."""

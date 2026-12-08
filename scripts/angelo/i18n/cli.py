@@ -7,6 +7,7 @@
     python3 scripts/angelo/i18n/cli.py scan --all             every add-on module, notices included
     python3 scripts/angelo/i18n/cli.py update                 merge angelo.pot into every language catalogue
     python3 scripts/angelo/i18n/cli.py build-arabic           write po/ar.po (shaped, visual) from src/ar.po
+    python3 scripts/angelo/i18n/cli.py install-mo LOCALE      compile every catalogue into an app's datafiles/locale
     python3 scripts/angelo/i18n/cli.py check [code ...]       validate catalogues (exit 1 on any error)
     python3 scripts/angelo/i18n/cli.py coverage               translated / required per language
     python3 scripts/angelo/i18n/cli.py release-labels         release notes quote each label as the app shows it; product names stay as written
@@ -53,6 +54,8 @@ def main(argv=None):
     scan_parser.add_argument("--all", action="store_true")
     sub.add_parser("update")
     sub.add_parser("build-arabic")
+    install_parser = sub.add_parser("install-mo")
+    install_parser.add_argument("locale", help="an app's datafiles/locale folder")
     check_parser = sub.add_parser("check")
     check_parser.add_argument("codes", nargs="*")
     check_parser.add_argument("--warnings", action="store_true")
@@ -86,11 +89,20 @@ def main(argv=None):
                 print("  rejected:", problem)
             return 1 if problems else 0
         return 0
+    if args.command == "install-mo":   # A test app made before these catalogues (i18n/mo.py).
+        from i18n import mo
+        written = mo.install(catalogs.PO_DIR, args.locale)   # po/ar.po is the shaped one an app reads.
+        print(f"angelo.mo: {len(written)} languages into {args.locale}")
+        return 0
     if args.command == "build-arabic":
         print(f"po/ar.po: {catalogs.build_arabic()} entries")
         return 0
     if args.command in ("check", "coverage"):
-        results = catalogs.check_all(set(getattr(args, "codes", [])) or None)
+        only = set(getattr(args, "codes", [])) or None
+        results = catalogs.check_all(only)
+        for issue in catalogs.stale_consumers(only):   # The audit list against the shipped build.
+            if issue.language in results:
+                results[issue.language][0].append(issue)
         errors = 0
         for code, (issues, missing, translated, required) in results.items():
             hard = [i for i in issues if i.severity == "error"]

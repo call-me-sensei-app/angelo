@@ -20,6 +20,51 @@
           "why": "Blender 5.3 ships the same function (16859984917c) and removes WM_jobs_has_running_type and the one-argument WM_jobs_has_running; the 1.1 merge keeps 5.3's definition, no caller of the removed two remains. Same loop over the jobs: no latency or cost change."
         }
       }
+    },
+    {
+      "id": "layered-animation-layers",
+      "title": "Animation layers on layered Actions (Project Baklava phase 2, not yet scheduled upstream): several layers per Action with influence, mix mode, mute and solo, keys into the active layer, merge down",
+      "upstream_version": "5.4",
+      "upstream_commits": [],
+      "angelo": "feature/v2.3.0-anim-layers (2.3.0; native add-on lane #14): upstream's DNA unchanged; RNA influence/mix_mode enabled from upstream's #if 0 block; NLA blend math for layers; Angelo-owned Layer::Flags Mute (1 << 1) and Solo (1 << 2) because upstream's Enabled bit is never set",
+      "paths": [
+        "source/blender/animrig/ANIM_action.hh",
+        "source/blender/animrig/ANIM_action_layers.hh",
+        "source/blender/animrig/intern/action.cc",
+        "source/blender/animrig/intern/action_layers.cc",
+        "source/blender/animrig/intern/evaluation.cc",
+        "source/blender/animrig/intern/keyframing.cc",
+        "source/blender/makesrna/intern/rna_action.cc",
+        "scripts/modules/bpy_extras/anim_utils.py"
+      ]
+    },
+    {
+      "id": "copybuffer-circular-dependencies",
+      "title": "Copy/paste resolves direct dependencies linked from the destination file to its own data (Fix #163647, whole commit; Angelo keeps the destination IDs' extra users and never places pasted data inside what it shows)",
+      "upstream_version": "5.4",
+      "upstream_commits": [
+        "0cb6498d8a0c4b965ab0f5c55830034594c66812"
+      ],
+      "angelo": "2.3.0: backport a8bdac9f69a (release integration) with 780cff465fe (ID_REMAP_SKIP_USER_CLEAR, loop-back pointers kept); bugfix/v2.3.0-paste-after-backport: placement never inside what a pasted instancer or collection shows (scene collection, else not placed), Paste counts placed objects, an empty clipboard changes nothing; ctest angelo_copybuffer_circular",
+      "paths": [
+        "source/blender/blenkernel/BKE_lib_override.hh",
+        "source/blender/blenkernel/BKE_object.hh",
+        "source/blender/blenkernel/intern/blender_copybuffer.cc",
+        "source/blender/blenkernel/intern/blendfile_link_append.cc",
+        "source/blender/blenkernel/intern/lib_override.cc",
+        "source/blender/blenkernel/intern/lib_remap.cc",
+        "source/blender/blenkernel/intern/object.cc",
+        "source/blender/blenkernel/intern/particle.cc",
+        "source/blender/blenloader/BLO_readfile.hh",
+        "source/blender/blenloader/intern/readfile.cc",
+        "source/blender/blenloader/intern/readfile.hh",
+        "tests/python/bl_blendfile_copybuffer_circular.py",
+        "tests/python/CMakeLists.txt",
+        "source/blender/blenkernel/BKE_blender_copybuffer.hh",
+        "source/blender/editors/space_view3d/view3d_ops.cc",
+        "source/blender/blenkernel/BKE_collection.hh",
+        "source/blender/blenkernel/intern/collection.cc"
+      ]
     }
   ]
 }

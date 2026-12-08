@@ -14,19 +14,17 @@ field, like every Blender text field (``canvas_rtl.unmirrored``).
 """
 
 import math
-import re
 import time
 
-from . import canvas_controls, canvas_rtl, chat_goal, chosen_tools, composer_edit, composer_scroll, planning_card, ui_tokens
+from . import canvas_controls, canvas_rtl, chat_goal, chat_layout, composer_edit, composer_scroll  # noqa: F401
+from . import composer_chips, planning_card, ui_tokens
+from .text_layout import sentence_ends  # noqa: F401  (hint_rows; the hint suites read it here)
+from .composer_fit import (APPROVAL_ICON_END, APPROVAL_TEXT_X, CHIP_GLYPH, CHIP_MAX, GAP, PLUS_END,  # noqa: F401
+                           chip_glyph, footer_fit)   # The toolbar's fit (its size): callers read them here.
 from .ui_text import iface_, n_
 
 DRAFT_LEFT = 28   # The typed text's left edge, in the chat's layout units.
 TEXT_RECT = 24   # The draft's viewport (``composer_scroll.place``) starts here and ends this far from the right.
-APPROVAL_TEXT_X = 83   # The approval mode's label, after its icon.
-APPROVAL_ICON_END = 82   # The approval icon's right edge: the control alone, when its label does not fit.
-CHIP_MAX = 205   # The model chip's widest.
-GAP = 10   # Between the approval control and the model chip.
-
 
 # An attachment chip's second line, translated whole: its kind (a label per ``ReferenceStore.import_images`` kind, never
 # the raw key) and its size, in the case the catalogue writes them (no upper-casing: it breaks Turkish and means
@@ -56,25 +54,10 @@ def size_text(count_bytes):
     return iface_("{value} MB", value=f"{value:.1f}" if value < 10 else f"{value:.0f}")
 
 
+# The session-rail QA helper imports this bound. Hint fitting has no character limit.
+WORD_MAX = math.inf
+HEADER_GAP = 8   # Between the composer's top and the usage bar or history strip above it (``row_cap``).
 HINT_ROWS = 8   # The draft's cap (``chat_layout.composer_layout``): a hint grows the composer as a draft does.
-_STOPS = ".!?\u061f\u0964"   # A sentence's end before a space, in the scripts Angelo ships (Latin, Arabic, Hindi).
-_FULL_STOPS = "\u3002\uff01\uff1f"   # Full-width ends (Chinese, Japanese): the next sentence follows unspaced.
-
-
-def sentence_ends(text):
-    """Where each sentence of ``text`` (reading order) ends: after its terminator and any closing quotes or brackets,
-    where a space or the end follows, or anywhere after a full-width terminator."""
-    import unicodedata
-    ends = []
-    for index, char in enumerate(text):
-        if char not in _STOPS and char not in _FULL_STOPS:
-            continue
-        end = index + 1
-        while end < len(text) and (text[end] in "\"'" or unicodedata.category(text[end]) in ("Pe", "Pf")):
-            end += 1
-        if char in _FULL_STOPS or end == len(text) or text[end].isspace():
-            ends.append(end)
-    return ends
 
 
 def hint(controller):
@@ -91,25 +74,62 @@ def hint_width(width):
     return max(40, width - TEXT_RECT - composer_scroll.BAR_CLEARANCE - DRAFT_LEFT)
 
 
-def hint_rows(text, width, size, wrap, font):
+def row_cap(height, attachment_rows, line_height, top):
+    """The rows the composer may grow to in a chat ``height`` tall: ``HINT_ROWS`` (eight), fewer where the room under
+    ``top`` (the usage bar and the history strip) holds fewer, never less than one; a longer draft scrolls inside them
+    (``composer_scroll.cap``). 2.2.0 review C-S2: at 1024 x 700 and Resolution Scale 4 the composer grew under the
+    chat's header."""
+    _x, below, _width, least = chat_layout.composer_layout(400, 1, attachment_rows)["rect"]   # Its margin, first row and chips.
+    room = height - top - HEADER_GAP - below - least
+    return max(1, min(HINT_ROWS, 1 + int(room // max(1, line_height))))
+
+
+def hint_rows(text, width, size, wrap, font, cap=HINT_ROWS):
     """``text`` as the composer shows it, every row, so no hint in any language is cut mid-sentence (the AWAY hint ran
     past a one-row clip: the session_rail GUI capture, 2026-10-25): wrapped as the chat wraps a message (``wrap``:
     ``chat_view.wrap`` in reading order, so Arabic rows come back visual, its first row first; break-it R5-L-1). In a
-    chat too narrow for it within ``HINT_ROWS``: the whole sentences that fit (the first, the fact, at least), then an
-    ellipsis; else as much as fits with the ellipsis measured on its row (R5-L-2)."""
+    chat too narrow for it within ``cap`` rows (``HINT_ROWS``, fewer in a short chat: ``row_cap``): the whole sentences
+    that fit (the first, the fact, at least), then an ellipsis; else as much as fits with the ellipsis measured on its
+    row (R5-L-2). A word is never broken inside: where a word is wider than the row (Resolution Scale 4: "anythi / ng",
+    2.2.0 review C-S2), the hint is the whole words before it and an ellipsis, or that word shortened on one row."""
     from . import rtl_text
     # Sentences are read, not drawn; a filled-in unit keeps its isolate marks, so a cut sentence still lays it out
     # whole ("(old) Scene…", not "old) Scene)"; ``rtl_text.isolate``).
-    logical = rtl_text.to_logical(text, isolates=True) if rtl_text.is_visual(text) else text
+    visual = rtl_text.is_visual(text) or rtl_text.source_record(text) is not None
+    logical = rtl_text.to_logical(text, isolates=True) if visual else text
 
     def rows(value):
         return [row.rstrip() for row, _ in wrap(value, hint_width(width), size, font, ordered=True)]
 
     def fits(cut):
         with rtl_text.probing():   # Only measured.
-            return len(rows(logical[:cut].rstrip() + "\u2026")) <= HINT_ROWS
+            return len(rows(logical[:cut].rstrip() + "\u2026")) <= cap
+    from .text_layout import _tight, cluster_cut, word_spans
+    spans = word_spans(logical)   # Words as the wrapper breaks them: at spaces and ZWSPs (Thai).
+
+    def too_wide(start, end):
+        word = logical[start:end]
+        return not all(_tight(character) for character in word) and len(rows(word)) > 1
+
+    with rtl_text.probing():
+        wide = next((n for n, (start, end) in enumerate(spans) if too_wide(start, end)), None)
+    if wide is not None:   # A word wider than a row: never broken inside it. The most whole words before it that fit.
+        for start, end in reversed(spans[:wide]):
+            with rtl_text.probing():
+                last_fits = len(rows(logical[start:end] + "\u2026")) == 1
+            if last_fits and fits(end):
+                return rows(logical[:end].rstrip() + "\u2026")
+        first = logical[slice(*spans[0])]   # Not even one whole word: the first, shortened on one row.
+        low, high = 0, len(first)
+        while low < high:
+            middle = (low + high + 1) // 2
+            cut = cluster_cut(first, middle, keep_first=False)
+            with rtl_text.probing():
+                one = len(rows(first[:cut] + "\u2026")) == 1
+            low, high = (middle, high) if one else (low, middle - 1)
+        return rows(first[:cluster_cut(first, low, keep_first=False)] + "\u2026")
     shown = rows(text)
-    if len(shown) <= HINT_ROWS:
+    if len(shown) <= cap:
         return shown
     whole = [end for end in sentence_ends(logical) if fits(end)]
     if whole:
@@ -126,22 +146,28 @@ def hint_rows(text, width, size, wrap, font):
     shown_last = len(rtl_text.to_logical(last) if rtl_text.is_visual(last) else rtl_text.strip_isolates(last)) - 1
     first_on_last = rtl_text.marked_index(logical, len(rtl_text.strip_isolates(logical[:low])) - shown_last)
     cut = line_break(logical, low) if low else 0
-    return rows(logical[:cut if first_on_last < cut <= low else low].rstrip() + "\u2026")
+    end = cut if first_on_last < cut <= low else cluster_cut(logical, low, keep_first=False)
+    return rows(logical[:end].rstrip() + "\u2026")
 
 
-def attachment_rows(controller):
-    """The composer's chip rows: its attachments and chosen tools, two to a row, and the goal chip's own full-width row
-    (``chat_goal.chip_shown``; a defect there only leaves its row out, ``chat_guard``)."""
-    from . import chat_guard
-    chips = len(controller.attachments) + len(getattr(controller, "chosen_tools", ()) or ())
-    goal_row = chat_guard.call("The goal chip", chat_goal.chip_shown, controller, default=False)
-    plan_row = chat_guard.call("The plan chip", planning_card.chip_shown, controller, default=False)
-    return math.ceil(chips / 2) + (1 if goal_row else 0) + (1 if plan_row else 0)
+def attachment_rows(controller, width=400):
+    """The rows occupied by the retained composer content at this width."""
+    return composer_chips.count(controller, width)
 
 
-def composer_rows(draft, draft_lines, controller, width, size, wrap, font):
+def composer_rows(draft, draft_lines, controller, width, size, wrap, font, cap=HINT_ROWS):
     """How many rows the composer holds: the draft's, or its hint's while the draft is empty (``chat_view.draw``)."""
-    return len(draft_lines) if draft else len(hint_rows(hint(controller), width, size, wrap, font))
+    return len(draft_lines) if draft else len(hint_rows(hint(controller), width, size, wrap, font, cap))
+
+
+def fit(view, state, controller, width, ceiling, draft, draft_lines, size, line_height, retained_rows, waiting):
+    """Composer geometry below the room already reserved for the chat's other bands."""
+    state["composer_cap"] = cap = row_cap(ceiling, retained_rows, line_height, 0)
+    rows = min(cap, composer_rows(draft, draft_lines, controller, width, size, view.wrap, view._font, cap))
+    geometry = chat_layout.composer_layout(width, rows, retained_rows)
+    natural = geometry["rect"][3] + max(0, rows - 1) * (line_height - 22)
+    height = composer_chips.fit_height(controller, geometry, ceiling, natural, retained_rows, rows, line_height, 0, waiting)
+    return geometry, height
 
 
 def cursor_position(line):
@@ -188,102 +214,22 @@ def draw(state, ui, controller, *, geometry, composer_bottom, composer_height, l
     menu, Angelo's navigation) acts."""
     from . import chat_view as view
     from .chat_settings import clean_options, selected_model
-    from .chat_popovers import effective_effort, effort_name, model_name, supports_fast
+    from .chat_popovers import compact_name, effective_effort, effort_name, model_name, supports_fast
     cx, _, cw, _ = geometry["rect"]
     view.shape(cx, composer_bottom, cw, composer_height, ui_tokens.RAISED, geometry["radius"])
     state["composer_card"] = (cx, composer_bottom, cw, composer_height)   # Tooltips open clear of its text.
-    from . import composer_ime
-    caret = composer_ime.caret(state, line) if line else 0   # Inside a composition while an input method composes.
-    from .composer_input import adopt, keep
-    adopt(state, controller.state["id"])   # This chat's own scroll, from its first frame in this area.
-    # The row the caret is drawn on: the earlier one at a wrap inside a word when the caret is upstream there.
-    upstream = state.get("composer_upstream") == (draft, caret)
-    caret_row = composer_edit.caret_row(draft_lines, caret, upstream)
-    total = len(draft_lines) if draft else 0
-    # Its own scroll: the caret's row only when the caret or the draft changed (composer_scroll; 1.0.9 report).
-    first = composer_scroll.shown_first(state, draft_lines if draft else (), caret_row, (draft, caret, upstream),
-                                        (width, size, view._scale))
-    keep(state, controller.state["id"])   # As drawn here: another area showing this chat later starts from it.
-    start_y = composer_bottom + composer_height - attachment_rows * 50 - line_height - 13
-    state["composer"] = (24, composer_bottom + 48, width - 48, composer_height - 50 - attachment_rows * 50)
-    rows = composer_scroll.ROWS
-    composer_scroll.place(state, (TEXT_RECT, start_y - (rows - 1) * line_height - 3, width - 2 * TEXT_RECT,
-                                  rows * line_height),
-                          start_y, line_height, total)
-    state["draft_rows"] = [(value, offset, start_y - i * line_height)
-                           for i, (value, offset) in enumerate(draft_lines[first:first + rows])]
-    state["draft_lines"], state["font_size"] = draft_lines, size
-    if not draft:
-        state["hint"] = hint(controller)   # What a GUI check reads: the hint and its rows as drawn.
-        state["hint_rows"] = hint_rows(state["hint"], width, size, view.wrap, view._font)
-        state["hint_width"] = hint_width(width)   # The rows' width, so a check knows what this chat could hold.
-        for index, row in enumerate(state["hint_rows"]):
-            view.text(row, DRAFT_LEFT, start_y - index * line_height, size,
-                      ui_tokens.DISABLED_TEXT if waiting else ui_tokens.MUTED)
+    if geometry.get("compact"):
+        state.update(composer=(0, 0, 0, 0), draft_rows=[], draft_lines=draft_lines, font_size=size,
+                     hint=hint(controller), hint_rows=[], text_scale=view._scale)
+        composer_scroll.place(state, (0, 0, 0, 0), 0, line_height, 0)
+        if line:
+            from . import composer_ime
+            composer_ime.place(state, 0, 0, 0, False)
     else:
-        with canvas_rtl.unmirrored():
-            _draw_draft(view, state, size, line_height)
-            composer_ime.draw_marks(view, state, size, line_height)
-            composer_scroll.draw_bar(view, state)   # With the text: a left-to-right field in every language.
-    state["text_scale"] = view._scale  # The draft is measured, clicked and drawn at this one scale (view.measure).
-    caret_shown = first <= caret_row < first + rows   # Scrolled away from it: no caret drawn over another row.
-    if line and not waiting and state.get("focused", True) and time.monotonic() % 1 < 0.5 and caret_shown:
-        value, offset = draft_lines[caret_row]
-        x = column_x(value, caret - offset, size)
-        y = start_y - (caret_row - first) * line_height
-        with canvas_rtl.unmirrored():
-            view.shape(x, y - 3, 1, line_height - 3, ui_tokens.TEXT)
-    if line:   # The input method's candidate window at the caret, blinking or not (its row, scrolled away).
-        value, offset = draft_lines[caret_row] if caret_shown and draft_lines else ("", caret)
-        composer_ime.place(state, column_x(value, caret - offset, size) if caret_shown else DRAFT_LEFT,
-                           start_y - ((caret_row - first) * line_height if caret_shown else 0) - 3, line_height - 3,
-                           not waiting)
-    goal_row = 0
-    if chat_goal.chip_shown(controller):
-        chat_goal.draw_chip(view, state, controller, 28, composer_bottom + composer_height - 48, width - 56)
-        goal_row = 50
-    from . import chat_guard
-    if chat_guard.call("The plan chip", planning_card.chip_shown, controller, default=False):   # plan_mode.rst
-        planning_card.draw_chip(view, state, controller, 28, composer_bottom + composer_height - 48 - goal_row, width - 56)
-        goal_row += 50
-    store = getattr(controller, "references", None)
-    for index, reference in enumerate(controller.attachments):
-        chip_width = (width - 66) / 2
-        x = 28 + (index % 2) * (chip_width + 10)
-        y = composer_bottom + composer_height - 48 - (index // 2) * 50 - goal_row
-        view.shape(x, y, chip_width, 40, ui_tokens.BUBBLE, 9)
-        view.text(view.elide(reference["name"], chip_width - 30, 12), x + 10, y + 23, 12)
-        problem = store.problem(reference) if store is not None and hasattr(store, "problem") else None
-        if problem:   # Its text won't reach the agent: said on the chip, why and what to do in its tooltip.
-            view.text(view.elide(iface_(UNREADABLE), chip_width - 20, ui_tokens.TYPE_MICRO), x + 10, y + 8,
-                      ui_tokens.TYPE_MICRO, ui_tokens.WARNING)
-        else:
-            meta = iface_(CHIP_META, kind=iface_(kind_label(reference.get("kind"))), size=size_text(reference["bytes"]))
-            view.text(view.elide(meta, chip_width - 20, ui_tokens.TYPE_MICRO), x + 10, y + 8, ui_tokens.TYPE_MICRO,
-                      ui_tokens.MUTED)
-        view.icon("close", x + chip_width - 12, y + 25)
-        state["hits"].append(((x + chip_width - 26, y + 13, 26, 27), "remove_reference", index))
-        canvas_controls.label(state, "remove_reference", index, LABELS["remove_reference"])
-        if problem:   # After its x, which keeps its own hit.
-            state["hits"].append(((x, y, chip_width - 26, 40), canvas_controls.INFO, problem))
-        elif str(reference.get("mime", "")).startswith("image/"):   # A picture opens to be marked up (markup_ui).
-            state["hits"].append(((x, y, chip_width - 26, 40), "open_reference", index))
-            canvas_controls.label(state, "open_reference", index, LABELS["open_reference"])
-    chosen = list(getattr(controller, "chosen_tools", ()) or ())
-    for offset, choice in enumerate(chosen):   # Tools the person chose: teal chips after the attachments.
-        index = len(controller.attachments) + offset
-        chip_width = (width - 66) / 2
-        x = 28 + (index % 2) * (chip_width + 10)
-        y = composer_bottom + composer_height - 48 - (index // 2) * 50 - goal_row
-        view.shape(x, y, chip_width, 40, ui_tokens.TEAL, 9)
-        view.shape(x + 1, y + 1, chip_width - 2, 38, ui_tokens.TEAL_TINT, 8)   # Reads as an action.
-        label, kind = chosen_tools.chip(choice)
-        view.text(view.elide(label, chip_width - 30, 12), x + 10, y + 23, 12)
-        view.text(view.elide(iface_(kind), chip_width - 20, ui_tokens.TYPE_MICRO), x + 10, y + 8, ui_tokens.TYPE_MICRO,
-                  ui_tokens.TEAL)
-        view.icon("close", x + chip_width - 12, y + 25)
-        state["hits"].append(((x + chip_width - 26, y + 13, 26, 27), "remove_chosen", offset))
-        canvas_controls.label(state, "remove_chosen", offset, LABELS["remove_chosen"])
+        chip_height = geometry.get("chip_height", attachment_rows * chat_layout.CHIP_PITCH)
+        _draw_field(view, state, controller, composer_bottom, composer_height, line, draft, draft_lines,
+                    size, line_height, width, chip_height, waiting, geometry)
+    composer_chips.draw(view, state, controller, geometry, composer_height, width, attachment_rows)
     state["add_bottom"] = composer_bottom + composer_height + 8   # The + menu opens above the composer.
     options = clean_options(controller.state.get("options"))
     model = selected_model(controller)
@@ -300,7 +246,6 @@ def draw(state, ui, controller, *, geometry, composer_bottom, composer_height, l
     # During a turn a typed message has its own send arrow beside Stop: steered in, or queued (chat_pending).
     hold_send = controller.busy and bool(draft.strip() or controller.attachments) and controller.voice is None
     show_mic = show_mic and not hold_send   # Voice can't start during a turn; the arrow takes its place.
-    chip_right = (geometry["mic_x"] if show_mic or hold_send else geometry["send_x"] - 10) - 24
     show_chip = bool(connected or ui.ready_connections())  # With nothing connected, the Connect card replaces it.
     label_approval = {"ASK": n_("Ask for approval"), "READ_ONLY": n_("Read only"), "AUTO_BOUNDED": n_("Approve for me")}[options["approval"]]
     if options.get("planning"):   # Plan mode is Read only with its own name (plan_mode.rst).
@@ -310,44 +255,93 @@ def draw(state, ui, controller, *, geometry, composer_bottom, composer_height, l
     elif controller.always_allow_scripts:   # Auto with the person's Always allow scripts: say scripts run unasked.
         label_approval = n_("Approve for me · scripts allowed")
     full_label = label
-    approval_text, model_width, label = footer_fit(view, iface_(label_approval), label, short_label, label_inset,
-                                                   chip_right, show_chip)
-    model_x = chip_right - model_width
+    lead = geometry["plus_x"] - 36   # How far a narrow chat moved + (and the approval control) toward its edge.
+    voice_active = controller.voice is not None or controller.status == "Starting voice"
+    wanted_mic, wanted_hold, fit = show_mic, hold_send, None
+    # The voice slot (the mic, or a turn's steer arrow) folds before the chip. Where no third button fits between +
+    # and Send (``chat_layout.slot_fits``), it folds at once, and End voice takes Send's place while voice is on (Send
+    # returns when it ends); nothing is ever drawn over + or Send (2.2.0 review C-M1).
+    slot_room = chat_layout.slot_fits(geometry)
+    places, slot_folded = chat_layout.kept_controls(geometry, voice_active, show_mic, hold_send)
+    end_in_send = "send" not in places   # End voice in Send's place.
+    for voice in ((slot_room,) if voice_active else (True, False) if (show_mic or hold_send) and slot_room else (False,)):
+        chip_right = (geometry["mic_x"] if voice else geometry["send_x"] - 10) - 24
+        fit = footer_fit(view, iface_(label_approval), label, short_label, label_inset, chip_right, show_chip, lead=lead,
+                         compact=compact_name(model))
+        if fit[2] or not show_chip:
+            break
+    approval_text, approval_shown, model_width, label = fit
+    show_mic, hold_send = show_mic and voice, hold_send and voice
+    # The voice slot folds where it has no room (``kept_controls``' list) or the chip needed its room (the loop above).
+    chip_took_slot = slot_room and not voice_active and not voice
+    # The shown names first, apart from the control keys: the extractor reads literals beside an iface_ call as text.
+    approval_name, voice_name = iface_(label_approval), iface_(LABELS["voice"])
+    send_name = draft.strip() or iface_(LABELS["send"])   # A turn's typed message.
+    folded = [(control, shown) for control, shown, gone in (
+        ("approval", approval_name, not approval_shown),
+        ("voice", voice_name, "voice" in slot_folded or (wanted_mic and chip_took_slot)),
+        ("send", send_name, "send" in slot_folded or (wanted_hold and chip_took_slot)),
+        ("model", full_label, show_chip and not model_width)) if gone]
+    send_value = (state.get("rules_sheet") or {}).get("shown")   # The rules text drawn on this frame, if editing it.
+    state["composer_folded"] = tuple(folded)   # In the + menu instead (chat_destinations.folded_rows), in this order.
+    state["composer_send_value"] = send_value
     state["model_label"] = full_label  # For window fixtures: the model and effort, as chosen.
-    label = view.elide(label, model_width - label_inset - 14, 13)   # Whole unless even the icon alone leaves no room.
+    room = model_width - label_inset - 14   # Elided, down to the chip's glyph alone (its tooltip names the model).
+    label = view.elide(label, room, 13) if label and view.measure(label[:1] + "…", 13) <= room else ""
+    # For window fixtures: the widest the chip can be beside the approval icon alone, and its label's inset.
+    state["model_chip_room"], state["model_label_inset"] = chip_right - APPROVAL_ICON_END - lead - GAP - 4, label_inset
+    if model_width and not label:   # Its glyph alone: the chip hugs it (an empty capsule reads as a broken control).
+        model_width = chip_glyph(label_inset)
+    model_x = chip_right - model_width
+    state["model_label_shown"] = label   # For window fixtures: what the chip draws.
     cy = geometry["toolbar_y"]
+    plus = (geometry["plus_x"] - 14, cy - 14, 28, 28)
     view.icon("plus", geometry["plus_x"], cy, ui_tokens.TEXT)
-    state["hits"].append(((23, cy - 14, 28, 28), "attach", None))
+    state["hits"].append((plus, "attach", None))
     canvas_controls.label(state, "attach", None, LABELS["attach"])
-    view.icon("approval", geometry["approval_x"] + 5, cy, ui_tokens.MUTED)
-    if approval_text:
-        view.text(approval_text, APPROVAL_TEXT_X, cy - 5, 13, ui_tokens.MUTED)
-    # The control is its icon and its label: hover and focus outline what is drawn, never the empty run up to the
-    # model chip (1.0.5 review: a ~470 px outline around a ~100 px label).
-    approval_hit = APPROVAL_TEXT_X - 59 + (view.measure(approval_text, 13) + 10 if approval_text else 0)
-    state["hits"].append(((59, cy - 14, approval_hit, 28), "approval", None))
-    state["approval_anchor"] = (59, cy - 14, approval_hit, 28)   # Its Approvals popover opens above it (chat_view).
-    if not approval_text:   # Its icon alone in a narrow chat: the tooltip names the mode.
-        canvas_controls.label(state, "approval", None, label_approval)
-    state["picker_anchor"] = (model_x - 4, cy - 14, model_width + 10, 28)
-    if show_chip:
+    state["approval_anchor"] = plus   # Folded into the + menu: its Approvals popover opens above + (chat_view).
+    if approval_shown:
+        view.icon("approval", geometry["approval_x"] + 5, cy, ui_tokens.MUTED)
+        if approval_text:
+            view.text(approval_text, APPROVAL_TEXT_X + lead, cy - 5, 13, ui_tokens.MUTED)
+        # The control is its icon and its label: hover and focus outline what is drawn, never the empty run up to the
+        # model chip (1.0.5 review: a ~470 px outline around a ~100 px label).
+        approval_hit = APPROVAL_TEXT_X - 59 + (view.measure(approval_text, 13) + 10 if approval_text else 0)
+        state["hits"].append(((59 + lead, cy - 14, approval_hit, 28), "approval", None))
+        state["approval_anchor"] = (59 + lead, cy - 14, approval_hit, 28)   # Its Approvals popover opens above it.
+        if not approval_text:   # Its icon alone in a narrow chat: the tooltip names the mode.
+            canvas_controls.label(state, "approval", None, label_approval)
+    state["picker_anchor"] = (model_x - 4, cy - 14, model_width + 10, 28) if model_width else plus
+    if show_chip and model_width:
         view.shape(*state["picker_anchor"], ui_tokens.HIGHLIGHT, 14)
         if fast_supported:
             view.icon("fast", model_x + 7, cy, ui_tokens.TEAL if options["fast"] else ui_tokens.TEXT)
             state["hits"].append(((model_x - 4, cy - 14, 25, 28), "fast", None))
             canvas_controls.label(state, "fast", None, LABELS["fast_on" if options["fast"] else "fast_off"])
-        view.text(label, model_x + label_inset, cy - 5, 13, ui_tokens.MUTED)
-        view.icon("chevron", model_x + model_width - 4, cy, ui_tokens.MUTED)
+        if label:
+            view.text(label, model_x + label_inset, cy - 5, 13, ui_tokens.MUTED)
+        if label:
+            view.icon("chevron", model_x + model_width - 4, cy, ui_tokens.MUTED)
+        else:   # No room for a letter: the model's spark, the chevron its badge (uiux CW-8: a bare "⌄" read as expand).
+            mark = model_x + model_width - 8   # Centred in the outline; beside Fast's icon where the model offers Fast.
+            view.icon("model", mark, cy + 1, ui_tokens.MUTED)
+            view.shape(mark + 3, cy - 10, 9, 7, ui_tokens.RAISED, 3.5)
+            view.icon("chevron", mark + 7.5, cy - 6.5, ui_tokens.TEXT)
         state["hits"].append((state["picker_anchor"], "model", None))
-    voice_active = controller.voice is not None or controller.status == "Starting voice"
+        if label != full_label:   # Shortened or its glyph alone: the tooltip (and accessible name) is the whole name.
+            canvas_controls.label(state, "model", None, full_label)
     if show_mic or voice_active:
-        view.icon("mic", geometry["mic_x"], cy, ui_tokens.RECORDING if voice_active else ui_tokens.TEXT)
-        state["hits"].append(((geometry["mic_x"] - 14, cy - 14, 28, 28), "voice", None))
+        mx = places.get("voice", geometry["mic_x"])
+        view.icon("mic", mx, cy, ui_tokens.RECORDING if voice_active else ui_tokens.TEXT)
+        state["hits"].append(((mx - 14, cy - 14, 28, 28), "voice", None))
         canvas_controls.label(state, "voice", None, LABELS["voice_active" if voice_active else "voice"])
+    if end_in_send:   # Dictating in a chat with room for two buttons: End voice is in Send's place.
+        return
     if hold_send:
         view.shape(geometry["mic_x"] - 14, cy - 14, 28, 28, view.TEXT, 14)
         view.icon("arrow", geometry["mic_x"], cy, view.BG)
-        state["hits"].append(((geometry["mic_x"] - 14, cy - 14, 28, 28), "send", (state.get("rules_sheet") or {}).get("shown")))
+        state["hits"].append(((geometry["mic_x"] - 14, cy - 14, 28, 28), "send", send_value))
+        canvas_controls.label(state, "send", None, LABELS["send"])
     enabled = bool(draft.strip() or controller.attachments or controller.busy)
     sx = geometry["send_x"]
     view.shape(sx - 14, cy - 14, 28, 28, ui_tokens.TEXT if enabled else ui_tokens.CONTROL_OFF, 14)
@@ -355,39 +349,67 @@ def draw(state, ui, controller, *, geometry, composer_bottom, composer_height, l
         view.shape(sx - 4, cy - 4, 8, 8, ui_tokens.CANVAS, 2)
     else:
         view.icon("arrow", sx, cy, ui_tokens.CANVAS if enabled else ui_tokens.MUTED)
-    send_value = (state.get("rules_sheet") or {}).get("shown")   # While the Rules page is open: the text it saves.
     state["hits"].append(((sx - 14, cy - 14, 28, 28), *(("stop" if controller.busy else "send", send_value) if enabled else (canvas_controls.DISABLED, canvas_controls.SEND_EMPTY))))
     if enabled:
         action = "stop" if controller.busy else "send"
         canvas_controls.label(state, action, None, LABELS[action])
 
 
-def footer_fit(view, approval, label, short_label, label_inset, chip_right, show_chip, gap=GAP):
-    """The toolbar's room in a narrow chat: (approval text or "", model chip width, model label).
+def _draw_field(view, state, controller, composer_bottom, composer_height, line, draft, draft_lines, size,
+                line_height, width, chip_height, waiting, geometry):
+    """Place the scrollable draft or its hint between the chips and the toolbar."""
+    from . import composer_ime
+    caret = composer_ime.caret(state, line) if line else 0   # Inside a composition while an input method composes.
+    from .composer_input import adopt, keep
+    adopt(state, controller.state["id"])   # This chat's own scroll, from its first frame in this area.
+    # The row the caret is drawn on: the earlier one at a wrap inside a word when the caret is upstream there.
+    upstream = state.get("composer_upstream") == (draft, caret)
+    caret_row = composer_edit.caret_row(draft_lines, caret, upstream)
+    total = len(draft_lines) if draft else 0
+    # Its own scroll: the caret's row only when the caret or the draft changed (composer_scroll; 1.0.9 report).
+    first = composer_scroll.shown_first(state, draft_lines if draft else (), caret_row, (draft, caret, upstream),
+                                        (width, size, view._scale))
+    keep(state, controller.state["id"])   # As drawn here: another area showing this chat later starts from it.
+    field_top = composer_bottom + composer_height - chip_height
+    tight = geometry.get("tight_field")
+    field_bottom = composer_chips.tray_bottom(geometry) if tight else composer_bottom + 48
+    start_y = field_top - line_height - (0 if tight else 13)
+    state["composer"] = (24, field_bottom, width - 48, field_top - 2 - field_bottom)
+    rows = composer_scroll.cap(state)
+    composer_scroll.place(state, (TEXT_RECT, start_y - (rows - 1) * line_height - 3, width - 2 * TEXT_RECT,
+                                  rows * line_height),
+                          start_y, line_height, total)
+    state["draft_rows"] = [(value, offset, start_y - i * line_height)
+                           for i, (value, offset) in enumerate(draft_lines[first:first + rows])]
+    state["draft_lines"], state["font_size"] = draft_lines, size
+    if not draft:
+        state["hint"] = hint(controller)   # What a GUI check reads: the hint and its rows as drawn.
+        state["hint_rows"] = hint_rows(state["hint"], width, size, view.wrap, view._font, composer_scroll.cap(state))
+        state["hint_width"] = hint_width(width)   # The rows' width, so a check knows what this chat could hold.
+        for index, row in enumerate(state["hint_rows"]):
+            view.text(row, DRAFT_LEFT, start_y - index * line_height, size,
+                      ui_tokens.DISABLED_TEXT if waiting else ui_tokens.MUTED)
+    else:
+        with canvas_rtl.unmirrored():
+            _draw_draft(view, state, size, line_height, width)
+            composer_ime.draw_marks(view, state, size, line_height)
+            composer_scroll.draw_bar(view, state)   # With the text: a left-to-right field in every language.
+    state["text_scale"] = view._scale  # The draft is measured, clicked and drawn at this one scale (view.measure).
+    caret_shown = first <= caret_row < first + rows   # Scrolled away from it: no caret drawn over another row.
+    if line and not waiting and state.get("focused", True) and time.monotonic() % 1 < 0.5 and caret_shown:
+        value, offset = draft_lines[caret_row]
+        x = column_x(value, caret - offset, size)
+        y = start_y - (caret_row - first) * line_height
+        with canvas_rtl.unmirrored():
+            view.shape(x, y - 3, 1, line_height - 3, ui_tokens.TEXT)
+    if line:   # The input method's candidate window at the caret, blinking or not (its row, scrolled away).
+        value, offset = draft_lines[caret_row] if caret_shown and draft_lines else ("", caret)
+        composer_ime.place(state, column_x(value, caret - offset, size) if caret_shown else DRAFT_LEFT,
+                           start_y - ((caret_row - first) * line_height if caret_shown else 0) - 3, line_height - 3,
+                           not waiting)
 
-    Nothing is ellipsized while it can be avoided: the model chip names the model whole (dropping its effort first,
-    then a trailing parenthesised qualifier such as "(recommended)"; the model list keeps the full name),
-    and the approval mode keeps its label only where it fits beside the chip; otherwise its icon stands alone (its
-    popover names the mode). Only when even the icon alone leaves too little room is the model label elided.
-    1.0.5 review: a 260 px chat drew "Approve …" and "Defau…" beside each other.
-    """
-    def natural(value):
-        return view.measure(value, 13) + label_inset + 23
 
-    def chip(value):
-        return min(CHIP_MAX, natural(value)) if show_chip else 0
-    plain = re.sub(r"\s*\([^()]*\)$", "", short_label) or short_label   # A trailing qualifier ("(recommended)") goes last.
-    labels = list(dict.fromkeys((label, short_label, plain)))
-    labels.sort(key=lambda value: natural(value) > CHIP_MAX)   # A label the widest chip holds whole comes first.
-    approval_end = APPROVAL_TEXT_X + view.measure(approval, 13)
-    for left_edge, text in ((approval_end, approval), (APPROVAL_ICON_END, "")):
-        for value in labels:
-            if left_edge <= (chip_right - chip(value) - 4 - gap if show_chip else chip_right):
-                return text, chip(value), value
-    return "", max(60, min(chip(label), chip_right - APPROVAL_ICON_END - gap - 4)) if show_chip else 0, label
-
-
-def _draw_draft(view, state, size, line_height):
+def _draw_draft(view, state, size, line_height, width):
     """The typed text and its selection, as laid out (never shaped or mirrored: the caret follows the characters)."""
     for value, offset, y in state["draft_rows"]:
         selected = None if state.get("composer_ime_shown") else state.get("selection")   # A composition takes its place.
@@ -395,5 +417,8 @@ def _draw_draft(view, state, size, line_height):
             begin, end = max(offset, selected[0]), min(offset + len(value), selected[1])
             if end > begin:
                 left = column_x(value, begin - offset, size)
-                view.shape(left, y - 3, column_x(value, end - offset, size) - left, line_height, ui_tokens.SELECTION)
+                # An exact-fit wrap may consume a separator beyond the drawn row's width.
+                right = min(column_x(value, end - offset, size), DRAFT_LEFT + hint_width(width))
+                if right > left:
+                    view.shape(left, y - 3, right - left, line_height, ui_tokens.SELECTION)
         view.text(value.rstrip(), DRAFT_LEFT, y, size, shaped=False)

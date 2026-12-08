@@ -20,4 +20,10 @@ bool button_label_is_multiline(const Button *button);
  */
 void label_multiline_wrap_lines(ButtonLabel *button, int icon_pad);
 
+/**
+ * Angelo: wrap a multiline label's cached text again with the current font, keeping its width. A
+ * layout that is not rebuilt (a retained popup) still paints from the cache after a font reload.
+ */
+void label_multiline_rewrap(ButtonLabel &button);
+
 }  // namespace blender::ui

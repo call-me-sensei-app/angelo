@@ -146,6 +146,10 @@ class PathTraceWorkGPU : public PathTraceWork {
   /* Temporary buffer to get an array of queued path for a particular kernel. */
   device_vector<int> queued_paths_;
   device_vector<int> num_queued_paths_;
+  device_vector<uint> adaptive_num_active_pixels_;
+
+  /* Tracks whether adaptive sampling convergence checks have run since buffer zeroing. */
+  bool adaptive_sampling_has_converged_ = true;
 
   /* Temporary buffer for passing work tiles to kernel. */
   device_vector<KernelWorkTile> work_tiles_;
@@ -161,7 +165,11 @@ class PathTraceWorkGPU : public PathTraceWork {
   bool interop_use_ = false;
 
   /* Number of partitions to sort state indices into prior to material sort. */
-  int num_sort_partitions_;
+  int num_sort_partitions_ = 1;
+
+  /* Snapshot of whether local atomic shader sorting is active for the currently allocated sort
+   * buffers, preventing dispatch/allocation mismatches if process debug flags change mid-render. */
+  bool use_local_atomic_sort_ = false;
 
   /* Maximum number of concurrent integrator states. */
   int max_num_paths_;

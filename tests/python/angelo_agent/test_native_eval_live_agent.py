@@ -188,8 +188,17 @@ class IsolationTests(unittest.TestCase):
                                                         allow_api_key=True)
             self.assertEqual(eval_live_agent.isolated_connection(dedicated, kimi["id"], Path(directory) / "b",
                                                                  allow_api_key=True)["mode"], "kimi_api")
-        self.assertFalse(any(provider_registry.plan_terms(mode) for mode in provider_registry.SPECS),
-                         "no flat-plan spec exists yet")
+            # Real shipped flat-rate coding-plan connections are always refused, even with --allow-api-key-connection.
+            for provider, expected_mode in (("MINIMAX", "minimax_plan"), ("KIMI", "kimi_code_plan")):
+                plan_dir = Path(directory) / expected_mode
+                record = ConnectionStore(plan_dir).add(provider, "SUBSCRIPTION")
+                self.assertEqual(record["mode"], expected_mode)
+                with self.assertRaisesRegex(eval_live_agent.Refusal, "pay-per-token"):
+                    eval_live_agent.isolated_connection(plan_dir, record["id"], Path(directory) / (expected_mode + "-out"),
+                                                        allow_api_key=True)
+        # Shipped plan-terms specs: Gemini subscription, MiniMax M Plan, and Kimi Code.
+        self.assertEqual({mode for mode in provider_registry.SPECS if provider_registry.plan_terms(mode)},
+                         {"gemini_subscription", "minimax_plan", "kimi_code_plan"})
 
     def test_trial_environment_isolates_every_state_location(self):
         args = eval_live_agent.parse(["--authorize-billed-runs", "--connection-id", CONNECTION, "--model", "m"])
@@ -486,8 +495,8 @@ def record(task, kind, start="warm", status="completed", total=None, verified=No
     phases = {key: value for key, value in (("total_ms", total), ("first_verified_result_ms", verified)) if value is not None}
     entry = {"task": task, "kind": kind, "host_check_passed": passed, "status": status,
              "receipt": {"status": status, "runtime_start": start, "phases": phases}}
-    if accept is not None:
-        entry["accept"] = {"accept_to_commit_ms": accept}
+    if accept is not None:   # as eval_live_agent_session.on_accepting writes it: the time and the commit's receipt
+        entry["accept"] = {"accepted": True, "accept_to_commit_ms": accept, "receipt": {"status": "completed"}}
     return entry
 
 

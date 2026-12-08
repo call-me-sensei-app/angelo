@@ -7,6 +7,8 @@
  */
 
 #include <cctype>
+#include <cfloat>
+#include <climits>
 #include <cstdlib>
 
 #include "RNA_define.hh"
@@ -71,6 +73,7 @@ const EnumPropertyItem rna_enum_window_cursor_items[] = {
 
 #  include "AS_remote_library.hh"
 
+#  include "DNA_theme_types.h"
 #  include "DNA_userdef_types.h"
 
 #  include "ED_geometry.hh"
@@ -79,6 +82,7 @@ const EnumPropertyItem rna_enum_window_cursor_items[] = {
 #  include "BLI_listbase.hh"
 #  include "BLI_string.hh"
 #  include "BLI_string_utf8.hh"
+#  include "BLI_threads.hh"
 
 #  include "BKE_angelo_legacy_names.hh"
 #  include "BKE_context.hh"
@@ -86,10 +90,12 @@ const EnumPropertyItem rna_enum_window_cursor_items[] = {
 #  include "BKE_main.hh"
 #  include "BKE_report.hh"
 #  include "BKE_undo_system.hh"
+#  include "BKE_wm_runtime.hh"
 
 #  include "UI_interface_c.hh"
 
 #  include "WM_types.hh"
+#  include "wm_window.hh"
 
 namespace blender {
 
@@ -762,7 +768,9 @@ static wmEvent *rna_Window_event_add_simulate(wmWindow *win,
                                               bool ctrl,
                                               bool alt,
                                               bool oskey,
-                                              bool hyper)
+                                              bool hyper,
+                                              bool cursor_inactive,
+                                              bool use_native_queue)
 {
   if ((G.f & G_FLAG_EVENT_SIMULATE) == 0) {
     BKE_report(reports, RPT_ERROR, "Not running with '--enable-event-simulate' enabled");
@@ -804,7 +812,7 @@ static wmEvent *rna_Window_event_add_simulate(wmWindow *win,
   wmEvent e = *win->runtime->eventstate;
   e.type = wmEventType(type);
   e.val = value;
-  e.flag = eWM_EventFlag(0);
+  e.flag = ISMOUSE_MOTION(type) && cursor_inactive ? WM_EVENT_CURSOR_INACTIVE : eWM_EventFlag(0);
   e.xy[0] = x;
   e.xy[1] = y;
 
@@ -833,7 +841,7 @@ static wmEvent *rna_Window_event_add_simulate(wmWindow *win,
   /* Until we expose setting tablet values here. */
   WM_event_tablet_data_default_set(&e.tablet);
 
-  return WM_event_add_simulate(win, &e);
+  return WM_event_add_simulate(win, &e, use_native_queue);
 }
 
 /* Angelo: a script's own text field and the window's input method
@@ -855,6 +863,60 @@ static void rna_Window_ime_detach(wmWindow *win)
 #  else
   UNUSED_VARS(win);
 #  endif
+}
+
+/* Angelo: the window's own tooltip for a control a script draws (#WM_tooltip_script_request). */
+static bool rna_Window_tooltip_request(
+    wmWindow *win, bContext *C, const char *text, const int rect[4], const bool immediate)
+{
+  return WM_tooltip_script_request(C, win, text, rect, immediate);
+}
+
+/* Lets a canvas break logical text with the window tooltip's own font before shaping each row. */
+static void rna_Window_tooltip_measure(wmWindow *win, bContext *C, const char *text, float r_widths[2])
+{
+  r_widths[0] = r_widths[1] = 0.0f;
+  if (!BLI_thread_is_main() || G.background || CTX_wm_window(C) != win) {
+    return;
+  }
+  const wmWindowManager *wm = CTX_wm_manager(C);
+  const ARegion *region = CTX_wm_region(C);
+  if (wm != nullptr && wm->runtime->windrawable == win && region != nullptr &&
+      win->runtime->script_tip_draw_region == region)
+  {
+    ui::tooltip_measure_text(*win, text, r_widths);
+  }
+}
+
+static void rna_Window_tooltip_font_style(wmWindow * /*win*/, float r_style[6])
+{
+  const uiStyle *style = BLI_thread_is_main() ? ui::style_get() : nullptr;
+  r_style[0] = style ? style->tooltip.points : 0.0f;
+  r_style[1] = style ? float(style->tooltip.character_weight) : 0.0f;
+  r_style[2] = style ? float(style->tooltip.uifont_id) : 0.0f;
+  r_style[3] = style ? float(style->tooltip.bold) : 0.0f;
+  r_style[4] = style ? float(style->tooltip.italic) : 0.0f;
+  /* The font reload revision: rows a script prepared under an older font are stale even when
+   * the style fields match (a font file replaced and reloaded at the same path). Wrapped to stay
+   * exact in a float. */
+  r_style[5] = style ? float(WM_tooltip_font_revision() & 0xFFFFFF) : 0.0f;
+}
+
+static bool rna_Window_tooltip_resize_simulate(wmWindow *win, const int width, const int height)
+{
+  if (!BLI_thread_is_main() || (G.f & G_FLAG_EVENT_SIMULATE) == 0 || G.background ||
+      win->runtime == nullptr || win->runtime->ghostwin == nullptr)
+  {
+    return false;
+  }
+  return wm_window_set_size(win, width, height);
+}
+
+static void rna_Window_tooltip_rect(wmWindow *win, int r_rect[4])
+{
+  if (!WM_tooltip_rect(win, r_rect)) {
+    r_rect[0] = r_rect[1] = r_rect[2] = r_rect[3] = 0;
+  }
 }
 
 static void rna_Window_ime_simulate(wmWindow *win,
@@ -892,6 +954,12 @@ static void rna_Window_ime_simulate(wmWindow *win,
 static Scene *rna_Window_find_playing_scene(wmWindow *win, const bool scrub)
 {
   return ED_screen_find_playing_scene(WM_window_get_active_screen(win), scrub);
+}
+
+/* Angelo: raise an already-open window in place (restoring if minimized) without replacing it. */
+static bool rna_Window_angelo_raise(wmWindow *win)
+{
+  return WM_window_raise(win);
 }
 
 static wmWindow *rna_Windows_find_playing(wmWindowManager *wm, const bool scrub)
@@ -1076,6 +1144,103 @@ void RNA_api_window(StructRNA *srna)
   RNA_def_function_ui_description(
       func, "End the input method session ime_attach began, when it is still the window's");
 
+  /* Angelo: the window's own tooltip for a control a script draws (the asset shelf's empty state). */
+  func = RNA_def_function(srna, "tooltip_request", "rna_Window_tooltip_request");
+  RNA_def_function_flag(func, FUNC_USE_CONTEXT);
+  RNA_def_function_ui_description(
+      func,
+      "Show text in the window's own tooltip, beside a control the script draws at rect (x, y, "
+      "width, height in window device pixels) while the pointer is on it. Call on every draw while "
+      "the control is hovered to renew the request. Pointer exit, a press or window deactivation "
+      "closes the tooltip. Empty text with the same rect withdraws it. Draws each line as given");
+  parm = RNA_def_string(func, "text", nullptr, 0, "", "The tooltip's text, already translated");
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  parm = RNA_def_int_array(
+      func, "rect", 4, nullptr, INT_MIN, INT_MAX, "", "The control, in window device pixels", INT_MIN, INT_MAX);
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  RNA_def_boolean(func,
+                  "immediate",
+                  false,
+                  "",
+                  "Open at once: the script waited its own hover delay (otherwise the standard tooltip delay)");
+  parm = RNA_def_boolean(func,
+                         "accepted",
+                         false,
+                         "",
+                         "True when the window takes ownership of the request, including a queued or "
+                         "suppressed hover. False when refused, so the caller can draw its own tip");
+  RNA_def_function_return(func, parm);
+
+  func = RNA_def_function(srna, "tooltip_measure", "rna_Window_tooltip_measure");
+  RNA_def_function_flag(func, FUNC_USE_CONTEXT);
+  RNA_def_function_ui_description(
+      func, "Measure a visual row in the window tooltip font during the owning window's draw. "
+            "Returns two zeros outside that draw");
+  parm = RNA_def_string(func, "text", nullptr, 0, "", "The row in visual order");
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  parm = RNA_def_float_array(func,
+                             "widths",
+                             2,
+                             nullptr,
+                             0.0f,
+                             FLT_MAX,
+                             "",
+                             "Row width and usable row width in window device pixels",
+                             0.0f,
+                             FLT_MAX);
+  RNA_def_parameter_flags(parm, PROP_THICK_WRAP, ParameterFlag(0));
+  RNA_def_function_output(func, parm);
+
+  func = RNA_def_function(srna, "tooltip_rect", "rna_Window_tooltip_rect");
+  RNA_def_function_ui_description(
+      func, "Where the bubble of the window's open tooltip of any kind is drawn (its shadow left out)");
+  parm = RNA_def_int_array(func,
+                           "rect",
+                           4,
+                           nullptr,
+                           INT_MIN,
+                           INT_MAX,
+                           "",
+                           "x, y, width, height in window device pixels (all zero: no tooltip is open)",
+                           INT_MIN,
+                           INT_MAX);
+  RNA_def_parameter_flags(parm, PROP_THICK_WRAP, ParameterFlag(0));
+  RNA_def_function_output(func, parm);
+
+  func = RNA_def_function(srna, "tooltip_font_style", "rna_Window_tooltip_font_style");
+  RNA_def_function_ui_description(
+      func,
+      "Read the global tooltip font style on the main thread, including in background mode. "
+      "The sixth value is the font reload revision. Returns zeros off the main thread or when the "
+      "style is unavailable");
+  parm = RNA_def_float_array(func,
+                            "style",
+                            6,
+                            nullptr,
+                            -FLT_MAX,
+                            FLT_MAX,
+                            "",
+                            "Font size in points, character weight, UI font ID, bold and italic flags",
+                            -FLT_MAX,
+                            FLT_MAX);
+  RNA_def_parameter_flags(parm, PROP_THICK_WRAP, ParameterFlag(0));
+  RNA_def_function_output(func, parm);
+
+  /* Exercise real drawable changes without relying on platform-specific border dragging. */
+  func = RNA_def_function(srna, "tooltip_resize_simulate", "rna_Window_tooltip_resize_simulate");
+  RNA_def_function_ui_description(
+      func,
+      "Request a native window resize in client units on the main thread with "
+      "'--enable-event-simulate'. Returns False in background mode or without a native window");
+  parm = RNA_def_int(
+      func, "width", 1, 1, SHRT_MAX, "", "Client width in Window.width units", 1, SHRT_MAX);
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  parm = RNA_def_int(
+      func, "height", 1, 1, SHRT_MAX, "", "Client height in Window.height units", 1, SHRT_MAX);
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  RNA_def_function_return(
+      func, RNA_def_boolean(func, "accepted", false, "", "Whether the backend accepted the resize request"));
+
   static const EnumPropertyItem ime_phase_items[] = {
       {0, "START", 0, "Start", "A composition begins"},
       {1, "UPDATE", 0, "Update", "The composition changes, or text is committed (result)"},
@@ -1132,6 +1297,12 @@ void RNA_api_window(StructRNA *srna)
   RNA_def_boolean(func, "alt", false, "Alt", "");
   RNA_def_boolean(func, "oskey", false, "OS Key", "");
   RNA_def_boolean(func, "hyper", false, "Hyper", "");
+  RNA_def_boolean(func, "cursor_inactive", false, "", "");
+  RNA_def_boolean(func,
+                  "use_native_queue",
+                  false,
+                  "",
+                  "Coalesce mouse moves and set the window inactive when deactivation is enqueued");
   parm = RNA_def_pointer(func, "event", "Event", "Item", "Added key map item");
   RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
   RNA_def_function_return(func, parm);
@@ -1140,6 +1311,15 @@ void RNA_api_window(StructRNA *srna)
   RNA_def_boolean(
       func, "scrub", false, "Scrubbing", "Check if time in the scene is being scrubbed");
   parm = RNA_def_pointer(func, "scene", "Scene", "Scene", "Scene that is currently playing");
+  RNA_def_function_return(func, parm);
+
+  /* Angelo: raise an already-open window in place without replacing it. */
+  func = RNA_def_function(srna, "angelo_raise", "rna_Window_angelo_raise");
+  RNA_def_function_ui_description(
+      func,
+      "Restore the window if minimized and raise it to the front in place without replacing it");
+  parm = RNA_def_boolean(
+      func, "raised", false, "", "Whether the native window raise request succeeded");
   RNA_def_function_return(func, parm);
 }
 

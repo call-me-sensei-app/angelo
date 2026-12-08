@@ -36,6 +36,7 @@ set(LIB
   PRIVATE bf::depsgraph
   PRIVATE bf::dna
   PRIVATE bf::draw
+  PRIVATE bf::geometry
   bf_editor_uvedit
   PRIVATE bf::gpu
   PRIVATE bf::imbuf

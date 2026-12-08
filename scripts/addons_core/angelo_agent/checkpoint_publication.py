@@ -271,6 +271,7 @@ class CheckpointPublicationMixin:
                     or resource.finish_attempted):
                 raise ValueError("Capture completion is unavailable or was already attempted")
             resource.finish_attempted = True
+            marked_pending_pack = False
             try:
                 facts = capture_api._native_facts(capture, self)
                 if facts["post_state"] not in {"complete", "failed"}:
@@ -319,6 +320,13 @@ class CheckpointPublicationMixin:
                             clean["component_seal"] = seal_identity(self._binding.root, clean, base.st_size,
                                                                     base.st_mtime_ns, base.st_ino)
                         clean = capture_api.validate_transition(current, clean, kind="no_runtime")
+                        # Persist pending-pack intent atomically with READY publication in the same
+                        # profile transaction only when a packing worker runs for this profile, so
+                        # headless captures never publish or strand a pending-pack marker.
+                        from . import checkpoint_pack_pending, snapshot_service
+                        if snapshot_service.running(self._binding.root):
+                            checkpoint_pack_pending.mark(self._binding.root, self._binding.session_id, self.capture_id)
+                            marked_pending_pack = True
                     capture_api._write_json(resource.folder, "checkpoint.json", clean)
                     capture_api.assert_directory_identity(self._binding.path, resource.folder)
                     if clean.get("capture_validation") == "INVALID":
@@ -328,4 +336,8 @@ class CheckpointPublicationMixin:
                 return clean
             except BaseException:
                 resource.failed = True
+                if marked_pending_pack:
+                    from . import checkpoint_pack_pending
+                    checkpoint_pack_pending.clear(self._binding.root, self._binding.session_id, self.capture_id,
+                                                  ignore_errors=True)
                 raise

@@ -268,10 +268,13 @@ float noise_scale4(float result)
 
 float snoise(float p)
 {
-  float precision_correction = 0.5f * float(abs(p) >= 1000000.0f);
-  /* Repeat Perlin noise texture every 100000.0 on each axis to prevent floating point
-   * representation issues. */
-  p = compatible_mod(p, 100000.0f) + precision_correction;
+  /* `compatible_mod(p, 100000.0f)` is an exact no-op when `abs(p) < 100000.0f`. */
+  if (abs(p) >= 100000.0f) {
+    float precision_correction = 0.5f * float(abs(p) >= 1000000.0f);
+    /* Repeat Perlin noise texture every 100000.0 on each axis to prevent floating point
+     * representation issues. */
+    p = compatible_mod(p, 100000.0f) + precision_correction;
+  }
 
   return noise_scale1(noise_perlin(p));
 }
@@ -283,12 +286,14 @@ float noise(float p)
 
 float snoise(float2 p)
 {
-  float2 precision_correction = 0.5f * float2(float(abs(p.x) >= 1000000.0f),
-                                              float(abs(p.y) >= 1000000.0f));
-  /* Repeat Perlin noise texture every 100000.0 on each axis to prevent floating point
-   * representation issues. This causes discontinuities every 100000.0f, however at such scales
-   * this usually shouldn't be noticeable. */
-  p = compatible_mod(p, 100000.0f) + precision_correction;
+  if (any(greaterThanEqual(abs(p), float2(100000.0f)))) {
+    float2 precision_correction = 0.5f * float2(float(abs(p.x) >= 1000000.0f),
+                                                float(abs(p.y) >= 1000000.0f));
+    /* Repeat Perlin noise texture every 100000.0 on each axis to prevent floating point
+     * representation issues. This causes discontinuities every 100000.0f, however at such scales
+     * this usually shouldn't be noticeable. */
+    p = compatible_mod(p, 100000.0f) + precision_correction;
+  }
 
   return noise_scale2(noise_perlin(p));
 }
@@ -300,13 +305,15 @@ float noise(float2 p)
 
 float snoise(float3 p)
 {
-  float3 precision_correction = 0.5f * float3(float(abs(p.x) >= 1000000.0f),
-                                              float(abs(p.y) >= 1000000.0f),
-                                              float(abs(p.z) >= 1000000.0f));
-  /* Repeat Perlin noise texture every 100000.0 on each axis to prevent floating point
-   * representation issues. This causes discontinuities every 100000.0f, however at such scales
-   * this usually shouldn't be noticeable. */
-  p = compatible_mod(p, 100000.0f) + precision_correction;
+  if (any(greaterThanEqual(abs(p), float3(100000.0f)))) {
+    float3 precision_correction = 0.5f * float3(float(abs(p.x) >= 1000000.0f),
+                                                float(abs(p.y) >= 1000000.0f),
+                                                float(abs(p.z) >= 1000000.0f));
+    /* Repeat Perlin noise texture every 100000.0 on each axis to prevent floating point
+     * representation issues. This causes discontinuities every 100000.0f, however at such scales
+     * this usually shouldn't be noticeable. */
+    p = compatible_mod(p, 100000.0f) + precision_correction;
+  }
 
   return noise_scale3(noise_perlin(p));
 }
@@ -318,14 +325,16 @@ float noise(float3 p)
 
 float snoise(float4 p)
 {
-  float4 precision_correction = 0.5f * float4(float(abs(p.x) >= 1000000.0f),
-                                              float(abs(p.y) >= 1000000.0f),
-                                              float(abs(p.z) >= 1000000.0f),
-                                              float(abs(p.w) >= 1000000.0f));
-  /* Repeat Perlin noise texture every 100000.0 on each axis to prevent floating point
-   * representation issues. This causes discontinuities every 100000.0f, however at such scales
-   * this usually shouldn't be noticeable. */
-  p = compatible_mod(p, 100000.0f) + precision_correction;
+  if (any(greaterThanEqual(abs(p), float4(100000.0f)))) {
+    float4 precision_correction = 0.5f * float4(float(abs(p.x) >= 1000000.0f),
+                                                float(abs(p.y) >= 1000000.0f),
+                                                float(abs(p.z) >= 1000000.0f),
+                                                float(abs(p.w) >= 1000000.0f));
+    /* Repeat Perlin noise texture every 100000.0 on each axis to prevent floating point
+     * representation issues. This causes discontinuities every 100000.0f, however at such scales
+     * this usually shouldn't be noticeable. */
+    p = compatible_mod(p, 100000.0f) + precision_correction;
+  }
 
   return noise_scale4(noise_perlin(p));
 }

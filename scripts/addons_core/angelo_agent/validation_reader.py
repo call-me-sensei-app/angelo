@@ -168,6 +168,12 @@ class ValidationReader:
         if nv + ne + nf + nl > MAX_MESH_ELEMENTS:
             raise Inconclusive("Base mesh corner density exceeds deterministic verification limits")
         self.spend(nv + ne + nf + nl)
+        from . import validation_mesh_fast as fast
+        if fast.supports_foreach(data, loops):
+            fast_result = fast.read_mesh_fast(data, nv, ne, nf, nl)
+            if fast_result is not None:
+                self.mesh_cache[key] = fast_result
+                return fast_result
         coordinates = [number_vector(v.co, 3) for v in data.vertices]
         edges = [tuple(e.vertices) for e in data.edges]
         faces = [tuple(p.vertices) for p in data.polygons]
@@ -201,6 +207,11 @@ class ValidationReader:
             return mesh["topology"]
         if not mesh["finite"] or mesh["invalid_indices"]:
             result = {"invalid_geometry": True}
+            mesh["topology"] = result
+            return result
+        if "_edges_np" in mesh:
+            from . import validation_mesh_fast as fast
+            result = fast.topology_fast(mesh)
             mesh["topology"] = result
             return result
         incidence = {}
@@ -259,6 +270,20 @@ class ValidationReader:
             self.dimension_cache[key] = self.evaluated_dimensions(obj, space)
             return self.dimension_cache[key]
         mesh = self.mesh(obj)
+        coords_np = mesh.get("_coords_np")
+        if coords_np is not None:
+            if not len(coords_np):
+                return [0.0, 0.0, 0.0]
+            if not mesh["finite"]:
+                return [math.nan] * 3
+            self.spend(len(coords_np))
+            matrix = self.world_matrix(obj)
+            if len(matrix) != 4 or not all(finite_values(row) for row in matrix):
+                return [math.nan] * 3
+            from . import validation_mesh_fast as fast
+            result = fast.dimensions_fast(coords_np, space, matrix, _object_axes_scaled)
+            self.dimension_cache[key] = result
+            return result
         if not mesh["coordinates"]:
             return [0.0, 0.0, 0.0]
         if not mesh["finite"]:
@@ -327,8 +352,16 @@ class ValidationReader:
         if key not in self.assignment_cache:
             mesh = self.mesh(obj)
             self.spend(mesh["face_count"])
+            polygons = mesh["data"].polygons
+            if hasattr(polygons, "foreach_get"):
+                try:
+                    from . import validation_mesh_fast as fast
+                    self.assignment_cache[key] = fast.material_assignments_fast(polygons, mesh["face_count"])
+                    return self.assignment_cache[key]
+                except (AttributeError, TypeError, RuntimeError):
+                    pass
             counts = {}
-            for polygon in mesh["data"].polygons:
+            for polygon in polygons:
                 index = polygon.material_index
                 counts[index] = counts.get(index, 0) + 1
             self.assignment_cache[key] = counts

@@ -145,7 +145,7 @@ def register():
     bpy.utils.register_class(ANGELO_OT_markup_picture)
     chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu, beside Attach.
         "markup", MENU_LABEL, MENU_WHY, glyph="markup", order=2, section=chat_destinations.ATTACH,
-        operator="angelo.markup_picture", placement="bar", owner="markup_ui"))
+        operator="angelo.markup_picture", placement="bar", owner="markup_ui", opens="tool"))
 
 
 def unregister():

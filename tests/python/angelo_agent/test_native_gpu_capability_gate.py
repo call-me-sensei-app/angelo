@@ -72,10 +72,11 @@ KNOWN_CREATORS = {
     # The GL backend's shader-compilation subprocess: started only by an initialized GPU module, in its own process.
     "source/blender/gpu/opengl/gl_compilation_subprocess.cc": 2,
 }
+# eevee_instance.cc's first-sample preview re-enable went with Wave 4's EEVEE Stage 2A (f6c6d5c56f7).
 KNOWN_ENABLERS = {
-    # Each enables the draw manager's context or a render's: without a GPU context both do nothing
-    # (draw_gpu_context.cc), and the GPU-drawn work behind them is gated above. Counted so a new caller is reviewed.
-    "source/blender/draw/engines/eevee/eevee_instance.cc": 1,
+    # Each enables the draw manager's context or a render's (draw_gpu_context.cc may first make one offscreen, behind
+    # WM_init_gpu_offscreen's gate), and the GPU-drawn work behind them is gated above. Counted so a new caller is
+    # reviewed.
     "source/blender/draw/engines/eevee/eevee_lightcache.cc": 2,
     "source/blender/draw/intern/draw_context.cc": 1,
     "source/blender/draw/intern/draw_gpu_context.cc": 1,
@@ -86,7 +87,10 @@ KNOWN_ENABLERS = {
     "source/blender/gpu/intern/gpu_viewport.cc": 1,
     "source/blender/render/intern/compositor.cc": 3,
     "source/blender/render/intern/engine.cc": 7,
-    "source/blender/sequencer/intern/cache/compositor_cache.cc": 1,
+    # Wave 2.5: both counted calls enable the main context on the main thread only (a worker thread uses its
+    # secondary context instead), after an evaluation that used the GPU: the destructor's cleanup, and
+    # recreate_if_needed's when the next evaluation switches from the GPU to the CPU.
+    "source/blender/sequencer/intern/cache/compositor_cache.cc": 2,
     "source/blender/sequencer/intern/render.cc": 1,
 }
 
@@ -168,7 +172,11 @@ class GpuCapabilityGate(unittest.TestCase):
         self.assertNotIn("GPU_backend_supported", gate)
         self.assertNotIn("BLI_thread_is_main", gate, "the answer must be the system's on every thread")
         start = body("source/blender/windowmanager/intern/wm_init_exit.cc", "WM_init_gpu_offscreen")
-        self.assertIn("gpu_init_mutex", start, "the on-demand start is serialized (a job thread may ask too)")
+        self.assertIsNotNone(start)
+        self.assertIn("wm_init_gpu_offscreen_ex(false)", start)
+        start_ex = body("source/blender/windowmanager/intern/wm_init_exit.cc", "wm_init_gpu_offscreen_ex")
+        self.assertIsNotNone(start_ex)
+        self.assertIn("gpu_init_mutex", start_ex, "the on-demand start is serialized (a job thread may ask too)")
 
     def test_every_entry_point_consults_it(self):
         for path, name, tokens, why in ENTRY_POINTS:

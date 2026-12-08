@@ -3,6 +3,7 @@
 """Copied-material group restoration reaches native transfer observations; no Blender."""
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+from suite_isolation import next_session_uid  # Stub session ids: never reused (suite_isolation).
 
 import importlib
 import sys
@@ -20,7 +21,7 @@ class Block(dict):
     def __init__(self, name, **markers):
         super().__init__(markers)
         self.name = name
-        self.session_uid = id(self)
+        self.session_uid = next_session_uid()
         self.nodes = []
 
     def as_pointer(self):
@@ -41,7 +42,8 @@ class MaterialTransferJoinTests(unittest.TestCase):
         tree.nodes = [node]
         material = Material("Copy")
         material.node_tree = tree
-        stage = SimpleNamespace(owned_ids=[material, tree, clone], context=SimpleNamespace(created_ids=[]))
+        # extras: every program stage has it (program_stages); Wave 4's Line Art detach reads it first.
+        stage = SimpleNamespace(owned_ids=[material, tree, clone], context=SimpleNamespace(created_ids=[]), extras={})
         bpy = SimpleNamespace(types=SimpleNamespace(Material=Material),
                               data=SimpleNamespace(node_groups=[live, clone], images=[]))
         mesh_helpers = SimpleNamespace(_mesh=None, _face_selection=None, _readback=None)
@@ -61,7 +63,7 @@ class MaterialTransferJoinTests(unittest.TestCase):
         self.assertIs(source, clone)
         self.assertIs(actual, live)
         self.assertEqual(reason, "nested_source_restored")
-        self.assertEqual(occurrence, "node_tree:%s/node:%s/node_tree" % (tree.as_pointer(), node.as_pointer()))
+        self.assertEqual(occurrence, "node_tree:%s/node:%s/node_tree" % (tree.session_uid, node.name))
 
     def test_changed_material_users_remain_a_classified_stale_refusal(self):
         staged, live = Block("Staged"), Block("Live")

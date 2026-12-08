@@ -115,4 +115,5 @@ def main():
     print(MARK + json.dumps({"file": written}), flush=True)
 
 
-main()
+if __name__ == "__main__":   # Run with --python by its parent; importing it runs nothing.
+    main()

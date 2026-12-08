@@ -331,7 +331,7 @@ class ProgramTests(unittest.TestCase):
         self.assertIsNone(self.writer.owner)
 
     def _hydration_failure(self, cause):
-        from angelo_agent.program_storage import _hydration_cleanup_error
+        from angelo_agent.program_cleanup import _hydration_cleanup_error
         cleanup = ProgramError("Native stage teardown failed; temporary data cleanup is pending", code="CLEANUP_FAILED")
         cleanup.cleanup_error, cleanup.cleanup_pending = str(cleanup), True
         cleanup.temporary_ids_remaining, cleanup.partial_changes_possible = 2, True
@@ -586,24 +586,25 @@ class ProgramTests(unittest.TestCase):
         job.cancel()
 
     def test_cleanup_ownership_survives_failure_and_never_claims_reused_ids(self):
-        from angelo_agent import program_storage as storage
+        from angelo_agent import program_cleanup as cleanup
         block = SimpleNamespace(session_uid=91, id_type='OBJECT')
         current = {123: block}
         def failing_remove(**_):
             raise RuntimeError('native cleanup unavailable')
         data = SimpleNamespace(batch_remove=failing_remove)
-        with patch.object(storage, '_main_ids', side_effect=lambda: dict(current)), patch.object(storage, '_bpy', return_value=SimpleNamespace(data=data)):
-            storage.retain_cleanup({123: (91, 'OBJECT')})
-            self.assertTrue(storage.cleanup_pending())
-            self.assertTrue(storage.has_pending_cleanup())
+        with patch.object(cleanup, '_main_ids', side_effect=lambda: {b.session_uid: b for b in current.values()}), \
+                patch.object(cleanup, '_bpy', return_value=SimpleNamespace(data=data)):
+            cleanup.retain_cleanup({91: 'OBJECT'})
+            self.assertTrue(cleanup.cleanup_pending())
+            self.assertTrue(cleanup.has_pending_cleanup())
             # A pointer reused by another Main ID is not owned by the residue.
             current[123] = SimpleNamespace(session_uid=92, id_type='OBJECT')
-            self.assertFalse(storage.cleanup_pending())
+            self.assertFalse(cleanup.cleanup_pending())
             self.assertIn(123, current)
-            storage.retain_cleanup({123: (92, 'OBJECT')})
+            cleanup.retain_cleanup({92: 'OBJECT'})
             data.batch_remove = lambda **_: current.clear()
-            self.assertFalse(storage.cleanup_pending())
-            self.assertFalse(storage.has_pending_cleanup())
+            self.assertFalse(cleanup.cleanup_pending())
+            self.assertFalse(cleanup.has_pending_cleanup())
 
     def test_opt_in_quanta_bound_cheap_actions_time_and_hydration_separately(self):
         class QuantumBackend(Backend):

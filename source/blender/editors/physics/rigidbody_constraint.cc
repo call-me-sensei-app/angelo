@@ -93,6 +93,16 @@ bool ED_rigidbody_constraint_add(
     rbw->constraints = BKE_collection_add(bmain, nullptr, "RigidBodyConstraints");
     id_us_plus(&rbw->constraints->id);
   }
+  /* Angelo: the constraints collection would be refused the object (it instances what shows that
+   * collection, a dependency cycle): refuse before it gets constraint settings no world holds. */
+  if (BKE_collection_object_cyclic_check(bmain, ob, rbw->constraints)) {
+    BKE_reportf(reports,
+                RPT_ERROR,
+                "Object '%s' instances what shows the Rigid Body Constraints collection, a "
+                "dependency cycle",
+                ob->id.name + 2);
+    return false;
+  }
   /* make rigidbody constraint settings */
   ob->rigidbody_constraint = BKE_rigidbody_create_constraint(scene, ob, type);
 

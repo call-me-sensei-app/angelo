@@ -73,11 +73,10 @@ def mesh_over_limits(mesh, limits):
     return ", ".join(over) or None
 
 
-def without_nulls(settings):
-    """Typed modifier ``settings`` without null members, at any depth: a null keeps a setting as leaving it out does
-    (Mirror's origin, Subdivision's adaptive settings), so both are one canonical program."""
+def without_nulls(settings, keep=()):
+    """Drop nulls that mean omission. Keep top-level settings whose typed contract uses null to clear a pointer."""
     return {key: without_nulls(value) if type(value) is dict else value for key, value in settings.items()
-            if value is not None}
+            if value is not None or key in keep}
 
 
 def adaptive_values(settings):

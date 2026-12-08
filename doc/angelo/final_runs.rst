@@ -444,6 +444,38 @@ cut short is set aside and run again (the harnesses' ``--resume`` and
 current trial; ``--stop-after-hours H`` starts no trial after ``H`` hours.
 ``--retry-failed`` tries again the steps a start problem stopped.
 
+A run never ends as finished when a step it counts as done sent no message:
+the last trial of a live-eval step whose record says ``messages_sent`` 0 (it
+stopped before its first message, for example a harness defect) measured
+nothing. ``run`` then prints ``NOTHING SENT`` with those steps, journals
+``nothing_sent`` and exits 6 (``final_runs.silent_steps``), whether the trial
+ran now or in an earlier run whose ``STATE.json`` the campaign resumed. Read
+the trials' ``run.log``, fix the cause, and start a new campaign (`One
+campaign per run`_).
+
+One campaign per run
+--------------------
+
+Resuming continues one run. A different run, such as the other arm of a
+before/after comparison on the same candidate or a run after a harness fix,
+gets its own campaign folder: another ``--output`` on a workstation, and on a
+Windows machine ``ANGELO_BENCH_CAMPAIGN=<name>`` (lowercase letters, digits and
+``-``, at most 48) on every ``bench`` request of that run. The machine's
+campaign folder is then ``campaign-msi-<sha12>-<name>`` instead of
+``campaign-msi-<sha12>`` (`What a machine holds`_), and so is its copy in the
+bucket. The name is written on every send, empty when unset, so an earlier
+request's never carries over; the release gates set none.
+
+A machine can keep a second sign-in in a store of its own beside
+``C:\angelo\bench\connections``, such as ``claude2-connections`` holding one
+Claude connection. A request uses it with
+``ANGELO_BENCH_CONNECTIONS=<name>-connections``, which is written on every
+send in the same way. Discovery and ``check-sign-in`` then ask only for the
+subscriptions the selected steps use. A named store that no ``-SignIn`` marker
+names is checked for the subscriptions it holds, by their CLIs' unbilled
+checks (``check-sign-in --stored-accounts``). When they pass, its
+``SIGNED-IN`` marker is written, and prep keeps it as it keeps any other.
+
 A campaign uses two connections, one Claude and one ChatGPT. A provider rate
 or usage limit (harness exit code 3) blocks that connection's steps for an
 hour while the other connection's steps continue. Inside each phase, steps
@@ -459,6 +491,17 @@ reached): its requests then run on, charged to the credits, and the journal's
 turn that completed while ``rateLimitReachedType`` was set on such an account
 is not limit evidence (``eval_provider_limits.codex_limit``). Claude Code has
 no such read.
+
+A provider that refuses the account before its first model request (a sign-in
+that expired, an auth error: the chat's connection or setup fails and the turn
+records no model request) leaves an invalid trial too, ``invalid:
+"provider_refused"``, never a failure: it is left out of every pass rate,
+counted in ``invalid_trials``, and the harness stops with exit code 7
+(``eval_provider_limits.REFUSED``). Its step is not finished, so it runs again,
+and ``run`` stops the whole campaign at once with exit code 7, printing
+``PROVIDER REFUSED on <machine>: the <account> account ...``: every later step on
+that account would be refused the same way. Sign the account in again, then
+run again.
 
 Commands
 ========
@@ -677,8 +720,85 @@ records every version and SHA-256 in ``C:\angelo\bench\state\facts.json``
   install into, and the install only provides the files to freeze. The
   frozen copy is byte-identical either way and runs from the bench's own
   folder, and the product is uninstalled again, so the install scope does
-  not change what is measured. Without an MSI, ``bench prep`` builds the
-  commit (the ``release`` stage) and freezes that build.
+  not change what is measured. The copy is staged in a private folder (so
+  nothing another account can change is launched while it is checked), then
+  published by one rename and reset to inherit the bench's access, so the
+  bench user can start it: Python's temporary folders are owner-only on
+  Windows and a rename keeps that. Every preparation resets the frozen copy
+  in use again, which repairs freezes published before.
+  Without an MSI, ``bench prep`` builds the commit (the ``release`` stage)
+  and freezes that build.
+
+The two CLIs live outside the bench, in ``%ProgramFiles%\AngeloBenchCli``
+(``windows_bench_cli.ps1``; maintainer ruling 2026-12-01): Angelo runs a CLI
+only where no account but SYSTEM, Administrators, TrustedInstaller or the
+running user can change it (``cli_windows``), and the bench group may change
+everything under ``C:\angelo\bench``. The folder and each CLI's folder are
+owned by Administrators, SYSTEM and Administrators write, Users read and
+execute; what they hold inherits only that. Every preparation puts that back,
+reads it back and records each CLI folder's owner and access list in
+``facts.json`` (``tools.claude.acl``, ``tools.codex.acl``). npm and the Codex
+download are staged, checked and unpacked in an administrators-only folder
+there, never in the bench; npm, node, ``tar`` and ``icacls`` run by full path
+from Program Files and System32, and the preparation's own PATH (SYSTEM) holds
+no folder under the bench. Each install records its files' SHA-256
+(``PROVENANCE.json``), checked at every preparation; an install without that
+record, or one whose folders did not carry the ruled access before the
+preparation repaired them, is made again. Links (junctions, symbolic links,
+files with a second name) anywhere in these folders are refused, and the
+read-back checks every entry whole (account, rights, how it applies): the two
+folders carry the ruled list, everything below inherits exactly that list and
+nothing of its own. The machine PATH is then written once, with this
+preparation's CLI folders first and only the folders CLI installs registered
+taken off (``bench\cli``, ``bench\codex-stock-<version>``, the CLI root). ``bench_cli_trust.py`` loads
+Angelo's own ``windows_private`` and judges every program the installs
+recorded (each must be accepted as itself) and the copies Angelo's PATH search
+would start (``cli_windows.which_trusted``'s order and result); its verdict is
+in ``facts.json`` (``tools.cli_trust``). The session judges them again as the
+bench user, with the candidate's add-on, before any key or trial; its verdict,
+or why there is none, is uploaded as ``cli-trust-<campaign>-<request>.json``. A
+resumed campaign whose ``CONFIG.json`` names other programs (or none) is
+refused, before any key loads and again before the run (each field by its exact
+name), and the run reads only the file checked
+(``ANGELO_BENCH_CHECKED_CONFIG_SHA256``). The session, the sign-in and pre-boot read the receipt the preparation
+also writes to ``%ProgramFiles%\AngeloBenchCli\bench-facts.json`` (bench user:
+read only; replaced, only when it changed, by one atomic rename once complete
+and read back), and only
+while that file and folder carry the ruled access;
+pre-boot runs the recorded CLIs only once they pass. Stated limit: the session
+judges with the candidate's own interpreter and add-on, verified at the
+preparation (``verify-msi``) but in the bench's folder, as the run itself. To
+make a change visible, the preparation copies the receipt's
+``inventory_sha256`` into ``facts.json`` (``candidate_source``) as SYSTEM, and
+every session ends by recording the candidate as it is then
+(``final_runs_freeze.py inventory-record``, uploaded as
+``candidate-inventory-<campaign>-<request>.json``) for the release kit to
+compare with that anchor.
+
+Further stated limits (release coordinator, 2026-12-01: those that need a
+deliberately malicious actor on the gate VM are not fixed in 2.2.0; the others
+occur only during recovery or an operator's edit, and none occurs on a normal
+boot). A session that starts while a later boot reinstalls a damaged CLI cache
+overlaps the reinstall: it may fail on a missing file, or pass its placement
+check (which does not rehash) before the old files are removed; a session
+command reads the receipt again by name, so it can see a newer one. An actor
+who can already change an exposed CLI tree could race its repair between the
+link scan and the ACL write. Provenance records are written by administrators
+only; an entry that is not a digest string is left out of the programs listed
+from provenance (a required one makes the session refuse, and the programs the
+preparation's verdict names are judged regardless). A ``CONFIG.json`` replaced while keys load is checked and
+bound again when it names the same four programs and refused otherwise, and
+the session's trust record may already say ``ok`` when that check refuses. Any
+change after the last check makes the next read refuse: before the run, the run
+refuses; after a run that read it, ``status`` or ``report`` refuse while
+``DONE`` keeps the run's exit code. Two
+cases the receipt does not show, because the candidate is in the bench user's
+folder: files changed during a campaign and restored before the session's last
+step, and, while the post-run record is being taken, an app folder replaced by
+a byte-identical copy under another name with the receipt pointed at it (the
+record takes the app's path from the receipt; a replacement that removes the
+recorded Python leaves the record ``ok: false``). The executable is checked at every step and the whole inventory
+when a billed run starts.
 
 Per machine, in order
 ---------------------
@@ -733,10 +853,208 @@ checks, each of which ends the run with its reason when it fails:
 * stock Blender is as the selected steps need it: none without the MCP side,
   otherwise the stock URL's version, and an unpacked copy reports it.
 
-``bench deliver MSI`` then uploads the candidate, names it in the machine's
-metadata, and waits for the run's end as ``bench prep`` does. A machine that
-gets no candidate within N minutes fails its run and powers itself off; one
-that is not ready within ``ANGELO_GCP_PREBOOT_READY_MINUTES`` (30) is stopped.
+Keep the complete value printed after ``PREBOOT REQUEST:`` by that wait. Pass
+it as one quoted argument to ``bench deliver MSI PREBOOT-REQUEST``. The guest
+publishes ``ready-v1|<source_nonce>|<full_commit>`` with one LF under
+``result/PREBOOT-READY``. The host verifies those bytes at a live object
+generation. The printed request ties the project, zone, VM name, bucket, VM
+ID, lease generation, boot nonce, full commit and full lock together. Keep
+this same value for a retry if the upload succeeded and metadata is still
+unnamed. After delivery has named its candidate, resume with ``bench wait``.
+The launcher checks that the same request is still ready and has no candidate
+both before uploading and before naming the candidate in metadata. A
+same-slug successor needs its own ready request. A machine that gets no
+candidate within N minutes fails its run and powers itself off. The waiter
+stops a boot that misses ``ANGELO_GCP_PREBOOT_READY_MINUTES`` (30).
+
+Windows request ownership and recovery
+--------------------------------------
+
+A Windows workstation command takes an operation guard at
+``gs://<bucket>/angelo-windows-operation`` before changing a VM or its shared
+inputs. A request also holds ``angelo-windows-lease`` in the same bucket
+through boot and processing. The VM's ``angelo-lock-generation`` metadata
+records that lease generation. Both objects use create-if-absent writes.
+Cleanup checks the live generation and the exact record before issuing a
+generation-matched delete. Read-only status, logs and fetch do not need a
+guard. Waiters can release their operation guard while polling. They acquire
+it again and verify the same lease generation, lock and exact boot source
+nonce before stopping the VM or clearing its lease.
+
+Provisioning with ``up`` or ``clone`` first uses the operation guard in the
+standard ``gs://<project>-<vm>`` bucket. Use the Compute project ID. This
+bucket is the common reservation even when an invocation selects a different
+data bucket. It also serializes same-name targets in different zones because
+their network and service account names are project-wide. The launcher can
+create the standard private bucket if it is missing and the workstation
+identity has permission. Both buckets must be accessible to the workstation
+identity. Existing VM commands continue to use the VM's effective bucket for
+request and data operations, including an existing custom bucket selected with
+``ANGELO_GCP_BUCKET``. An unresolved create retains the canonical guard and its
+generation across invocations. Even an absent Compute listing cannot clear it.
+
+For cut-kit preboot, give the initial command a unique
+``ANGELO_VM_LOCK_SLUG=cut220-<request-id>`` and set
+``ANGELO_GCP_OWNERSHIP_RECEIPT`` to an unused absolute file path. The launcher
+publishes a private six-field JSON file after source and metadata readback,
+before the shared runtime upload and start. The fields are ``vm``, ``zone``,
+``project``, ``commit``, ``lock`` and ``source_nonce``. Keep the file after the
+command exits. In a new shell, reuse the same project, zone, VM, effective
+bucket, slug and receipt path for ``bench deliver``, ``bench wait``,
+``wait-off``, ``wait-preboot`` or a request-scoped ``stop`` or ``release``.
+Delivery needs a running machine waiting for its candidate. The launcher
+checks the full receipt identity against the reserved request and current VM
+metadata, including the source nonce. A cut-kit caller can use
+``bench deliver MSI`` with its retained receipt and its own local readiness
+record. The receipt proves publication. VM status and result objects show
+whether the stage ran. A successful
+``release`` writes the command queue's release marker. The request lease is
+cleared after ``stop`` or ``wait-off`` confirms the VM is off, or by an explicit
+``unlock`` when off. Each invocation can return exit 3 on an ownership conflict
+or unverifiable operation.
+
+An interface-4 sender has the literal line
+``# ANGELO_GCP_REQUEST_OWNER_INTERFACE=4`` in its committed launcher. Pin
+and review the exact detached sender commit independently of the release cut
+when tooling is carried by a separate sender. Set
+``ANGELO_GCP_EXPECTED_SOURCE`` to the sender's full 40-character commit for a
+pinned send. The sender checks the checkout before reservation and checks it
+again under the operation guard before writing the lease. Ordinary sends
+without the variable select their current commit. The Git pack, archives,
+fixed receive helpers, startup script, queue loader and published queue tool
+all use the selected commit. The workstation stages tracked helpers as Git
+blob bytes in its private journal and checks the LFS payload against the
+selected tree's pointers. Bench preparation also uses the runtime version
+config and packaging helpers from the selected commit. The guest checks the
+queue manifest's full commit and the boot's queue digest. A pinned hold
+requires both the loader and a full boot digest in metadata. Its fallback
+requires a verified copy of the same boot cut and digest. A held ``sync``
+records its newer source in the guest's source proof while the boot metadata
+continues to identify the original boot.
+
+The previous ``angelo-lock`` value and ``LOCK-<slug>`` object remain visible to
+older workstation scripts. New scripts accept the old marker with the exact
+metadata lock followed by the VM name and the old MCP form containing the lock
+alone. Both forms end with a newline. A legacy caller can adopt its own held
+metadata lock and keep the exact lock value. A new legacy ``redo`` requires the
+VM to be off before replacing its shared source, runtime or results. It
+conditionally replaces the request lease generation with one that names its
+intended boot nonce, even when the commit and lock slug are the same. The
+new nonce reaches boot metadata after clearing the predecessor's shared
+results. A confirmed pre-start failure records its own failed dispatch and
+releases its exact lease with the VM off, including under a kit-held guard
+and before any receipt was published. The kit can close the receipt-less
+request once its guarded stop verifies the cold, unowned VM and the journal
+has no pending write. The MCP wrapper restores its own metadata before
+releasing its lease. Fresh status and matching waiters report the failed
+dispatch. The private journal retains the predecessor boot and lease
+identity and any captured terminal bytes, including CRLF. Continuing queue
+commands and waiters keep the lease generation, lock, boot nonce and full
+commit they joined. A held ``sync`` retains the boot's source folder while
+sending its own delta. Replacement sends retain the predecessor's source
+folder while pruning older folders with the sender's exact nonce format. A foreign legacy
+marker can be pruned only after its timestamp is old enough, every listed
+reader is off, and deletion can be pinned to the verified generation. An
+unreadable timestamp, marker, metadata read or list
+does not admit a writer. The fixed operation guard and request lease do not
+expire by age. Legacy scripts coordinate only through the old fields and can
+bypass the new fixed objects during admission. Drain old writers and any
+pre-existing receipt sessions before enabling the new protocol. A receipt
+issued by an older launcher has no reserved generation to resume here. The
+Compute listing covers all zones in the selected project. Coordinate other projects or direct console and
+``gcloud`` changes outside the launcher.
+
+The launcher writes a private ``angelo-win-ownership.*`` recovery directory
+before submitting an ownership write or lifecycle operation. It reports the
+path on unresolved failures. It defaults to the receipt's parent for opt-in
+requests and the system temporary directory for legacy calls. Set
+``ANGELO_GCP_RECOVERY_DIR`` to an existing directory to retain recovery
+evidence elsewhere. A successful gcloud completion permits normal cleanup. A
+lost or failed reply can leave the exact operation guard in place, even when a
+status read shows the VM off. Use the journal to identify the target, expected
+record, generation when known and last pending action. An operator must
+reconcile the relevant Compute operation or Storage write and verify the live
+record and generation before retiring an orphaned guard. If Compute or Storage
+cannot establish the outcome, leave authority in place and escalate. Use a
+generation-matched removal for the verified guard. A confirmed request that
+still owns the same lease can then be resumed through the usual commands. An
+incomplete metadata and lease pair also needs reconciliation under the
+retained guard. For a rejected create that never produced an instance,
+reconcile its unused data-bucket lease and compatibility marker by their
+exact generations before reusing the bucket. The live MCP wrapper keeps both
+bucket guards through a bucket move and restoration. Its original metadata is
+saved in the private recovery directory.
+
+Under the VM request guard, the live MCP wrapper records the generation and
+size of the exact queue log, raw queue exit, ``steps.log`` and, when selected,
+the primary runner ``suites/<run>/summary.json``. It reads each by its
+generation-qualified URL, checks the byte count, and checks that those
+generations are still live through collection. Raw bytes are saved alongside
+``evidence.generations``, which lists qualified reads that passed the initial
+generation and size checks. The run log records the final verdict. A separate
+live-prefix sync collects diagnostics and excludes the step log and primary
+summary. A historical generation cannot stand in for a changed live object.
+
+The ordinary guest proves its local tree against the sender's full source pin.
+It uses create-only uploads and records the qualified URLs returned by Cloud
+SDK ``gcloud storage cp --print-created-message`` for ``steps.log`` and the
+primary summary. The host requires exact matches to those references, so
+identical bytes at a later generation fail. The generic queue publisher and
+hidden guest supply no producer references. For their files the first observed
+generation is the baseline, so the checks cover replacement from observation
+through collection. The ordinary guest and host wrapper are deployed together
+from the committed sender. The guest Cloud SDK must support
+``--print-created-message`` with recursive conditional copies and emit
+``Created: gs://…#<generation>`` for each evidence object. The release kit keeps
+the Studio request-owner interface 4 contract and needs no new adapter.
+
+Success requires a zero queue exit and the expected passing steps in the
+digest-matched step log. With ``SUITES`` set, pass distinct, exact runner names
+separated by spaces. The native suite step records the runner exit, the
+freshly proven source revision, executable path, size and SHA-256, and the
+primary summary's SHA-256. The host checks the collected bytes and requires a
+passing row for every requested name, matching source and binary evidence, and
+no requested skip. The ordinary smoke can omit ``SUITES``. The hidden proof
+refuses nonempty ``SUITES``. A fetch failure, missing evidence or nonzero exit
+is a command failure. Shutdown and
+metadata restoration are reported separately. If the MCP wrapper cannot list
+VM results during cleanup, it checks the same request under its retained
+guards and attempts its own stop when no mutation is pending. An unresolved
+start, stop or restoration retains the guards and recovery directory and
+returns exit 3. Cleanup restores metadata only after confirming the VM is off.
+
+Release qualification still needs the exact reviewed sender with the paired
+kit adapter and a Windows PowerShell run. Verify startup metadata and the
+queue fallback, redirected command logs and the raw exit object, exact
+summary collection with the deployed Cloud SDK, and installer cleanup after
+an interruption. Host fake-cloud checks cover sender decisions and evidence
+validation without running PowerShell or Windows Installer.
+
+Uploaded bench candidates use the full SHA-256 in the object path. An existing
+candidate must have the expected bytes at a generation that stays live through
+verification. New Windows freezes publish the app and its native receipt,
+including the full MSI digest, in one directory rename. Reuse verifies the
+digest, the expected install and candidate paths, the frozen executable and
+the full inventory. Complete older freezes can still supply the full MSI
+digest in ``MSI.json``. A legacy receipt with no MSI record requires a fresh
+freeze from the verified installer after the operator retires the incomplete
+candidate directory.
+
+Use ``down --disposable INSTANCE_ID`` only to discard the dedicated VM
+created by ``up`` and its dedicated resources. Confirm the numeric Compute
+instance ID, that the machine has no sign-ins or state to keep, and that the
+resources serve only this VM. The launcher can check workstation provisioning
+provenance and the retention marker set for a bench dispatch. Manual guest
+sign-ins require operator knowledge. The instance must be off and its request
+released before approval is recorded. The canonical bucket holds a teardown
+record with the approved identity, ancillary resource IDs and exact object
+generations. After a confirmed partial teardown, repeat the same command with
+the same project, zone, VM, bucket and instance ID. Reconcile any ambiguous
+operation and retire only the verified guards first. Missing approved resources
+are skipped, and a replacement resource or newer object generation has no
+deletion authority from the old approval. A missing VM without an existing
+teardown record cannot start a cleanup. The bucket containers remain available
+for reuse.
 
 Several machines
 ----------------
@@ -794,7 +1112,7 @@ never the person's own) and then:
   code. If the page refuses device codes, allow them in ChatGPT's settings
   (Security) and run ``-SignIn`` again; finished sign-ins are kept.
 
-It checks the sign-ins (``check-sign-in``, existence only) and writes
+It checks the sign-ins (``check-sign-in``) and writes
 ``SIGNED-IN`` with the accounts it checked; sign out of the session and stop
 the tunnel, and the stage continues by itself. The sign-ins stay on that
 machine, in Claude Code's and Codex's own files in the bench profiles
@@ -802,13 +1120,24 @@ machine, in Claude Code's and Codex's own files in the bench profiles
 reads them, and none is ever copied to another machine. Angelo and the stock
 Codex use the same ChatGPT profile, as on a workstation.
 
+A kept sign-in is checked again at every later ``bench prep``, ``prepdry`` and
+pre-boot, and not by its files alone: ``check-sign-in --claude <exe> --codex
+<exe>`` runs each CLI's own unbilled check on its profile (Claude Code's
+``auth status``, judged by the rule a chat starts by, and Codex's ``login
+status``; ``final_runs_report.probe_sign_in``). A login that expired is no
+sign-in: the check prints ``SIGN-IN EXPIRED on <machine>, <account>: <what the CLI
+said>``, ``prepdry`` and the pre-boot refuse naming the machine, and ``prep``
+waits for a new sign-in (two VMs' logins had expired on 2026-11-26 while their
+files stayed, and every trial then failed in under a second).
+
 Results
 -------
 
 Each session ends by copying its campaign (every step's results,
 ``JOURNAL.jsonl``, ``STATE.json`` and the session's ``report`` as
 ``REPORT.json``) to ``gs://<project>-<machine>/bench/campaign-msi-<sha12>/``
-(``<sha12>``: the first 12 hexadecimal digits of the MSI's SHA-256) and ``facts.json`` beside it. On the
+(``<sha12>``: the first 12 hexadecimal digits of the MSI's SHA-256; ``-<name>`` follows it for a named run,
+`One campaign per run`_) and ``facts.json`` beside it. On the
 workstation::
 
    gcloud storage rsync --recursive \

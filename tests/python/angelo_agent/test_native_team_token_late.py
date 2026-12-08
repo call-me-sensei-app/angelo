@@ -115,15 +115,15 @@ class EndAndLateAnswerTests(AccountCase):
         shared = FakeVault()
         account = self.account(vault=edges.Window(shared), record=True, transport=gated(gate, presented))
         # Recording the generation fails (marks still work): the sign-in and the renewal's commit stay pending.
-        account._record.bump = lambda: (_ for _ in ()).throw(RecordError("io", "disk"))
+        account._record.bump = lambda *args, **kwargs: (_ for _ in ()).throw(RecordError("io", "disk"))
         self.sign_in(account)
         self.assertTrue(account._pending_gen)
         self.late_answer(account, gate, presented)
         self.assertIsNone(shared.token, "a renewal was stored before its sign-in's generation was recorded")
 
     def test_a_kept_token_still_stored_is_not_revoked_when_dropped(self):
-        """A kept token (its mark couldn't be removed) that is still the older sign-in's stored token, dropped at a
-        sign-in elsewhere: given up without revoking, like an unsaved one the store holds."""
+        """A kept token (its mark couldn't be removed) that is still the older sign-in's stored token, at a sign-in
+        elsewhere whose save failed: kept and renewed (that sign-in is still current), never revoked."""
         offline = [False]
 
         def transport(*args, **kwargs):
@@ -142,9 +142,11 @@ class EndAndLateAnswerTests(AccountCase):
         newer_vault.failing = True  # The new sign-in isn't stored: the kept token is still the stored one.
         self.sign_in(self.account(vault=newer_vault, record=True))
         offline[0] = False
-        with self.assertRaises(TeamError):  # Waits for the window holding the new sign-in.
-            older.access_token(stale=older._access)
-        wait_for(lambda: not older._pending, timeout=10)  # A revoke runs on the worker.
+        # The new sign-in's first write is only pending: the older one stays current and renews its kept token
+        # (design v2 review MUST 2; before, it was dropped and every window waited for the unsaved new one).
+        older.access_token(stale=older._access)
+        self.assertEqual(older.view().status, "signed_in")
+        wait_for(lambda: not older._pending, timeout=10)  # A revoke would run on the worker.
         self.assertEqual(self.console.revoked, {}, "the older sign-in's stored token was revoked")
 
     refresh, assert_no_reuse = edges.EdgeTests.refresh, edges.EdgeTests.assert_no_reuse

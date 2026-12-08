@@ -119,6 +119,17 @@ class FreeInEveryEditorTests(unittest.TestCase):
                 self.assertEqual(left, [])
                 self.assertNotIn("3D View", {t.split(":")[0] for t in found})
 
+    def test_the_helper_wheel_takes_nothing_over_the_3d_view(self):
+        """Shift+Q opens the Quick Helpers wheel in the "3D View" keymap. Elsewhere only Grease Pencil's edit, sculpt,
+        weight and vertex paint modes (multiframe editing, which keeps it there) and the Sequencer bind it."""
+        accepted = {"Grease Pencil Edit Mode", "Grease Pencil Sculpt Mode", "Grease Pencil Weight Paint",
+                    "Grease Pencil Vertex Paint", "Sequencer"}
+        wheel = shortcuts.HELPER_WHEEL
+        for variant, keymaps in self.variants.items():
+            with self.subTest(keymap=variant):
+                found = takers(keymaps, angelo_chord(wheel.chord))
+                self.assertEqual([t for t in found if t.split(":")[0] not in accepted], [])
+
     def test_overrides_replace_a_window_item_of_blenders(self):
         """An override reaches exactly the editors Blender's own item reached: it replaces a binding. (Industry
         compatible has no Window Shift+F4, so there the item is new, and its Image editor's zoom keeps Shift+F4: an

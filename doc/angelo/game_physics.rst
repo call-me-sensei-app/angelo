@@ -56,10 +56,9 @@ The person
 ==========
 
 * **Properties > Physics > Game Physics** (closed by default), on the active
-  object, and the same settings as a popup from the chat bar's + menu > Game
-  engine live link > Game physics for the selected object… The panel shows the
-  fitted size, the scene's physics format and the findings about the object
-  and everything below it, or a line saying what the export writes.
+  object, and the same settings as a popup from chat bar :menuselection:`+ --> Game engine live link --> Game physics
+  for the selected object…`. The panel shows the fitted size, the scene's physics format and the findings about the
+  object and everything below it, or a line saying what the export writes.
 * The panel never measures in its draw. The evaluated bounds cost nothing; an
   armature-deformed mesh's rest pose is measured once by a timer into a
   per-object cache (the first draw shows the size a moment later). The
@@ -226,6 +225,15 @@ names Unreal reads.
 * Every hull holds all the points it is made from (``angelo_agent/convex_hull.py``, a quickhull with a
   tolerance of a billionth of the part's size); a part with no volume gets no hull.
 * A rerun replaces the hulls it made; the mesh itself never changes.
+* Hulls face out under a mirrored mesh too (a negative scale: their faces are reversed as Blender's Apply does,
+  ``angelo_agent/mesh_transform.py``). A mesh scaled to nothing along an axis (on it or a parent, or through the pose
+  bone it hangs from in Pose Position, unless a constraint gives it a full basis again) has no volume to fit: the
+  operator is unavailable for it. A very thin but real scale (2\ :sup:`-22`, say) is fitted. Limits: a basis a constraint, vertex parent or
+  bone parent supplies is judged by its numbers, so one thinner than about 10\ :sup:`-6` of its size counts as
+  scaled to nothing; and a transform that is rank two without any zero scale (a parent inverse a script wrote that
+  way) and differs from rank two only below single precision is taken as the full-rank transform its numbers
+  describe. A refit checks the scale before it removes the old hulls, so a mesh scaled to nothing keeps them; one
+  whose scale a driver ties to its own hulls (and would come back only once they are removed) is refused too.
 
 Splats to meshes (Collision) fits its hulls with the same module.
 

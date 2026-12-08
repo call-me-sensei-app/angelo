@@ -71,10 +71,91 @@ class _DiscoveredOwner:
             _recovery_owner = None
 
 
+def one_file(context, fmt, label, apply, *, target, handoff=None):
+    """Run one trusted reader and its read-back inside the existing native asset owner."""
+    global _recovery_owner
+    api = native_api()
+    pending = _discover_pending(api)
+    if pending is not None:
+        from .one_file_feedback import recovery_message
+        from .refusal_codes import coded
+        try:
+            native_import = _publication_facts(pending.status(), pending.api)
+        except Exception:
+            native_import = _publication_facts({})
+        details = {"native_import": native_import}
+        raise coded(NotImported(recovery_message(details)), 'RECOVERY_REQUIRED', details)
+    original_context = _context_witness(context)
+    label = label.encode('utf-8')[:63].decode('utf-8', errors='ignore')
+    owner = None
+    failure = None
+    result = None
+    target.require_context(context)
+    if handoff is not None:
+        handoff(context)
+    try:
+        checkpoint = getattr(target, "checkpoint", None)
+        binding = {"checkpoint_session": checkpoint[0], "checkpoint": checkpoint[1]} if checkpoint else {}
+        scope = api.asset_begin(one_file=fmt, label=label, **binding)
+        owner = _recovery_owner = _DiscoveredOwner(api, scope)
+        owner.applying = True
+        result = apply()
+        target.require_context(context)
+    except BaseException as error:
+        failure = error
+        if owner is None:
+            # A lost return may have left the native capsule retained already.
+            owner = _discover_pending(api)
+            if owner is None and original_context():
+                raise NotImported('Blender could not prepare Undo for this import.') from error
+    finally:
+        if owner is not None:
+            owner.applying = False
+
+    restored = False
+    status = None
+    try:
+        if owner is not None:
+            status = owner.status()
+            if status['state'] == 'ACTIVE':
+                try:
+                    status = _receipt(api.asset_finish(owner.scope, keep=failure is None))
+                except Exception:
+                    status = owner.status()  # Observe a lost return without repeating a write.
+            if status['state'] in {'COMMITTED', 'RESTORED'}:
+                owner.close()
+                if failure is None and status['state'] == 'COMMITTED':
+                    return result
+                restored = status['state'] == 'RESTORED'
+    except Exception:
+        pass  # An unsettled owner stays available to the native recovery UI.
+    detail = str(failure) if isinstance(failure, (ValueError, RuntimeError)) and str(failure) else (
+        'Blender could not complete the native import or record its Undo step.')
+    native_import = _publication_facts(status or {}, api)
+    raise ImportFailed(detail + (' The prior state was restored.' if restored else ''),
+                       scene_unchanged=restored, native_import=native_import) from failure
+
+
+def _publication_facts(status, api=None):
+    facts = {key: status.get(key) for key in ('published', 'recoverable')}
+    if status.get('state') == 'RECOVERY_REQUIRED':
+        facts = dict(status)
+        try:
+            binding = getattr(api, 'asset_checkpoint', lambda: None)()
+        except Exception:
+            binding = None  # The original receipt is still valid if the recovery binding cannot be read.
+        if binding and binding[1]:
+            facts['request_checkpoint'] = binding[1]
+            facts['transaction'] = binding[2]
+    return facts
+
+
 def _discover_pending(api=None):
     global _recovery_owner
     if _recovery_owner is not None:
-        return _recovery_owner
+        if not isinstance(_recovery_owner, _DiscoveredOwner) or not _recovery_owner.status()['closed']:
+            return _recovery_owner
+        _recovery_owner = None
     api = native_api() if api is None else api
     scope = api.asset_pending()  # Query failure is uncertainty, never evidence of absence.
     if scope is not None:
@@ -148,13 +229,15 @@ class AssetCommit:
     """One prepared copy and one native transaction; unknown returns are never replayed."""
 
     def __init__(self, row, *, deadline, api=None, payload_format='blend'):
-        if _recovery_owner is not None:
-            raise NotImported('A previous asset transaction needs recovery before another import. '
-                              'Keep this document open and use Asset Recovery in the 3D View sidebar’s Angelo tab.')
         if payload_format not in ('blend', 'glb'):
             raise NotImported('Unsupported asset payload format')
         self.api = native_api(payload_format) if api is None else api
-        if _discover_pending(self.api) is not None:
+        previous = _recovery_owner
+        pending = _discover_pending(self.api)
+        if pending is not None:
+            if pending is previous:
+                raise NotImported('A previous asset transaction needs recovery before another import. '
+                                  'Keep this document open and use Asset Recovery in the 3D View sidebar’s Angelo tab.')
             raise NotImported('A retained native asset transaction needs recovery before another import.')
         self.deadline, self.payload_format = deadline, payload_format
         files = tuple(dict(file) for file in row.get('files', (row['file'],)))

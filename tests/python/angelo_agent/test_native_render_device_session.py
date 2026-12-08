@@ -520,6 +520,48 @@ class StandalonePackageTests(unittest.TestCase):
         done = run.run([sys.executable, "-c", code], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr[-800:])
 
+    def test_nothing_a_background_render_loads_imports_the_agent_package(self):
+        # The class (2026-11-28, the Windows release build's test_blender_cycles_device_default): a function-level
+        # import of angelo_agent.app_launch in device.py loaded the agent package on a plain background render. Every
+        # module angelo_render_device reaches inside scripts/modules, at any depth and in any function, imports none.
+        import ast
+        modules = ROOT / "scripts/modules"
+
+        def local(name):
+            top = name.split(".")[0]
+            for candidate in (modules / (top + ".py"), modules / top / "__init__.py"):
+                if candidate.is_file():
+                    return [candidate] if candidate.name != "__init__.py" else sorted(candidate.parent.glob("*.py"))
+            return []
+        todo, seen, found = sorted((modules / "angelo_render_device").glob("*.py")), set(), []
+        while todo:
+            path = todo.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and not node.level:
+                    names = [node.module or ""]
+                else:
+                    continue
+                for name in names:
+                    if name.split(".")[0] == "angelo_agent":
+                        found.append("%s:%d imports %s" % (path.relative_to(ROOT), node.lineno, name))
+                    todo += local(name)
+        self.assertIn(modules / "angelo_app_launch.py", seen)   # The scan reaches what device.py starts children with.
+        self.assertEqual(found, [], "a module a plain background render loads imports the agent package")
+
+    def test_a_listing_childs_environment_leaves_the_agent_package_unimported(self):
+        import subprocess as run
+        code = ("import sys, types; sys.path.insert(0, %r); sys.modules['bpy'] = types.SimpleNamespace();"
+                "from angelo_render_device import device; device._child_environment({}, sys.executable);"
+                "assert not [m for m in sys.modules if m.split('.')[0] == 'angelo_agent'], sorted(sys.modules)"
+                % str(ROOT / "scripts/modules"))
+        done = run.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+
     def test_the_agent_names_are_the_same_modules(self):
         import angelo_render_device.device
         import angelo_render_device.facts
@@ -528,6 +570,26 @@ class StandalonePackageTests(unittest.TestCase):
         self.assertIs(session, angelo_render_device.session)
         self.assertIs(render_device_facts, angelo_render_device.facts)
         self.assertEqual(session.STATE_FOLDER, state_paths.STATE_FOLDER)
+        # One module under both names: patches and constants are shared. Proved from a clean import of both names, as
+        # Angelo makes them: a test earlier in a shared process may have dropped one name from sys.modules (several
+        # stand-in and escapes helpers drop angelo_* modules), and the next import of that name alone is a second
+        # module (VM CI 2026-11-28, win-2's shard). The process's own modules and the package attribute are restored.
+        import importlib
+        import angelo_agent
+        missing = object()
+        attribute = getattr(angelo_agent, "app_launch", missing)
+        try:
+            with mock.patch.dict(sys.modules):
+                for name in ("angelo_agent.app_launch", "angelo_app_launch"):
+                    sys.modules.pop(name, None)
+                shim = importlib.import_module("angelo_agent.app_launch")
+                self.assertIs(shim, importlib.import_module("angelo_app_launch"))
+                self.assertIs(sys.modules["angelo_agent.app_launch"], sys.modules["angelo_app_launch"])
+        finally:
+            if attribute is missing:
+                vars(angelo_agent).pop("app_launch", None)
+            else:
+                angelo_agent.app_launch = attribute
 
     def test_the_state_folder_override_is_read_as_the_agent_reads_it(self):
         from angelo_agent import product_env

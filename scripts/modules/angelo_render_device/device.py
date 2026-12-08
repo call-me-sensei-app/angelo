@@ -42,6 +42,24 @@ import sys
 import tempfile
 import time
 
+
+def _child_environment(env, binary):
+    """Another Angelo's environment (``angelo_app_launch``: on Linux the package's library folder and the launcher's
+    TBB preload, which the executable drops for its children). Never through the agent package: a plain background
+    render loads no agent module."""
+    try:
+        from angelo_app_launch import child_environment
+    except ImportError:   # scripts/modules is not on sys.path (a test outside Blender): the file beside this package.
+        import importlib.util
+        from pathlib import Path
+        spec = importlib.util.spec_from_file_location(
+            "angelo_app_launch", Path(__file__).resolve().parents[1] / "angelo_app_launch.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["angelo_app_launch"] = module
+        spec.loader.exec_module(module)
+        child_environment = module.child_environment
+    return child_environment(env, binary)
+
 FILE = "render-device.json"
 ORDER = ("OPTIX", "CUDA", "HIP", "METAL", "ONEAPI")   # The first backend with a device is used.
 NAMES = {"OPTIX": "OptiX", "CUDA": "CUDA", "HIP": "HIP", "METAL": "Metal", "ONEAPI": "oneAPI"}
@@ -255,13 +273,14 @@ def _start(launch=None, keep=None):
     global _listing, _status, _tried
     import bpy
     _tried = True
-    command = [os.path.realpath(bpy.app.binary_path), "--background", "--factory-startup", "--disable-autoexec",
+    command = [os.path.realpath(bpy.app.binary_path), "--background", "--factory-startup",
+               "--disable-autoexec",
                "--python-expr", LISTING]
     try:
         if launch is None:
             launch = _popen
         process = launch(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                         text=True, env=dict(os.environ, **{CHILD: "1"}))
+                         text=True, env=_child_environment(dict(os.environ, **{CHILD: "1"}), command[0]))
     except Exception as error:
         _failed("Angelo could not start listing GPU devices (%s: %s)" % (type(error).__name__, str(error)[:160]))
         return

@@ -232,9 +232,8 @@ def workspace_operators():
     import bpy
     from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
     from bpy.types import Operator, PropertyGroup, UIList
-    from . import ui
     from .blender_tools import BlenderExecutor
-    from . import program_undo
+    from . import program_undo, review_card, ui
     undo_bridge = program_undo.native_bridge()
 
     def controller_for(session_id):
@@ -319,12 +318,13 @@ def workspace_operators():
             except (RuntimeError, ValueError, KeyError, TypeError) as error:
                 self.report({'ERROR'}, str(error))
                 return {'CANCELLED'}
-            from . import review_card  # An Angelo card, not a stock dialog; the operator waits for its decision.
-            return review_card.start(self, context, descriptor)
+            return review_card.start(self, context, descriptor)   # An Angelo card; the operator waits for its decision.
 
         def modal(self, context, event):
-            from . import review_card
             return review_card.wait(self, context, event)
+
+        def cancel(self, context):   # Its window closed or a file loaded: the timer and the card go with it.
+            review_card.end(self, context)
 
         def execute(self, context):
             from .document_scene import refused   # Its scene not shown: waits (R5-M-1).

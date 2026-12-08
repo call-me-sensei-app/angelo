@@ -66,9 +66,13 @@ def stop_notice_for(controller):
 def person_stop(controller):
     """The person's Stop (``ANGELO_OT_stop``), before ``Controller.stop``: its notice, and the work that ends with it:
     a held goal (``goal_controls.person_stopped``; goal_mode.rst, "Stopping") and a lead's batch of workers
-    (``worker_resume.stop``, EVENT L-3)."""
-    from . import goal_controls, worker_resume
+    (``worker_resume.stop``, EVENT L-3). None instead of the notice when the request already has its closing row (its
+    end's account or neutral notice, a tool step's error row: ``turn_end.closed``), so the chat never shows two (#101).
+    A worker chat's lead (``MirrorController``) forwards every Stop's notice, as on R3 (review of ac943c559fb)."""
+    from . import goal_controls, turn_end, worker_resume
+    from .worker_mirror import MirrorController
     stopped = stop_notice_for(controller)
+    already = not isinstance(controller, MirrorController) and turn_end.closed(controller)   # Window chats only.
     goal_controls.person_stopped(controller)
     worker_resume.stop(controller)
-    return stopped
+    return None if already else stopped

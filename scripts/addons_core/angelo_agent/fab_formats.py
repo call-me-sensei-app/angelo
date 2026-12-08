@@ -18,6 +18,11 @@ from dataclasses import dataclass
 import struct
 import zlib
 
+try:
+    from .fbx_file import HEADER_BYTES, classify_header
+except ImportError:  # The Fab converter child imports its siblings directly.
+    from fbx_file import HEADER_BYTES, classify_header
+
 MiB = 1024 * 1024
 
 
@@ -80,14 +85,9 @@ def kind_of_content(head, size=None):
 
 def sniff(head, size=None):
     """The content kind of a file from its first bytes (64 KiB is plenty); raises ``Unsupported`` with a reason for
-    a known kind Angelo never reads (ASCII FBX), and returns '' for an unknown one."""
+    a known kind Angelo never reads, and returns '' for an unknown one."""
     if head.startswith(b'glTF'):
         return 'glb'
-    if head.startswith(b'Kaydara FBX Binary  \x00\x1a\x00'):
-        return 'fbx'
-    if head.startswith(b'; FBX') or head.lstrip(b'\xef\xbb\xbf \t\r\n').startswith(b'; FBX'):
-        raise Unsupported('This FBX file is in the text (ASCII) form, which Blender cannot read. '
-                          'Choose another format of this listing.')
     if head.startswith(b'BLENDER') or _compressed_blend(head):
         return 'blend'
     if head.startswith(b'PXR-USDC'):
@@ -112,6 +112,8 @@ def sniff(head, size=None):
         return 'bmp'
     if _looks_like_tga(head, size):
         return 'tga'
+    if classify_header(head).kind is not None:
+        return 'fbx'
     stripped = head.lstrip(b'\xef\xbb\xbf \t\r\n')
     if stripped[:1] == b'{' and b'"asset"' in head:
         return 'gltf'

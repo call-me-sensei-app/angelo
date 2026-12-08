@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import anchored_windows, change_clock, shared_replace
+from . import anchored_windows, change_clock, nofollow, shared_replace
 from .owned_paths import entry_name, require_anchorable, require_writable  # C: where Angelo may write.
 
 MAX_METADATA_BYTES = 512 * 1024
@@ -97,16 +97,9 @@ def _private_directory(path, create=False, within=None, lookup_only=False):
             os.close(descriptor)
 
 
-# macOS (11 and later; Angelo's minimum is far above) refuses a symbolic link in
-# *any* component of one ``open`` with this flag (ELOOP): the guarantee the
-# per-component walk in ``_private_directory`` gives with a stat, an open and an
-# fstat per folder level. Each directory open costs about 130,000 instructions
-# on macOS, so the walk cost about 1.2 million at an eight-level profile path and
-# a request snapshot repeats it dozens of times; one open costs one. Other
-# platforms keep the walk (Linux's equivalent, openat2, is not in Python).
+# macOS 11+ refuses symlinks in any component of one open (ELOOP), replacing the per-component walk;
+# O_SEARCH skips read auth for fstat/*at-only directory descriptors.
 _NOFOLLOW_ANY = getattr(os, "O_NOFOLLOW_ANY", 0) if sys.platform == "darwin" else 0
-# A search-only directory descriptor (fstat and *at lookups, no listing or
-# fsync) skips the read authorization: about 30,000 instructions on macOS.
 _SEARCH = getattr(os, "O_SEARCH", 0) if _NOFOLLOW_ANY else 0
 
 
@@ -149,19 +142,7 @@ def _open_directory_at(descriptor, name):
 
 @contextmanager
 def _private_child(folder, name):
-    """Anchor one child directory of a folder ``_private_directory`` already holds.
-
-    Walking a tree (every session and snapshot folder of the profile) this way
-    costs one relative open per level instead of re-validating every ancestor
-    from the root for each folder, which made a profile-wide scan cost several
-    system calls per path component per snapshot. Each backend applies to the
-    child exactly the check its own walk applies to every component, relative
-    to the held parent, which cannot be swapped underneath: a POSIX descriptor
-    opens it without following a link; a Windows handle opens it as itself and
-    refuses a link, junction or mount point and any 8.3 or aliased name
-    (``anchored_windows.open_child``); the legacy path backend validates the
-    child's whole chain as ``_private_directory`` does.
-    """
+    """Anchor one child directory of a held folder (relative open without following links)."""
     separators = {"/", os.sep, os.altsep} - {None}
     if type(name) is not str or name in {"", ".", ".."} or any(mark in name for mark in separators):
         raise ValueError("Snapshot storage names a single child folder")
@@ -282,7 +263,7 @@ def _open_file(folder, name, flags, mode=0o600):
     if isinstance(folder, Path):
         if folder.resolve() != folder or (folder / name).is_symlink():
             raise ValueError("Snapshot storage cannot follow links")
-        return os.open(folder / name, flags | getattr(os, "O_NOFOLLOW", 0), mode)
+        return nofollow.open(folder / name, flags, mode)
     return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0), mode, dir_fd=folder)
 
 
@@ -367,6 +348,21 @@ def _read_metadata_bytes(folder, name):
     return payload
 
 
+def touch_parent_directory(folder):
+    """Bump parent (session) dir timestamps after an in-place record edit so O(1) directory probes notice."""
+    try:
+        if isinstance(folder, int) and os.utime in os.supports_fd:
+            pfd = os.open("..", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0), dir_fd=folder)
+            try:
+                os.utime(pfd)
+            finally:
+                os.close(pfd)
+        elif isinstance(folder, Path):
+            os.utime(require_writable(folder.parent))
+    except OSError:
+        pass
+
+
 def _write_json(folder, name, value):
     payload = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(payload) > MAX_METADATA_BYTES:
@@ -375,6 +371,8 @@ def _write_json(folder, name, value):
         _file_info(folder, name)
     except FileNotFoundError:
         pass
+    # Abrupt-stop limit: a process kill between creating this sibling .tmp and
+    # replacing ``name`` can leave .tmp behind; inventory intentionally fails closed.
     temporary = "." + str(uuid.uuid4()) + ".tmp"
     descriptor = _open_file(folder, temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
     try:
@@ -384,6 +382,8 @@ def _write_json(folder, name, value):
             os.fsync(handle.fileno())
         _replace_file(folder, temporary, name)
         sync_directory(folder)
+        if name == "checkpoint.json":
+            touch_parent_directory(folder)
     finally:
         try:
             _unlink_file(folder, temporary)

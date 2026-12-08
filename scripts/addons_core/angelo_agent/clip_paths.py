@@ -18,12 +18,17 @@ question is the same in both states). Then every existing clip file is checked w
 missing clip file made by C beside the picked one (``owned_paths.create_beside``, exclusively). A refusal at any
 point writes nothing more and removes the clip files this claim made. Returns the files made, which the export
 removes again if it fails.
+
+The classification and browser consent come from ``sibling_files``. This adapter passes reserved names to the
+path-based FBX and crash-report writers.
 """
 
 import os
 import re
 
-from . import owned_paths
+from . import owned_paths, sibling_files
+from .sibling_files import (EntryChanged, NotAFile, ReplaceUnconfirmed, confirmed, invalidate,  # noqa: F401
+                            replace_checkbox, show_offer)
 
 UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
@@ -34,24 +39,6 @@ class ClipNameClash(ValueError):
     def __init__(self, names):
         super().__init__("these actions would write one clip file: %s" % ", ".join(names))
         self.names = list(names)
-
-
-class NotAFile(PermissionError):
-    """A folder or a link where a clip file would go: never replaced, so never offered to; ``paths`` lists them."""
-
-    def __init__(self, paths):
-        super().__init__("not a file: %s" % ", ".join(os.path.basename(p) for p in paths))
-        self.paths = list(paths)
-        self.refusal_code = "READ_ONLY"
-
-
-class ReplaceUnconfirmed(PermissionError):
-    """Existing clip files of the person's that need their confirm first; ``paths`` lists them."""
-
-    def __init__(self, paths):
-        super().__init__("these clip files exist: %s" % ", ".join(os.path.basename(p) for p in paths))
-        self.paths = list(paths)
-        self.refusal_code = "READ_ONLY"
 
 
 def model_file(picked):
@@ -72,52 +59,63 @@ def clip_files(model, names):
     return clips
 
 
-def _in_the_way(clips):
-    """A folder or a link at a clip name (a link is never followed, whatever it points at)."""
-    return [path for path in clips if os.path.islink(path) or (os.path.lexists(path) and not os.path.isfile(path))]
+def to_replace(paths):
+    return sibling_files.to_replace(paths, legacy=True)
 
 
-def to_replace(clips):
-    """The existing clip files Angelo did not make this session: the person's, to be confirmed. A folder or a link
-    is not one (``NotAFile``)."""
-    odd = set(_in_the_way(clips))
-    return [path for path in clips if os.path.lexists(path) and path not in odd and not owned_paths.owned(path)]
+class _Created(list):
+    """Paths handed to legacy callers, with the identities needed if they release them."""
 
-
-def confirmed(shown, theirs):
-    """The person's files a ticked Replace covers: those the browser showed that are still there. A file that
-    appeared after it drew is not among them, so ``claim`` asks about it again."""
-    seen = set(shown)
-    return [path for path in theirs if path in seen]
+    def __init__(self):
+        super().__init__()
+        self.reservations = []
 
 
 def claim(model, clips, confirmed=()):
-    owned_paths.require_writable(model)
-    odd = _in_the_way(clips)
-    if odd:
-        raise NotAFile(odd)
-    theirs = to_replace(clips)
-    asked = [path for path in theirs if path not in set(confirmed)]
-    if asked:
-        raise ReplaceUnconfirmed(asked)
-    refused = [path for path in theirs if not owned_paths.may_write(path)]
-    if refused:   # Confirmed, but C holds no vouch for it (the caller vouches for the call; refused to a script).
-        raise ReplaceUnconfirmed(refused)
-    for path in clips:
-        if os.path.lexists(path):
-            owned_paths.require_writable(path)
-    made = []
+    picked = sibling_files.observe(model)
+    entries = sibling_files.claim(picked, clips, confirmed, legacy=True)
+    approved = set(confirmed)
+    for entry in entries:
+        if entry.file is not None:
+            entry.verify()
+            if entry.path in approved and not owned_paths.may_write(entry.path):
+                raise ReplaceUnconfirmed([entry.path])
+            owned_paths.require_writable(entry.path)
+
+    made = _Created()
     try:
-        for path in clips:
-            if not os.path.lexists(path):
-                made.append(owned_paths.create_beside(model, os.path.basename(path)))
-    except BaseException:
-        release(made)
+        for entry in entries:
+            entry.verify()
+            if entry.file is None:
+                path = owned_paths.create_beside(model, os.path.basename(entry.path))
+                created = sibling_files.observe(path)
+                if (created.directory != entry.directory or not created.regular or created.file is None
+                        or created.file.links != 1 or not owned_paths.owned(path)):
+                    raise EntryChanged(entry.path)
+                made.append(path)
+                made.reservations.append(sibling_files.Reservation(path, created.directory, created.file.identity))
+                sibling_files.remember(created, written=False)
+        for entry in entries:
+            if entry.file is not None:
+                entry.verify()
+        for reservation in made.reservations:
+            reservation.entry()
+    except BaseException as error:
+        try:
+            release(made)
+        except OSError as cleanup:
+            error.add_note(str(cleanup))
         raise
     return made
 
 
 def release(made):
-    """Remove the clip files a claim made (only files Angelo made: ``owned_paths.unlink``)."""
-    for path in made:
-        owned_paths.unlink(path)
+    """Delete only the claim's own entries after a legacy writer fails."""
+    failures = []
+    for reservation in getattr(made, "reservations", ()):
+        try:
+            reservation.remove()
+        except OSError as error:
+            failures.append(error)
+    if failures:
+        raise failures[0]

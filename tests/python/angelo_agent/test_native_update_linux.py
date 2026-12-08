@@ -283,7 +283,10 @@ class InstallerInputTests(unittest.TestCase):
                          ("/A/Angelo (previous)", "/A/Angelo - update interrupted.txt", "t\n"))
         env = update_install.helper_environment(request, {"PATH": "/opt/bin", "DISPLAY": ":0", "LD_PRELOAD": "x",
                                                           "PYTHONPYCACHEPREFIX": "/c", "ANGELO_UPDATE_OPEN": "old"})
-        self.assertEqual((env["PATH"], env["DISPLAY"]), ("/opt/bin", ":0"), "the relaunched app is started as before")
+        # The helper finds its tools in the system's folders only; the person's PATH rides along for the relaunched
+        # app alone (break-it-linux-launch-path MUST-2).
+        self.assertEqual((env["PATH"], env["ANGELO_UPDATE_PATH"], env["DISPLAY"]),
+                         (update_install.LINUX_TOOL_PATH, "/opt/bin", ":0"), "the relaunched app is started as before")
         self.assertNotIn("LD_PRELOAD", env)
         self.assertNotIn("PYTHONPYCACHEPREFIX", env)
         with tempfile.TemporaryDirectory() as folder:

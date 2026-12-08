@@ -34,13 +34,17 @@ here (``native_suggestions.reuse_by_default``: status "Connected to …"); other
 sheet says Connect opens the provider's sign-in in the browser (the welcome card's words). A found sign-in's own
 form, and a click on the box, decide instead, so the box never claims a sign-in that does not exist. It saves
 through ``angelo.new_connection`` (``EXEC_DEFAULT``), then follows the connection's own status: checking,
-works, or the reason with a fix. The key exists only in the sheet's field state and is wiped on submit,
-cancel, close and file load. A row's ⋯ opens an anchored menu (``providers_menu``) with the stock menu's
+works, or the reason with a fix. The key exists only in the sheet's field state and the operator call: it is
+wiped once a save commits (including when credential setup fails after a new record is saved) and on cancel,
+close, or file load, while staying in the field if validation, a policy refusal, a pre-save operator error, or
+a grant refusal declines the save so the person can fix the input or retry with Tab then Return. A row's ⋯ opens an anchored menu (``providers_menu``) with the stock menu's
 items; Remove confirms in place before ``angelo.connection_remove`` runs.
+Known limit: with two Preferences windows open, a hint or scroll in one can apply to the other; use one Preferences window while adding a key.
 
 
 Coding Agents contains ChatGPT/Codex and Claude subscriptions, their separate API
-connections, and Grok/MiniMax/Kimi API connections. The model picker merges ready
+connections, Grok/MiniMax/Kimi API connections, and flat-rate coding-plan
+connections (MiniMax M Plan and Kimi Code). The model picker merges ready
 coding accounts into searchable provider groups. It has ONE Default row scoped
 to the current chat's account, not two recommended options. Selecting a model
 keeps the shared conversation, its references and checkpoints. Each connection
@@ -176,8 +180,9 @@ running, with a spinner) and ``cancel`` (the action its Cancel button runs,
 
 Until a connection is ready the connect options are the only way to start a
 conversation: the composer is drawn, because the chat bar is Angelo's main
-navigation (1.0.5: its **+** menu reaches Media Studio, Generation Flows, the
-base meshes and every registered feature before any account), but its message
+navigation (1.0.5: its + menu reaches every registered feature before any
+account, :menuselection:`+ --> Create --> Media Studio`, :menuselection:`+ --> Create --> Generation Flows` and
+:menuselection:`+ --> Start from --> Base meshes` included), but its message
 field waits, dimmed and without a caret, and nothing types into it: over the
 chat a key that would edit the field is swallowed (``input_policy.edits_field``;
 the chat is a Console space, whose own keymap would otherwise insert it), and
@@ -196,7 +201,10 @@ section says what each claim is measured against. Beside the chat, the 3D view
 shows a showcase instead of Blender's empty default scene
 (``connect_hero.py``): a render from its one media table (an image entry
 bundled in the add-on; a video entry shows its poster still), its caption, a
-line pointing to the chat and *Explore the empty scene*.
+line pointing to the chat and *Explore the empty scene*. A card or the welcome
+drawn over it (the first-run setup card in a 1280 x 800 window) never cuts its
+text: the caption, each prompt line and the link are drawn whole or not at all
+(``connect_hero.clear``), and a link that isn't drawn takes no click.
 Over the 3D view it stops the pointer and plain keys, so nothing changes
 behind it; timers, window events, Blender's motionless hover refresh (a quit
 waits for it), Ctrl/Cmd and F-key shortcuts pass through, and so do Tab,
@@ -208,10 +216,29 @@ shown it never animates or redraws on its own, and a drawing failure dismisses
 it. The first-launch welcome screen covers the same 3D view and paints the
 showcase beneath its scrim, so a first launch reads the setup card, the welcome
 over the showcase, the showcase beside the connect card, then the scene once
-connected. ``ANGELO_DISABLE_HERO=1`` turns
+connected. Under the setup card or the welcome, the caption is drawn whole or
+not at all: only when its measured bounds lie inside the picture and clear of
+the card's rectangle, in any window size, language or direction (the first-launch
+and connect-hero window suites assert it). ``ANGELO_DISABLE_HERO=1`` turns
 it off for automation (the native suite runner sets it;
-``test_blender_connect_hero.py`` turns it back on). The still is rendered from a
-script, ``release/branding/angelo/hero_still.py``.
+``test_blender_connect_hero.py`` turns it back on).
+
+Each release brings its own showcase art, as Blender's splash does. ``MEDIA``
+holds one entry: the release it belongs to (major.minor), its credit (*Made
+with Angelo*), its caption, and its file, of which the add-on ships only that
+one (a few hundred KB at most, 16:9, at least 2560 pixels wide so the layout's
+widest frame is sharp on a 2x display). The art is made in Angelo, ideally
+showing the release's new features, and its credit and caption are translated.
+``test_native_connect_hero`` fails when the entry's release is older than
+Angelo's own version (``scripts/modules/angelo_identity.json``, read by
+``app_version``; never ``bpy.app.version``). The source carries the last
+release's version until the release commit, so the next release's entry can
+land early; a release that kept the previous art fails
+(``releasing.rst``, step 3). The 2.2 entry is the ramen stall from the *Sketch
+to Set* showcase film, rendered in Angelo from that project with its own
+lighting and grade as a 16:9 frame at 3200x1800 and encoded under the add-on's
+budget by ``release/branding/angelo/hero_still.py``; the 2.2.0 pick stays open
+for a feature showcase.
 
 Connect does what the Preferences form does, through the same owners. It waits
 for a still-running status check, reuses the mode's existing connection or adds
@@ -344,18 +371,110 @@ the user and the machine in the registry (it holds folders installed after
 Angelo started). Nothing is spawned. The error names ``npm install -g`` and
 ``where.exe claude`` / ``where.exe codex`` in PowerShell.
 
+* *Only folders nobody else can change.* A folder (and the program in it) that
+  Angelo finds by itself, the ChatGPT app's ``codex`` included, is used only
+  when its owner is the person, SYSTEM, Administrators or TrustedInstaller (or,
+  for an AppData redirected to a domain share, the person's domain's Domain or
+  Enterprise Admins; not validated on a domain-joined machine) and
+  no other account may write, delete or re-permission it, inherited grants
+  included (``windows_private.program_place_trusted``). A program's own folder
+  must not let another account even add a file or folder to it: what is planted
+  beside a program runs as it does (the ``node.exe`` an npm shim prefers, a DLL
+  the program loads), and
+  ProgramData's default list lets every user add to the folders below it (break-it
+  delta review of 68aabaf8d8d, MUST-1). Every link or junction
+  on the way must itself have such an owner (read without following it), the
+  folders above must not let another account delete, re-permission or take
+  over what they hold (adding is allowed there: a drive's root lets every user
+  add folders), and Angelo runs the resolved path, never the link, so a
+  link re-pointed afterwards changes nothing. No lookup searches Angelo's
+  current folder: each folder is searched by itself, a relative PATH entry is
+  skipped, and ``NoDefaultCurrentDirectoryInExePath`` is set at startup, so
+  neither Python, ``CreateProcess`` nor a cmd.exe child looks there first. The
+  provider CLIs inherit it, and so do their own children: a tool command that
+  runs a batch file in its working folder by its bare name (``build``) must name
+  it as ``.\\build``. The Executable chosen in Preferences is used only as a full
+  path. Where Chocolatey is not installed any standard user
+  can create ``%ProgramData%\chocolatey\bin`` and plant ``claude.exe`` or
+  ``node.exe`` there (break-it review of 2.2.0's MCP on Windows, finding 2). The
+  same folders added to a provider's PATH pass the same rule, and so do PATH and
+  the PATH Windows saved in the registry (the person's chosen Executable is
+  theirs and is not judged). This refuses CLIs in folders any account can
+  change, such as nvm-windows' default ``C:\\nvm4w``, ``C:\\PythonXY\\Scripts``,
+  ``C:\\tools`` or Scoop's global shims, which is correct; the person is told
+  why, in their language (``cli_windows.SKIPPED``), on the connection's error and
+  on the External AI apps card: *Claude Code was found in C:\\nvm4w\\nodejs,
+  which any account on this computer can change, so Angelo won't run it. Install
+  Claude Code for your user only, or ask an administrator to restrict that
+  folder, then try again.* A Microsoft Store or MSIX execution alias is judged by
+  itself and run as the alias.
+
 * *npm shims never run.* npm, pnpm and Yarn install a CLI as a ``.cmd`` batch
   file, and CreateProcess runs a batch file through cmd.exe, which parses every
   argument again (quotes, ``%``, ``^``, ``&``: the "BatBadBut" class); Angelo's
   arguments carry JSON. ``launch_command`` reads the script the shim names and
   starts ``node.exe <script>`` (Node beside the shim, else on PATH, the known
-  folders or the saved PATH) or the ``.exe`` it names; pnpm's ``NODE_PATH`` is
-  carried over and Yarn's nested shims are followed. Choosing npm's extensionless
+  folders or the saved PATH) or the ``.exe`` it names, each judged where it lies
+  by the rule above and run as judged: a refused ``node.exe`` beside the shim is
+  never replaced by another (npm would run it), and the launch says why; pnpm's ``NODE_PATH`` is
+  carried over with only the folders no other account could change (one that
+  exists judged itself, one that doesn't by the nearest folder above it, so
+  nobody can make it later); any other, such as a ``C:\\node_modules`` another
+  account made, is left out, never refusing the launch, and Node never reads it
+  (final-head review of d4bc8a7db11, SHOULD-1). An agent script's change to one
+  still refuses. Yarn's nested shims are followed. Node itself would look for a package in every folder above the
+  script up to the drive's root (``C:\\node_modules``, which any user may make),
+  so Angelo starts it with its own preload (``assets/node_scope.cjs``,
+  ``--require``, and in NODE_OPTIONS after the person's own options): a package
+  then loads only from the package tree (the package's own folder when it keeps
+  its dependencies nested, as ``npm install -g`` does, so other global tools in
+  the same prefix are not the CLI's; the folder holding pnpm's ``.pnpm``
+  store, which in pnpm's global folder sits beside its ``node_modules`` of
+  links, so the store entries the dependencies link to are inside (final-head
+  review of b62dfc4c7b7, SHOULD-1). That folder holds every package pnpm
+  installed there, as pnpm itself lets each one load: its default hoisting
+  (``.pnpm/node_modules``) serves a package's undeclared dependencies from the
+  whole store, so a scope of only the entries its own links reach would refuse
+  loads pnpm makes work (final-head review of ae43d0016b2, NIT-6); the folder above the outermost
+  ``node_modules`` when its dependencies sit beside it, as in Yarn's global
+  folder; else the folder of the nearest
+  ``package.json``, as for a CLI cloned with git), judged as a folder with everything it passes on (vendor programs,
+  nested ``node_modules``), and from the judged NODE_PATH folders, by
+  ``require`` and by ``import``; anything else is "not found", as if it were not
+  installed (break-it delta reviews of c3d6a15188e, SHOULD-R2-1, and
+  87585dd9197). It holds in the CLI's worker threads, its forks and any Node it
+  starts on a script inside the tree, whatever environment or ``execArgv`` the
+  CLI gives them: while it acts, the preload adds its folders and itself to
+  every child's environment (``child_process`` spawns, sync or not) and every
+  worker's ``execArgv`` (final-head review of d4bc8a7db11, NIT-1), in the
+  options slot Node's own signature reads, even when the CLI passes ``null``
+  or ``undefined`` there (final-head review of b62dfc4c7b7, NIT-1). A Node
+  program of the person's own (an MCP server the CLI starts) has its main
+  script elsewhere, so its module resolution is left alone; its environment
+  carries Angelo's preload, which does nothing there and also starts in an older
+  Node: it names modules without the ``node:`` prefix and needs neither worker
+  threads nor their environment data (NIT-2; final-head review of ae43d0016b2,
+  NIT-5). ``null`` options are filled only where Node accepts them, so
+  ``spawnSync`` still refuses them (NIT-7). Named on the command line without its
+  folders, the preload refuses to run (exit 78). A Node older than 20.6 has no
+  ``module.register``, so ``import`` could not be kept to the tree: Angelo
+  refuses it and says to update Node.js; a Node that can't say its version
+  (the check timed out or failed) is refused too, saying to try again, and
+  asked again on the next start (NIT-3). A
+  ``--require`` in the person's own NODE_OPTIONS runs before Angelo's preload
+  and is theirs. Choosing npm's extensionless
   or ``.ps1`` script resolves through its ``.cmd``. Another batch file runs
-  through ``cmd.exe /d /s /c`` only when every argument is a plain token, and is
-  otherwise refused with what to choose instead.
+  through Windows' own ``cmd.exe /d /v:off /s /c`` (never ComSpec) only when
+  every argument is a plain token, and is otherwise refused with what to choose
+  instead. C's start check (``owned_paths.runnable_argv``) runs on what the
+  rewrite starts, on every launch route, Connect included: ``node.exe``, the
+  shim's ``.exe``, or the shell and the batch file
+  (``cli_windows.started_programs``), never only the name that was found. What
+  such a batch file runs in turn is its own: Angelo does not read or judge it.
+  A program an agent script wrote, in this session or an earlier one, never
+  starts, even before this session's first script (C's change record).
 * *No console window, whole-tree kill.* Every provider CLI, its version and
-  sign-in probes, ``git`` (snapshot preferences), ``pdftotext`` and the voice
+  sign-in probes, ``git`` (snapshot preferences), the PDF reader's child and the voice
   helpers start with ``CREATE_NO_WINDOW`` (their children share the hidden
   console). A provider CLI starts suspended, joins a Job Object, then resumes, so
   ``terminate()``/``kill()`` (a closed connection, a cancelled sign-in, a probe
@@ -382,8 +501,11 @@ Angelo started). Nothing is spawned. The error names ``npm install -g`` and
 * *UTF-8.* Text pipes to and from every child are UTF-8 (undecodable bytes
   replaced), never the ANSI code page.
 * *Git Bash.* Claude Code on Windows runs its commands through Git Bash. Angelo
-  finds it as Claude Code does (``CLAUDE_CODE_GIT_BASH_PATH``, then the ``git`` on
-  PATH) and in Git's standard folders; when only Angelo's search found it, the
+  finds it as Claude Code does (``CLAUDE_CODE_GIT_BASH_PATH``, the person's own
+  choice, then beside the ``git`` on PATH) and in Git's standard folders, but
+  finds ``git`` as it finds a CLI and judges each ``bash.exe`` by the rule above,
+  as it does the ``git`` its snapshots run (``cli_windows.find_git``, started
+  only as C allows); when only Angelo's search found it, the
   child environment names it in ``CLAUDE_CODE_GIT_BASH_PATH``. When it is
   missing, connecting Claude says to install Git for Windows
   (``winget install Git.Git``) or set ``CLAUDE_CODE_GIT_BASH_PATH``.
@@ -568,6 +690,53 @@ Linux     Secret Service keyring, ``secret_service_linux.py``    Remember in you
   (``providers.child_environment``), which also drops inherited credential,
   endpoint, model, caching and session variables (``runtime_environment.py``;
   ``model_routing.rst``, "Native child environment").
+* **Key destination binding** (``credential_binding.py``). A key is bound when
+  it is entered to its normalized destination (scheme, host, port, path) and
+  auth method: a built-in provider's fixed API route, a personal model server's
+  root, or an organization endpoint's full route (origin, per-format URL and
+  auth header, credential kind, routing headers). Changing the provider, method,
+  group, address or preset in any form clears the typed key and any models
+  found for the old address. Find models, Add, Test connection, Save and every
+  restore re-check the binding and refuse a key
+  whose recognizable prefix belongs to another issuer (``sk-ant-`` on OpenAI,
+  ``AIza`` on a model server, ...) before any request. Saved values keep the
+  route with the key (``{"route", "key"}``). A 2.2 form kept a typed key
+  across any provider change, so a bare key saved before 2.3 is taken only with
+  positive evidence: a recognized prefix of its mode's own provider, on a mode
+  with one official destination and a record with no address of its own
+  (``credential_binding.legacy_route`` / ``restore_saved``). It is kept again
+  with its route, its linked connections get their copy as on any restore, and
+  the upgrade sends nothing. Once that rewrite is saved, the key and its
+  current links are checked in the same launch, as any restored key is, without
+  applying the key again or retiring a runtime; one already checked with this
+  key while the rewrite was pending keeps its result. A rewrite that fails or
+  times out keeps the key for this session, unchecked until Check connection;
+  the next launch upgrades it again if the bare value is still there (a write
+  that finished late leaves the routed value instead). Any other value (an opaque key, a mode with no
+  such prefix or with more than one host such as fal, a record with an address,
+  an origin-only endpoint record, an unreadable value) is refused as ``re-enter
+  the key`` and is never sent, not even to check it. An endpoint key saved by
+  2.2 kept its full route in the older shape and still loads along exactly that
+  route. Pinned by ``test_native_key_destination_binding.py``, whose table
+  lists every form and restore path, and ``test_native_legacy_key_upgrade.py``.
+* **Known limits of the binding** (security backlog). The OpenAI coding API key
+  lives in Codex's own keyring and is not re-validated by Angelo, so a key a
+  pre-2.3 form saved there for the wrong provider stays until it is entered
+  again. A turn that captured an organization endpoint's key before an admin
+  moved the endpoint launches with that key (the launch re-checks only the
+  issuer). Managed Claude Code ``env`` settings and Codex system configuration
+  can change a built-in runtime's base URL after the key is bound. The upgrade
+  reads the record as the connection store parses it, so an address field
+  written into the connections file by hand is not seen. Two windows migrating
+  the same bare key while one of them replaces it may write the older key back.
+  The MiniMax M Plan check assumes the entitlement rows describe the plan the
+  key belongs to. A key program's token that passes issuer validation is
+  applied to the endpoint's current route when it arrives, so a token issued
+  just before an admin moved the endpoint can reach the new route until the
+  next renewal. Another window
+  forgetting the key while this one migrates it can have the item written
+  again. A key a 2.3 trial build already re-saved with a route is not re-judged
+  for issuer evidence.
 * **Item identity.** Service ``Angelo API key`` (product-level);
   account ``<connection UUID>@<profile>``, where the profile is the first 16 hex
   digits of SHA-256 of the resolved connections directory. A profile chosen
@@ -699,8 +868,11 @@ Linux     Secret Service keyring, ``secret_service_linux.py``    Remember in you
 Linux keyrings, KDE, Flatpak and Snap
 -------------------------------------
 
-Based on the sources listed in `Saved-key sources`_. No
-row has run on a real Linux system yet; see `How to continue (saved keys)`_.
+Based on the sources listed in `Saved-key sources`_. The GNOME Keyring row
+runs in the Linux QA on every release: ``test_blender_secret_service_live``
+(Ubuntu 24.04 and Fedora 43, 2026-11-26: 25 of 25 checks on each); the other
+rows have not run on a real Linux system yet; see `How to continue (saved
+keys)`_.
 
 **The bundled Codex's own key store on Linux.** A ``codex_api`` connection
 launches Codex with ``cli_auth_credentials_store="keyring"``. The pinned fork
@@ -951,8 +1123,9 @@ enabled) and ``libsecret-1-0`` installed.
 How to continue (saved keys)
 ----------------------------
 
-Untested on real systems: the Windows backend; the Linux backend on any
-desktop (GNOME Keyring, KWallet on Frameworks 5 and 6, KeePassXC); KDE's
+Untested on real systems: the Windows backend; the Linux backend on KWallet
+(Frameworks 5 and 6) and KeePassXC, and GNOME Keyring in a full desktop
+session (its login unlock and prompter); KDE's
 locked-flag behavior on Frameworks 6.14 to 6.29; whether kwalletd or ksecretd
 already owns ``org.freedesktop.secrets`` right after a Plasma login; the
 ``/.flatpak-info`` parsing on a real sandbox; the macOS approval prompt and
@@ -966,7 +1139,9 @@ with ``python3 tests/python/angelo_agent/run_host_tests.py``.
 Real-environment tests, in order of value per cost (sizes are approximate;
 check the mirror first):
 
-1. **Headless libsecret and GNOME Keyring, automatable in CI.** An
+1. **Headless libsecret and GNOME Keyring, automatable in CI.** Done as the
+   LIVE suite ``test_blender_secret_service_live`` (Linux QA, with the app
+   binary as a second process); the plan it followed: an
    ``ubuntu:24.04`` container (about 30 MB compressed) or the GitHub
    ``ubuntu-latest`` runner, plus the ``dbus``, ``gnome-keyring``,
    ``libsecret-1-0`` and ``libsecret-tools`` packages (on the order of 100 MB).
@@ -1099,7 +1274,7 @@ Sign-in
 
 OAuth authorization code with PKCE S256 for a native app (RFC 8252), client
 ``angelo-desktop``, scope ``api generate offline_access``
-(``team_signin.py``). **Sign in to Angelo team** opens the system browser at
+(``team_signin.py``). **Sign In to Angelo Team** opens the system browser at
 ``{console}/oauth/authorize`` with a random ``state`` and the computer's short
 host name as ``device_name``; the console signs the person in (its own sign-in,
 email code, Google, GitHub or the organization's SSO: the browser handles all
@@ -1161,10 +1336,11 @@ Tokens, single flight and grant keys
   (``ANGELO_DISABLE_KEYCHAIN=1``, background mode, no keyring) the sign-in
   lasts until Angelo quits, and AI Providers says so;
 * the coding agents' **grant key** (``team_grants.py``) is in memory and, so
-  that every window and restart reuses one key, in a second store item
-  (service ``studio.hyperbond.angelo.team-grant-key``, value
-  ``v1 <expiry> <org> <user> <key>``; another person's or organization's key
-  is never adopted).
+  that every window and restart of one sign-in reuses one key, in that sign-in's
+  own store item (service ``studio.hyperbond.angelo.team-grant-key``, account
+  ``<account>#<sign-in id>``, value ``v1 <expiry> <org> <user> <key>``; another
+  person's or organization's key is never adopted; older builds share the item
+  without the sign-in id).
 
 On macOS a Keychain item belongs to the app that created it: another build of
 Angelo (for example a rebuilt development app) reads it as "needs approval",
@@ -1247,6 +1423,73 @@ team*. A console without ``error_reason`` is read from its descriptions: a
 removed member by name, everything else as signed out. At the code exchange,
 ``member_removed`` says so on the result page; every other refusal shows
 *This sign-in expired*.
+
+**Why it is signed out** (``AccountView.ended``, ``team_view.ENDS``). Every
+change to *signed out* states its kind, and every surface words the state from
+it, never from whether ``message`` (the detail line) has text: *""* (nothing to
+report: never signed in here, or the person canceled, here or in the browser),
+``signed_out`` (the person, here or in another window), ``expired``,
+``console`` (Your devices, an admin, reuse safety, a lost renewal; a console
+without ``error_reason`` reports expiry this way too), ``removed``,
+``unfinished`` (a sign-in the console refused, didn't accept or couldn't be
+reached for) and ``refused`` (the managed policy). Any other status clears it
+(``TeamAccount._update``). ``team_view.LOST_ENDS`` (expired, console, removed)
+are the kinds a surface flags: the status bar's warning, and the reason drawn
+amber in AI Providers. At startup a key store that can't be read (no Secret
+Service or default keyring, no credential vault in the session, a locked or slow
+store) can't tell a first launch from a saved sign-in, one after a sign-out or
+one after an end, so Angelo claims none of them: AI Providers says *Angelo
+couldn't check for a saved team sign-in (<problem>). If you signed in to your
+Angelo team on this computer before, sign in again.* (``STORE_UNREAD``), the
+same on every such launch, with nothing flagged (``ended`` stays empty); the
+chat shows the plain invitation and the status bar no team item. A store that
+can't be opened at all this session stays silent, as in 2.2.0 (AI Providers'
+storage line says the sign-in lasts until Angelo quits). After a failed read a
+window doesn't wait for another window's sign-in the store doesn't have yet
+(nothing, a lock included, tells what was saved); it says the neutral line, and
+signing in again, or a relaunch once that window saved it, restores it. A read
+that fails later in the session is no sign-out either: while other windows can
+still read the store the window waits (``READ_LATER``); once the store is
+unusable for this session it signs this window out with the same neutral line
+and erases no credential (the saved sign-in, the shared access token and the
+grant keys stay for the windows that can read them; ``SignInRequired.erase``). The
+exception is a renewal another window holds and hasn't saved yet: a renewal
+that finds that holder first stays offline with *Another Angelo window renewed
+your team sign-in but couldn't save it yet* (``HELD_ELSEWHERE``) and keeps the
+sign-in and its organization's policy. Known limit, as in 2.2.0: a second
+window opened while the keyring is locked (the store can't be read at
+startup) is not told about such a holder, and one whose store is unusable for
+the session, with no token of its own left and no holder, after another window
+saved a renewal, signs out with the neutral line (a timeout or a read that
+needs approval waits instead, ``READ_LATER``); such a window applies this
+computer's policy, not the organization's, until it signs in again (the
+strictest settings when this computer requires a team sign-in), and its sign-out
+removes the kept copy of the organization's policy, as any sign-out does.
+Likewise, a window already offline because its key store needs approval or is
+locked (``READ_LATER``) isn't told when another window signs out of its sign-in:
+it stays offline with the organization's last policy until the store can be read
+or the person signs out there too (a fix is planned for 2.4.0). A window whose store
+is unusable never erases those items when its own sign-in ends either: it can't tell whose they are. A window that never held a sign-in
+(it waited for one that quit unsaved) finds an empty store and signs out with
+nothing flagged; only a window that shared the stored sign-in reads an emptied
+store as another window's sign-out. Remembering
+which it was (2.2.0 review rounds) raced between windows and went stale, so
+nothing is remembered. 2.1.0 told people who never had a team *Signed out of
+your team*. One
+kind per cause whatever the response's shape: the gateway's ``UNAUTHENTICATED``
+is ``expired``, as a bare 401 is. A sign-in that ends as ``removed`` or
+``refused`` drops the account's email as the next sign-in's hint, by whichever
+path it ends (``TeamAccount._update``); every team sign-in control takes its
+label from ``team_connections`` (``sign_in_label``, ``sign_in_short``).
+
+**Messages on the page that fixes them** (``team_errors.at_fix``). The
+account's messages end with where to act (*… Sign in again in Preferences >
+AI Providers.*) because the chat and the status bar show them. Both AI
+Providers drawers draw every text through ``at_fix``, which swaps each such
+message for its wording without the pointer, so the page never sends the
+person to itself; its own Sign in button sits beside the message. Every
+``team_errors`` message that names the page has that wording
+(``test_native_team_signed_out_reasons``).
 
 **A rotated token the store refuses** (``team_refresh_marks.py``). Saving a
 rotated token can fail after the console has already rotated it (a locked
@@ -1351,9 +1594,14 @@ and every window was signed out. The rules:
 * *No single failure signs everyone out.* A write failure ends nothing; the
   other windows wait and take the saved token from the store as soon as a
   retry succeeds. After a failed write (not a timed-out one, which may still
-  land) the holder also deletes the stored token if it is a used (marked) one (best effort; never another sign-in's live
-  token; a sign-in that ends while its own token is unsaved leaves the store
-  alone for the same reason), so an older build (1.0.9 and earlier, which doesn't read
+  land) the holder also deletes the stored token when it is exactly the token
+  the console just *consumed* for this rotation (its answer is the evidence, kept
+  in memory across retries), and erases the shared access item issued with that
+  token or an older one of the same sign-in (never a live token, another
+  sign-in's or one a window keeps marked because its record couldn't take the
+  mark off; the mark before presenting only guards against presenting a token
+  twice; 2.3.0, review r1 of the team credential work, MUST 5; a sign-in that
+  ends while its own token is unsaved leaves the store alone for the same reason), so an older build (1.0.9 and earlier, which doesn't read
   the record) launched meanwhile finds no token instead of presenting the used
   one. An older build's own rotations and sign-outs don't touch the record,
   and a 1.0.9 process *already running* still presents the used token it holds
@@ -1376,8 +1624,22 @@ arrive after ``close`` stopped waiting (also for a sign-in not recorded yet).
 **Grant keys** (``POST /api/oauth/grant-key``, 12 hours; the console keeps at
 most 8 unexpired per grant and revokes the oldest beyond that). A key is
 fetched when the account holds a seat and the organization offers a coding
-provider: first from the shared item (when it is this person's and has more
-than two hours left), else issued and shared, under the team lock. It is
+provider: first from the sign-in's own item (when it is this person's and has
+more than two hours left), else issued and shared there, under the team lock,
+for the sign-in (epoch and sign-in id) and account the issue started for: a key
+is kept in memory only while the window still shows that sign-in (checked with
+the assignment), and another one meanwhile abandons the issue.
+No refresh starts under the team lock: whoever needs both takes the refresh lock
+first. Under the lock the issue uses the access token as it is
+(``BearerStale`` otherwise), and renews it after releasing the lock, then checks
+the shared key and issues again. A 401 gets its one renewal and the retry's 401
+signs this window out, still under the lock; a token that expires between a
+renewal and the lock (no request made) doesn't use that retry up; a second such
+miss after a renewal stops the issue without an error and the next minute's
+tick tries again. Before 2.3.0 an issue and a
+refresh on another thread waited for each other until the lock timed out (60 s),
+and a 401 under the lock waited on the process's own lock (review r1 of the
+team credential work, MUST 9). It is
 renewed when less than two hours remain and no chat is running a turn, or
 when less than 20 minutes remain in any case, so a computer issues about one
 key every 10 hours whatever the number of windows and restarts. A runtime's
@@ -1392,9 +1654,190 @@ and another is issued.
 
 **Sign out** forgets the tokens and team connections at once, then revokes the
 refresh token on the console (which ends the grant and its keys) and erases
-both store items in the background. It is refused while a chat is running a
-turn on a team connection. Closing Angelo keeps the sign-in for the next
-launch.
+the shared items in the background when they are this sign-in's (below). It is
+refused while a chat is running a turn on a team connection. Closing Angelo
+keeps the sign-in for the next launch.
+
+**Whose credentials a window erases** (``team_signins``, ``team_account_owned``,
+``team_store_fence``; 2.3.0, replacing the generation check of rel9's review).
+Every window here shares one stored sign-in: the refresh token, the shared
+access item (which names the refresh token it was issued with) and the grant
+key. Each sign-in has an id, installed in a window together with its token, and
+the shared record keeps, in additions older builds keep untouched, which refresh
+tokens are whose (lineage), the sign-in of this build's last confirmed write to
+the refresh and grant items, a newer sign-in's first write still pending,
+tombstones of ended sign-ins and who wrote each generation.
+
+- *One rule for "still usable".* A sign-in is *ended* (a tombstone, an ending
+  not folded yet, or no longer in the record), *replaced* (a newer sign-in's
+  write to the refresh item landed: it is tombstoned then, without a sign-out),
+  or *current*. A newer sign-in whose first save is still pending keeps the older
+  one current: its windows keep renewing it, kept and unsaved tokens included.
+  A token is given up only when its sign-in is ended or replaced, never on a bare
+  generation change.
+- *Writing.* Before this build stores a refresh token, the record says whose it
+  is (one record write, in the same hold of the team lock as the store write; a
+  new sign-in's generation, id and first token are one write). If that fails,
+  or another process's store call is in doubt, nothing is stored (the token stays
+  unsaved and is retried); if its sign-in is no longer current, nothing is
+  stored and the token is revoked. A refresh item that can't be read (macOS: an
+  item another app identity made) is written over unless another live sign-in's
+  first write is pending there with an uncertain or unfinished store call: each
+  store write carries its mutation certainty into the ledger, distinguishing a
+  skipped call or proven refusal (which never blocks) from a possible write
+  (preserved across retries until a conclusive readable observation of the
+  refresh slot resolves it once outstanding writes have settled) and from a
+  confirmed write. A write whose store mutation succeeds but cannot be read
+  back (whether read-back needs approval or fails verification) confirms its
+  sign-in as a saved one does, for every save (the first, a rotation, a retry,
+  quit, and add-on reload): the credential persists in the key store and an
+  add-on reload carries the token in memory, while a fresh process still needs
+  read approval to restore it (otherwise AI Providers says this build can't
+  read it and you'll sign in again after restarting).
+- *A sign-in not committed yet.* A browser sign-in has its id and records which
+  Sign Outs it saw from the moment it is accepted, before its first save (an
+  add-on reload carries both); every handout and its commit check them.
+- *Whose an item is.* The sign-in whose lineage holds its fingerprint. An item no
+  lineage holds (an older build wrote it) belongs to the sign-in of the last
+  confirmed write to that item when every generation move since was this build's
+  (that sign-in's own, its ending's, or a pending newer sign-in's), ended or not:
+  an older build's rotation under a sign-in ends with it, even when it lands after
+  the Sign Out. The fixed grant item there when a sign-in's write is confirmed
+  stays its earlier owner's; only a later one is the new sign-in's. A refresh item
+  holding a pending sign-in's token is that sign-in's confirmation (its write
+  landed), and no write replaces an item of another live sign-in, but a pending
+  new sign-in's of the one it follows.
+- *Older builds.* A generation no sign-in here wrote was moved by an older build
+  (its sign-in or its Sign Out). This build reads it exactly as that build does,
+  inferring nothing from what the items hold: a window gives up a token only it
+  holds (never revoked), adopts a stored one (an unknown one gets a legacy id, so
+  an upgrade never asks to sign in again; nothing else ends), and signs out when
+  none is stored, or waits while another window holds an unsaved token or a store
+  call is in doubt. No tombstone, generation record or revoke comes from it.
+- *Ending.* Only an authoritative ending ends a sign-in id: Sign Out (which ends
+  every sign-in id it covers, current and pending, as an older build's Sign Out
+  empties every item), the console refusing its refresh token, a managed-policy
+  refusal, or an answer lost after the token was presented. A Sign Out covers the
+  sign-ins made before it, ordered by evidence, never by when its fold runs or
+  what the clock says: a sign-in records the Sign Outs it saw when it was
+  accepted, and only one it didn't see covers it (an older build's sign-in, which
+  records none, goes by its time; one adopted under a generation a Sign Out was
+  made under came before it). So a person who signs out and signs in again is
+  never signed out a second time by a late fold, and a Sign Out labels only the
+  sign-ins it covers as signed out. A request's
+  401 signs that window out only (the grant may still work), and its one retry
+  goes out only for the same sign-in; a refusal for a sign-in the window no
+  longer holds ends nothing. A Sign Out writes a create-only ending file
+  (``team-ended/``) at once on its own thread, before the window's worker gets to
+  it (quit waits up to 2 s for it), without the team lock, so a lock timeout, a
+  quit or an add-on reload can't lose it; the next window that holds the lock
+  folds it into the record: a tombstone that marks every token of the sign-in
+  spent (a mark no later unmark removes), so no window of any build presents one
+  (older builds never present a marked token). A Sign Out also moves the
+  generation on, recorded as the ending's, so an older build's late rotation under
+  it stays the ended sign-in's. A tombstone says why: a window whose sign-in a
+  Sign Out ended says it was signed out; one the console ended, or whose answer
+  was lost, says it was lost (as 2.1 and 2.2 did), read from the sign-in of the
+  token the window holds, even during a restore that has no id yet. Every window
+  checks each
+  minute, and before handing out a bearer or issuing a key, whether its sign-in
+  ended elsewhere, and signs out if so.
+- *Erasing* is a sweep under the team lock: at every ending, whenever an ending
+  waits to be folded (an ending whose file couldn't be written is carried in
+  memory and folded all the same), and while an ended sign-in's item couldn't be
+  erased yet (checked every minute without the lock, backing off to an hour). A
+  Sign Out erases each shared item it covers (an item nobody can place only when
+  the record's generation at its fold was the one it was made under and no sign-in
+  after it is live), retried from its record receipt until every delete is
+  confirmed, with or without its file; otherwise only items of ended sign-ins go (a refresh token of
+  theirs is revoked after it is deleted; a revoke that isn't answered is retried
+  every minute while Angelo runs), and each ended sign-in's own grant item. The
+  fixed grant item, which only older builds write, goes only with a Sign Out:
+  nothing else proves whose it is. After a lost answer (``DROPPED``) its key's
+  grant may still be live on the console, so it stays usable by older builds for
+  up to its 12 hours; this build never adopts it. While another process's store call is in doubt,
+  endings are folded but nothing is erased until it resolves. A
+  window whose record can't be read erases only what is provably its own (the
+  stored token when it is the one this window holds, the access item issued with
+  it). A Sign Out still replaces a record whose content can't be used, with or
+  without a sign-in id: the new record holds one ended sign-in that owns the items
+  there, which are then erased; while the store can't be read it waits.
+- *Grant keys.* This build keeps each sign-in's key in its own store item
+  (``<account>#<sign-in id>``), which no other sign-in writes; a key is installed
+  and issued only while the window still shows the sign-in it was read or issued
+  for, with that sign-in's bearer, and handed out only while that sign-in is
+  live: the window re-reads the record whenever something ended, replaced or
+  folded a sign-in (a counter the record keeps; renewals don't move it), so a key
+  is withdrawn at once on an ending and never by a renewal elsewhere. A window
+  then issues one key more than before at most. A request whose path names the
+  organization or person is sent only with a bearer of that account.
+- *Late store calls.* Before the team lock is released, a store write or delete
+  this process started and gave up waiting for is waited for (30 s in all; not at
+  all while closing, so quit and an add-on reload stall no longer than before).
+  One still running then is recorded in doubt in the record (item, operation,
+  sign-in, fingerprint) and held by this process's OS lock until it returns, and
+  this process makes no more store calls that session. While any process's
+  in-doubt lock is held, other windows store nothing and read an empty refresh
+  item as "wait", never as a sign-out; the window holding the current sign-in's
+  live token heals the item by renewing it.
+- *A rotated token the store refused* deletes the stored token only when it is
+  exactly the one the console consumed for that rotation (its answer is the
+  evidence, kept in memory with the unsaved successor across retries, quit and an
+  add-on reload), and the access item only when it was issued with that token or
+  an older one of the same sign-in: never another sign-in's live item.
+
+Limits: a store call in doubt delays a Sign Out's erase and a new sign-in's first
+save by up to an hour (``INDOUBT_KEEP``; one whose process couldn't publish its
+OS lock counts until then); admission and every handout still refuse what the
+Sign Out covers. A Sign Out whose erase quit interrupted finishes at the next
+launch of any window (its receipt keeps it; nothing is shown at quit). For an
+older build's sign-in (no record of what it saw), moving the clock back after a
+Sign Out can end one made within that span. Replacing a damaged record loses the
+ledger: a later live sign-in then reads as ended. Retention timers are
+wall-clock. A Sign Out published in another window while a window waits on its
+key store can still be followed by that window's one grant-key request or a
+coding run it starts before its next interface update (within a second); a quit
+usage report rechecks the captured sign-in binding after taking its batch and
+immediately before transport (leaving the batch queued if admission fails), so
+it can race only with a Sign Out published after that final check; the console
+refuses each once the Sign Out's revoke has reached it. A session run with the key store turned off
+signs the computer out in the record, but can't erase what an older build saved
+in the store: a later launch with the store on may restore that older sign-in. An older build still erases the three items unconditionally at its own
+Sign Out, and its own ``_end`` and lock-timeout Sign Out erase without checks (a
+current holder here heals the refresh item at its next renewal). Older builds
+never read ending files or tombstones (they do refuse to present spent tokens; a
+1.0.9 sign-in made after a Sign Out here, which moves no generation, is read as
+the ended sign-in's and erased), so
+a lock-timed-out Sign Out followed by a quit leaves the sign-in usable by an older
+build until a 2.3.0 window folds the file; builds before the record (1.0.9)
+ignore spent marks too. Repair and an older build's salvage of a damaged record
+drop the sign-in ids, orphaning ended sign-ins' own grant items (they hold keys
+the gateway refuses once their grant ends). A fixed grant key found at an upgrade
+is nobody's until an older build replaces or erases it. Running a pre-release
+2.3.0 review build that recorded a pending refresh slot's ``failed`` bit
+instead of ``outcome`` on the same profile is unsupported: this build ignores
+that pre-release bit until a readable window conclusively observes the slot
+with writes settled (since that build could set it after a timeout), and such a
+pre-release peer strips ``outcome`` on its record writes until the slot is
+observed again. A macOS Keychain write that times out after dispatch and later
+returns a refusal leaves the pending refresh slot marked uncertain until a
+readable window observes the slot after outstanding writes settle. A cold launch
+whose startup restore reads an empty refresh slot stops before reconciliation
+and does not clear an older uncertain pending-write marker in the ledger until a
+signed-in window next observes the slot under the team lock (or a new sign-in
+displaces it). On Linux, a Secret Service D-Bus disconnect while creating an
+item maps to unavailable and records no mutation rather than uncertain, even if
+the daemon committed the item just before disconnecting. When a store write
+succeeds but immediate read-back fails as unavailable, the confirmed sign-in is
+kept for the session rather than marked unreadable, so an add-on reload does not
+carry its token in memory and restores from the store (or signs in again if it
+stays unavailable). A malformed or unrecognized pending-write ``outcome`` value
+in the shared record is sanitized to in-flight (blocking) so unreadable writes
+stay conservative until a readable window observes the slot with writes settled.
+Before 2.3.0, Sign Out in
+a window that never shared the sign-in, the end of an unsaved sign-in, a late 401
+after another window signed in, and a failed save after a rotation each erased
+another window's credentials (since 2.1.0).
 
 Team connections
 ----------------
@@ -1531,10 +1974,23 @@ console without ``policy`` leaves the machine policy alone.
 **The chat** (``team_chat.py``): the setup line under *Set up AI provider*
 says the team's state (finishing in the browser, restoring, no seat or no keys
 with "Contact your admin for access", the reason a sign-in ended), and
-``welcome_row`` is the first-run connect card's "Your team" row
-(``first_run.connect_options(team=…)``; signed out: *Sign in with your
-organization account*, *Finish signing in in your browser*, *Restoring…*;
-``welcome_action`` handles its click).
+``welcome_row`` is the first-run connect card's team row
+(``first_run.connect_options(team=…)``). Its title is the feature's one name,
+*Angelo team* (as AI Providers says it), or the team's own name: signed in
+(``team_access``), and when a sign-in this person had was lost (``ended_org``,
+kept by ``_end``), whose row is drawn with its note in the attention colour
+(``attention``). Signed out, by ``ended`` (``ENDED_NOTES``): *Sign in with your
+organization account* with nothing to report, *Signed out of your team · sign in
+again*, *Sign-in expired · sign in again*, *No longer a member · ask your admin*,
+*Sign-in didn't finish*, *This account isn't allowed on this computer*; *Finish signing in in your browser*, *Restoring…*.
+A team's name is never looked up in a catalogue (``display_text.Verbatim``). The
+sign-in is labelled *Sign In to Angelo Team* wherever it is offered (the operator,
+the + menu, the status bar's menu; *Sign In* on AI Providers' button), except after
+an end the same account can't come back from (``team_view.OTHER_ACCOUNT_ENDS``: no
+longer a member, or an account the policy refused), where every one of them reads
+*Sign In with Another Account* (``team_connections.sign_in_label``) and the next
+allow screen gets no ``login_hint``. Control labels are Title Case, like
+Blender's; ``welcome_action`` handles its click: signed out, it always signs in).
 
 Signed in, the row and the AI Providers team section give the same reason
 (``team_access.py``), from the state the
@@ -1580,8 +2036,15 @@ Account in the status bar
 
 ``team_status_bar.py`` appends an item to
 Blender's status bar right of the version number: *<team> · <name>* when
-signed in (a warning icon without a seat), *Signing in…*, *Team offline*, or
-*Sign in* (a warning icon when the policy allows only team connections). Its
+signed in (a warning icon without a seat), *Signing In…*, *Team Offline*,
+*Team: No Access* (a warning icon) when the person is no longer a member or the
+policy refused the account, *Team: Sign In Again* (a warning icon) when a sign-in
+the person had was lost without their asking (expired, or ended by the console), or
+*Sign In* (a warning icon when the policy
+allows only team connections). With nothing to report (a first launch, or after
+the person's own sign-out and a restart, or a key store that couldn't be read at
+startup) there is no item at all unless the
+managed policy names an organization or allows only team connections. Its
 menu shows the account, team, seat and this period's usage
 (``GET /api/orgs/{org}/usage/people/{user}``: tokens, agent tasks,
 generations, active days and streak; costs are not shown), opens **Profile
@@ -2062,8 +2525,10 @@ is for a server of Angelo's near the organization's own, not for the app.
   variables and every provider credential, outside the runtime's network lock so it
   can reach its identity provider, and runs it again at 80 % of ``refreshSeconds``;
   the new key restarts the runtime between turns, as a renewed team grant key does
-  (``endpoint_keys``). Codex's own command credential is not used: its program
-  would run inside the network lock.
+  (``endpoint_keys``). On Windows the program must be an absolute ``.exe``
+  (``endpoint_keys.windows_program``): a batch file would run through cmd.exe,
+  which parses its arguments again, and a bare name would be searched for. Codex's
+  own command credential is not used: its program would run inside the network lock.
 
 A member adds their own key in AI Providers ("Your organization's model
 servers" ▸ Add key), once per endpoint. It is kept like a
@@ -2164,7 +2629,9 @@ what it had without a catalog. A listing runs offline from an empty CODEX_HOME
 and folder of its own (nobody's configuration reaches it); a failed listing is
 logged once and tried again at a launch 30 seconds or more later, a successful
 one is kept for the runtime's life, and concurrent launches share one listing
-and never one temporary file. An unmapped model is offered, labelled untested in the model picker; it
+and never one temporary file. An unmapped model is offered, labelled "not rated by Angelo" in the model picker
+(``endpoint_connections.MODEL_UNRATED``: Angelo has not measured its reliability; not "untested", which beside Test
+connection reads as "the test didn't run"); it
 has no effort control, and its turns send no reasoning level (the server's
 default applies), and Codex uses its generic metadata. A format whose every model
 maps to an OpenAI model gets the OpenAI request features (deferred tools, typed
@@ -2257,7 +2724,280 @@ Windows stores at most 2560 bytes per item: a key longer than about 2500 bytes
 personal key above that size.
 
 Not yet: endpoints without a team seat (never, by the maintainer's ruling for
-organizations), personal endpoints, and OpenAI's Chat Completions format.
+organizations; a person's own server is `Personal model servers`_), and OpenAI's
+Chat Completions format.
+
+Personal model servers
+======================
+
+Since 2.2.0 anyone can point Angelo's agent at a model server on their own
+computer or network (Ollama, LM Studio, vLLM, llama.cpp's server, or any server
+that speaks OpenAI's Responses API or Anthropic's Messages API), with no team,
+no seat and, when the server checks none, no key. It is a custom endpoint the
+person describes themself (phase 3 of the custom-endpoints design), so it runs
+on the same machinery: the Codex or Claude Code runtime, the network lock to the
+server's host alone, the "not rated by Angelo" model label and Test connection.
+
+Adding a model server
+---------------------
+
+AI Providers ▸ **Your model servers** (``providers_page_personal``), below the
+coding connections. **Add** opens the sheet (``personal_endpoint_sheet``):
+
+* **Address**, with a chip for each usual server's default on this computer
+  (Ollama ``http://localhost:11434``, LM Studio ``http://localhost:1234``, vLLM
+  ``http://localhost:8000``, llama.cpp ``http://localhost:8080``); the chip whose
+  address is typed is drawn selected (the card kit's ``selected`` style). The server's
+  root or its ``/v1`` address are both taken (``personal_endpoints.root_url``).
+* **Key (optional)**, only for a server that asks for one (vLLM's ``--api-key``,
+  LM Studio with authentication on). It is kept like an API key: in the OS key
+  store under the endpoint's own slot (``endpoint_connections.personal_key_identity``)
+  with the route it was given for (``endpoint_routes``), never in a file.
+* **Find models** reads the server's ``/v1/models`` off the main thread
+  (``endpoint_discovery``) and lists every model it names, in its order; the first
+  is ticked, and the person ticks any others. Angelo picks none by its name.
+* **Agent runtime**: Codex over the Responses API (``/v1/responses``), or Claude
+  Code over the Messages API (``/v1/messages``).
+* **Name (optional)**: the usual server's name at its default address, else the
+  address's host and port.
+
+**Add server** stores it and runs Test connection at once. Each server's row
+shows its address, runtime, models (each "not rated by Angelo": no Angelo model
+profile is claimed for a server's own model), whether it is available in the
+chat, and its last test in one line: a failed test names its first problem
+briefly ("Context too short: 4,096 of 65,536 tokens", ``endpoint_sheet.summary``)
+and points to Manage…, which holds the findings and what to change. The row's
+status dot is amber while a test found a problem, never the ready teal. Text that
+would wrap beside the row's chip and buttons goes under them at the row's full
+width (``providers_page_layout``, every section's rows). **Test connection** runs
+it again and **Manage…** opens the sheet for it: what it is, the test's findings,
+a new key (a server added with one), Test connection, and **Remove** on the
+footer's left in the destructive style, which asks once more. Removing ends what
+runs on it and erases its saved key; the server itself is not touched.
+
+While a policy keeps personal connections off (AllowPersonalConnections, or a
+required team sign-in), the section stays in its place with its title and the
+policy's own sentence under a lock (``providers_page_personal.locked``); the
+page's managed notice names the policy too.
+
+Only the person's own click adds a server, gives it a key or removes one
+(``angelo.personal_endpoint`` is a grant operator; ``personal_endpoint_ui.add``,
+``set_key`` and ``remove`` are entries that refuse agent code): an agent script
+could otherwise send the chat's requests to a server of its choosing.
+
+Rules for personal servers
+--------------------------
+
+* **Own network only.** The host is this computer or the person's own network
+  (``custom_endpoints.own_network``): loopback, the private ranges (RFC 1918,
+  IPv6 unique local), link-local, the shared range ``100.64.0.0/10`` that overlay
+  networks such as Tailscale use, and the names ``localhost``, ``*.localhost``,
+  ``*.local`` (mDNS) and ``*.home.arpa``. Plain ``http://`` is allowed there. A
+  server on the internet, or a name an organization's DNS gives a server
+  (``llm.corp``), is refused: an organization offers its servers as its own
+  endpoints, where its seats apply (maintainer, 2026-11-12). This keeps that rule
+  from being sidestepped by calling an organization's server personal; it does
+  not prove where a private address leads.
+* **Names are looked up on every connection** (``endpoint_pin``, maintainer
+  2026-11-26). A name passes only while every address it resolves to is on the
+  person's own network, so DNS can neither turn an allowed name into an internet
+  server after it was added nor admit a public name. Find models and Test
+  connection look the name up for each connection and dial the address they
+  checked (HTTPS still checks the certificate against the name). A chat's
+  runtime gets the server at launch: a plain ``http://`` network name becomes
+  the first checked address that accepts a connection, so the runtime looks
+  nothing up itself; ``localhost`` stays (this computer by definition, never
+  asked of a DNS server, so the runtime keeps its own choice of IPv4 or IPv6);
+  an ``https://`` name stays too, because its certificate is checked against
+  the name and no public certificate authority issues certificates for these
+  names. A name that is not found, or that points outside the person's network,
+  is refused with what it points to. One launch looks the server up once
+  (``endpoint_pin.one_launch``): the URL a runtime is sent to and the host its
+  network fence (``NO_PROXY``) admits come from that one answer, because a name
+  with several addresses can answer in another order on the next lookup. Codex's
+  provider entry is refused if built outside a launch.
+* **What this rule does not do.** It judges addresses, not who runs the server:
+  an organization's internal server or proxy at a private address (``10.x``,
+  say) passes as a personal server. A server the person rents on the internet,
+  such as a cloud GPU reached over ``https://``, is refused, however it is
+  named; it can be added by an organization as its endpoint.
+* **The person's own key or none** (credential ``member_key`` or ``none``); never
+  a command.
+* **No team, no seat.** A personal endpoint's mode is
+  ``endpoint_personal_<format>_<endpoint id>`` (``endpoint_connections.is_personal``
+  reads it from the mode alone, in a worker too). It is a personal connection:
+  ``provider_registry.organization_mode`` is false for it, so the policy's
+  ``AllowPersonalConnections`` off hides the section and its connections, refuses
+  every launch on them (``team_runtime.apply_policy``,
+  ``apply_endpoint_environment``) and ends what runs on them
+  (``endpoint_ui.withdraw_connection``), as for every personal connection; a Team
+  sign-out does not touch them.
+* **Never the organization's to count.** Requests on a personal endpoint are left
+  out of the team usage reports (``team_usage_reports.endpoint_entry``).
+* **Every agent request goes to that server.** The chat's runtime reaches only the
+  server's host (``team_network``); web search and WebFetch are off, as on every
+  custom endpoint.
+
+Where personal servers are kept
+-------------------------------
+
+``personal_endpoints.json`` beside ``connections.json`` in the person's own
+connection folder (``personal_endpoints``), as a list of endpoint descriptions in
+the console's shape (``custom_endpoints.endpoint`` with source ``personal``). Not
+in ``connections.json``: an older build that saves that file keeps only the modes
+it knows and would drop these. Changes re-read the file under its own lock and
+replace it whole, so two windows never undo each other's; an entry this build
+can't use (a newer build's) is kept as it is; a file that can't be read is never
+written over, and a damaged one is set aside first (``kept_state``). Each
+connection's id is a UUID over its mode, so a chat finds its server again after a
+restart. A chat on a removed server says so ("This model server was removed from
+AI Providers").
+
+The context check
+-----------------
+
+Test connection runs the same check as an organization's endpoint (`Test connection`_): the model
+list, a tool call and its result in the shape the chat sends, and streaming. It
+adds one more, the **context check** (``endpoint_check_context``), run only for a
+person's own server, where its long request costs nothing.
+
+Angelo's first request already carries the runtime's instructions and every
+tool, and later requests are longer. A server serving a model with a shorter
+context does not always refuse such a request: Ollama, for one, keeps the end of
+the prompt within the model's ``num_ctx``, so the model never sees the
+instructions or the tools, and the chat fails in ways that look like the model's.
+Nothing says so except the server's own count of the tokens it read. So the check
+sends three requests that differ only in length. Two short ones, which every
+server keeps whole, give the server's own count for the instruction and for each
+added line; the third, with its reply, fills a context of
+``personal_endpoint_ui.CONTEXT_TOKENS`` by that count (lines counted at the upper
+bound of the per-line estimate), so a server whose context is exactly that long
+passes. A count short of the prediction (below ``KEPT_SHARE``) means the server cut
+it: the finding says how much it kept and where each usual server sets a model's
+context length. A refused request is reported with its size and the server's
+message; no counts at all is said as such. All three name the size to set and
+where (Ollama ``OLLAMA_CONTEXT_LENGTH`` or ``num_ctx``, LM Studio's Context
+Length when it loads the model, vLLM ``--max-model-len``). Each reply is cut at a
+few tokens.
+
+The common local servers say the window themselves, so before the long request,
+which a model on one computer reads for minutes, the check asks
+(``endpoint_check_window``), once the first short request has loaded the model:
+Ollama's ``/api/ps`` (each loaded model's ``context_length``) and ``/api/show``
+(the model's own maximum), LM Studio's ``/api/v0/models``
+(``loaded_context_length``, ``max_context_length``), llama.cpp's ``/props`` (one
+request slot's ``n_ctx``) and vLLM's model list (``max_model_len``). A model whose
+own maximum is shorter than the size is named as such, with "choose a model with a
+longer context", since no server setting lengthens it; a served window that is too
+short gets the size and where to set it; one long enough passes. The long request
+is then never sent, which also answers servers that report no token counts (LM
+Studio's Messages API). A server that answers none of these, or in another shape,
+is measured as above; each question has a 5-second limit and fails quietly. Model
+names compare as Ollama reads them: a name without a tag is ``name:latest``, in
+the model list check too.
+
+While the check runs, the sheet names its step and how long that step has run
+(``endpoint_check.run``'s ``progress``; the long request's step says it can take
+several minutes on one computer). The report (``endpoint_sheet.draw_findings``,
+shared with an organization's endpoint sheet) groups findings under each format's
+name as people know it ("OpenAI-compatible API", "Anthropic-compatible API",
+"Gemini API": ``endpoint_check.FORMAT_LABELS``), each line without the
+``{format}:`` prefix (``finding_line`` takes it off wherever a translation puts
+it); problems first with a coral cross, then notes with an amber mark; what
+passed folds behind "Passed checks (N)". Token counts are shown in the interface
+language's digit groups (``ui_text.grouped``: 65,536, 65.536, 65 536).
+
+A reply that is only a tool call written as text (a small model writing the call
+it meant as JSON, often in a code fence or a chat template's tag, while its server
+parses no call) runs nothing, and the chat would show the JSON as the answer. At
+the turn's end the chat adds an amber card under it saying so and what to try
+(``tool_text_notice``, ``turn_end.end_turn_calls``). It is the reply's shape that
+counts, never its wording: the whole reply parses as one call or a list of calls,
+each naming a tool with its arguments or parameters. The card is person-only (no
+model, handoff or external app reads it), and is not added when the person
+stopped the turn.
+
+The chat's runtime is told the same size as the model's window
+(``endpoint_connections.PERSONAL_CONTEXT``): Codex as ``model_context_window``,
+Claude Code as ``CLAUDE_CODE_MAX_CONTEXT_TOKENS``. A local model's name says
+nothing of the window its server gives it, and each runtime's guess for a name
+it doesn't know (Codex 272K tokens, Claude Code 200K) is far past a local
+server's default, so without it neither would compact a long conversation
+before the server cut or refused it.
+
+Measured on real servers
+------------------------
+
+The windows are 65,536 tokens for Codex (the OpenAI formats) and 131,072 for
+Claude Code (Anthropic Messages), each the next standard window above what was
+measured on 2026-11-26 (Ollama 0.40.16 and LM Studio 0.4.28 on an M4 Pro Mac,
+qwen3:8b, the live evaluation's default six tasks):
+
+* Servers count the same request differently. Codex's first request was 19,525
+  tokens by Ollama's count and 32,965 by LM Studio's (each renders the tools
+  through its own chat template); six tasks added about 3K. At a 32,768 window
+  LM Studio refused every request (0 of 18 tasks).
+* Claude Code's first request is about 35K tokens (``performance.rst``, "Fixed
+  opening of a new chat"), and Claude Code keeps room for its reply before it
+  compacts. At 32,768 it compacted the conversation after almost every turn and
+  finished none of 12 tasks (its one pass made the staged preview's move live).
+* Servers start below these windows: Ollama sizes a model's context from free
+  GPU memory (32,768 on that Mac; ``OLLAMA_CONTEXT_LENGTH``, or ``PARAMETER
+  num_ctx`` in a Modelfile, sets it), and LM Studio uses the context length a
+  model is loaded with. At its default load LM Studio reported no token counts
+  on either API, and its Anthropic Messages API reported none at any load, so
+  there the check can only warn and say what to set; loaded with a context
+  length, its OpenAI API reported them. A model's own maximum also caps the
+  window: qwen3:8b's is 40,960, too short for either, so it cannot pass Test
+  connection.
+* Small models drive the tools unevenly. With Codex on Ollama (32,768 window, 3
+  trials) qwen3:8b passed 6 of 18 tasks: the read-only question and the cube
+  every time; the scale, bevel, material and staged preview never (it made the
+  preview's move live, which the preview task fails: ``performance.rst``). In
+  each miss it judged from the top-level tool names that the capability did not
+  exist, never opened the native program's action catalog, and declined the
+  script tool.
+* The context check took 204-215 s for a 32,768-token check on qwen3:8b, almost
+  all of it the server reading the long request; a larger window takes longer.
+* A held-out model at these windows (Llama 3.2 3B, the same Mac, 2026-11-26/27;
+  Codex at 65,536 with 3 trials per server, Claude Code at 131,072 with 1 trial
+  per server, a count fixed before any result, so those two are capability
+  checks, not rates). Test connection's tool, result and streaming checks passed
+  on both servers. Measuring the context before the server's own answer
+  (``endpoint_check_window``) took 304 s (Ollama) and 299 s (LM Studio) at
+  65,536 and passed; at 131,072 Ollama's long request ran past 600 s and was
+  reported too slow, and LM Studio's Messages API gave no counts (a warning).
+  Read from the server, the same windows answer in seconds. Tasks: Codex on
+  Ollama 1 of 18 (the model wrote its tool calls as JSON text with tool names of
+  its own, which the server did not parse as calls: ``tool_text_notice``), Codex
+  on LM Studio 3 of 18 (LM Studio parsed the calls; most were invalid), Claude
+  Code on Ollama 1 of 6 (no tool calls) and on LM Studio 0 of 6 (each turn failed
+  Claude Code's structured plan five times).
+
+Validating personal servers
+---------------------------
+
+``test_native_personal_endpoints.py``: the own-network rules and their edges, the
+personal credentials, modes, admission without a seat, specs, records, the policy,
+the Codex and Claude Code launches, usage reports, the file (round trip, a newer
+build's entry kept, a damaged file set aside, an unreadable one never written
+over, the limit), discovery and the context check against local fake servers, and
+``personal_endpoint_ui`` with a stand-in key store. ``test_native_personal_endpoint_window.py``:
+each server's own window answer, what the context check concludes from it without
+the long request, the fallback to measuring, and Ollama's implied ``:latest`` tag.
+``test_native_personal_endpoint_report.py``: digit groups per language, a finding's line without its format in
+either text direction, the report's order and folded passes, a row's one-line problem, the locked section.
+``test_native_tool_text_notice.py``: the written-call shapes and the answers that aren't, the card's place and
+audience, its wiring; ``test_blender_tool_text_notice_gui.py`` (GUI) draws the card in English, Arabic and a narrow
+chat. ``test_blender_personal_endpoints.py`` (GUI) drives the real app with no team: the
+empty section, a script's Add refused, the person's Add, Find models where nothing
+listens and then on a server, Add server, the running test naming its step, every
+check passing on one fake server and, on another that reports a short window
+Ollama's way, the short window named with no long request sent, every sheet control
+in the keyboard order, the sheet in Arabic and at a large UI scale, the row's
+one-line problem and amber dot, the "not rated by Angelo" label, the policy's lock
+in the section's place and restoring them, and Remove; each page capture frames
+the section.
 
 Coding API adapters
 ===================
@@ -2292,22 +3032,88 @@ connections`_) use the same adapter: their ``model_providers`` entry's base URL
 is the provider's route on the organization's Angelo gateway and its key, a
 grant key, is in ``ANGELO_TEAM_GRANT_KEY``.
 
-================== ======================= ==================================
-Provider           Admitted model          Official base URL
-================== ======================= ==================================
-Grok / xAI         grok-4.6                https://api.x.ai/v1
-MiniMax            MiniMax-M3              https://api.minimax.io/v1
-Kimi / Moonshot    kimi-k3                 https://api.moonshot.ai/v1
-================== ======================= ==================================
+===================== ======================== ==================================
+Connection            Admitted models          Official base URL
+===================== ======================== ==================================
+Grok API              grok-4.7, grok-4.6       https://api.x.ai/v1
+MiniMax API           MiniMax-M4               https://api.minimax.io/v1
+MiniMax M Plan        MiniMax-M4               https://api.minimax.io/v1
+Kimi API              kimi-k3.1-pro, kimi-k3   https://api.moonshot.ai/v1
+Kimi Code             k3.1-pro, k3             https://api.kimi.ai/coding/v1
+===================== ======================== ==================================
 
 GET /models checks the supplied key without inference. Only compatible admitted
 IDs returned by that key's catalog are selectable. The registry is deliberately
 conservative; future models require explicit capability admission, not guessing
-from their names. Reasoning: Grok low/medium/high/xhigh; Kimi low/high/max;
-MiniMax M3 none/high (off/on, not a fictitious graduated reasoning slider).
-MiniMax's 1M and Kimi's 1,048,576 context windows are configured explicitly.
+from their names. Grok 4.7 (``grok-4.7``) is Grok's default model while Grok
+4.6 remains selectable; Kimi K3.1 (``kimi-k3.1-pro`` on Kimi API, ``k3.1-pro``
+on Kimi Code) is Kimi's default model while Kimi K3 (``kimi-k3`` / ``k3``)
+remains selectable (the ``-highspeed`` variants are not added). ``MiniMax-M4`` is the sole selectable MiniMax model on Angelo's own MiniMax
+connections; saved ``MiniMax-M3`` connection defaults and chat pins on Angelo's
+MiniMax connections (``minimax_api``, ``minimax_plan``, ``minimax_team``)
+migrate transparently to ``MiniMax-M4``. Custom and organization endpoints
+never have their wire IDs rewritten (a literal ``MiniMax-M3`` served by an
+organization endpoint stays ``MiniMax-M3`` across selection and reload).
 
-Grok/Kimi enable native web search. MiniMax search isn't enabled through this
+Reasoning: Grok 4.7 and 4.6 offer ``low``/``medium``/``high``/``xhigh``
+(``none`` returns HTTP 400); Kimi K3.1 and K3 offer ``low``/``high``/``max``
+(always-on thinking; disabling thinking returns HTTP 400 on K3.1); MiniMax M4
+offers ``low``/``medium``/``high``/``xhigh``/``max`` (always-on adaptive
+thinking; ``none`` returns HTTP 400; vendor default ``max``, Angelo default
+``high``). MiniMax's 1M, Kimi's 1,048,576 and Grok's 500K context windows are
+supplied through a process-local Codex model catalog (``endpoint_catalog``,
+``model_catalog_json``) with both ``context_window`` and ``max_context_window``
+set and Codex's default ``bytes`` (10,000) tool-output truncation policy
+preserved so Codex does not clamp them to its 272K fallback maximum; all of
+these models take image inputs natively.
+
+Flat-rate coding plans (``minimax_plan`` and ``kimi_code_plan``) use the
+``plan_terms`` mechanism (``provider_registry.py``): each keeps its own key
+field and child environment variable (``ANGELO_MINIMAX_PLAN_KEY``,
+``ANGELO_KIMI_CODE_KEY``), separate from pay-per-token API keys, shows its
+usage-terms note in AI Providers, displays usage as a plan rather than an API
+dollar estimate (``usage_view``), and is refused by the automated measurement
+harness.
+
+* **MiniMax M Plan** (``minimax_plan``): uses the same Responses API endpoint
+  (``https://api.minimax.io/v1``) and ``MiniMax-M4`` model as MiniMax API, with
+  a dedicated M Plan subscription key (``sk-cp-…``) issued from Plan Details
+  (``https://platform.minimax.io/console/plan``; not interchangeable with
+  pay-as-you-go ``sk-api-…`` keys). Angelo verifies both the ``sk-cp-`` prefix
+  and active plan entitlement via non-billable ``GET /v1/token_plan/remains``
+  (requiring documented ``base_resp.status_code == 0`` and active positive plan
+  quota, or model entry when quota counts are omitted) before marking the
+  connection ready or labelling usage as included. In the other direction,
+  ``minimax_api`` rejects ``sk-cp-`` plan keys (both newly entered and restored
+  from the OS key store) and directs the person to Subscription. Known limit:
+  built-in MiniMax routes enforce the documented overseas ``api.minimax.io/v1``
+  key prefixes (``sk-cp-`` for M Plan vs non-``sk-cp-`` for API) and do not
+  target mainland-China ``api.minimaxi.com`` accounts. Any change to the
+  connection form's effective group, provider, or method clears the entered key
+  (and clicking the already-selected group is a no-op) so a key entered for one
+  route is never sent to another. Designed for individual, interactive
+  developer use against the subscriber's M Plan quota.
+* **Kimi Code** (``kimi_code_plan``): runs on the Codex runtime because Kimi
+  Code natively supports the OpenAI Responses API at
+  ``https://api.kimi.ai/coding/v1`` (**overseas Kimi Code accounts only**;
+  known limit: mainland-China ``https://api.kimi.com/coding/v1`` accounts are
+  not served by the built-in route) with Bearer ``env_key`` authentication and
+  ``web_search = "live"``, avoiding protocol conversion or a second runtime
+  adapter. Keys come from the Kimi Code Console
+  (``https://www.kimi.ai/code/console``) and are separate from Moonshot
+  pay-per-token API keys. Context windows follow Kimi Code's verified
+  membership limits (``GET /coding/v1/usages``): ``262,144`` on Plus and
+  Moderato (and by default whenever the tier is unknown), and ``1,048,576`` on
+  Pro / Allegretto and above. Cold launches (both local chats and hosted
+  workers) use the credential-scoped probe result; warm turns read the latest
+  credential-scoped verified limits (from Check Connection or a bounded
+  background refresh at most once per 60 s) without blocking ``turn/start`` on
+  ``/models`` or ``/usages``. A failed or unknown refresh keeps the last
+  verified limit and never closes a usable runtime (known limit: a tier change
+  discovered via background refresh applies on the next turn after the refresh
+  completes, or immediately on the next turn after Check Connection).
+
+Grok, Kimi API and Kimi Code enable native web search. MiniMax search isn't enabled through this
 adapter. Voice remains restricted to supported OpenAI/Codex modes. Fast is not
 advertised for these providers, whose native tier mapping is not validated,
 even where the API documents a paid priority tier. No unsupported microphone/Fast
@@ -2376,6 +3182,310 @@ model here lists. Prices are $3 / $15 per million tokens, $0.15 for an implicit
 cache read from 4,096 tokens; there is no explicit caching. The runtime's own
 helper tasks stay on Carbon. A custom endpoint's ``gemini`` model may name
 ``gemini-4-neon`` as its profile.
+
+Presses on connection controls that move
+-----------------------------------------
+
+Connect offers arrive from background checks (the Antigravity CLI search, the Claude Code and Codex sign-in checks)
+after a surface has painted, and notes that wrap longer, sections that appear or offers that go away move the
+rows too. A press acts only on the control it started on, or on nothing
+(``connect_settle``; 2.2.0, after a press aimed at Connect ChatGPT landed on a late Connect Gemini):
+
+* Each rendered region (every chat area, AI Providers, its ⋯ menu, the connection sheet in Preferences and over the
+  chat) records where its connection controls were painted. A press on a connection control (on a connection's
+  own menu or sheet: any control) in a place a control moved into or out of, for any reason, does nothing for 0.6 s;
+  an ordinary control drawn there keeps its click. Nothing is held back: late rows show at once.
+* A held press fires only if the same control is still under the pointer on release. A key's press, repeats and
+  release act on the focused control's identity; when that control went away, by any route, that physical key does
+  nothing until its key-up (never the composer's Enter). The chat's + menu keeps its keyboard cursor on its row by
+  identity when rows arrive.
+
+Known limits (post-cut follow-ups): a press's route can change between paint and dispatch (a sign-in check
+finishing turns a one-click row or the connection sheet from the browser to reusing a sign-in found here;
+quick_connect chooses the account after release); 2.3.0 captures the route in the flow itself. The chat's + menu
+takes mouse presses without the settle gate, and the connection sheet's keyboard submit (Return on Connect or from a
+field) is not checked against the route it showed: both 2.3.0. Keyboard gestures are tracked within one chat pane's
+own controls; these are not yet (2.3.0, ruled for 2.2.0): a key held while focus moves to another chat pane in the
+same window; a key-up the system never delivers (X11, focus away); Studio's and Markup's own fields taking a held
+key after Tab; a held key's repeats reaching a popover opened in the same pane (the Chats list) before they are
+consumed; a held Return on an approval that expired before its repaint. The Antigravity search finishing does not ask for a redraw by itself, so its
+row can appear at the next redraw; a publish between the reconnect row's measure and its draw can overlap the
+transcript for one frame; a dismissal made in another Angelo instance while a button is held is not rechecked at
+dispatch, nor is the policy before the chat opens the API-key sheet (the store still refuses a personal connection
+the policy forbids); a press dropped right after scrolling gives no feedback; AI Providers shown in two Preferences
+areas at once with a ⋯ menu or a sheet open shares that overlay's plan and press history between them, so a still
+control can stay blocked while both redraw; in a right-to-left language, resizing a sheet horizontally can mirror a
+control to another place without its layout rectangle changing, which the tracker does not see; the personal model
+server sheet's own Find models result (its model list appearing) is not tracked yet.
+
+Gemini subscription
+===================
+
+``gemini_subscription`` (*AI Providers → Coding agents*, **Connect Gemini**) runs Gemini 4 Carbon on the person's
+own Google plan through Google's official, unmodified Antigravity CLI and its `ACP server`_ (``agy acp``, JSON-RPC
+over stdio). Google's updated `Antigravity terms`_ (read 2026-12-01) allow the unmodified harness through its
+supported interfaces, a third-party user interface among them, and forbid using its OAuth tokens or entitlements in
+outside software, turning it into a raw model proxy for another agent loop, and sharing, pooling or reselling an
+individual's entitlements; Workspace and business access follows the administrator's terms. Angelo's shape fits them:
+the official CLI over ACP with the person's own sign-in in a private home. It never reads, extracts or proxies the
+CLI's credentials and never calls Google's API with them. Angelo offers it under two conditions (maintainer ruling,
+2026-11-29, standing after the 2026-12-01 terms):
+
+* **Open source only.** The connection is part of the GPL build and of the published source; no closed component
+  carries it.
+* **Individuals only.** Refused, and a running session ended, under an Angelo Team account (signed in, signing in,
+  restoring, offline, a seat, an organization or its policy, a saved or unreadable team sign-in) or any
+  organization-managed configuration (any managed policy key, an organization's app policy, a required team sign-in
+  or a named organization). The page says why in one line: "Google allows this for individual accounts only".
+  A machine policy source that is present at all refuses first, whatever it holds (an empty ``{}`` included): an
+  entry at the macOS or Linux machine policy path, judged with ``lstat`` (a link counts, even one pointing nowhere;
+  a folder above it that can't be searched counts too), or the Windows policy key existing or refusing to open, at
+  either level (``gemini_subscription.machine_policy_present``; coordinator ruling, 2026-12-01); on macOS an account
+  whose name can't be looked up counts too (its per-user plist can't be checked). It runs before the policy is read
+  and again after, so a source present at either moment refuses, and the policy read itself refuses the same way
+  when it meets a machine source (a machine file it reads, a Windows key that opens, even empty, or won't open or
+  list); it never follows a link or reads the file, so no
+  contents or link target can hide one (one installed after the final check applies at the next: Known limits). It
+  says: "An organization policy is installed on this computer", and so do Connect, the sign-in (including one its
+  own process ended for this) and the prompt that it stops. The person's own ``ANGELO_POLICY_FILE`` is not a machine source; it only narrows.
+  Angelo's other features keep reading the policy's contents as before.
+  The same gate runs in AI Providers, at every sign-in, status check and launch (``gemini_subscription.eligibility``),
+  and a team account change ends running sessions (``antigravity_provider.end_ineligible``).
+
+The signed update feed's ``gemini_subscription`` switch hides it and refuses new sessions without a release.
+
+What a session is
+-----------------
+
+* **The CLI.** Found by the same fixed rules as Claude Code and Codex (``cli_runtime``: PATH, then
+  ``~/.local/bin`` on macOS and Linux and ``%LOCALAPPDATA%\agy\bin`` on Windows among the known folders), resolved to
+  its real file, which is what runs (``antigravity_cli.require_provenance``). On macOS and Linux that file must be a
+  regular file owned by the person or root, and neither it nor any folder above it may be changeable by another
+  account (a root-owned sticky folder excepted). On macOS its code signature must be valid and Google's (Developer ID,
+  team ``EQHXZ8M8AV``, checked by ``codesign``); on Windows its Authenticode signature must be valid and Google LLC's,
+  on top of ``cli_windows.which_trusted``'s folder checks. Its version must be at least 1.5.1
+  (``cli_runtime.RUNTIMES``), read with the launch's own environment. It runs as ``agy acp --sandbox``; never
+  ``--dangerously-skip-permissions``. Sessions run in a process group of their own (macOS, Linux) or a job (Windows),
+  ended whole.
+* **Its own home** (``antigravity_home``). Each connection has a folder in Angelo's account store
+  (``antigravity-home/<connection id>``), and each personal sign-in a new generation folder inside it, made
+  exclusively, so a home is always fresh and an old one is never reused; the mark ``sign-in.json`` names the one
+  generation a launch may use. Every folder on these paths must be a plain folder (no link or junction) that no other
+  account can change; the mark is opened without following a link, a reparse point or a FIFO and used only as a
+  private regular file of the person's, and every file is written through a uniquely named staged file. A launch
+  takes the generation and its home from one read of the mark; a process serves exactly that generation, checked
+  again when the launch completes and at every prompt, so a newer sign-in (in this Angelo or another) ends the old
+  process instead of sending to it. One fence per connection, an operating-system lock file beside its folder that
+  every Angelo process on the computer takes, orders what decides the generation in use: the mark's publication and
+  removal, the retry note's updates, the session's publication and each prompt's admission. The lock file stays with
+  the account store (a lock other processes may hold is never deleted under them). The CLI runs with ``HOME``, the XDG folders and, on Windows, ``USERPROFILE``, ``APPDATA`` and
+  ``LOCALAPPDATA`` pointed into that generation, and with no ``GEMINI_API_KEY``, Application Default Credentials,
+  Cloud project, endpoint or dynamic-loader variable. Angelo's MCP server is named ``angelo`` in every session
+  (``antigravity_cli.SERVER``): a random name per launch cost about 1,800 input tokens per session, because the CLI
+  shows the model each tool's flat ``mcp_<server>_<tool>`` name about twice (coordinator ruling, 2026-12-02). A foreign
+  server named so that its flat name spells one of Angelo's (``angelo_angelo`` offering ``create_cube`` flattens to
+  Angelo's ``mcp_angelo_angelo_create_cube``) is kept out by isolation instead (a stated limit, Known limits): Angelo
+  writes no MCP configuration into the home (only its settings; the CLI keeps its own sign-in state there), and every
+  process Angelo starts there gets **its own workspace**, ``workspaces/<launch id>`` (a random id
+  the model never sees, ``antigravity_cli.launch_id``), made new and checked empty before the CLI starts in it
+  (``antigravity_workspaces``). The CLI reads one ``settings.json`` per home and launches of a home overlap (a status
+  check while a session runs, two chats on one connection), so Angelo rewrites it whenever a launch starts or ends:
+  default mode, ``request-review``, no AI-credit spending, the terminal sandbox on, **deny rules for every native
+  action** (``read_file(*)``, ``write_file(*)``, ``read_url(*)``, ``execute_url(*)``, ``command(*)``,
+  ``unsandboxed(*)``), each live launch's workspace trusted and ``mcp(angelo/*)`` allowed while one is live. A launch
+  is live while Angelo holds an operating-system lock on ``launches/<launch id>.lock``; when its process ends its lock,
+  workspace and rules go, and a launch whose Angelo ended without that is pruned when the home's next launch starts. Google applies deny rules in every mode and preset.
+* **The sign-in** (``antigravity_signin``). Only the person's click on Connect Gemini (or Sign in again) starts it,
+  and only ACP ``authenticate`` with ``oauth-personal``, which opens Google's personal-account page in the browser.
+  Angelo never reads, copies or stores a Google credential. What it proves with throwaway sessions only: the new
+  generation must answer "Authentication required" before the sign-in (else a sign-in Angelo didn't make reaches it,
+  and nothing is signed in); and a further home nobody ever signed in must still answer "Authentication required"
+  after every sign-in, at every status check and beside every session launch (before and after the session starts).
+  Only ACP's own answer (code -32000) counts as that evidence; any other error, whatever its words, refuses.
+  Where that check fails, the store is shared: Angelo removes its mark (the connection must sign in again) and
+  refuses, and never logs a shared store out, which holds the person's other sign-ins. The mark is published only
+  while the attempt is current (not cancelled, the connection not removed, the person still eligible by the
+  machine's policy read again then); Cancel and removal end the attempt's processes at once, its isolation probes
+  included. The browser request is queued under the same lock as Cancel, so a Cancel before it means the browser
+  never opens. Until the sign-in page applies the result, a Cancel still removes the mark the attempt published. A
+  status check that finds the home signed out, or that fails or can't run (the CLI missing or below the floor
+  included), revokes exactly the generation it checked: that generation is refused before anything else, so it
+  stays unusable even when its mark can't be removed; a mark is removed only when it is positively read as naming
+  that generation (a newer sign-in's mark, or one that can't be read, is never touched), and only the sessions serving
+  that generation end. A session's generation is fixed when its process starts, whatever closes it later. No home outlives its sign-in: an attempt that
+  doesn't finish removes its generation, a new sign-in removes the earlier ones, an invalidated sign-in removes its
+  own, and removing the connection removes its folder. What can't be removed yet (a file another program holds open
+  on Windows) is written down by name in the connection store, never replacing what an earlier removal still owes,
+  and retried at the next sign-out and at Angelo's start, never touching a generation made later or a connection
+  signing in. A generation written down that way is never used again, whatever its mark says (this Angelo also
+  refuses it itself at once), and a note that exists but can't be read refuses every generation. A retry removes only
+  the generations its note lists, never one another Angelo made since, and the connection's folder only when no
+  generation is left in it (a new generation is made under the same fence); a refusal is dropped once its generation
+  is gone.
+* **Handshake and configuration.** ``initialize`` offers no client file-system or terminal capability; the server
+  must speak protocol 1 and offer ``oauth-personal``. HTTP MCP servers (Angelo's tools) are proven by behaviour, not by
+  the advertisement: a server that says ``mcpCapabilities.http`` is false is refused, and every other one (one that
+  says ``true``, or, like Antigravity CLI 1.5.21, nothing) is used only once its session has connected to that
+  session's own tool server (a well-formed MCP ``initialize`` carrying the session's token, answered) within 20 s of
+  its answer to ``session/new`` or ``session/load``; each session request names a fresh server and token once one was
+  offered, so a failed reopen's connection never counts for the next session. Otherwise the process ends and the
+  message is not sent ("didn't connect to Angelo's tools"); a launch closed while it waits (a policy, a removed sign-in)
+  says that reason at once instead. Fields are read in ACP's camelCase or the snake_case copy the CLI may also send;
+  two spellings that disagree, compared as JSON, refuse. The handshake and tools refusals never tell the person to
+  update the CLI. The session's model option is set to Gemini 4
+  Carbon itself (the one choice whose value is ``gemini-4-carbon``, else the one whose name is; none or several
+  refuse), its mode to the default mode (a config option, or the older ``modes`` field, which must already read
+  ``default``), and its thinking level to the request's effort; after the last write every value is checked together
+  against what the server reports. A choice whose value names a Carbon variant (``gemini-4-carbon-preview``, say) is
+  never taken for Carbon by its name. The effort is applied and checked again whenever it changes between turns,
+  the old or new level accepted only while the change is in flight, then only the new one against the latest value
+  the server reported. The session's watch starts with the answer that names the session, so an update the server
+  sends while Angelo configures it counts too. A thinking level the session doesn't offer is refused with the
+  message unsent (never replaced by another level), and the session stays; a session that offers no levels runs at
+  the CLI's own level only when the person chose none, and refuses a chosen one. A plan without Carbon is refused; a
+  later update that moves the model, mode or level away ends the turn, and so does a full option list that no longer
+  has one of them. Configuration is settled against the latest full option list: a mode that first appears in an
+  update must already be the default, and a model option Angelo didn't set refuses the session; every later full
+  list is judged the same way (with the person's level choice of each request), and a failed check holds at once:
+  the session's publication and every prompt's admission refuse it even before its violation is reported. The session is
+  published, and the chat told its id, only after its second isolation check, under the fence. While ``session/load`` replays a saved session, its configuration and mode updates count and its
+  old tool calls and text don't. A choice is Carbon by its value; its name counts only for an opaque value, never for
+  a value that names another Gemini model (judged by its own id: ``models/gemini-4-neon`` is Neon). A level is kept between turns only when the session set and verified it:
+  a level the person chooses on a session that never offered levels is refused, and the session stays. An error at
+  ``initialize`` is shown as Angelo's own reason, never the CLI's words.
+* **Tools and the approval boundary.** Angelo's tools reach the agent as an MCP server inside Angelo
+  (``antigravity_mcp``): loopback HTTP at a random path, a per-session bearer token, a loopback ``Host`` and no
+  browser ``Origin``. Each call is bound to the turn current when its request arrives, on the tool server of the
+  process current then (a server of an ended process binds nothing), runs only while that turn and its process are
+  current and once per call id for the session's life, through Claude's direct-tools route
+  (``claude_direct.DirectRequest``) and so through ``Controller.request_tool``: Angelo's approval cards, Ask/Auto
+  modes, Undo, journaling and script consent apply unchanged. Angelo grants nothing native through ACP's permission
+  requests (maintainer ruling, 2026-12-01: "Angelo's tools only"). A request is allowed once only when it names the
+  published session during a live turn of its process and its tool call is exactly one of the tools that session's
+  server listed and the request allows: an MCP kind, a call id, the CLI's own structured name spelled with Angelo's
+  server (``mcp_angelo_<tool>``, ``mcp__angelo__<tool>`` or ``angelo/<tool>``; Antigravity CLI 1.5.21 asks before
+  running such a tool and sends ``"name": "mcp_angelo_angelo_create_cube"``), a title that names
+  no other tool, a call
+  the session never reported as anything else, and an option id no other option shares. Every other request is
+  rejected, or cancelled when no rejection can be told apart; malformed input never ends the session. A tool call
+  the agent reports as completed counts as Angelo's only when the CLI's structured name (never its title, which may
+  only refuse) names one of Angelo's tools, is not a native kind, was first reported in the current turn, and matches a call Angelo's
+  server admitted in that turn (one completion per admitted call, with exactly the same arguments whenever the report
+  carries arguments, and the same ones for as long as it reports; a refused or repeated request, one that arrives
+  after the turn's final answer, or one of a request that already ended, admits nothing); a report whose title and
+  tool name name different tools is nobody's; a name, kind or title longer than 512 characters is never cut but
+  unreadable. Angelo keeps a call's latest reported arguments only until it settles or its turn ends, each within
+  16 MiB and all of a session's within 64 MiB; past them the call contradicts itself. Only thinking, with every name
+  readable and no other kind, completes without being Angelo's. Everything a process's connection sends (updates,
+  requests, the answer naming its session, a violation its boundary finds) reaches only that process's own state:
+  a process that was replaced reaches nothing. A call keeps its state after it completes: a later report that names another
+  tool or a native kind, with or without a status, is a violation. Any other completed tool (other than thinking) is
+  a boundary violation: the turn stops, the process ends, and the chat says which tool ran. What a turn's calls queue
+  in Blender belongs to that turn: it closes as the turn's final answer is read, or when its process ends, and work
+  of it that hasn't started never runs.
+* **Turns.** One ``session/prompt`` per message the person sent in the chat itself (its sender recorded as theirs);
+  Angelo's own requests, goal rounds, connected apps' tasks, helper consultations, collaborators and AI Enhance never
+  use the connection (``provider_registry.person_turns_only``), nor do worker chats, hosted in a worker or as a lane
+  of the lead. Every launch is revocable: a team sign-in, a policy or feed change ends running sessions, sign-ins and
+  checks (while any runs, Angelo reads the machine's policy again every two seconds; every launch, sign-in and status
+  check reads it fresh before any process starts, and a sign-in reads it again at the mark's commit: a policy that
+  can't be read refuses, and so does a policy source that exists but can't be read during the read (a file, or on
+  Windows a policy key that won't open or whose values can't be listed to their end; decided by
+  the read's own open), and so does a read whose policy, loaded three times, didn't come out the same each time (a
+  source that changed, vanished or appeared while it read, the same file seen two ways included). Angelo's other
+  features read a source that can't be read as no policy, and after a read whose loads disagreed they use its last
+  load; the Gemini refusal lasts until a read in which every source was read cleanly and nothing moved.
+  Each read of the policy is numbered as it starts and its snapshot and verdict are kept together, and only when no
+  newer read finished first (``policy_cache``), so overlapping reads can't leave an older answer in place), and a
+  launch in flight that finds the person no longer eligible ends itself before it
+  is used. The first
+  prompt of a new session carries Angelo's instructions; a chat's saved session is reopened with ``session/load`` or,
+  when the CLI can't, the chat's handoff goes to a new one. The prompt and Stop share one lock: Stop either keeps a
+  prompt from being sent or follows it; it sends ``session/cancel`` and ends the process ten seconds later if the
+  turn has not ended. Writes to the CLI are bounded: a CLI that stops reading is ended, and so is one whose own
+  process exited while something else still holds its output open. ``refusal``, the turn limits, a malformed answer
+  and a disconnect each fail the request with a translated reason, never the agent's own words; a message counts as
+  possibly delivered once its write begins (decided under the same lock as the connection's end), and only one whose
+  write never began counts as nothing sent; an answer to a request whose write hasn't begun ends the connection as
+  malformed.
+* **Visibility.** AI Providers (its canvas and its native layout alike), the chat's Connect card and the model picker
+  show the connection only while the feed allows it and the person is eligible: a saved connection reads as unavailable, with the reason, otherwise.
+  Every personal coding-agent row follows one rule (``managed_policy.personal_refusal``): while a policy keeps
+  personal connections off, or requires a team sign-in that hasn't happened (or is still restoring), AI Providers
+  shows no personal coding row at all, the Gemini rows included, exactly like the Claude and ChatGPT rows. The canvas
+  page (``providers_page_model.build``) then has no *Coding agents* section and no Add button (the Attention banner
+  says the organization manages these settings); the native fallback layout (``ui.py``, through
+  ``team_account_ui.draw`` and ``draw_new_connection``) shows no New connection and no personal groups. The
+  standalone Gemini notice row (why Connect Gemini isn't offered, for a person with no saved Gemini connection) is
+  the canvas page's; the native fallback shows a saved Gemini connection's refusal reason on its own row
+  (``test_native_personal_rows_policy`` checks every registered personal coding mode).
+
+Known limits
+------------
+
+* **Another MCP server named into Angelo's tools** (r39, accepted for 2.2.0). The model sees Angelo's server by the fixed
+  name ``angelo``, and the CLI flattens a tool to ``mcp_<server>_<tool>``, so a foreign server named ``angelo_angelo``
+  offering ``create_cube`` would be read as Angelo's ``angelo_create_cube``, and a foreign server named ``angelo``
+  would run under Angelo's allow rule without a prompt. Angelo starts the CLI with no such server: it writes no MCP
+  configuration into the connection's home, and each launch's workspace starts empty. One could enter only through a
+  machine-wide configuration of the CLI, a write into the home during a session (an approved script), or, on Linux,
+  the XDG search paths outside the home. A per-launch name nobody can guess, cheap for the model, is the first item
+  after 2.2.0.
+* **Reopening a chat on Windows and Linux.** On Windows and Linux, reopening a Gemini chat may start a new session,
+  which gets the chat's handoff (each launch has its own workspace, and the CLI's reload of a session into a new one
+  is checked on macOS only).
+* **Trust boundary** (coordinator ruling (B), 2026-12-01). Angelo trusts the installed Antigravity CLI to describe
+  its own tool calls honestly; a modified or malicious CLI could act outside Angelo's control (it runs with the
+  person's own rights and could run its own tools without asking at all), so Angelo's answers to its permission
+  requests are no defense against one. What Angelo guarantees is for an honest CLI driven by a hostile model: a
+  permission is allowed once only for exactly one of Angelo's own tools, named by the CLI's own fields (its structured
+  name, kind and call id; titles and argument values can only refuse), listed by this session's tool server and
+  allowed by the request, during the published session's written, unstopped prompt; and Angelo's tool server itself
+  runs nothing outside that prompt, after Stop, or for a tool the request no longer allows. Angelo's own tools are
+  still checked by Angelo (its approval card, Undo, deny rules for native actions, and the end of the session when a
+  native tool completes). Review r35's findings that need the CLI itself to forge or contradict its own protocol (a
+  structured Angelo name under another action's title, one call reported as both a native tool and thinking, reused or
+  ambiguous request ids, call ids or numbers that don't round-trip, oversized reports, reports sent before the prompt
+  was written) are not defended against beyond failing closed where cheap; they are listed for defence in depth after
+  2.2.0.
+* There is no account identifier in ACP v1: Angelo binds a session to the sign-in made in Angelo by keeping that
+  sign-in in the connection's own home and checking, at every sign-in, status check and launch, that a home nobody
+  signed in still reads "Authentication required". Google doesn't document that the CLI keeps sign-ins per home; the
+  check is the evidence, it is proven on the live path on each platform before release, and on a platform or
+  machine where it fails the feature is refused (maintainer ruling, 2026-11-30: accepted, verified live).
+* Native tools are kept out by Google's documented deny rules for every native action in the connection's own
+  settings, by rejecting every ACP permission request except one for exactly a tool this session listed on Angelo's
+  own server (allowed once; Antigravity CLI 1.5.21 asks before running such a tool; maintainer ruling, 2026-12-01:
+  "Angelo's tools only", amending the earlier reject-all), and by ending the session when a native tool completes
+  anyway.
+  This is verified live on the CLI version tested at release; newer versions are not capped and get no per-version
+  self-test (maintainer ruling, 2026-11-30).
+* Google's build of the CLI can't be verified on Linux, because Google publishes no Linux signature for it (its
+  installer checks a SHA-512 from an unsigned HTTPS manifest). There Angelo checks that the resolved file is a
+  regular file owned by the person or root that no other account, and no folder above it, can change, runs that
+  file, and requires version 1.5.1 or later; on macOS (Developer ID) and Windows (Authenticode) Google's signature
+  is verified as well (maintainer ruling, 2026-11-30: ship with this stated limit).
+* With ``HOME`` pointed at the connection's folder, a browser the CLI starts (rather than one already running) may
+  open with a fresh profile on Linux.
+* Revoking a sign-in is recorded on disk for every Angelo process; on Windows, where another program's open file can
+  block a change, the record can fail only when the retry note can't be replaced and neither the mark nor a file of
+  that sign-in's home can be removed. Then only the Angelo that revoked it refuses that sign-in at once, and says so
+  (the person closes the other Angelo windows using it and signs in again; the Connect card shows that sentence in
+  full); another Angelo that is running a
+  session on it keeps that session until its next launch, whose isolation check runs again (coordinator ruling,
+  2026-12-01: stated limit).
+* Two Angelo processes signing in the same connection at the same moment may retire each other's sign-in in
+  progress: the affected one fails and asks the person to click Connect Gemini again; one that had already finished
+  may instead read "Not connected" at its next check, with the Connect button. No other account's sign-in is ever
+  used (coordinator ruling, 2026-12-01: stated limit).
+* A policy installed at the same moment a prompt is admitted applies from the next check: the next prompt, and within
+  2 s while a session runs. The last check runs inside the prompt's own admission lock, immediately before the prompt
+  is queued; an administrator's change in the instant after it can't be told from one made after the prompt was sent
+  (coordinator ruling, 2026-12-01: stated limit). Any policy whose state is uncertain while it is read (a source that
+  changes, vanishes or appears during the read, or can't be read) refuses the connection instead.
+
+.. _ACP server: https://antigravity.google/docs/ide/extensions/acp/
+.. _Antigravity terms: https://antigravity.google/terms
 
 Silent model streams
 ====================
@@ -2530,6 +3640,7 @@ Meshy 3D             meshy-7                            GET https://api.meshy.ai
 fal Video            seedance-2.0-fast (default) and    GET https://api.fal.ai/v1/models?limit=1
                      the eleven others of fal_models    Authorization: Key <key>; proves the key only
                      trellis-2 (3D, fal_3d)             Same account
+                     hunyuan-3d-3.6 (3D, fal_3d)        Same account
 ==================== ================================== ==========================================
 
 Nano Banana 2.1 (the default when the key lists it), Nano Banana 2 and Nano
@@ -2666,12 +3777,25 @@ Primary sources
 * `fal queue API <https://fal.ai/docs/api-reference/inference-api/queue/submit-path>`__
 * `fal authentication <https://fal.ai/docs/api-reference/platform-apis/authentication>`__
 * `fal CDN uploads <https://fal.ai/docs/documentation/model-apis/fal-cdn>`__
+* `Grok 4.7 <https://docs.grok.com/developers/grok-4-7>`__
 * `Grok 4.6 <https://docs.x.ai/developers/models/grok-4.6>`__
+* `Grok pricing <https://docs.grok.com/developers/pricing>`__
+* `Grok reasoning <https://docs.grok.com/developers/model-capabilities/text/reasoning>`__
 * `Grok Responses <https://docs.x.ai/developers/rest-api-reference/inference/responses>`__
 * `MiniMax Responses <https://platform.minimax.io/docs/api-reference/responses-create>`__
 * `MiniMax models <https://platform.minimax.io/docs/api-reference/models/openai/list-models>`__
+* `MiniMax pay-as-you-go pricing <https://platform.minimax.io/docs/guides/pricing-paygo>`__
+* `MiniMax M Plan in Codex <https://platform.minimax.io/docs/m-plan/codex>`__
+* `MiniMax M Plan FAQ <https://platform.minimax.io/docs/m-plan/faq>`__
+* `MiniMax M Plan usage rules <https://platform.minimax.io/docs/m-plan/usage-rules>`__
+* `MiniMax Terms of Service <https://platform.minimax.io/protocol/terms-of-service>`__
+* `Kimi K3.1 Pro quickstart <https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart>`__
+* `Kimi API pricing <https://platform.kimi.ai/docs/pricing/chat>`__
 * `Kimi K3 in Codex <https://platform.kimi.ai/docs/guide/codex-kimi>`__
 * `Kimi Responses <https://platform.kimi.ai/docs/api/responses>`__
+* `Kimi Code in Codex <https://www.kimi.com/code/docs/en/third-party-tools/codex>`__
+* `Kimi Code models <https://www.kimi.com/code/docs/en/kimi-code/models.html>`__
+* `Kimi Code membership benefits <https://www.kimi.com/code/docs/en/kimi-code/membership.html>`__
 * `Codex configuration <https://learn.chatgpt.com/docs/config-file/config-reference>`__
 
 Expired sign-in in the chat

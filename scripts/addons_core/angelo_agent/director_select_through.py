@@ -16,7 +16,7 @@ import bpy
 from . import live_windows
 from .ui_text import n_, rpt_
 
-drawn = {}   # window pointer -> (offered, on) at its last top-bar draw; GUI suites read it.
+drawn = {}   # window session number -> (offered, on) at its last top-bar draw; GUI suites read it.
 
 
 def view_space(window):
@@ -34,7 +34,7 @@ def draw(layout, context):
     space = view_space(window) if window is not None else None
     offered = space is not None and _select_through_applies(context)
     if window is not None:
-        drawn[window.as_pointer()] = (offered, bool(offered and space.use_select_through))
+        drawn[window.session_uid] = (offered, bool(offered and space.use_select_through))
     if not offered:
         return
     layout.separator(factor=2.0)
@@ -71,7 +71,7 @@ def register():
     bpy.utils.register_class(ANGELO_OT_select_through)
     chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
         "select_through", TITLE, WHY, glyph="select", order=46, section=n_("Inspect"), operator=ANGELO_OT_select_through.bl_idname,
-        owner="director_select_through"))
+        owner="director_select_through", opens="done"))
 
 
 def unregister():

@@ -19,8 +19,9 @@ Each step is a command:
   refuses, removes nothing and exits 3.
 * ``verify --tree TREE --commit SHA [--real LIST]``: the tree is exactly SHA by ``release_checks.py source-clean``'s
   rule and in its words (shipped_sources.py, beside this file), submodules aside (they are pinned separately); every
-  tracked path has the commit's exact spelling on disk; no file LIST names (the large files the build needs) is a
-  Git LFS pointer, which git status cannot see. Exit 3 lists each difference.
+  tracked path has the commit's exact spelling on disk; every Git LFS file of the commit (read from the commit itself
+  and cross-checked with the index; LIST only adds to it) is a regular file and not a Git LFS pointer, which git status
+  cannot see. Exit 3 lists each difference.
 * ``sendable --tree REPO [--rev REV]`` (on the workstation, before a send): refuses a commit the machine could never
   make exact: one that tracks a symbolic link (refused as an archive member) or two paths differing only in letter
   case, file or folder (one Windows name for both; each send would rename one onto the other).
@@ -223,14 +224,36 @@ def spelling_problems(tree):
     return ["%d tracked path(s) are spelled otherwise on disk: %s" % (len(found), shown(found))]
 
 
+def lfs_tracked(tree, commit):
+    """Every Git LFS file of ``commit`` (shipped_sources.lfs_inventory: from the commit itself, strict), sorted."""
+    try:
+        # index=True: the machine's index is the commit's after a receive; a listing that drops a record disagrees
+        return sorted(shipped_sources.lfs_inventory(tree, _full_sha(commit), index=True))
+    except ValueError as error:
+        raise SourceTreeError("Git LFS inventory of %s: %s" % (commit, error)) from None
+
+
 def verify(tree, commit, real=()):
     """Every way ``tree`` differs from ``commit``, in release_checks.py source-clean's words; empty when it is it.
 
-    ``real``: the large files the build needs, which must hold their content, never a Git LFS pointer.
+    ``real``: the large files the send listed. Every Git LFS file of the tree must hold its content, never a pointer,
+    listed or not: the build installs some and the native suites read others (Blender's tests/files), so the count of
+    pointers must be 0 (2.3.0 R3 carried tests/files/animation as pointers).
     """
     _full_sha(commit)
+    try:
+        tracked, inventory = lfs_tracked(tree, commit), []
+    except SourceTreeError as error:   # still a refusal, beside the other diagnoses (a tree that is not the commit)
+        tracked, inventory = [], [str(error)]
+    checked = sorted(set(real) | set(tracked))
+    pointers = shipped_sources.pointer_problems(tree, checked)
+    absent = [name for name in tracked if Path(tree, name).is_symlink() or not Path(tree, name).is_file()]
+    if absent:   # skip-worktree or a lost file: git status may accept its absence; the proof does not
+        pointers.append("%d Git LFS file(s) of the commit are not regular files in the tree: %s" % (
+            len(absent), ", ".join(absent[:8]) + (", ..." if len(absent) > 8 else "")))
+    print("lfs: %d Git LFS file(s) checked, %s" % (len(checked), pointers[0] if pointers else "0 pointers"))
     return (shipped_sources.source_clean(tree, commit, ignore_submodules=True) + spelling_problems(tree)
-            + shipped_sources.pointer_problems(tree, real))
+            + inventory + pointers)
 
 
 def settle(tree, commit, real=()):
@@ -273,7 +296,9 @@ def unsendable(tree, rev="HEAD"):
 def read_list(path):
     """The paths of a list file (one per line, UTF-8); none when it is absent."""
     path = Path(path)
-    return [line for line in path.read_bytes().decode("utf-8").split("\n") if line] if path.is_file() else []
+    # CRLF from a Windows write reads as the same paths (review 9da5228e40a: a kept \r doubled each path).
+    return ([line.rstrip("\r") for line in path.read_bytes().decode("utf-8").split("\n") if line.rstrip("\r")]
+            if path.is_file() else [])
 
 
 def report(problems, tree, commit):

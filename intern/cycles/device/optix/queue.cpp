@@ -77,7 +77,10 @@ bool OptiXDeviceQueue::enqueue(DeviceKernel kernel,
 
   set_launch_param(offsetof(KernelParamsOptiX, path_index_array), sizeof(device_ptr), 0);
 
-  if (kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST || device_kernel_has_shading(kernel)) {
+  if (kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST ||
+      kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW ||
+      device_kernel_has_shading(kernel))
+  {
     set_launch_param(offsetof(KernelParamsOptiX, render_buffer), sizeof(device_ptr), 1);
   }
   if (kernel == DEVICE_KERNEL_SHADER_EVAL_DISPLACE ||

@@ -45,6 +45,7 @@ class Wireframe : Overlay {
   /* Copy of the depth buffer to be able to read it during wireframe rendering. */
   TextureFromPool tmp_depth_tx_ = {"tmp_depth_tx"};
   bool do_depth_copy_workaround_ = false;
+  bool has_draws_ = false;
 
   /* Force display of wireframe on surface objects, regardless of the object display settings. */
   bool show_wire_ = false;
@@ -52,6 +53,7 @@ class Wireframe : Overlay {
  public:
   void begin_sync(Resources &res, const State &state) final
   {
+    has_draws_ = false;
     enabled_ = state.is_space_v3d() && (state.is_wireframe_mode || !state.hide_overlays);
     if (!enabled_) {
       return;
@@ -136,23 +138,25 @@ class Wireframe : Overlay {
                                    (ob_ref.object->dt == OB_WIRE);
 
     ColoringPass &coloring = in_edit_paint_mode ? non_colored : colored;
+    auto draw_wire_batch = [&](PassMain::Sub *sub, gpu::Batch *geom) {
+      if (geom == nullptr) {
+        return;
+      }
+      sub->draw(geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
+      has_draws_ = true;
+    };
+
     switch (ob_ref.object->type) {
       case OB_CURVES_LEGACY: {
-        gpu::Batch *geom = DRW_cache_curve_edge_wire_get(ob_ref.object);
-        coloring.curves_ps_->draw(
-            geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
+        draw_wire_batch(coloring.curves_ps_, DRW_cache_curve_edge_wire_get(ob_ref.object));
         break;
       }
       case OB_FONT: {
-        gpu::Batch *geom = DRW_cache_text_edge_wire_get(ob_ref.object);
-        coloring.curves_ps_->draw(
-            geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
+        draw_wire_batch(coloring.curves_ps_, DRW_cache_text_edge_wire_get(ob_ref.object));
         break;
       }
       case OB_SURF: {
-        gpu::Batch *geom = DRW_cache_surf_edge_wire_get(ob_ref.object);
-        coloring.curves_ps_->draw(
-            geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
+        draw_wire_batch(coloring.curves_ps_, DRW_cache_surf_edge_wire_get(ob_ref.object));
         break;
       }
       case OB_CURVES:
@@ -160,10 +164,8 @@ class Wireframe : Overlay {
         break;
       case OB_GREASE_PENCIL: {
         if (show_surface_wire) {
-          gpu::Batch *geom = DRW_cache_grease_pencil_face_wireframe_get(state.scene,
-                                                                        ob_ref.object);
-          coloring.curves_ps_->draw(
-              geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
+          draw_wire_batch(coloring.curves_ps_,
+                          DRW_cache_grease_pencil_face_wireframe_get(state.scene, ob_ref.object));
         }
         break;
       }
@@ -185,7 +187,10 @@ class Wireframe : Overlay {
             ResourceHandleRange handle = manager.unique_handle(ob_ref);
 
             for (SculptBatch &batch : sculpt_batches_get(ob_ref.object, SCULPT_BATCH_WIREFRAME)) {
-              coloring.mesh_all_edges_ps_->draw(batch.batch, handle);
+              if (batch.batch != nullptr) {
+                coloring.mesh_all_edges_ps_->draw(batch.batch, handle);
+                has_draws_ = true;
+              }
             }
           }
           else if (!in_edit_mode || bypass_mode_check) {
@@ -193,8 +198,7 @@ class Wireframe : Overlay {
              * Otherwise the wireframe will conflict with the edit cage drawing and produce
              * unpleasant aliasing. */
             gpu::Batch *geom = DRW_cache_mesh_face_wireframe_get(ob_ref.object);
-            (all_edges ? coloring.mesh_all_edges_ps_ : coloring.mesh_ps_)
-                ->draw(geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
+            draw_wire_batch(all_edges ? coloring.mesh_all_edges_ps_ : coloring.mesh_ps_, geom);
           }
         }
 
@@ -203,13 +207,10 @@ class Wireframe : Overlay {
           const Mesh &mesh = DRW_object_get_data_for_drawing<Mesh>(*ob_ref.object);
           gpu::Batch *geom;
           if ((mesh.edges_num == 0) && (mesh.verts_num > 0)) {
-            geom = DRW_cache_mesh_all_verts_get(ob_ref.object);
-            coloring.points_ps_->draw(
-                geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
+            draw_wire_batch(coloring.points_ps_, DRW_cache_mesh_all_verts_get(ob_ref.object));
           }
           else if ((geom = DRW_cache_mesh_loose_edges_get(ob_ref.object))) {
-            coloring.mesh_all_edges_ps_->draw(
-                geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
+            draw_wire_batch(coloring.mesh_all_edges_ps_, geom);
           }
         }
         break;
@@ -220,13 +221,11 @@ class Wireframe : Overlay {
           gpu::Batch *geom_pointcloud = DRW_pointcloud_batch_cache_get_dots(ob_ref.object);
           gpu::Batch *geom_gsplat = DRW_gsplat_batch_cache_get_dots(ob_ref.object);
           if (geom_pointcloud) {
-            coloring.pointcloud_ps_->draw(
-                geom_pointcloud, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
+            draw_wire_batch(coloring.pointcloud_ps_, geom_pointcloud);
           }
           if (geom_gsplat) {
             draw::gsplat_sub_pass_setup(*coloring.gsplat_ps_, ob_ref, res_handle, nullptr);
-            coloring.gsplat_ps_->draw(
-                geom_gsplat, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
+            draw_wire_batch(coloring.gsplat_ps_, geom_gsplat);
           }
         }
         break;
@@ -240,12 +239,10 @@ class Wireframe : Overlay {
           if (DRW_object_get_data_for_drawing<Volume>(*ob_ref.object).display.wireframe_type ==
               VOLUME_WIREFRAME_POINTS)
           {
-            coloring.points_ps_->draw(
-                geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
+            draw_wire_batch(coloring.points_ps_, geom);
           }
           else {
-            coloring.mesh_all_edges_ps_->draw(
-                geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
+            draw_wire_batch(coloring.mesh_all_edges_ps_, geom);
           }
         }
         break;
@@ -259,7 +256,7 @@ class Wireframe : Overlay {
 
   void pre_draw(Manager &manager, View &view) final
   {
-    if (!enabled_) {
+    if (!enabled_ || !has_draws_) {
       return;
     }
 
@@ -268,7 +265,7 @@ class Wireframe : Overlay {
 
   void copy_depth(TextureRef &depth_tx)
   {
-    if (!enabled_ || !do_depth_copy_workaround_) {
+    if (!enabled_ || !do_depth_copy_workaround_ || !has_draws_) {
       return;
     }
 
@@ -283,7 +280,7 @@ class Wireframe : Overlay {
 
   void draw_line(Framebuffer &framebuffer, Manager &manager, View &view) final
   {
-    if (!enabled_) {
+    if (!enabled_ || !has_draws_) {
       return;
     }
 

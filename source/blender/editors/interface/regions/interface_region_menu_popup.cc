@@ -896,6 +896,73 @@ void popup_block_close(bContext *C, wmWindow *win, Block *block)
   ED_workspace_status_text(C, nullptr);
 }
 
+static void popup_block_cancel_and_close(bContext *C, wmWindow *win, Block *block)
+{
+  PopupBlockHandle *handle = block->handle;
+  if (handle != nullptr && handle->cancel_func != nullptr) {
+    BlockCancelFunc cancel_func = handle->cancel_func;
+    void *popup_arg = handle->popup_arg;
+    handle->cancel_func = nullptr;
+    handle->popup_op = nullptr;
+    popup_menu_retval_set(block, RETURN_CANCEL, true);
+    cancel_func(C, popup_arg);
+  }
+  popup_block_close(C, win, block);
+}
+
+static bool popup_block_close_matching(bContext *C,
+                                       wmWindow *win,
+                                       FunctionRef<bool(const Block &)> match)
+{
+  if (win == nullptr) {
+    return false;
+  }
+  auto find_match = [&]() -> Block * {
+    const bScreen *screen = WM_window_get_active_screen(win);
+    if (screen == nullptr) {
+      return nullptr;
+    }
+    for (ARegion &region : screen->regionbase) {
+      for (Block &block : region.runtime->uiblocks) {
+        if (match(block)) {
+          return &block;
+        }
+      }
+    }
+    return nullptr;
+  };
+  Block *block = find_match();
+  if (block == nullptr) {
+    return false;
+  }
+  wmWindow *ctx_win = CTX_wm_window(C);
+  ScrArea *ctx_area = CTX_wm_area(C);
+  ARegion *ctx_region = CTX_wm_region(C);
+  CTX_wm_window_set(C, win);
+  while (block != nullptr) {
+    popup_block_cancel_and_close(C, win, block);
+    block = find_match();
+  }
+  CTX_wm_window_set(C, ctx_win);
+  CTX_wm_area_set(C, ctx_area);
+  CTX_wm_region_set(C, ctx_region);
+  return true;
+}
+
+void popup_block_name_close(bContext *C, wmWindow *win, const StringRef name)
+{
+  popup_block_close_matching(C, win, [&](const Block &block) { return block.name == name; });
+}
+
+bool popup_block_operator_close(bContext *C, wmWindow *win, const wmOperator *op)
+{
+  if (op == nullptr) {
+    return false;
+  }
+  return popup_block_close_matching(
+      C, win, [&](const Block &block) { return block.handle && block.handle->popup_op == op; });
+}
+
 bool popup_block_name_exists(const bScreen *screen, const StringRef name)
 {
   for (const ARegion &region : screen->regionbase) {

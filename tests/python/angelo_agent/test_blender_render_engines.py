@@ -100,8 +100,8 @@ def layout_drawn():
 def engine_point():
     """Inside the engine button: Chat, Studio, Flows and the engine follow each other from Chat's left edge."""
     from angelo_agent import chat_toggle, top_bar_fit
-    left, _right, bottom = chat_toggle.anchors[window().as_pointer()]
-    fitted = top_bar_fit.widths[window().as_pointer()]
+    left, _right, bottom = chat_toggle.anchors[window().session_uid]
+    fitted = top_bar_fit.widths[window().session_uid]
     x = left
     for each in ("chat", "studio", "flows", "engine"):
         _, units, unit = fitted[each]
@@ -112,7 +112,7 @@ def engine_point():
 
 def menu_row_point(value):
     from angelo_agent import flow_menu
-    area = next(a for a in window().screen.areas if a.as_pointer() == flow_menu._open["area"])
+    area = next(a for a in window().screen.areas if a.session_uid == flow_menu._open["area"])
     region = next(r for r in area.regions if r.type == 'WINDOW')
     index = next(i for i, row in enumerate(flow_menu._open["rows"]) if row.get("value") == value)
     return qa_hit.point(qa_hit.LAYOUT, region, flow_menu._open["layout"]["rows"][index])
@@ -141,7 +141,7 @@ def card_hit(action):
     """Window pixels of the visible card's control ``action`` (card_host's plan, region pixels)."""
     from angelo_agent import card_host
     active = card_host._active
-    area = next(a for a in window().screen.areas if a.as_pointer() == active.area)
+    area = next(a for a in window().screen.areas if a.session_uid == active.area)
     region = next(r for r in area.regions if r.type == 'WINDOW')
     for rect, name, _value in active.plan.hits:
         if name == action:
@@ -157,6 +157,9 @@ def finish(error=None):
     REPORT.write_text(json.dumps(state, indent=2, default=str))
     print("ANGELO_RENDER_ENGINES", json.dumps({"success": state["success"], "phase": state["phase"]}), flush=True)
     bpy.ops.wm.quit_blender()
+
+
+LABEL_DEADLINE = 10.0   # Seconds for the top bar to draw the new choice after the switch.
 
 
 def wait(phase, condition, limit=20):
@@ -178,9 +181,11 @@ def stand_in_run():
         looks["count"] += 1
         if looks["count"] > 2:
             run.finished, run.steps["AI render"]["assets"] = True, ["stand-in-asset"]
+            run.steps["AI render"]["state"] = "DONE"   # As a FlowRun's step: its state is the outcome (ai_render.result).
         return run if run_id == run.id else None
     state["patched"] = (ai_render.start, flow_host.run_for)
-    ai_render.start = lambda window, style, entry, price: state.setdefault("started", (style, entry["id"])) and run
+    ai_render.start = lambda window, style, entry, price, camera, **shown: (
+        state.setdefault("started", (style, entry["id"], camera)) and run)
     flow_host.run_for = run_for
 
 
@@ -207,7 +212,7 @@ def tick():
                 return .2
             scene.render.engine = render_engines.EEVEE
             ai_render.remember("ink wash storybook, dusk light", "", "")
-            fitted = top_bar_fit.widths.get(window().as_pointer(), {})
+            fitted = top_bar_fit.widths.get(window().session_uid, {})
             labels = render_engines.every_label()
             state["measured"]["engine_button"] = fitted.get("engine")
             checks["director_has_the_engine_button_as_wide_as_its_widest_label"] = bool(fitted.get("engine")) and (
@@ -228,7 +233,7 @@ def tick():
             checks["flows_is_not_pressed_for_the_engines"] = not flow_menu.is_open(window(), flow_menu.FLOWS)
             path = capture("render-engines-1-dropdown.png")
             px = pixels(path)
-            area = next(a for a in window().screen.areas if a.as_pointer() == flow_menu._open["area"])
+            area = next(a for a in window().screen.areas if a.session_uid == flow_menu._open["area"])
             region = next(r for r in area.regions if r.type == 'WINDOW')
             tiles = []
             for row, (rx, ry, rw, rh) in zip(flow_menu._open["rows"], flow_menu._open["layout"]["rows"]):
@@ -243,6 +248,19 @@ def tick():
         if phase == "cycles":
             if not wait(phase, lambda: scene.render.engine == "CYCLES" and not flow_menu.is_open()):
                 return .2
+            # The top bar measures its button when it draws, after the switch: read it once a redraw shows the new
+            # choice (a busy machine draws later), or at the deadline as it then is.
+            named = {render_engines.cycles_label(render_engines.FINAL), ""}
+            label = top_bar_fit.widths.get(window().session_uid, {}).get("engine", (None,))[0]
+            since = state.setdefault("since", {}).setdefault("cycles_label", time.monotonic())
+            if label not in named and time.monotonic() - since < LABEL_DEADLINE:
+                for area in window().screen.areas:
+                    if area.type == 'TOPBAR':
+                        area.tag_redraw()
+                return .1
+            state["measured"]["engine_label"] = label
+            state["measured"]["engine_label_wait"] = round(time.monotonic() - since, 2)
+            checks["the_button_names_the_choice"] = label in named
             from angelo_agent import render_device
             shown = render_device.shown(scene) or {}
             state["measured"]["device"] = {"shown": shown, "status": render_device.status(),
@@ -252,8 +270,6 @@ def tick():
                 scene.cycles.device == "GPU" and bool(shown.get("gpu"))) or render_device.status().get("state") in {
                 "no_gpu", "failed", "unavailable"}
             capture("render-engines-2-cycles-final.png")
-            checks["the_button_names_the_choice"] = top_bar_fit.widths[window().as_pointer()]["engine"][0] in {
-                render_engines.cycles_label(render_engines.FINAL), ""}
             # A real render on the chosen device: small, so the suite stays quick.
             from angelo_render_device import session
             scene.render.resolution_x, scene.render.resolution_y, scene.render.resolution_percentage = 480, 270, 100
@@ -310,7 +326,8 @@ def tick():
             entry = {"connection": FAKE, "id": "dola-seedream-5-0-pro-260628", "mode": "seedream_api", "kind": "IMAGE",
                      "name": "Seedream 5.0 Pro", "account": "Stand-in"}
             try:
-                ai_render.start(window(), card.style.text, entry, ai_render.price(entry, ai_render.camera_aspect(scene)))
+                ai_render.start(window(), card.style.text, entry, ai_render.price(entry, ai_render.camera_aspect(scene)),
+                                camera=scene.camera.session_uid)
                 refused = None
             except FlowError as error:
                 refused = str(error)

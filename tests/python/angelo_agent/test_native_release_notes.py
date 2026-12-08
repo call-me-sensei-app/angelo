@@ -266,6 +266,24 @@ class ReleaseLabelTests(unittest.TestCase):
         findings, _warnings = release_labels.check(ROOT)
         self.assertEqual([], findings, "fix the translated line (or declare the label): python3 scripts/angelo/i18n/cli.py release-labels")
 
+    def test_the_shipped_notes_quote_uv_layout_as_the_plus_menu_row_shows_it(self):
+        """The + -> Model row draws "UV Layout" through ``iface_`` (null); F3 shows the operator's label. In Spanish they
+        differ (Organización de UV / Disposición UV), so a newest note bound to Operator would quote the wrong one."""
+        notes = json.loads((ROOT / release_labels.NOTES).read_text(encoding="utf-8"))
+        newest = release_labels.note_lines(notes)[0][1]
+        table, cats = release_labels.load_table(ROOT), release_labels.Catalogues(ROOT)
+        menu, f3 = (cats.resolve("es", "UV Layout", context).text for context in (None, "Operator"))
+        self.assertNotEqual(menu, f3, "the case this guards: the two lookups differ in Spanish")
+        quoting = [line for line in newest if any(item[0] == "UV Layout" and item[1] is not False
+                                                   for item in table.get(line, ()))]
+        self.assertTrue(quoting)
+        for line in quoting:
+            with self.subTest(line=line[:60]):
+                self.assertIn(["UV Layout", None], table[line])
+                note = cats.resolve("es", line, None).text
+                self.assertIn(menu, note)
+                self.assertNotIn(f3, note)
+
     def tree(self, folder, lines, blender=(), angelo=(), template=(), code="sv"):
         """A checkout with one release (``lines``) and one language's catalogues: entries are (ctxt, id, str[, flags])."""
         root = Path(folder)
@@ -317,6 +335,38 @@ class ReleaseLabelTests(unittest.TestCase):
             self.assertEqual(self.run_check(root, {line: [["Video", None]]})[0], [("label mismatch", "Video")])
             self.assertEqual(self.run_check(root, {line: [["Video", "*"]]})[0], [])   # The native default context.
 
+    def test_the_declared_context_picks_which_of_two_translations_the_note_must_quote(self):
+        """A menu row drawn through ``iface_`` (null) and the operator's own label (``Operator``) can differ: Spanish
+        "UV Layout" is "Organización de UV" in the + menu and "Disposición UV" in F3. The note quotes the one it
+        points to, and the other context is a mismatch."""
+        line = "UV Layout keeps your UVs."
+        catalogue = [("", "UV Layout", "Organización de UV"), ("Operator", "UV Layout", "Disposición UV")]
+        for note, menu, operator in (("Organización de UV conserva sus UV.", [], [("label mismatch", "UV Layout")]),
+                                     ("Disposición UV conserva sus UV.", [("label mismatch", "UV Layout")], [])):
+            with self.subTest(note=note), tempfile.TemporaryDirectory() as folder:
+                root = self.tree(folder, [line], blender=catalogue, angelo=[("", line, note)], code="es",
+                                 template=[("", "UV Layout")])
+                self.assertEqual(self.run_check(root, {line: [["UV Layout", None]]}, code="es")[0], menu)
+                self.assertEqual(self.run_check(root, {line: [["UV Layout", "Operator"]]}, code="es")[0], operator)
+
+    def test_a_label_drawn_through_a_template_is_checked_against_that_messages_fixed_words(self):
+        """A button that names its object (``"Unwrap {name}"``) shows the template's words, not the bare label's."""
+        line = "Bake Maps' Unwrap now prefers a 3D view."
+        drawn = [["Unwrap", None, "Unwrap {name}"]]
+        catalogue = [("", "Unwrap", "Packa upp"), ("", "Unwrap {name}", "Veckla ut {name}")]
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.tree(folder, [line], angelo=catalogue + [("", line, "Veckla ut i Baka kartor föredrar en 3D-vy.")],
+                             template=[("", "Unwrap"), ("", "Unwrap {name}")])
+            self.assertEqual(self.run_check(root, {line: drawn})[0], [])
+            self.assertEqual(self.run_check(root, {line: [["Unwrap", None]]})[0], [("label mismatch", "Unwrap")],
+                             "the bare label's translation is not what the button shows")
+            po.write(str(root / "locale/angelo/po/sv.po"), "Language: sv",
+                     [po.Entry(i, s, c) for c, i, s in catalogue] + [po.Entry(line, "Packa upp i Baka kartor.")])
+            self.assertEqual(self.run_check(root, {line: drawn})[0], [("label mismatch", "Unwrap")])
+        for bad in (["Unwrap", False, "Unwrap {name}"], ["Unwrap", None, "Unwrap"], ["Unwrap", None, "Pack {name}"]):
+            self.assertIsNotNone(release_labels._malformed([bad]), bad)
+        self.assertEqual(release_labels.drawn_parts("{name} を展開"), ["を展開"])
+
     def test_a_fuzzy_or_empty_entry_is_not_compiled_and_an_untranslated_label_is_only_reported(self):
         line = "Use the Render menu."
         with tempfile.TemporaryDirectory() as folder:
@@ -358,6 +408,32 @@ class ReleaseLabelTests(unittest.TestCase):
         self.assertEqual(release_labels.undeclared_labels("Open the Video tab.", [], labels, lambda m: False), [])
         self.assertEqual(release_labels.undeclared_labels("Make Video from This Shot.", ["Make Video from This Shot"],
                                                           labels, everywhere), [])
+        # A label's word inside a product name the line quotes ("Studio" in "LM Studio") is that name, not a label.
+        studio = labels | {"Studio"}
+        self.assertEqual(release_labels.undeclared_labels("Runs on LM Studio or Ollama.", [], studio, everywhere,
+                                                          ("LM Studio", "Ollama")), [])
+        self.assertEqual(release_labels.undeclared_labels("Open the Studio tab.", [], studio, everywhere,
+                                                          ("LM Studio",)), ["Studio"])
+
+    def test_a_shortened_control_name_is_refused(self):
+        """A line naming the first words of a real label ("Fit Collision" for Fit Collision Hulls) names a control the
+        app doesn't have, however the table declares it (2.2.0 F5 notes: declared as prose, it passed)."""
+        labels = {"Fit Collision Hulls", "Export Splats (.ply)", "Claude Code executable", "The 3D model wasn't made",
+                  "Edit Bevels", "Make Video from This Shot", "Bake every map"}
+        known = labels | {"Bake every map"}
+        cases = {
+            "Fit Collision no longer fills the corner.": [("Fit Collision", "Fit Collision Hulls")],
+            "Fit Collision Hulls no longer fills the corner.": [],                 # The whole label.
+            "Make Video renders frames.": [("Make Video", "Make Video from This Shot")],   # Held out: another label.
+            "Export Splats writes a PLY file.": [],         # The label only adds punctuation.
+            "Connect Claude Code in AI Providers.": [],     # A product's name.
+            "The 3D view says so.": [],                     # An article opens it.
+            "Edit Bevels works on bevels.": [],             # Not a prefix of a longer label.
+            "make video in prose.": [],                     # Not Title Case.
+        }
+        for line, expected in cases.items():
+            with self.subTest(line=line):
+                self.assertEqual(release_labels.shortened_labels(line, labels, known), expected)
 
     def test_arabic_compares_in_reading_order_and_thai_without_break_hints(self):
         line = "In the 3D tab."

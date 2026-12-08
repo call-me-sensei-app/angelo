@@ -11,6 +11,7 @@ planned for removal, even when that leaves a budget unmet.
 """
 
 import hashlib
+import heapq
 import json
 import math
 import os
@@ -21,6 +22,7 @@ from .background_pauses import pause
 from .files import BLOCKED, MAX_FILE, relative_path
 from .checkpoint_filesystem import (MAX_METADATA_BYTES, _file_info, _open_file,
     _private_directory, _read_json, _replace_file, _unlink_file, _write_json)
+from .checkpoint_transactions import policy_lock
 
 EVERY_REQUEST = "EVERY_REQUEST"
 BEFORE_FIRST_EDIT = "BEFORE_FIRST_EDIT"
@@ -182,11 +184,27 @@ class CheckpointPolicyStore:
                           "paused until the settings are saved again: " + str(error))
             return clean_policy()
 
+    def revision(self):
+        """Return ``(policy, paused, revision_token)`` for the current saved policy file."""
+        self.error = ""
+        try:
+            with _private_directory(self.root) as folder:
+                info = _file_info(folder, "checkpoint-policy.json")
+                policy = clean_policy(_read_json(folder, "checkpoint-policy.json"))
+                token = (True, info.st_size, info.st_ino, _digest(policy))
+                return policy, False, token
+        except FileNotFoundError:
+            return clean_policy(), False, (False,)
+        except (OSError, ValueError, TypeError, RecursionError) as error:
+            self.error = ("Snapshot settings could not be read; Every Request applies and automatic removal is "
+                          "paused until the settings are saved again: " + str(error))
+            return clean_policy(), True, ("error", str(error))
+
     def save(self, value, *, user_confirmed=False):
         if user_confirmed is not True:
             raise ValueError("A human must explicitly confirm snapshot policy changes")
         settings = clean_policy(value)
-        with _private_directory(self.root, create=True) as folder:
+        with policy_lock(self.root), _private_directory(self.root, create=True) as folder:
             _write_json(folder, "checkpoint-policy.json", settings)
         self.error = ""
         return settings
@@ -199,18 +217,33 @@ def scene_usable(record):
                  or record.get("capture_validation") in {"VALIDATED", "INTERRUPTED_VALID"}))
 
 
-def _pressure_record_bytes(item):
+def _deferred_ingest_bytes(item, pending_ingest):
+    """Unpacked version-3 full-copy scene bytes awaiting deduplicated ingestion."""
+    if ((not item.get("pending_pack") and (not pending_ingest or item["ref"] not in pending_ingest))
+            or not scene_usable(item) or item.get("version", 1) != 3
+            or item.get("storage", "full") != "full" or not item.get("scene_file", True)):
+        return 0
+    return min(item["bytes"], item.get("scene_bytes", 0))
+
+
+def _pressure_record_bytes(item, *, store_counted=False, deferred_bytes=0):
     """Unavailable capture bytes are real usage, not a reason to evict history.
 
     Keep the prior physical-byte accounting for legacy inventory fixtures that
     do not supply an explicit usability fact. Tombstone metadata remains normal
-    overhead after removal, matching the reserve in a new removal plan.
+    overhead after removal, matching the reserve in a new removal plan. A
+    redundant leftover ``scene.blend`` beside an adopted store-backed point is
+    already accounted in the store and does not double-count eviction pressure,
+    and unpacked full copies marked pending-pack or queued for ingestion do not
+    drive byte-pressure eviction until their ingestion attempt finishes.
     """
     if item["state"] == "PRUNED":
         return item["bytes"]
     if (item.get("version") == 4 or "scene_usable" in item) and not scene_usable(item):
         return 0
-    return item["bytes"]
+    if store_counted and item.get("storage") == "store" and item.get("scene_file"):
+        return max(0, item["bytes"] - item.get("leftover_scene_bytes", 0))
+    return max(0, item["bytes"] - deferred_bytes)
 
 
 def _anchors(item, reasons):
@@ -230,18 +263,70 @@ def _anchors(item, reasons):
     return bool(item["files"]) or item["ref"] in reasons
 
 
-def _dependencies(records, candidates, reasons):
-    """Candidates owning write versions a retained restore point still needs."""
+def _max_journal_sequence(item):
+    sequences = [entry.get("sequence", 0) for entry in item["files"]
+                 if entry.get("phase", "ready") != "discarded"]
+    return max(sequences) if sequences else None
+
+
+def _order_prefix_safe(records, candidates, reasons):
+    """Order candidates so every committed prefix preserves every surviving file-restore chain.
+
+    Returns ``(ordered, blocked)``: either every candidate is sequenced safely
+    (``blocked == []``) or ``blocked`` lists candidates that cannot be removed
+    without breaking a surviving checkpoint's restore chain.
+    """
+    if not candidates:
+        return [], []
     proposed = {item["ref"] for item in candidates}
-    anchors = [item.get("boundary") or 0 for item in records if item["ref"] not in proposed and
-               item["state"] != "PRUNED" and _anchors(item, reasons)]
-    earliest = min(anchors) if anchors else None
-    return [item for item in candidates if earliest is not None and any(
-        entry.get("phase", "ready") != "discarded" and entry.get("sequence", 0) >= earliest
-        for entry in item["files"])]
+    retained_anchors = [record.get("boundary") or 0 for record in records
+                        if record["ref"] not in proposed and record["state"] != "PRUNED"
+                        and _anchors(record, reasons)]
+    retained_min = min(retained_anchors) if retained_anchors else None
+    seqs = [_max_journal_sequence(item) for item in candidates]
+    if retained_min is not None:
+        blocked = [item for item, seq in zip(candidates, seqs) if seq is not None and seq >= retained_min]
+        if blocked:
+            return None, blocked
+    b_heap = [(item.get("boundary") or 0, idx) for idx, item in enumerate(candidates)]
+    heapq.heapify(b_heap)
+    ready, waiting, in_ready, removed = [], [], set(), set()
+    for idx, seq in enumerate(seqs):
+        if seq is None:
+            heapq.heappush(ready, idx)
+            in_ready.add(idx)
+        else:
+            heapq.heappush(waiting, (seq, idx))
+    ordered = []
+    while len(ordered) < len(candidates):
+        pause()
+        while b_heap and b_heap[0][1] in removed:
+            heapq.heappop(b_heap)
+        if not b_heap:
+            break
+        b1, idx1 = heapq.heappop(b_heap)
+        while b_heap and b_heap[0][1] in removed:
+            heapq.heappop(b_heap)
+        b2 = b_heap[0][0] if b_heap else None
+        heapq.heappush(b_heap, (b1, idx1))
+        while waiting and waiting[0][0] < b1:
+            _, idx = heapq.heappop(waiting)
+            if idx not in in_ready and idx not in removed:
+                heapq.heappush(ready, idx)
+                in_ready.add(idx)
+        if idx1 not in in_ready and idx1 not in removed and (b2 is None or seqs[idx1] < b2):
+            heapq.heappush(ready, idx1)
+            in_ready.add(idx1)
+        if not ready:
+            return None, [candidates[idx] for idx in range(len(candidates)) if idx not in removed]
+        idx = heapq.heappop(ready)
+        removed.add(idx)
+        ordered.append(candidates[idx])
+    return ordered, []
 
 
-def plan_retention(inventory, policy=None, *, protected_refs=(), now=None, accounting=None, preferred_refs=()):
+def plan_retention(inventory, policy=None, *, protected_refs=(), now=None, accounting=None, preferred_refs=(),
+                   pending_ingest_refs=()):
     """Plan oldest-first removal, preserving every retained restore dependency.
 
     Journals at/after the earliest retained restore point are conservatively kept,
@@ -256,12 +341,16 @@ def plan_retention(inventory, policy=None, *, protected_refs=(), now=None, accou
     removal actually releases after the earlier candidates. Eviction pressure
     counts only admitted scene bytes; unavailable captures remain in actual
     usage and can leave the budget unmet without evicting unrelated history.
-    ``preferred_refs``
+    ``pending_ingest_refs`` names full copies currently queued or running for
+    deduplicated ingestion: they stay in physical usage accounting, while
+    removals needed only because of their unpacked bytes wait for a post-ingest
+    replan. ``preferred_refs``
     (snapshots already superseded by a matching git commit) are removed first.
     """
     policy = clean_policy(policy)
     refs = _protected_refs(protected_refs)
     preferred = set(_protected_refs(preferred_refs))
+    pending_ingest = set(_protected_refs(pending_ingest_refs))
     now = time.time() if now is None else now
     if type(now) not in {int, float} or not math.isfinite(now) or not 0 <= now <= 2**53:
         raise ValueError("Retention inspection needs a finite non-negative time")
@@ -276,31 +365,60 @@ def plan_retention(inventory, policy=None, *, protected_refs=(), now=None, accou
             reasons[item["ref"]] = "legacy journal ordering cannot be proved"
     usable = [item for item in records if scene_usable(item)]
     order = sorted(usable, key=lambda item: (item["ref"] not in preferred, item["created"], item["ref"]))
+    store_counted = (accounting.counts_pressure if hasattr(accounting, "counts_pressure")
+                     else (lambda _ref: False))
     store_bytes = accounting.total_bytes if accounting else 0
-    actual_bytes = sum(item["bytes"] for item in records) + store_bytes
-    pressure_bytes = (sum(_pressure_record_bytes(item) for item in records) +
-                      (accounting.pressure_bytes if accounting else 0))
+    actual_bytes = store_bytes
+    deferred_by_ref = {}
+    deferred_bytes = 0
+    pressure_bytes = accounting.pressure_bytes if accounting else 0
+    for item in records:
+        actual_bytes += item["bytes"]
+        item_deferred = _deferred_ingest_bytes(item, pending_ingest)
+        if item_deferred:
+            deferred_by_ref[item["ref"]] = item_deferred
+            deferred_bytes += item_deferred
+        pressure_bytes += _pressure_record_bytes(
+            item, store_counted=store_counted(item["ref"]), deferred_bytes=item_deferred)
     age = policy["max_age_days"] * 86400
     while True:
         simulation = accounting.simulation() if accounting else None
         pressure_simulation = accounting.pressure_simulation() if accounting else None
         remaining_count = len(usable)
         remaining_bytes, remaining_pressure_bytes = actual_bytes, pressure_bytes
+        remaining_deferred_bytes = deferred_bytes
+        byte_pressure_blocked = False
         candidates = []
         for item in order:
             pause()  # The snapshot worker's probe plans the whole history: let the main thread in (background_pauses).
-            over = ((policy["max_count"] and remaining_count > policy["max_count"]) or
-                    (policy["max_bytes"] and remaining_pressure_bytes > policy["max_bytes"]) or
-                    (age and item["created"] < now - age))
+            item_deferred = deferred_by_ref.get(item["ref"], 0) if deferred_by_ref else 0
+            over_count = bool(policy["max_count"] and remaining_count > policy["max_count"])
+            over_age = bool(age and item["created"] < now - age)
+            over_bytes = bool(policy["max_bytes"] and remaining_pressure_bytes > policy["max_bytes"])
+            if over_bytes and not (over_count or over_age) and item_deferred and item["ref"] not in reasons:
+                byte_pressure_blocked = True
+            over = over_count or over_age or (over_bytes and not byte_pressure_blocked)
             if over and item["ref"] not in reasons:
                 released = simulation.release(item["ref"]) if simulation else 0
                 pressure_released = pressure_simulation.release(item["ref"]) if pressure_simulation else 0
                 candidates.append(dict(item, bytes=item["bytes"] + released, store_bytes=released))
                 remaining_count -= 1
                 remaining_bytes -= item["bytes"] + released - TOMBSTONE_BYTES_BUDGET
-                remaining_pressure_bytes -= item["bytes"] + pressure_released - TOMBSTONE_BYTES_BUDGET
-        dependencies = _dependencies(records, candidates, reasons)
+                pressure_item = _pressure_record_bytes(
+                    item, store_counted=store_counted(item["ref"]), deferred_bytes=item_deferred)
+                remaining_pressure_bytes -= pressure_item + pressure_released - TOMBSTONE_BYTES_BUDGET
+                remaining_deferred_bytes -= item_deferred
+        ordered, dependencies = _order_prefix_safe(records, candidates, reasons)
         if not dependencies:
+            if accounting is not None and [item["ref"] for item in ordered] != [item["ref"] for item in candidates]:
+                simulation = accounting.simulation()
+                candidates = [
+                    dict(item, bytes=(item["bytes"] - item["store_bytes"]) + released, store_bytes=released)
+                    for item in ordered
+                    for released in (simulation.release(item["ref"]),)
+                ]
+            else:
+                candidates = ordered
             break
         for item in dependencies:
             reasons[item["ref"]] = "required by a retained file restore chain"
@@ -308,23 +426,42 @@ def plan_retention(inventory, policy=None, *, protected_refs=(), now=None, accou
         candidates = []  # Unknown journals must not be silently dropped.
         remaining_count, remaining_bytes = len(usable), inventory["total_bytes"] + store_bytes
         remaining_pressure_bytes = pressure_bytes
+        remaining_deferred_bytes = deferred_bytes
+        byte_pressure_blocked = False
     removed = {candidate["ref"] for candidate in candidates}
+    age_over = bool(age and any(item["created"] < now - age and item["ref"] not in removed for item in usable))
+    count_over = bool(policy["max_count"] and remaining_count > policy["max_count"])
+    bytes_over = bool(policy["max_bytes"] and remaining_bytes > policy["max_bytes"])
+    non_deferred_bytes_over = bool(
+        policy["max_bytes"] and (remaining_bytes - remaining_deferred_bytes) > policy["max_bytes"])
+    deferred_refs = ([] if inventory["issues"] or not deferred_by_ref else sorted(
+        ref for ref in deferred_by_ref if ref not in removed))
+    byte_removals_deferred = bool(
+        not inventory["issues"] and policy["max_bytes"] and remaining_deferred_bytes > 0
+        and (bytes_over or byte_pressure_blocked))
+    budget_deferred = bool(
+        byte_removals_deferred and not count_over and not age_over
+        and (byte_pressure_blocked or not non_deferred_bytes_over))
     plan = {"version": 1, "kind": "retention", "policy": policy, "protected_refs": refs,
             "preferred_refs": sorted(preferred), "planned_at": now, "inventory_token": inventory["token"],
             "candidates": [{key: item[key] for key in ("ref", "session_id", "id", "bytes", "store_bytes", "fingerprint")}
                            for item in candidates],
             "candidate_bytes": sum(item["bytes"] for item in candidates),
             "store_bytes": store_bytes,
-            "pressure_bytes": pressure_bytes, "unavailable_bytes": actual_bytes - pressure_bytes,
+            "pressure_bytes": pressure_bytes,
+            "unavailable_bytes": actual_bytes - pressure_bytes - deferred_bytes,
+            "deferred_ingest_bytes": deferred_bytes,
             "remaining_pressure_bytes": remaining_pressure_bytes,
-            "remaining_unavailable_bytes": remaining_bytes - remaining_pressure_bytes,
+            "remaining_unavailable_bytes": remaining_bytes - remaining_pressure_bytes - remaining_deferred_bytes,
+            "remaining_deferred_bytes": remaining_deferred_bytes,
+            "deferred_ingest_refs": deferred_refs,
+            "byte_removals_deferred": byte_removals_deferred,
+            "budget_deferred": budget_deferred,
             "remaining_count": remaining_count, "remaining_bytes": remaining_bytes,
             "remaining_bytes_is_upper_bound": True, "tombstone_reserve_bytes": len(candidates) * TOMBSTONE_BYTES_BUDGET,
             "protected": [{"ref": ref, "reason": reason} for ref, reason in sorted(reasons.items())],
             "blocked": bool(inventory["issues"]),
-            "budget_met": not ((policy["max_count"] and remaining_count > policy["max_count"]) or
-                               (policy["max_bytes"] and remaining_bytes > policy["max_bytes"]) or
-                               (age and any(item["created"] < now - age and item["ref"] not in removed
-                                            for item in usable)))}
+            "pressure_budget_met": not (count_over or (policy["max_bytes"] and remaining_pressure_bytes > policy["max_bytes"]) or age_over),
+            "budget_met": not (count_over or bytes_over or age_over)}
     plan["token"] = _digest(plan)
     return plan

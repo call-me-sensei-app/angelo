@@ -104,6 +104,7 @@ void DofPass::init(const SceneState &scene_state, const DRWContext *draw_ctx)
   }
 
   offset_ = scene_state.sample / float(scene_state.samples_len);
+  use_reduced_kernel_ = (scene_state.samples_len >= 16);
 
   int2 half_res = scene_state.resolution / 2;
   half_res = {max_ii(half_res.x, 1), max_ii(half_res.y, 1)};
@@ -154,6 +155,14 @@ void DofPass::init(const SceneState &scene_state, const DRWContext *draw_ctx)
   }
 }
 
+void DofPass::update_sample(const SceneState &scene_state)
+{
+  if (!enabled_) {
+    return;
+  }
+  offset_ = scene_state.sample / float(scene_state.samples_len);
+}
+
 void DofPass::sync(SceneResources &resources, const DRWContext *draw_ctx)
 {
   if (!enabled_) {
@@ -196,7 +205,8 @@ void DofPass::sync(SceneResources &resources, const DRWContext *draw_ctx)
   blur_ps_.bind_texture("input_coc_tx", &coc_halfres_tx_, sampler_state);
   blur_ps_.bind_texture("half_res_color_tx", &source_tx_, sampler_state);
   blur_ps_.push_constant("inverted_viewport_size", viewport_size_inv);
-  blur_ps_.push_constant("noise_offset", offset_);
+  blur_ps_.push_constant("noise_offset", &offset_, 1);
+  blur_ps_.push_constant("use_reduced_kernel", use_reduced_kernel_);
   blur_ps_.draw_procedural(GPU_PRIM_TRIS, 1, 3);
 
   blur2_ps_.init();
@@ -234,27 +244,50 @@ void DofPass::draw(Manager &manager, View &view, SceneResources &resources, int2
   downsample_fb_.ensure(GPU_ATTACHMENT_NONE,
                         GPU_ATTACHMENT_TEXTURE_MIP(source_tx_, 0),
                         GPU_ATTACHMENT_TEXTURE_MIP(coc_halfres_tx_, 0));
-  downsample_fb_.bind();
+  GPU_framebuffer_bind_ex(downsample_fb_,
+                          {
+                              NULL_LOAD_STORE,
+                              {GPU_LOADACTION_DONT_CARE, GPU_STOREACTION_STORE},
+                              {GPU_LOADACTION_DONT_CARE, GPU_STOREACTION_STORE},
+                          });
   manager.submit(down_ps_, view);
 
   downsample_fb_.ensure(GPU_ATTACHMENT_NONE,
                         GPU_ATTACHMENT_TEXTURE_MIP(source_tx_, 1),
                         GPU_ATTACHMENT_TEXTURE_MIP(coc_halfres_tx_, 1));
-  downsample_fb_.bind();
+  GPU_framebuffer_bind_ex(downsample_fb_,
+                          {
+                              NULL_LOAD_STORE,
+                              {GPU_LOADACTION_DONT_CARE, GPU_STOREACTION_STORE},
+                              {GPU_LOADACTION_DONT_CARE, GPU_STOREACTION_STORE},
+                          });
   manager.submit(down2_ps_, view);
 
   downsample_fb_.ensure(GPU_ATTACHMENT_NONE,
                         GPU_ATTACHMENT_TEXTURE_MIP(source_tx_, 2),
                         GPU_ATTACHMENT_TEXTURE_MIP(coc_halfres_tx_, 2));
-  downsample_fb_.bind();
+  GPU_framebuffer_bind_ex(downsample_fb_,
+                          {
+                              NULL_LOAD_STORE,
+                              {GPU_LOADACTION_DONT_CARE, GPU_STOREACTION_STORE},
+                              {GPU_LOADACTION_DONT_CARE, GPU_STOREACTION_STORE},
+                          });
   manager.submit(down3_ps_, view);
 
   blur1_fb_.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(blur_tx_));
-  blur1_fb_.bind();
+  GPU_framebuffer_bind_ex(blur1_fb_,
+                          {
+                              NULL_LOAD_STORE,
+                              {GPU_LOADACTION_DONT_CARE, GPU_STOREACTION_STORE},
+                          });
   manager.submit(blur_ps_, view);
 
   blur2_fb_.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(source_tx_));
-  blur2_fb_.bind();
+  GPU_framebuffer_bind_ex(blur2_fb_,
+                          {
+                              NULL_LOAD_STORE,
+                              {GPU_LOADACTION_DONT_CARE, GPU_STOREACTION_STORE},
+                          });
   manager.submit(blur2_ps_, view);
 
   resolve_fb_.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(resources.color_tx));

@@ -204,7 +204,14 @@ GHOST_WindowWin32::GHOST_WindowWin32(GHOST_SystemWin32 *system,
 
   ThemeRefresh();
 
-  ::ShowWindow(h_wnd_, nCmdShow);
+  if (system_->isHiddenStart()) {
+    /* Angelo: an app's hidden-window session; never shown, raised or activated until it is
+     * revealed (doc/angelo/mcp_headless_window.rst). */
+    hidden_show_cmd_ = nCmdShow;
+  }
+  else {
+    ::ShowWindow(h_wnd_, nCmdShow);
+  }
 
   /* Initialize WINTAB. */
   if (system->getTabletAPI() != GHOST_kTabletWinPointer) {
@@ -468,7 +475,14 @@ GHOST_TSuccess GHOST_WindowWin32::setClientWidth(uint32_t width)
     getWindowBounds(wBnds);
     int cx = wBnds.getWidth() + width - cBnds.getWidth();
     int cy = wBnds.getHeight();
-    success = ::SetWindowPos(h_wnd_, HWND_TOP, 0, 0, cx, cy, SWP_NOMOVE | SWP_NOZORDER) ?
+    success = ::SetWindowPos(h_wnd_,
+                             HWND_TOP,
+                             0,
+                             0,
+                             cx,
+                             cy,
+                             SWP_NOMOVE | SWP_NOZORDER |
+                                 (hidden_show_cmd_ ? SWP_NOACTIVATE : 0)) ?
                   GHOST_kSuccess :
                   GHOST_kFailure;
   }
@@ -487,7 +501,14 @@ GHOST_TSuccess GHOST_WindowWin32::setClientHeight(uint32_t height)
     getWindowBounds(wBnds);
     int cx = wBnds.getWidth();
     int cy = wBnds.getHeight() + height - cBnds.getHeight();
-    success = ::SetWindowPos(h_wnd_, HWND_TOP, 0, 0, cx, cy, SWP_NOMOVE | SWP_NOZORDER) ?
+    success = ::SetWindowPos(h_wnd_,
+                             HWND_TOP,
+                             0,
+                             0,
+                             cx,
+                             cy,
+                             SWP_NOMOVE | SWP_NOZORDER |
+                                 (hidden_show_cmd_ ? SWP_NOACTIVATE : 0)) ?
                   GHOST_kSuccess :
                   GHOST_kFailure;
   }
@@ -506,7 +527,14 @@ GHOST_TSuccess GHOST_WindowWin32::setClientSize(uint32_t width, uint32_t height)
     getWindowBounds(wBnds);
     int cx = wBnds.getWidth() + width - cBnds.getWidth();
     int cy = wBnds.getHeight() + height - cBnds.getHeight();
-    success = ::SetWindowPos(h_wnd_, HWND_TOP, 0, 0, cx, cy, SWP_NOMOVE | SWP_NOZORDER) ?
+    success = ::SetWindowPos(h_wnd_,
+                             HWND_TOP,
+                             0,
+                             0,
+                             cx,
+                             cy,
+                             SWP_NOMOVE | SWP_NOZORDER |
+                                 (hidden_show_cmd_ ? SWP_NOACTIVATE : 0)) ?
                   GHOST_kSuccess :
                   GHOST_kFailure;
   }
@@ -550,18 +578,57 @@ void GHOST_WindowWin32::clientToScreen(int32_t inX,
   outY = point.y;
 }
 
+bool GHOST_WindowWin32::revealHidden()
+{
+  const int cmd = hidden_show_cmd_ ? hidden_show_cmd_ : SW_SHOW;
+  hidden_show_cmd_ = 0;
+  ::ShowWindow(h_wnd_, cmd);
+  ::SetForegroundWindow(h_wnd_);
+  return ::IsWindowVisible(h_wnd_) != FALSE;
+}
+
 GHOST_TSuccess GHOST_WindowWin32::setState(GHOST_TWindowState state)
 {
+  if (hidden_show_cmd_) {
+    /* Angelo: a hidden window keeps the state for its reveal; #SetWindowPlacement would show it. */
+    switch (state) {
+      case GHOST_kWindowStateMinimized:
+        hidden_show_cmd_ = SW_SHOWMINNOACTIVE;
+        break;
+      case GHOST_kWindowStateMaximized:
+      case GHOST_kWindowStateFullScreen:
+        hidden_show_cmd_ = SW_SHOWMAXIMIZED;
+        break;
+      case GHOST_kWindowStateNormal:
+      default:
+        hidden_show_cmd_ = SW_SHOWNORMAL;
+        break;
+    }
+    return GHOST_kSuccess;
+  }
   GHOST_TWindowState curstate = getState();
+  if (state == GHOST_kWindowStateMinimized) {
+    if (!::IsWindow(h_wnd_)) {
+      return GHOST_kFailure;
+    }
+    ::ShowWindow(h_wnd_, SW_MINIMIZE);
+    return GHOST_kSuccess;
+  }
+  if (curstate == GHOST_kWindowStateMinimized && state == GHOST_kWindowStateNormal) {
+    /* Restore a minimized window to its saved native placement (preserving maximized or
+     * fullscreen placement via WPF_RESTORETOMAXIMIZED) instead of forcing SW_SHOWNORMAL. */
+    if (!::IsWindow(h_wnd_)) {
+      return GHOST_kFailure;
+    }
+    ::ShowWindow(h_wnd_, SW_RESTORE);
+    return GHOST_kSuccess;
+  }
   LONG_PTR style = GetWindowLongPtr(h_wnd_, GWL_STYLE) | WS_CAPTION;
   WINDOWPLACEMENT wp;
   wp.length = sizeof(WINDOWPLACEMENT);
   ::GetWindowPlacement(h_wnd_, &wp);
 
   switch (state) {
-    case GHOST_kWindowStateMinimized:
-      wp.showCmd = SW_MINIMIZE;
-      break;
     case GHOST_kWindowStateMaximized:
       wp.showCmd = SW_SHOWMAXIMIZED;
       break;
@@ -574,6 +641,7 @@ GHOST_TSuccess GHOST_WindowWin32::setState(GHOST_TWindowState state)
       wp.ptMaxPosition.y = 0;
       style &= ~(WS_CAPTION | WS_MAXIMIZE);
       break;
+    case GHOST_kWindowStateMinimized:
     case GHOST_kWindowStateNormal:
     default:
       if (curstate == GHOST_kWindowStateFullScreen && normal_state_ == GHOST_kWindowStateMaximized)
@@ -596,6 +664,11 @@ GHOST_TSuccess GHOST_WindowWin32::setState(GHOST_TWindowState state)
 GHOST_TSuccess GHOST_WindowWin32::setOrder(GHOST_TWindowOrder order)
 {
   HWND hWndInsertAfter, hWndToRaise;
+
+  if (hidden_show_cmd_) {
+    /* Angelo: a hidden window is never raised: #SetWindowPos would activate it. */
+    return GHOST_kSuccess;
+  }
 
   if (order == GHOST_kWindowOrderBottom) {
     hWndInsertAfter = HWND_BOTTOM;

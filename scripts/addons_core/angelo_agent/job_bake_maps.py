@@ -27,16 +27,17 @@ import time
 import bpy
 
 from . import guard_work
-from . import bake_maps_material, bake_maps_plan, bake_maps_steps as steps, bake_maps_write, job_bake_targets as targets
-from . import bake_cage, export_baked, edit_tool_hold
+from . import bake_maps_plan, bake_maps_steps as steps, bake_maps_write, job_bake_targets as targets
+from . import bake_maps_facts, bake_maps_lifecycle as lifecycle, bake_maps_nodes, export_baked, edit_tool_hold
+from . import live_target
 from .bake_maps_queue import WriteQueue
-from .bake_maps_spec import DEFAULT_MARGIN, FORMATS, BakeMapsError, files, set_files, stems
+from .bake_maps_spec import DEFAULT_MARGIN, stems
+from .job_manager import NOT_PUBLISHED
 from .job_runners import Runner, native
 from .job_settings import scene_value
-from .job_spec import JobRequestError, check_resolution, check_samples, check_work
+from .job_spec import JobRequestError, check_resolution, check_samples
 from .ui_text import n_
 
-NOTHING = n_("Nothing was published, and the scene is as it was.")
 MEMORY_SHARE = 0.5   # Of this computer's memory a set may hold at once while bakes and writing overlap.
 STEP_FAILED = n_("Angelo ended a bake of the texture set without writing it; see its Info log")
 WRITE_FAILED = n_("Angelo could not write the texture set's files")
@@ -45,20 +46,29 @@ UNKNOWN_MEMORY = 8 * 2 ** 30   # The budget's base where this computer's memory 
 
 
 class TextureSetRunner(Runner):
-    """Bake ``targets`` (from ``sources`` when given) into one folder of maps."""
+    """Bake ``targets`` (from ``sources`` when given) into one folder of maps; ``pairs`` ``[(target, sources, cage)]``
+    bakes each target from its own sources."""
     job_type = "OBJECT_BAKE"
+    layer = live_target.ViewLayerAttribute()
 
-    def __init__(self, window, request, workspace, targets_, sources=(), cage=None):
+    def __init__(self, window, request, workspace, targets_, sources=(), cage=None, pairs=None, *, approved_outputs=None):
         super().__init__(window, request, workspace)
-        self.objects, self.sources, self.cage = list(targets_), list(sources), cage
+        self.layer = window.view_layer
+        if pairs:
+            self.pairs = [(target, list(found), pair_cage) for target, found, pair_cage in pairs]
+        else:   # One target from sources, or each target from its own surface.
+            self.pairs = [(target, list(sources), cage) for target in targets_]
+        self.objects = [target for target, _found, _cage in self.pairs]
+        self.atlas = None
+        self.node_bindings, self.output_files = approved_outputs if approved_outputs is not None else (None, None)
         self.plans, self.queue, self.run, self.outcome, self.handlers = [], [], None, None, ()
         self.notes, self.sums, self.writer, self.pool = steps.new_notes(), {}, None, None
         self.digests = {}   # Target index -> export_baked.digest at the start (``material`` only).
         self.done = self.total = 0
         self.failure, self.stop_requested, self.deadline_at, self.stopped_bake = None, False, None, False
-        # With a baked material: the materials, made once every file is written, then the bake check's pictures
-        # (bake_check_host), one per poll, and each target's facts.
-        self.made, self.checks, self.check_facts, self.receipt = None, [], {}, None
+        # With a baked material: the materials (and their session ids: card_identity), made once every file is
+        # written, then the bake check's pictures (bake_check_host), one per poll, and each target's facts.
+        self.made, self.material_uids, self.checks, self.check_facts, self.receipt = None, [], [], {}, None
         # What the request itself asked: admission runs again at start and writes the measured distances into the
         # request, which must not then read as the person's own (bake_cage.wanted).
         self.asked = {key: request[key] for key in ("extrusion", "ray_distance") if key in request}
@@ -69,82 +79,56 @@ class TextureSetRunner(Runner):
 
     # -- admission ------------------------------------------------------------------------------------------
     def admit(self):
+        # First: nothing below (the view layer's checks, the cage's reach) may evaluate while another job's thread
+        # syncs the file's scenes; queued starts admit again here (review r23).
+        bake_maps_plan.check_writers()
+        window = lifecycle.admitted_window(self)
         request, scene = self.request, self.scene
         width, height = request["resolution"]
         check_resolution(width, height)
-        for target in self.objects:
-            targets.check_target(self.window, target)
-            targets.check_sources(self.window, target, self.sources, self.cage)
-        bake = scene.render.bake
-        self.cage_auto = None
-        if self.sources and bake_cage.wanted(self.asked, self.cage, bake.cage_extrusion, bake.max_ray_distance):
-            # Blender's defaults (0, 0) never reach a source outside the target: measure them (bake_cage).
-            with bpy.context.temp_override(window=self.window):
-                depsgraph = bpy.context.evaluated_depsgraph_get()
-            from . import bake_cage_host   # mathutils: Blender only.
-            self.cage_auto = bake_cage_host.measure(depsgraph, self.objects[0], self.sources)
-            if "extrusion" in self.cage_auto:
-                request["extrusion"] = self.cage_auto["extrusion"]
-                request["ray_distance"] = self.cage_auto["ray_distance"]
-        request.setdefault("extrusion", float(bake.cage_extrusion))
-        request.setdefault("ray_distance", float(bake.max_ray_distance))
+        for target, found, cage in self.pairs:
+            targets.check_target(window, target)
+            targets.check_sources(window, target, found, cage)
+        reach = bake_maps_facts.reach(window, scene, self.pairs, self.asked)
+        if "pairs" not in request and self.pairs[0][1]:   # One target from sources: its distances in the request.
+            request["extrusion"], request["ray_distance"] = reach[0][0], reach[0][1]
+        self.cage_auto = reach[0][2] if "pairs" not in request else None
         if "samples" in request:
             check_samples(request["samples"])
         try:
-            self.plans = [bake_maps_plan.plan(target, self.sources, self.cage, request) for target in self.objects]
+            bindings = bake_maps_nodes.check_bindings(request, self.node_bindings)
+            plans = bake_maps_plan.plan_all(self.pairs, request, scene_value(scene, "cycles.samples"), self.layer,
+                                            node_bindings=bindings, rechecking=self.node_bindings is not None)
         except ReferenceError:
             raise JobRequestError("An object of this bake was removed", code="STALE_REVISION") from None
-        bakes = sum(len(plan.steps) * max(1, len(plan.tiles)) for plan in self.plans)
-        samples = max([step.samples for plan in self.plans for step in plan.steps] or [1])
-        check_work(request, width, height, samples, max(1, bakes) * max(1, len(self.sources)))
+        bake_maps_facts.set_reach(plans, reach)
+        targets.check_planned_transforms(plans, bool(request.get("atlas")))   # Only the bakes the plans run.
         # File-name stems, unique however the file system folds case, and the whole set's files checked at once.
-        for plan, stem in zip(self.plans, stems([plan.target.name for plan in self.plans])):
+        for plan, stem in zip(plans, stems([plan.target.name for plan in plans])):
             plan.stem = stem
-        try:
-            set_files(request["packing"], FORMATS[request.get("format", "PNG")],
-                      [(plan.stem, plan.channels, plan.tiles) for plan in self.plans])
-        except BakeMapsError as error:
-            raise JobRequestError(str(error), code="VALIDATION") from None
-        from .job_fluid import physical_memory
-        memory = physical_memory()
-        self.gpu = steps.on_gpu(self.scene)
-        needed = steps.memory_needed(self.plans, (width, height), request.get("format", "PNG"), self.gpu)
+        atlas = None
+        if request.get("atlas"):   # Every target planned with the set's channels, plus its coverage bake.
+            from .bake_maps_atlas_job import AtlasJob
+            atlas = AtlasJob(plans, request, lambda plan, asked: bake_maps_facts.replan(plan, asked, bindings))
+        output_files = bake_maps_facts.check_files(plans, atlas, request, self.output_files)
+        gpu = steps.on_gpu(scene)
+        working = [plan for plan in plans if atlas is not None or self._has_outputs(plan)]
+        needed, memory = bake_maps_facts.check_storage(working, atlas, request, gpu)
+        self.material_ids = bake_maps_plan.material_ids(plans) if "MATERIAL_ID" in {
+            channel for plan in plans for channel in plan.channels} else {}
         # What the set may hold at once (bakes and writing overlap within it); a set whose own smallest pipeline
         # needs more runs it without overlap, as Blender's bakes one by one would, and only one beyond this
         # computer's memory is refused.
+        self.plans, self.atlas, self.gpu = plans, atlas, gpu
         self.budget = max(MEMORY_SHARE * (memory or UNKNOWN_MEMORY), needed)
-        if memory and needed > memory:
-            raise JobRequestError("This texture set needs about %.1f GiB of memory at %dx%d%s (an estimate); this "
-                                  "computer has %.1f GiB. Ask the person whether to use a smaller resolution or fewer "
-                                  "UDIM tiles" % (needed / 2 ** 30, width, height,
-                                                  " per tile" if any(p.tiles for p in self.plans) else "",
-                                                  memory / 2 ** 30), code="LIMIT_EXCEEDED")
+        if self.output_files is None:
+            self.node_bindings, self.output_files = bindings, output_files
 
     def describe(self):
-        plans = self.plans
-        facts = {"engine": "CYCLES", "targets": [plan.target.name for plan in plans],
-                 "channels": {plan.target.name: list(plan.channels) for plan in plans},
-                 "bakes": sum(len(plan.steps) for plan in plans), "resolution": list(self.request["resolution"]),
-                 "packing": self.request["packing"], "format": self.request.get("format", "PNG"),
-                 "files": sum(len(files(self.request["packing"], plan.channels)) * max(1, len(plan.tiles))
-                              for plan in plans)}
-        tiles = {plan.target.name: plan.tiles for plan in plans if plan.tiles}
-        if tiles:
-            facts["tiles"] = tiles
-        approximated = sorted({name for plan in plans for name in plan.facts.get("approximated", ())})
-        if approximated:
-            facts["approximated"] = approximated[:8]
-        if self.sources:
-            facts.update(target=self.objects[0].name, sources=[source.name for source in self.sources],
-                         extrusion=round(self.request["extrusion"], 6),
-                         ray_distance=round(self.request["ray_distance"], 6))
-        if self.cage is not None:
-            facts["cage"] = self.cage.name
-        if self.cage_auto is not None:
-            facts["measured_distances"] = self.cage_auto
-        if self.request.get("material"):
-            facts["material"] = True
-        return facts
+        return bake_maps_facts.describe(self)
+
+    def _has_outputs(self, plan):
+        return bool(plan.channels or self.request.get("pack_files"))
 
     # -- running --------------------------------------------------------------------------------------------
     def _handler(self, outcome):
@@ -159,11 +143,14 @@ class TextureSetRunner(Runner):
     def _chain(self):
         """Read a finished bake and start the next once Blender's job is gone; ``poll`` does the same if this runs
         late, and handles every other end (a stop, a refusal)."""
-        if self.run is None or self.stop_requested or self.outcome != "complete":
+        if self.run is None or self.failure is not None or self.stop_requested or self.outcome != "complete":
             return None
         try:
-            if native().progress(self.scene, self.job_type) is not None:
+            if lifecycle.worker_running(self):
                 return 0.005
+            lifecycle.check_inputs(self)
+            if self.failure is not None:
+                return None
             if self.run.wrote():
                 self._complete_step()
         except Exception as error:   # Said by finish, as a start refusal is.
@@ -182,6 +169,7 @@ class TextureSetRunner(Runner):
                 except (RuntimeError, TypeError, ValueError, AttributeError, ReferenceError):
                     self.digests[index] = ("", "")   # Never current: exports keep the target's own materials.
         self.overrides.apply(dict(steps.SCENE_VALUES))
+        lifecycle.open_inputs(self)
         self.handlers = ((bpy.app.handlers.object_bake_complete, self._handler("complete")),
                          (bpy.app.handlers.object_bake_cancel, self._handler("cancel")))
         for collection, handler in self.handlers:
@@ -189,19 +177,25 @@ class TextureSetRunner(Runner):
         self.queue = [(index, step) for index, plan in enumerate(self.plans) for step in plan.steps]
         self.total = len(self.queue)
         self.deadline_at = time.monotonic() + float(self.request["minutes"]) * 60
-        self.pool = guard_work.Pool(bake_maps_write.WORKERS, "angelo-bake-maps", daemon=False)   # WorkItems only.
+        self.pool = guard_work.Pool(bake_maps_write.WORKERS, "angelo-bake-maps", join_at_exit=True)   # WorkItems only.
         self.writer = WriteQueue(self.pool, self.budget, lambda: self.stop_requested)
         self.sums = {index: {} for index in range(len(self.plans))}
+        if self.atlas is not None:
+            self.atlas.start()
         for index, plan in enumerate(self.plans):
-            if not plan.steps:
+            if not plan.steps and (self.atlas is not None or self._has_outputs(plan)):
                 self._write(index)   # Every channel folded to a constant: nothing to bake.
         self._next()
 
     def _next(self):
         """Start the next bake when the memory budget has room for it (else ``poll`` tries again once files are
         written), or nothing when every bake has run."""
-        if not self.queue:
+        if not self.queue or self._halted():   # A failure since (a merge, a write): no bake starts after it.
             self.run = None
+            return
+        window = lifecycle.admitted_window(self)
+        lifecycle.check_inputs(self)
+        if self.failure is not None:
             return
         index, step = self.queue[0]
         plan = self.plans[index]
@@ -211,24 +205,18 @@ class TextureSetRunner(Runner):
             return
         self.queue.pop(0)
         self.writer.reserve_bake(cost)   # Until its scratch image is freed (``_complete_step``, ``_undone``).
-        self.run = steps.StepRun(plan, step, tuple(self.request["resolution"]), self.notes, self.request.get("samples"))
+        self.run = steps.StepRun(plan, step, tuple(self.request["resolution"]), self.notes, self.request.get("samples"),
+                                 window=window, scene=self.scene)
         self.run.index = index
         self.outcome = None
-        try:
-            self.run.prepare()
-        finally:
-            self.overrides.note(steps.NOTES_KEY, self.notes)   # Whatever was added is put back, even from a save.
-        self.overrides.apply({"cycles.samples": step.samples})
+        lifecycle.prepare_step(self)
         self._rearm()
-        objects = self.run.objects()
-        self._invoke(bpy.ops.object.bake, {"active_object": plan.target, "object": plan.target,
-                                           "selected_objects": objects, "selected_editable_objects": objects},
-                     **self.run.operator_properties(self.request, self.request.get("margin", DEFAULT_MARGIN)))
+        lifecycle.invoke_step(self, self.request.get("margin", DEFAULT_MARGIN))
 
     def _note(self):
         """Say how far the set is, replacing Blender's report about the removed scratch image (bake_maps_card)."""
         operator = getattr(bpy.ops.angelo, "bake_maps_note", None)
-        if operator is None or self.window is None:
+        if operator is None or self.window is None or steps.quiet():   # A quiet bake reports nothing to replace.
             return
         try:
             with bpy.context.temp_override(window=self.window):
@@ -239,7 +227,7 @@ class TextureSetRunner(Runner):
     def pause_budget(self, seconds):
         """Held by the person's operation between two bakes (``JobManager._pause_budget``): the set's budget waits too.
         True when it moved; a bake running on its thread meanwhile spends real time."""
-        if self.deadline_at is None or self.run is None or native().progress(self.scene, self.job_type) is not None:
+        if self.deadline_at is None or self.run is None or lifecycle.worker_running(self):
             return False
         self.deadline_at += seconds
         return True
@@ -253,11 +241,32 @@ class TextureSetRunner(Runner):
         """Hand a target whose bakes are all read to the writing queue."""
         plan = self.plans[index]
         sums = dict(self.sums.pop(index, {}))
+        if self.atlas is not None:   # Merged into the shared set, which is handed over once every target is in.
+            self.atlas.merge(index, sums, self.writer)
+            return
         sums.update(plan.constants)
-        work = {"target": plan.target.name, "stem": plan.stem, "tiles": list(plan.tiles),
-                "size": tuple(self.request["resolution"]), "sums": sums, "channels": list(plan.channels),
-                "request": dict(self.request), "folder": str(self.staging.path)}
-        self.writer.hand_over(index, work)
+        self.writer.hand_over(index, self._work(plan.target.name, plan.stem, plan.tiles, sums, plan.channels))
+
+    def _work(self, name, stem, tiles, sums, channels):
+        return {"target": name, "stem": stem, "tiles": list(tiles), "size": tuple(self.request["resolution"]),
+                "sums": sums, "channels": list(channels), "request": dict(self.request),
+                "folder": str(self.staging.path)}
+
+    def _halted(self):
+        """Whether the set can no longer be published: a step, a merge or a write failed, or it was stopped."""
+        return bool(self.failure is not None or self.stop_requested or self.stopped_bake or self.writer.error is not None
+                    or (self.atlas is not None and self.atlas.error is not None))
+
+    def _pump_atlas(self):
+        """A shared set's merges: True while one still runs (``bake_maps_atlas_job``)."""
+        if self.atlas is None:
+            return False
+        atlas = self.atlas
+        busy = atlas.pump(self.writer, lambda sums: self._work(atlas.stem, atlas.stem, atlas.tiles, sums,
+                                                               atlas.channels))
+        if atlas.error is not None:
+            self.failure = self.failure or atlas.error
+        return busy
 
     def poll(self):
         state = self._poll_bakes()
@@ -265,25 +274,31 @@ class TextureSetRunner(Runner):
 
     def _succeeded(self):
         return not (self.stop_requested or self.stopped_bake or self.failure is not None or self.queue
-                    or self.done < self.total or self.writer.error is not None)
+                    or self.done < self.total or self.writer.error is not None
+                    or (self.atlas is not None and not self.atlas.handed)) and self._writes_complete()
+
+    def _writes_complete(self):
+        return lifecycle.writes_complete(self)
 
     def _check_step(self):
         """After the files: the baked materials, then one bake-check picture; None once there is nothing left."""
         if not self.request.get("material") or (self.made is None and not self._succeeded()):
             return None
-        from . import bake_check_host
+        from . import bake_check_host, card_identity
         if self.made is None:
             self.receipt = self._publish_set()   # The materials read the published files.
             self.made = self._materials(self.writer.results)
-            for plan, made in zip((self.plans[i] for i, _r in sorted(self.writer.results.items())), self.made):
-                if isinstance(made, str) and made in bpy.data.materials:
+            for plan, uid in zip(self._made_for(self.writer.results), self.material_uids):   # By identity.
+                if (material := card_identity.find("materials", uid)) is not None:
                     self.checks.append((plan.target.name, bake_check_host.Pictures(
-                        plan.target, bpy.data.materials[made], plan.sources)))
+                        plan.target, material, plan.sources)))
         while self.checks:
             name, pictures = self.checks[0]
 
             def run_step(pictures=pictures):
-                with bpy.context.temp_override(window=self._check_window()):   # A timer's context has none.
+                # The checks copy and render the set's own objects: the bake's own work, not an edit of its inputs.
+                with lifecycle.staging_inputs(self), \
+                        bpy.context.temp_override(window=self._check_window()):   # A timer's context has none.
                     return pictures.step()
             facts = bake_check_host.advance(pictures, self.stop_requested, run_step)
             if facts is None:
@@ -299,16 +314,17 @@ class TextureSetRunner(Runner):
         from . import live_windows
         manager = bpy.context.window_manager
         try:
-            pointer = self.window.as_pointer() if self.window is not None else 0
+            pointer = self.window.session_uid if self.window is not None else 0
         except ReferenceError:
             pointer = 0
-        return live_windows.find(manager, pointer) or live_windows.first(manager, temporary=False)
+        return live_windows.find(manager, live_windows.session(pointer)) or live_windows.first(manager, temporary=False)
 
     def _poll_bakes(self):
         if self.receipt is not None:   # Published (the bake check's phase): nothing more is written to the output.
             return None
         self._check_output_path()
         units = self.total + WRITE_SHARE * self.total + 1e-9
+        self._pump_atlas()
         self.writer.pump()
         if self.run is None and self.queue and not (self.stop_requested or self.stopped_bake or self.failure):
             try:
@@ -316,10 +332,14 @@ class TextureSetRunner(Runner):
             except Exception as error:
                 self.failure = error
         if self.run is not None:
-            progress = native().progress(self.scene, self.job_type)
-            if progress is not None:
+            if lifecycle.worker_running(self):
+                # Only read the scene's progress once the main thread confirmed which worker is there.
+                progress = native().progress(self.scene, self.job_type) or 0.0
+                if self._halted() and not self.stop_requested:   # Failed meanwhile: its bake would be wasted.
+                    lifecycle.stop_inputs(self)
                 return {"progress": (self.done + progress) / units}
-            if self.outcome != "complete" or self.stop_requested or not self.run.wrote():
+            lifecycle.check_inputs(self)
+            if self._halted() or self.outcome != "complete" or not self.run.wrote():
                 # Stopped (a cancel, the budget) or refused inside Blender's job: finish says which, once the
                 # files being written meanwhile are (a worker checks the stop between files).
                 self.stopped_bake, self.run = True, self._undone(self.run)
@@ -337,14 +357,18 @@ class TextureSetRunner(Runner):
         """Read the bake that ended and put back what it added; write its target once its last bake is in; start the
         next bake."""
         run, self.run = self.run, None
-        try:
-            arrays = run.read()
-            self.sums[run.index].update(arrays)
-            self.writer.hold_baked(run.index, bake_maps_write.array_bytes(arrays))
-        finally:
-            run.undo()
-            self.writer.release_bake()
-            self.overrides.note(steps.NOTES_KEY, self.notes)
+        with lifecycle.staging_inputs(self):
+            try:
+                arrays = run.read()
+                self.sums[run.index].update(arrays)
+                if self.atlas is not None:
+                    self.atlas.read(run.index, run, arrays, self.writer)
+                else:
+                    self.writer.hold_baked(run.index, bake_maps_write.array_bytes(arrays))
+            finally:
+                lifecycle.undo_step(self, run)
+        if self._halted():
+            return
         self.done += 1
         self._note()
         if not any(index == run.index for index, _step in self.queue):
@@ -352,45 +376,37 @@ class TextureSetRunner(Runner):
         self._next()
 
     def _writing(self, units):
-        """Progress while files are still being written or a bake waits for memory, else None (the job has ended)."""
+        """Progress while files are still being written, a bake waits for memory or Blender's bake still runs, else
+        None (the job has ended): never while a bake runs, whose scratch image and nodes finish puts back."""
+        merging = self._pump_atlas()
         self.writer.pump()
-        waiting = self.queue and not (self.stop_requested or self.stopped_bake or self.failure)
-        if self.writer.busy() or waiting:
+        waiting = self.queue and not self._halted()
+        baking = lifecycle.still_baking(self)
+        if self.writer.busy() or waiting or merging or baking:
             return {"progress": (self.done + WRITE_SHARE * self.total * self.writer.progress()) / units}
         return None
 
     def _undone(self, run):
-        """Put back what a bake that will not be read added; None for the runner's ``run``."""
-        run.undo()
-        self.writer.release_bake()
-        self.overrides.note(steps.NOTES_KEY, self.notes)
-        return None
+        """Put back what a bake that will not be read added (``lifecycle.undone``); None for the runner's ``run``."""
+        return lifecycle.undone(self, run)
 
     def stop(self):
         self.stop_requested = True
-        if self.run is not None:
-            native().stop(self.scene, self.job_type)
+        lifecycle.stop_inputs(self)
         for _name, pictures in self.checks:   # A bake check's render job in flight ends too.
             pictures.cancel()
 
     def _release(self):
-        if bpy.app.timers.is_registered(self.chain):
-            bpy.app.timers.unregister(self.chain)
-        for collection, handler in self.handlers:
-            if handler in collection:
-                collection.remove(handler)
-        self.handlers = ()
-        if self.run is not None:
-            self.run = None
-        if self.writer is not None:
-            self.writer.release_bake()
-        for _name, pictures in self.checks:
-            pictures.close()
-        self.checks = []
-        steps.restore_notes(self.notes)
-        if self.pool is not None:   # Every future has ended by now (``poll`` waits for them), so this never blocks.
-            self.pool.shutdown(wait=False, cancel_futures=True)
-            self.pool = None
+        if not hasattr(self, "deferred_restore"):
+            self.deferred_restore = lifecycle.release(self)
+
+    def abandon(self):
+        if getattr(self, "watching_inputs", False):
+            self._release()
+            if not self.deferred_restore:
+                lifecycle.close_inputs(self)
+        if lifecycle.abandon(self) or self.staging is None:   # Writers ended, or the staging is the clean-up's.
+            super().abandon()
 
     def _undo_start(self):
         self._release()
@@ -398,64 +414,75 @@ class TextureSetRunner(Runner):
 
     def finish(self, stopped):
         self._release()
-        return super().finish(stopped)
+        try:
+            return super().finish(stopped)
+        finally:
+            if not self.deferred_restore:
+                lifecycle.close_inputs(self)
 
     def _publish_set(self):
         """Publish the written set; its receipt's outputs and each target's facts."""
+        lifecycle.check_inputs(self)
+        if self.failure is not None:
+            raise self.failure
         outputs, facts = [], {}
-        for index, (entries, target_facts) in sorted(self.writer.results.items()):
-            name = self.plans[index].target.name
-            outputs += [dict(entry, target=name) for entry in entries]
-            if target_facts:
-                facts[name] = dict(target_facts)
-        receipt = self._publish_folder({"outputs": outputs, "maps": len(outputs)})
+        for plans, entries, target_facts in self._written(self.writer.results):
+            names = [plan.target.name for plan in plans]
+            shared = {"targets": names} if self.atlas is not None else {"target": names[0]}
+            outputs += [dict(entry, **shared) for entry in entries]
+            for name in names:
+                if target_facts:
+                    facts[name] = dict(target_facts)
+        extra = bake_maps_facts.receipt_details(self)
+        receipt = lifecycle.publish(self, {"outputs": outputs, "maps": len(outputs), **extra})   # Fails kept.
         return receipt, facts
+
+    def _written(self, results):
+        """``[(plans, entries, facts)]``: each written set with the targets it holds (a shared set holds them all)."""
+        if self.atlas is not None:
+            return [(self.plans, entries, facts) for _key, (entries, facts) in results.items()]
+        # Empty plans have no writer result, but still take their place in the material receipt used by the card.
+        return [([plan], *results.get(index, ([], {}))) for index, plan in enumerate(self.plans)
+                if index in results or not self._has_outputs(plan)]
+
+    def _made_for(self, results):
+        """The plans in the order ``_materials`` makes their materials."""
+        return [plan for plans, _entries, _facts in self._written(results) for plan in plans]
 
     def _finish(self, stopped):
         if self.receipt is None:   # Published by the bake check's phase: then the set is complete and kept.
             if stopped or self.stop_requested:
-                return self._discard("cancelled", "", NOTHING)
-            if self.failure is not None:
-                return self._discard("failed", str(self.failure)[:300], NOTHING)
-            if self.stopped_bake or self.done < self.total or self.queue:
-                return self._discard("failed", STEP_FAILED, NOTHING)
-            if self.writer.error is not None:
+                return self._discard("cancelled", "", NOT_PUBLISHED)
+            if self.failure is not None:   # Its own publication's (lifecycle.failed): kept and named, never lost.
+                return lifecycle.failed(self)
+            if self.writer.error is not None:   # First: a write that failed also stops the bake in flight (_halted).
                 return self._discard("failed", "%s (%s)" % (WRITE_FAILED, type(self.writer.error).__name__),
-                                     NOTHING)
-            self.receipt = self._publish_set()
+                                     NOT_PUBLISHED)
+            if self.stopped_bake or self.done < self.total or self.queue or (
+                    self.atlas is not None and not self.atlas.handed) or not self._writes_complete():
+                return self._discard("failed", STEP_FAILED, NOT_PUBLISHED)
+            try:
+                self.receipt = self._publish_set()
+            except JobRequestError:
+                if self.failure is None:
+                    raise
+                return lifecycle.failed(self)
         receipt, facts = self.receipt
         results = self.writer.results
-        if self.sources:   # How a high-to-low bake reached its sources, for a job that chains it (STEP_RECEIPT).
-            reached = facts.setdefault(self.objects[0].name, {})
-            reached.update(extrusion=round(self.request["extrusion"], 6),
-                           ray_distance=round(self.request["ray_distance"], 6))
-            if self.cage_auto is not None:
-                reached["measured_distances"] = self.cage_auto
+        for plan in self.plans:   # How a high-to-low bake reached its sources, for a job that chains it (STEP_RECEIPT).
+            if plan.sources:
+                bake_maps_facts.reached(plan, facts.setdefault(plan.target.name, {}))
         for name, check in self.check_facts.items():
             facts.setdefault(name, {})["bake_check"] = check
-        if facts:
-            receipt["facts"] = facts
+        receipt.update({"facts": facts} if facts else {})
         if self.request.get("material"):
             receipt["materials"] = self.made if self.made is not None else self._materials(results)
+            receipt["material_uids"] = list(self.material_uids)   # Runtime only: never in the agent's entry.
         return "done", "", receipt
 
     def _materials(self, results):
-        """A baked material per target, reading the published files, and the target bound to it (best effort: the
-        maps are already safe)."""
-        made = []
-        for index, (entries, target_facts) in sorted(results.items()):
-            plan = self.plans[index]
-            try:
-                layer = plan.target.data.uv_layers.active
-                material = bake_maps_material.create(plan.target.name, entries, self.published, self.request,
-                                                     plan.channels, target_facts, layer.name if layer else None)
-                full, own = self.digests.get(index, ("", ""))
-                export_baked.bind(plan.target, material, full, self.request["packing"], plan.sources, plan.cage,
-                                  "AO" in plan.channels, own)
-                made.append(material.name)
-            except (RuntimeError, ReferenceError, KeyError) as error:
-                made.append({"target": plan.target.name, "error": str(error)[:200]})
-        return made
+        from .bake_maps_job_materials import made
+        return made(self, results)
 
 
 def scene_samples(scene):

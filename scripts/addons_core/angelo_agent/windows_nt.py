@@ -209,7 +209,7 @@ class NtFileApi:
             self._win32_open_error(anchor)
         return self._descriptor(handle)
 
-    def _create(self, directory, name, access, disposition, options, attributes):
+    def _create(self, directory, name, access, disposition, options, attributes, as_itself=True):
         encoded = name.encode("utf-16-le")
         buffer = ctypes.create_string_buffer(encoded, len(encoded) + 2)
         text = UNICODE_STRING(len(encoded), len(encoded) + 2, ctypes.addressof(buffer))
@@ -218,7 +218,8 @@ class NtFileApi:
         handle, block = wintypes.HANDLE(), IO_STATUS_BLOCK()
         status = self.ntdll.NtCreateFile(ctypes.byref(handle), access, ctypes.byref(objects), ctypes.byref(block),
                                          None, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_ALL, disposition,
-                                         options | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT, None, 0)
+                                         options | FILE_SYNCHRONOUS_IO_NONALERT
+                                         | (FILE_OPEN_REPARSE_POINT if as_itself else 0), None, 0)
         return status, handle.value
 
     def open_at(self, directory, name, access, disposition, options):
@@ -231,6 +232,14 @@ class NtFileApi:
                 status, handle = retry, retry_handle
         if status < 0:
             self._raise(status, name, opening=disposition == FILE_OPEN)
+        return self._descriptor(handle)
+
+    def open_following_at(self, directory, name, access, options):
+        """One existing name relative to an open directory, a link at that very name followed: the file it names (the
+        caller compares its identity with the one it expects; the directory itself stays the held one)."""
+        status, handle = self._create(directory, name, access, FILE_OPEN, options, 0, as_itself=False)
+        if status < 0:
+            self._raise(status, name, opening=True)
         return self._descriptor(handle)
 
     def reopen(self, fd, access):

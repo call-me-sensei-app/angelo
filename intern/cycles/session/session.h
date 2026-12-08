@@ -167,6 +167,17 @@ class Session {
    * via the write callback. */
   void process_full_buffer_from_disk(string_view filename);
 
+  /* Angelo: whether a full-frame file finished since the last clear held tiles no render wrote (zero placeholders),
+   * and clearing that before a bake (#TileManager::wrote_placeholder_tiles). */
+  bool wrote_placeholder_tiles() const
+  {
+    return tile_manager_.wrote_placeholder_tiles();
+  }
+  void clear_placeholder_tiles()
+  {
+    tile_manager_.clear_placeholder_tiles();
+  }
+
  protected:
   struct DelayedReset {
     thread_mutex mutex;
@@ -195,6 +206,10 @@ class Session {
    *
    * Returns render work which is to be rendered next. */
   RenderWork run_update_for_next_iteration();
+
+  /* Opt-in denoiser-coupled adaptive sampling; adjusts `adaptive_sampling` when it applies. */
+  void apply_denoise_early_stop(AdaptiveSampling &adaptive_sampling,
+                                const DenoiseParams &denoise_params) const;
 
   /* Wait for rendering to be unpaused, or for new tiles for render to arrive.
    * Returns true if new main render loop iteration is required after this function call.

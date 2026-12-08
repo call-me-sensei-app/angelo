@@ -33,10 +33,11 @@ def tension_modifier(obj):
     return found[-1] if found else None
 
 
-def targets(context):
-    """The meshes a click measures: the active one first, then the other selected local meshes."""
-    active = context.view_layer.objects.active
-    candidates = list(context.selected_objects)
+def targets(scope):
+    """The meshes a click measures: the active one first, then the other selected local meshes, all of the one scene
+    the launch resolved (``card_scene.Scope``: never the window's selection beside an override's active object)."""
+    active = scope.active()
+    candidates = scope.selected()
     if active is not None and active not in candidates:
         candidates.insert(0, active)
     names = logic.target_names([(obj.name, obj.type, obj.library is None, obj == active) for obj in candidates])
@@ -149,7 +150,7 @@ def undo_push(message, window_pointer=None):
     """One Undo step for a change the card made. In the card's own window, as the photo drop card does: the card's
     actions run from its modal handler, whose context need not hold one."""
     from . import live_windows
-    window = live_windows.find(bpy.context.window_manager, window_pointer) if window_pointer else None
+    window = live_windows.find(bpy.context.window_manager, live_windows.session(window_pointer)) if window_pointer else None
     if window is None:
         bpy.ops.ed.undo_push(message=iface_(message))
         return
@@ -162,11 +163,14 @@ class Live:
 
     OVERLAY = {"stretch": "tension_stretch_max", "compress": "tension_compress_max", "opacity": "tension_opacity"}
 
-    def __init__(self, names, window_pointer=None):
+    def __init__(self, names, window_pointer=None, scope=None):
         self.names = tuple(names)
         self.window_pointer = window_pointer   # The window the click came from: its 3D views, its Undo step.
+        self.scope = scope   # The launch's one scene (card_scene.Scope): only its meshes are measured or changed.
 
     def objects(self):
+        if self.scope is not None:   # By identity, in its scene: a renamed target followed, a namesake never.
+            return [obj for obj in self.scope.held() if obj.type == 'MESH']
         found = (bpy.data.objects.get(name) for name in self.names)
         return [obj for obj in found if obj is not None and obj.type == 'MESH']
 
@@ -183,6 +187,10 @@ class Live:
 
     def apply(self, action, value):
         context = bpy.context
+        window = getattr(context, "window", None)
+        if action in {"show", *self.OVERLAY} and self.scope is not None and (
+                window is None or window.scene != self.scope.scene):
+            return   # The overlay of views drawing another scene than the one measured: never set from here.
         if action == "show":
             show(context, not overlay_shown(context))
         elif action in self.OVERLAY:
@@ -212,18 +220,25 @@ class ANGELO_OT_tension_map(Operator):
     bl_options = {'REGISTER'}
 
     def execute(self, context):
-        from . import card_host, tension_map_card
-        objects = targets(context)
+        from . import card_host, card_scene, tension_map_card
+        try:   # Every target from one scene, before the first write.
+            scope = card_scene.resolve(context)
+            objects = scope.take(targets(scope))
+        except card_scene.Refused as why:
+            self.report({'ERROR'}, str(why))
+            return {'CANCELLED'}
         added = [obj for obj in objects if tension_modifier(obj) is None]
         for obj in objects:
             ensure(obj)
-        show(context, True)
+        if context.window is not None and context.window.scene == scope.scene:
+            show(context, True)   # The window's views, only while they draw the scene measured (W-20).
         if added:
-            undo_push(UNDO_ADD, context.window.as_pointer() if context.window else None)
+            undo_push(UNDO_ADD, context.window.session_uid if context.window else None)
         if card_host.is_active(tension_map_card.KIND):
             card_host.close("replaced")
-        window = context.window.as_pointer() if context.window else None
-        card_host.request(tension_map_card.TensionCard(Live((obj.name for obj in objects), window)))
+        window = context.window.session_uid if context.window else None
+        card_host.request(tension_map_card.TensionCard(Live((obj.name for obj in objects), window, scope)),
+                          scope=scope)
         card_host.pump(lambda: True)
         if not objects:
             self.report({'INFO'}, iface_(tension_map_card.NO_MESH))
@@ -235,7 +250,7 @@ def register():
     bpy.utils.register_class(ANGELO_OT_tension_map)
     chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
         "tension_map", MENU_LABEL, MENU_WHY, glyph="tension", order=47, section=SECTION,
-        operator="angelo.tension_map", owner="tension_map"))
+        operator="angelo.tension_map", owner="tension_map", opens="card"))
 
 
 def unregister():

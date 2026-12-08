@@ -51,8 +51,8 @@ def register():
     from . import chat_destinations
     bpy.utils.register_class(ANGELO_OT_retopology)
     chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: a row of its Model group.
-        "retopology", MENU_LABEL, MENU_WHY, glyph="base_mesh", order=46, section=chat_destinations.TOOLS,
-        operator="angelo.retopology", owner="retopology_ui"))
+        "retopology", MENU_LABEL, MENU_WHY, glyph="retopology", order=46, section=chat_destinations.TOOLS,
+        operator="angelo.retopology", owner="retopology_ui", opens="dialog"))
 
 
 def unregister():

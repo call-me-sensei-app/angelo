@@ -27,9 +27,9 @@ class Package:
         self.codes = frozenset(codes)
         self.trees = {path.stem: ast.parse(path.read_text(encoding="utf-8"), str(path))
                       for path in sorted(Path(folder).glob("*.py"))}
-        self.functions, self.classes, self.imports = {}, {}, {}
+        self.functions, self.classes, self.imports, self.external = {}, {}, {}, {}
         for module, tree in self.trees.items():
-            functions, classes, imports = {}, {}, {}
+            functions, classes, imports, external = {}, {}, {}, set()
             for node in tree.body:
                 if isinstance(node, FUNCTIONS):
                     functions[node.name] = node
@@ -48,11 +48,16 @@ class Package:
                                 and isinstance(value.value, ast.Name)):
                             imports.setdefault(name.id, ("attr", value.value.id, value.attr))
             for node in ast.walk(tree):   # Function-level imports too: a module's names, approximately.
+                if isinstance(node, ast.Import):   # ``import numpy`` / ``import numpy as np``: not the add-on's.
+                    external |= {alias.asname or alias.name.split(".")[0] for alias in node.names}
+                elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                    external |= {alias.asname or alias.name for alias in node.names}
                 if isinstance(node, ast.ImportFrom) and node.level == 1:
                     for alias in node.names:
                         imports[alias.asname or alias.name] = (("module", alias.name) if node.module is None
                                                                else ("from", node.module, alias.name))
             self.functions[module], self.classes[module], self.imports[module] = functions, classes, imports
+            self.external[module] = external - set(imports) - set(functions) - set(classes)
         owners = {}
         for module, classes in self.classes.items():
             for cls, node in classes.items():

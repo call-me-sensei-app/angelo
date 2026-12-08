@@ -35,7 +35,8 @@ refusal's own result says it changed:
   ``recovery_reads.callable_name``; ``tools.more__<name>`` for a deferred tool in Codex code mode).
 
 Either way, the read that completes the targets carries ``changes``: each value-backed field that differs
-from the host's earlier capture (before and after), the fields whose change no value shows (``unexplained``),
+from the host's earlier capture (before and after), the fields whose change no value shows (``unexplained``,
+with ``uncompared`` naming fields whose two digests came from different readers and were not compared),
 and the targets the host had no earlier capture of (``not_captured``) with the values their fresh capture
 holds (``current``), as far as the host can show them. The model then decides; nothing here supplies or
 withholds authority beyond the hold. Exact revision preconditions still refuse a stale binding at every
@@ -56,6 +57,7 @@ from itertools import islice
 import math
 from types import MappingProxyType
 
+from . import field_encodings
 from .job_spec import RENDERS
 from .refusal_codes import RefusalError, STALE_CODES, refusal_code, refusal_details
 from .model_steps import ModelSteps
@@ -246,7 +248,7 @@ class RecoveryBarrier(ModelSteps):
             # A read that found a target deleted or expired has read it.
             return self.read(name, {}, result) if credit else result
         # A classified wrapper of an unclassified cause (CLEANUP_FAILED after an UNKNOWN hydration failure,
-        # program_storage) is as unexplained as its cause: the barrier reads the cause, not only the wrapper.
+        # program_cleanup) is as unexplained as its cause: the barrier reads the cause, not only the wrapper.
         details = refusal_details(result)
         code = details.get("cause_code") if details.get("cause_code") in UNCLASSIFIED else refusal_code(result)
         if not result.get("error") or not scene_mutation(name, arguments):
@@ -326,13 +328,19 @@ class RecoveryBarrier(ModelSteps):
                 "values", {}).items()]
             self._keep_rows("current", rows)
             return
+        # A field whose two digests have different encodings (field_encodings) is never compared: it is named in
+        # ``uncompared``, so a partial comparison is explicit even beside a change the values explain.
+        uncompared = field_encodings.uncompared(before, after)
         changed = sorted(field for field in before["fields"].keys() | after["fields"].keys()
-                         if before["fields"].get(field) != after["fields"].get(field))
+                         if field not in uncompared and before["fields"].get(field) != after["fields"].get(field))
         rows = [{"handle": handle, "field": field, "before": before["values"][field], "after": after["values"][field]}
                 for field in changed if field in before["values"] and field in after["values"]]
         hidden = [field for field in changed if field not in before["values"] or field not in after["values"]]
-        if hidden or not changed and before["revision"] != after["revision"]:
-            pending["unexplained"].append({"handle": handle, "fields": hidden})  # [] : only the revision moved.
+        if hidden or uncompared or not changed and before["revision"] != after["revision"]:
+            entry = {"handle": handle, "fields": hidden}   # fields [] and no uncompared: only the revision moved.
+            if uncompared:
+                entry["uncompared"] = sorted(uncompared)
+            pending["unexplained"].append(entry)
         self._keep_rows("changes", rows)
 
     def _keep_rows(self, key, rows):

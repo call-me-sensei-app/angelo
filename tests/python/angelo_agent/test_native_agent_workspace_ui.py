@@ -150,8 +150,9 @@ class ExactHumanReviewGateTests(unittest.TestCase):
         def add_lines(operator, lines):
             operator.review_lines[:] = [SimpleNamespace(body=line) for line in lines]
         self.executor = SimpleNamespace(studio_context=None)
+        from angelo_agent import review_card   # After card_host's stand-in: it reaches card_host when it runs.
         namespace = {'controller_for': lambda _: self.controller, 'ui': self.ui, 'bpy': self.bpy,
-                     'BlenderExecutor': lambda _: self.executor, 'add_lines': add_lines}
+                     'BlenderExecutor': lambda _: self.executor, 'add_lines': add_lines, 'review_card': review_card}
         self.accept_type = workspace_class('ANGELO_OT_accept_native_preview', namespace)
         self.commit_type = workspace_class('ANGELO_OT_commit_native_job', namespace)
         self.accept = self.accept_type()
@@ -201,6 +202,20 @@ class ExactHumanReviewGateTests(unittest.TestCase):
         escape = SimpleNamespace(type='ESC', value='PRESS')
         self.assertEqual(review_card.wait(self.accept, self.context, escape), {'CANCELLED'})
         self.controller.accept_native_preview.assert_called_once()
+
+    def test_a_review_blender_ends_takes_its_timer_and_card_with_it(self):
+        """Its window closes or a file loads: Blender calls ``cancel``, never ``modal``, so the timer goes and the card
+        is never shown later for an operator that no longer exists (UV-cancel review 2026-12-04, S4)."""
+        self.assertEqual(self.accept.invoke(self.context, None), {'RUNNING_MODAL'})
+        card, host = self.cards[-1], sys.modules['angelo_agent.card_host']
+        host._queue.append(('request', 'place', card))
+        self.accept.cancel(self.context)
+        self.context.window_manager.event_timer_remove.assert_called_once()
+        host.close.assert_called_once_with("done")
+        self.assertEqual(host._queue, [])
+        self.controller.accept_native_preview.assert_not_called()
+        self.accept.cancel(self.context)   # Ended twice: its timer is removed once.
+        self.context.window_manager.event_timer_remove.assert_called_once()
 
     def test_changed_preview_controls_checks_document_or_missing_stage_reject_acceptance(self):
         for field in ('arguments', 'checks', 'stage_id', 'preview_token'):

@@ -18,17 +18,20 @@ def note_blocked_click(window, event, blocking):
     from . import chat_view, console
     for area in live_windows.areas(window):
         if console.is_chat(area) and area.x <= event.mouse_x < area.x + area.width and area.y <= event.mouse_y < area.y + area.height:
-            chat_view._views.setdefault(area.as_pointer(), {})["blocked"] = (tuple(blocking), time.monotonic())
+            chat_view._views.setdefault(area.session_uid, {})["blocked"] = (tuple(blocking), time.monotonic())
             area.tag_redraw()
 
 
 def over_overlay(window, event):
-    """Whether the pointer rests on the area the welcome screen or a card that takes keys is drawn over."""
+    """Whether the pointer rests on the area the welcome screen is drawn over, or where a card takes its keys
+    (``card_host.takes_keys``: a modal card anywhere over its area, a corner card over the chat only on itself)."""
     from . import card_host, intro
     for area in live_windows.areas(window):
         if area.x <= event.mouse_x < area.x + area.width and area.y <= event.mouse_y < area.y + area.height:
-            pointer = area.as_pointer()
-            return (intro.is_open() and intro._open.get("area") == pointer) or card_host.takes_keys(pointer)
+            pointer = area.session_uid
+            region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+            at = (event.mouse_x - region.x, event.mouse_y - region.y) if region is not None else (None, None)
+            return (intro.is_open() and intro._open.get("area") == pointer) or card_host.takes_keys(pointer, *at)
     return False
 
 
@@ -36,5 +39,5 @@ def clear_blocked_notice(window):
     """The tool ended: its notice goes with the first event the chat takes again."""
     from . import chat_view, console
     for area in live_windows.areas(window):
-        if console.is_chat(area) and chat_view._views.get(area.as_pointer(), {}).pop("blocked", None):
+        if console.is_chat(area) and chat_view._views.get(area.session_uid, {}).pop("blocked", None):
             area.tag_redraw()

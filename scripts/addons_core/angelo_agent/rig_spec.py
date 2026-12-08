@@ -13,7 +13,7 @@ import math
 import re
 
 from .scene_spec import HANDLE
-from . import read_only
+from . import hand_grab_spec as _grab, read_only
 
 MAX_LIMITS = 64
 BONE_NAME = {"type": "string", "minLength": 1, "maxLength": 64}
@@ -97,11 +97,34 @@ RIG_TOOLS = [
           dict(_COMMON, views={"type": "array", "items": {"type": "string", "enum": list(VIEWS)}, "minItems": 1,
                                "maxItems": len(VIEWS), "uniqueItems": True},
                markers={"type": "boolean"})),
+    _tool("angelo_rig_hand_grab",
+          "Read-only skinned-mesh finger-to-prop collision solver. Wraps, resolves or releases a hand's fingers and "
+          "thumb around 1-8 target prop meshes (or the character's own mesh for self-body contact) using exact "
+          "pseudo-normal signed distance, anatomical joint limits and finger-to-finger separation. Returns per-digit "
+          "prop contact metrics and bone_set operations to apply in one angelo_scene_program. pictures=true adds "
+          "review views of the solved grab beside the rest pose." + _HAND_NOTE,
+          dict(_COMMON, limits=_LIMITS,
+               props={"type": "array", "items": dict(HANDLE), "minItems": 0, "maxItems": _grab.MAX_PROPS,
+                      "uniqueItems": True},
+               side={"type": "string", "enum": list(_grab.HAND_SIDES)},
+               mode={"type": "string", "enum": list(_grab.MODES)},
+               grip_style={"type": "string", "enum": list(_grab.GRIP_STYLES)},
+               start_from={"type": "string", "enum": list(_grab.START_FROM)},
+               digits={"type": "array", "items": {"type": "string", "enum": list(_grab.DIGIT_ROLES)},
+                       "minItems": 1, "maxItems": len(_grab.DIGIT_ROLES), "uniqueItems": True},
+               clearance={"type": "number", "minimum": _grab.MIN_CLEARANCE, "maximum": _grab.MAX_CLEARANCE},
+               shell_thickness={"type": "number", "minimum": _grab.MIN_SHELL_THICKNESS,
+                                "maximum": _grab.MAX_SHELL_THICKNESS},
+               spread_to_fit={"type": "boolean"},
+               open_factor={"type": "number", "minimum": 0.0, "maximum": 1.0},
+               pictures={"type": "boolean"},
+               views={"type": "array", "items": {"type": "string", "enum": list(VIEWS)}, "minItems": 1,
+                      "maxItems": len(VIEWS), "uniqueItems": True})),
 ]
 RIG_NAMES = frozenset(tool["name"] for tool in RIG_TOOLS)
 # The RIG tools whose results carry pictures (plan_recovery, providers.tool_content, the controller's view store).
 RIG_IMAGE_TOOLS = frozenset({"angelo_rig_hand_range", "angelo_rig_hand_fist", "angelo_rig_hand_pose",
-                             "angelo_rig_hand_views"})
+                             "angelo_rig_hand_views", "angelo_rig_hand_grab"})
 _HANDLE = re.compile(HANDLE["pattern"])
 
 
@@ -163,6 +186,19 @@ def validate_rig(name, args):
         out["angles"] = _angles(args["angles"])
     elif name == "angelo_rig_hand_pose":
         raise ValueError("Give angles: [{bone, flex, spread, twist}] in degrees")
+    if name == "angelo_rig_hand_grab":
+        _grab.validate_grab_options(args, out)
+        if "props" in args:
+            props = args["props"]
+            if (not isinstance(props, list) or len(props) > _grab.MAX_PROPS
+                    or any(not isinstance(h, str) or not _HANDLE.fullmatch(h) for h in props)
+                    or len(set(props)) != len(props)):
+                raise ValueError("props must list up to %d distinct observed object handles" % _grab.MAX_PROPS)
+            if out["armature"] in props:
+                raise ValueError("props must be target mesh objects, not the armature itself")
+            out["props"] = list(props)
+        if out.get("mode", "WRAP") != "RELEASE" and not out.get("props"):
+            raise ValueError("Give props: 1-%d target prop object handles" % _grab.MAX_PROPS)
     return out
 
 

@@ -46,7 +46,9 @@ _ARCHIVES = {"zipfile.ZipFile": "file", "zipfile.PyZipFile": "file", "tarfile.op
 _RECEIVER_METHODS = frozenset({"write_text", "write_bytes", "touch", "mkdir", "chmod", "lchmod", "symlink_to",
                                "hardlink_to"})
 # Writers of Blender's own Python modules that write the path they are handed: function -> (position, keyword) of it.
-NATIVE_WRITERS = {"_bpy._angelo_saved.write_only": (0, "path"), "imbuf.write": (1, "filepath")}
+NATIVE_WRITERS = {"_bpy._angelo_saved.write_only": (0, "path"),
+                  "_bpy._angelo_saved.write_version_copy": (0, "path"),
+                  "imbuf.write": (1, "filepath")}
 # Types of Blender's own Python modules with a method that writes the path it is handed: type -> {method: (position,
 # keyword)}. A value is of the type when the function makes it with the type, one of its class methods, or a method
 # of a value of the type (audaspace's effects each return a new ``Sound``): ``write_sinks.Analysis._native_values``.

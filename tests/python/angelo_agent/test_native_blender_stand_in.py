@@ -12,6 +12,8 @@ the stand-in's modules read, so the test needs no particular order of the suite.
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
+import ast
+import importlib
 import sys
 import types
 import unittest
@@ -21,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[2] / "scripts/addons_core"))
 import angelo_agent  # noqa: E402
-from blender_stand_in import StandIn  # noqa: E402
+from blender_stand_in import ROOTS, StandIn  # noqa: E402
 
 NAMES = ("ui", "external_ui", "external_setup")
 
@@ -83,6 +85,41 @@ class LeftoverTests(unittest.TestCase):
 
     def test_an_attribute_that_is_another_copy_than_sys_modules_holds(self):
         self.check(in_sys_modules=True)
+
+
+def derives_from_a_stand_in():
+    """The add-on modules with a class whose base is a name imported from a stand-in module other than
+    ``bpy.types`` (``class ANGELO_PT_updates_and_reports(CenterAlignMixIn, Panel)``, from ``bl_ui.space_userpref``)."""
+    found = []
+    for path in sorted((HERE.parents[2] / "scripts/addons_core/angelo_agent").glob("*.py")):
+        tree = ast.parse(path.read_bytes())
+        imported = {alias.asname or alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                    and node.module and node.module.split(".")[0] in ROOTS and node.module != "bpy.types"
+                    for alias in node.names}
+        if any(isinstance(base, ast.Name) and base.id in imported
+               for node in ast.walk(tree) if isinstance(node, ast.ClassDef) for base in node.bases):
+            found.append(path.stem)
+    return found
+
+
+class BaseClassTests(unittest.TestCase):
+    """A stand-in value as a base class. The slot of 238b8be20ef: importing app_notices under the stand-in reached
+    updates_prefs, whose panel derives from ``bl_ui``'s ``CenterAlignMixIn`` (a MagicMock): a metaclass conflict."""
+
+    def test_every_module_deriving_from_a_stand_in_imports(self):
+        names = derives_from_a_stand_in()
+        self.assertIn("updates_prefs", names, "the scan finds the case of record")
+        for name in names:
+            with self.subTest(module=name), StandIn((name,)) as modules:
+                self.assertIn(name, modules)
+
+    def test_the_value_stays_a_mock_where_it_is_not_a_base(self):
+        with StandIn(()):
+            value = importlib.import_module("bl_ui.space_userpref").CenterAlignMixIn
+            panel = importlib.import_module("bpy.types").Panel
+            derived = types.new_class("Derived", (value, panel))
+            self.assertEqual([c.__name__ for c in derived.__mro__], ["Derived", "CenterAlignMixIn", "Panel", "object"])
+            self.assertIsNotNone(value(1, 2).anything, "calls and attributes are the mock's")
 
 
 if __name__ == "__main__":

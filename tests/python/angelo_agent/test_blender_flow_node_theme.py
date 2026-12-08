@@ -97,7 +97,7 @@ def stock():
 def areas():
     """(flow area, shader area): the window's largest area split in two side-by-side Node Editors, once (the second
     largest area can be a timeline a few rows high, where no node shows)."""
-    found = [a for a in window().screen.areas if a.as_pointer() in (ctx.get("flow"), ctx.get("shader"))]
+    found = [a for a in window().screen.areas if a.session_uid in (ctx.get("flow"), ctx.get("shader"))]
     if len(found) < 2 or ctx.get("flow") == ctx.get("shader"):
         if not ctx.get("split"):   # Once: the split shows two editors only after the screen refreshes.
             largest = max(window().screen.areas, key=lambda a: a.width * a.height)
@@ -119,9 +119,9 @@ def areas():
         if not cube.material_slots or cube.material_slots[0].material is None:
             cube.data.materials.append(bpy.data.materials.new("Stock"))
         bpy.context.view_layer.objects.active = cube
-        ctx["flow"], ctx["shader"] = flow.as_pointer(), shader.as_pointer()
+        ctx["flow"], ctx["shader"] = flow.session_uid, shader.session_uid
         return flow, shader
-    return tuple(sorted(found, key=lambda a: a.as_pointer() != ctx["flow"]))
+    return tuple(sorted(found, key=lambda a: a.session_uid != ctx["flow"]))
 
 
 def shaded_cube():

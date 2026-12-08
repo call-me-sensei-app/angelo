@@ -223,7 +223,7 @@ def tick():
                 return 0.2
             capture("live.png")   # Director's top bar names the live asset.
             from angelo_agent import top_bar_fit
-            fitted = top_bar_fit.widths.get(window().as_pointer(), {}).get("godot_link")
+            fitted = top_bar_fit.widths.get(window().session_uid, {}).get("godot_link")
             state["checks"]["top_bar_label_fits"] = bool(fitted) and fitted[0] == "Live in Godot: crate.glb"
             editor["editors"] = engine_link.editors
             engine_link.editors = lambda live=False: 0   # How the bars look when Godot closes (the driver ends the link itself).

@@ -295,10 +295,12 @@ def run_checks():
         report.setdefault("refusal_codes", {})[label] = result.get("error_code")
         # Hosted: soft, so every refusal is seen (FE defect D6: the worker's own executor lacks a lane's refusals).
         check(label, result.get("error") and result.get("scene_changed", False) is False, result, soft=HOSTED)
-        # A tool its chat is offered is refused by the worker (UNSUPPORTED); one it is not offered (a job start), by
-        # the request itself, before anything is sent (REFUSED: a hosted chat's request is its model's own).
-        unsupported = "UNSUPPORTED" if not HOSTED or name in offered else "REFUSED"
-        check(label + "_as_unsupported_here", result.get("error_code") == unsupported, result, soft=HOSTED)
+        # Both the worker and the request use the same closed code. The request also reports that an unoffered
+        # call never ran.
+        unsupported = result.get("error_code") == "UNSUPPORTED"
+        if HOSTED and name not in offered:
+            unsupported = unsupported and "not available in this request; this call did not run" in str(result.get("error"))
+        check(label + "_as_unsupported_here", unsupported, result, soft=HOSTED)
     load = refusals["refused_a_script_that_loads_a_file"]
     check("a_load_refusal_names_the_operator", "read_homefile" in str(load.get("error")), load, soft=HOSTED)
     check("refusals_changed_nothing", room.objects().keys() == room_before.keys())
@@ -464,18 +466,20 @@ def run_checks():
     check("angelo_keeps_the_verdict_for_later_workers", remote_executor.OFFSCREEN_VERDICTS.get(
         remote_executor.worker_verdict_key(), [None])[0] is False, remote_executor.OFFSCREEN_VERDICTS)
     remote_executor.OFFSCREEN_VERDICTS.clear()   # The forced failure was this test's alone: this machine probes anew.
-    # Here (this machine's own GPU or none): a picture, or that same refusal; the worker lives either way.
+    # Here a picture: the suite is needs_opengl, so it runs where a GPU draws (test_native_suite_opengl). A refusal
+    # here is a failure, never a pass: the refusal itself is the forced case above.
     painter = WorkerChat(STATE, PARTS / "picture.blend", ROOT)
     empty = painter.executor.thumbnail(256)
     check("an_empty_part_has_no_picture_yet", empty.get("empty") is True and empty.get("pictures") == [], empty)
     painter.call("angelo_create_cube", {"name": "Subject", "size": 1, "location": [0, 0, 0]})
     try:
         picture = painter.executor.thumbnail(256)
-        drawn, report["picture_here"] = bool(picture.get("pictures")), "drawn"
+        drawn = bool(picture.get("pictures"))
+        report["picture_here"] = "drawn" if drawn else "empty: %s" % sorted(picture)
     except RefusalError as error:
-        drawn, report["picture_here"] = "cannot draw offscreen pictures" in str(error), "refused: no usable GPU"
-    check("a_picture_is_drawn_or_cleanly_refused_and_the_worker_lives", drawn and painter.worker.alive()
-          and "Subject" in painter.objects())
+        drawn, report["picture_here"] = False, "refused: %s" % error
+    check("a_picture_is_drawn_and_the_worker_lives", drawn and painter.worker.alive()
+          and "Subject" in painter.objects(), report["picture_here"])
     painter.stop()
 
     # A worker that dies: its chat's calls fail at once and say so.

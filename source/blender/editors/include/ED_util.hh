@@ -8,6 +8,12 @@
 
 #pragma once
 
+#include "BLI_function_ref.hh"
+#include "BLI_map.hh"
+#include "BLI_span.hh"
+
+#include "DNA_ID_enums.h"
+
 #include "WM_types.hh"
 
 namespace blender {
@@ -58,6 +64,38 @@ Vector<PointerRNA> ED_operator_single_id_from_context_as_vec(const bContext *C);
  * act on, including a fallback to the active ID if there's no selection.
  */
 Vector<PointerRNA> ED_operator_get_ids_from_context_as_vec(const bContext *C);
+/**
+ * Angelo: call \a fn for each of \a ids in turn, each found again by session UID in the current
+ * Main just before its turn: code an earlier turn ran (a preview request's handlers and drivers) can
+ * free any of them. Stops when \a fn returns false. Every batch that requests previews goes through
+ * this (pinned by test_native_bake_writers).
+ */
+void ED_ids_found_again_foreach(const bContext *C,
+                                Span<PointerRNA> ids,
+                                FunctionRef<bool(ID &id)> fn);
+
+/**
+ * Angelo: finds IDs again by type and session UID in the current Main, for batches whose turns run
+ * code that can free IDs (#ED_ids_found_again_foreach). While no ID left that Main since the batch
+ * gathered them (Main::angelo_id_free_generation; preview copies and evaluated copies never count),
+ * the pointer the batch gathered (\a hint) is used as is; otherwise one session-UID map of the
+ * current Main, built again only after a further free. A batch whose turns free nothing costs
+ * nothing more.
+ */
+class ED_IDsFoundAgain {
+  Map<uint32_t, ID *> by_uid_;
+  const Main *built_for_ = nullptr;
+  uint64_t built_at_ = 0;
+  const Main *gathered_in_ = nullptr;
+  uint64_t gathered_at_ = 0;
+
+ public:
+  ED_IDsFoundAgain() = default;
+  /** Gathering happens now, in `CTX_data_main(C)`: hints given to #find are from this moment. */
+  explicit ED_IDsFoundAgain(const bContext *C);
+  /** The ID of \a id_type with \a session_uid in `CTX_data_main(C)`, or null when it is gone. */
+  ID *find(const bContext *C, ID_Type id_type, uint32_t session_uid, ID *hint = nullptr);
+};
 
 void ED_operatortypes_edutils();
 

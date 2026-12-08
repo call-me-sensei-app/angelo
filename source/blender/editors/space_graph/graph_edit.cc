@@ -51,6 +51,7 @@
 #include "ANIM_animdata.hh"
 #include "ANIM_fcurve.hh"
 #include "ANIM_keyframing.hh"
+#include "ANIM_nla.hh"
 #include "ED_anim_api.hh"
 #include "ED_keyframes_edit.hh"
 #include "ED_keyframing.hh"
@@ -210,7 +211,18 @@ static void insert_graph_keys(bAnimContext *ac, eGraphKeys_InsertKey_Types mode)
        */
       const std::optional<StringRefNull> channel_group = fcu->grp ? std::optional(fcu->grp->name) :
                                                                     std::nullopt;
-      if (ale.id && !ale.owner && !fcu->driver) {
+      if (ale.id && !ale.owner && !fcu->driver &&
+          animrig::nla::insert_keyframe_at_stored_index(reports,
+                                                        *ale.id,
+                                                        *fcu,
+                                                        anim_eval_context,
+                                                        eBezTriple_KeyframeType(ts->keyframe_type),
+                                                        flag)
+              .has_value())
+      {
+        /* A stored index that is not a component of the property: keyed (or not) above. */
+      }
+      else if (ale.id && !ale.owner && !fcu->driver) {
         PointerRNA id_rna_pointer = RNA_id_pointer_create(ale.id);
         CombinedKeyingResult result = insert_keyframes(ac->bmain,
                                                        &id_rna_pointer,

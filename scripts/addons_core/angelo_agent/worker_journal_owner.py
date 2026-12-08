@@ -36,6 +36,7 @@ import threading
 import time
 import uuid
 
+from . import session_group_commit
 from .session_guard import GuardedWriter, is_unknown
 from .session_journal import JournalHosted, JournalTaken
 from .sessions import HOSTED, SessionStore
@@ -66,6 +67,7 @@ class OwnedSessionStore(SessionStore):
         super().__init__(directory, session_id)
         owned = OwnedWriter(self.path)
         owned.owned_fields = self._writer.owned_fields
+        owned.watch_owner(self._refuse_unkept)
         self._writer = owned
 
     def load(self):
@@ -85,8 +87,9 @@ class OwnedSessionStore(SessionStore):
         return not self._writer.released
 
     def release(self):
-        """Stop writing (``chat.close``, a park, Angelo gone): every later save raises ``JournalReleased``."""
+        """Stop writing (``chat.close``, a park, Angelo gone): drain async writes, then raise ``JournalReleased``."""
         with self._writer.lock:
+            self._writer.flush(raise_error=False)
             self._writer.released = True
 
 
@@ -142,11 +145,13 @@ def hand_off(session_id, ended):
     key = _key(session_id)
     if not callable(ended):
         raise TypeError("hand_off needs a callable that says whether the worker's process has ended")
+    session_group_commit.flush_session(key)
     with _lock:
         if key in _hosts:
             raise JournalTaken("Another worker already writes this chat's file")
         _hosts[key] = ended
         HOSTED[key] = (True, HOSTED.get(key, (False, 0))[1] + 1)
+    session_group_commit.flush_session(key)
 
 
 def hosted(session_id):

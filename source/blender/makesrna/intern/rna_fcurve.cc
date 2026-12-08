@@ -1156,9 +1156,15 @@ static BezTriple *rna_FKeyframe_points_insert(
   return nullptr;
 }
 
-static void rna_FKeyframe_points_add(ID *id, FCurve *fcu, Main *bmain, int tot)
+static void rna_FKeyframe_points_add(
+    ID *id, FCurve *fcu, Main *bmain, ReportList *reports, int tot)
 {
   if (tot <= 0) {
+    return;
+  }
+  /* Angelo: the sample array and a new keyframe array would share one point count. */
+  if (fcu->fpt != nullptr) {
+    BKE_report(reports, RPT_ERROR, "F-Curve is baked to samples: convert it to keyframes first");
     return;
   }
 
@@ -2582,7 +2588,7 @@ static void rna_def_fcurve_keyframe_points(BlenderRNA *brna, PropertyRNA *cprop)
 
   func = RNA_def_function(srna, "add", "rna_FKeyframe_points_add");
   RNA_def_function_ui_description(func, "Add a keyframe point to a F-Curve");
-  RNA_def_function_flag(func, FUNC_USE_SELF_ID | FUNC_USE_MAIN);
+  RNA_def_function_flag(func, FUNC_USE_SELF_ID | FUNC_USE_MAIN | FUNC_USE_REPORTS);
   parm = RNA_def_int(
       func, "count", 1, 0, INT_MAX, "Number", "Number of points to add to the spline", 0, INT_MAX);
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);

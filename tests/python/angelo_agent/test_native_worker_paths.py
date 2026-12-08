@@ -16,9 +16,10 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "scripts/addons_core"))
-from angelo_agent import (private_roots, references, session_journal, session_kept, worker_paths,  # noqa: E402
+from angelo_agent import (private_io, private_roots, references, session_journal, session_kept, worker_paths,  # noqa: E402
                           worker_process, worker_sessions)
 from angelo_agent.checkpoints import CheckpointStore  # noqa: E402
+from angelo_agent.refusal_codes import RefusalError, refusal_code  # noqa: E402
 from angelo_agent.sessions import SessionStore  # noqa: E402
 
 LIMIT = worker_paths.WINDOWS_LIMIT
@@ -131,6 +132,23 @@ class RefusalTests(unittest.TestCase):
             with self.assertRaises(worker_paths.PathTooLong):
                 worker_sessions.precondition(lead, "angelo_workers_start", {"parts": [{"name": "Lid", "brief": "x"}]})
         self.assertEqual(check.call_args.args[1], [{"name": "Lid", "brief": "x"}])
+
+    def test_start_precondition_reports_a_rejected_scratch_path_as_a_failed_check(self):
+        lead = types.SimpleNamespace(state={"id": str(uuid.uuid4())}, store=types.SimpleNamespace(directory=Path("state")))
+        refused = private_io.PrivatePathRefused("LINK", "private-scratch-fixture")
+        parts = [{"name": "Lid", "brief": "x"}]
+        with mock.patch("angelo_agent.parallel_access.enabled", return_value=True), \
+                mock.patch("angelo_agent.worker_routing.worker_snapshots", return_value=False), \
+                mock.patch("angelo_agent.worker_dispatch.reclaim"), \
+                mock.patch.object(worker_paths, "sys", types.SimpleNamespace(platform="win32")), \
+                mock.patch.object(private_roots, "scratch_root", side_effect=refused) as scratch, \
+                mock.patch.object(worker_paths, "check") as check:
+            with self.assertRaises(RefusalError) as caught:
+                worker_sessions.precondition(lead, "angelo_workers_start", {"parts": parts})
+        self.assertEqual(refusal_code(caught.exception), "CHECK_FAILED")
+        self.assertNotIn(refused.filename, str(caught.exception))
+        scratch.assert_called_once_with()
+        check.assert_not_called()
 
     def test_a_launch_past_the_limit_makes_no_private_folder_and_runs_nothing(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -54,7 +54,7 @@ USAGE_SUMS = USAGE_FIELDS + ("requests",)
 RECEIPT_ONLY_COUNTS = frozenset({"failure_script", "provider_retries_rate", "provider_retries_busy", "provider_retries_runaway", "runtime_prewarmed", "runtime_lost_retries", "steers_delivered", "pending_sent"})
 # "escalated": Auto routing handed the request to a stronger model before anything ran.
 STATUSES = frozenset({"completed", "failed", "interrupted", "cancelled", "escalated"})
-RUNTIMES = frozenset({"codex", "claude", "unknown"})
+RUNTIMES = frozenset({"codex", "claude", "antigravity", "unknown"})
 MAX_REQUESTS = 256
 # Time since the previous model request of the same native session ended:
 # the share after a gap above 5 minutes decides whether a 1-hour prompt-cache
@@ -454,13 +454,13 @@ class TelemetryStore:
             info = self.path.lstat()
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_FILE_BYTES:
                 return
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-            fd = shared_replace.open_shared(self.path, flags)   # Sharing delete: another Angelo's save lands.
+            fd = shared_replace.open_shared(self.path, os.O_RDONLY, nofollow=True)   # Sharing delete: saves land.
             with os.fdopen(fd, "r", encoding="utf-8") as handle:
+                held = os.fstat(handle.fileno())   # The file read, judged itself: the name may lead elsewhere since.
+                if not stat.S_ISREG(held.st_mode) or held.st_nlink != 1 or held.st_size > MAX_FILE_BYTES:
+                    return
                 raw = json.loads(handle.read(MAX_FILE_BYTES + 1))
-            if not isinstance(raw, dict) or raw.get("version") != 1:
-                return
-            records = raw.get("requests", [])
+            records = raw.get("requests", []) if isinstance(raw, dict) and raw.get("version") == 1 else None
             if not isinstance(records, list):
                 return
             for value in records[-MAX_REQUESTS:]:

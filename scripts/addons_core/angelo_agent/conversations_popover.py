@@ -15,7 +15,8 @@ Geometry: ``conversations_layout``; actions: ``conversations_ui``.
 
 import contextlib
 
-from . import canvas_rtl, conversations_layout as layout, ui_tokens
+from . import canvas_rtl, composer_keys, conversations_layout as layout, ui_tokens
+from . import scissor_rect
 from .ui_kit_field import FieldState, field_key
 from .ui_text import iface_, join, n_, plural_
 
@@ -35,6 +36,7 @@ WORKING = n_("Working")
 WAITING = n_("Approval needed")
 BACK = n_("Back")
 PREFIX = "popup_conversations_"
+BANNER_LINE_HEIGHT = 16
 
 
 def open_popover(context):
@@ -49,7 +51,7 @@ def open_popover(context):
     with context.temp_override(window=context.window, area=area, region=region):
         if not chat_view.show_popover(bpy.context, "conversations"):
             return False
-    _start(chat_view._views[area.as_pointer()]["popover"])
+    _start(chat_view._views[area.session_uid]["popover"])
     return True
 
 
@@ -75,12 +77,10 @@ def _lit(popup, action, value):
 
 
 def draw(view, state, controller, width, height):
-    import gpu
-    gpu.state.scissor_test_set(True)
-    try:
-        _draw(view, state, controller, width, height)
-    finally:
-        gpu.state.scissor_test_set(False)
+    """Everything clipped to the popup, its list to its own area; the caller's scissor put back after
+    (``scissor_rect``), so no popup rectangle is left for the chat's next draw."""
+    with scissor_rect.scope() as clipping:
+        _draw(view, state, controller, width, height, clipping)
 
 
 def _matches(ui, popup, records):
@@ -94,8 +94,7 @@ def _matches(ui, popup, records):
     return index.search(records, query, layout.shown_title)
 
 
-def _draw(view, state, controller, width, height):
-    import gpu
+def _draw(view, state, controller, width, height, clipping):
     from . import ui
     popup = state["popover"]
     if not popup.get("conversations"):
@@ -108,26 +107,27 @@ def _draw(view, state, controller, width, height):
         popup["cursor"] = stops[0] if stops and popup["search"].text.strip() else popup.get("cursor")
     popup["rows"] = found
     page = popup["page"]
-    geometry = layout.place(found, width, height, banner=bool(popup.get("banner")), header=page == "deleted",
+    banner_rows = _banner_rows(view, popup.get("banner"), width)
+    banner_height = max(layout.BANNER, 12 + BANNER_LINE_HEIGHT * len(banner_rows)) if banner_rows else 0
+    geometry = layout.place(found, width, height, banner_height=banner_height, header=page == "deleted",
                             footer=page != "deleted" and bool(popup["deleted"]), scroll=popup.get("scroll", 0))
     popup["scroll"], popup["layout"] = geometry["scroll"], geometry
     popup["esc_back"] = bool(popup["search"].text or page == "deleted" or popup.get("rename") or popup.get("confirm"))
     x, y, w, h = state["popup_rect"] = geometry["rect"]
-    gpu.state.scissor_set(*view._scissor(x, y, w, h))
+    clipping.narrow(*view._scissor(x, y, w, h))
     view.shape(x, y, w, h, ui_tokens.HIGHLIGHT, 15)
     view.shape(x + 1, y + 1, w - 2, h - 2, ui_tokens.MENU, 14)
     _field(view, geometry["search"], popup["search"], iface_(SEARCH), not popup.get("rename"))
     _hit(view, state, geometry["search"], "search", None, width, height)
     if geometry.get("banner"):
-        _banner(view, state, popup, geometry["banner"], width, height)
+        _banner(view, state, popup, geometry["banner"], banner_rows, width, height)
     if geometry.get("header"):
         _header(view, state, popup, geometry["header"], width, height)
     lx, ly, lw, lh = clip = geometry["list_rect"]
-    gpu.state.scissor_set(*view._scissor(lx, ly, lw, lh))
-    for index, (row, rect) in enumerate(zip(found, geometry["rows"])):
-        if rect[1] + rect[3] > ly and rect[1] < ly + lh:
-            _row(view, state, popup, controller, index, row, rect, clip, width, height)
-    gpu.state.scissor_set(*view._scissor(x, y, w, h))
+    with scissor_rect.clip(*view._scissor(lx, ly, lw, lh)):
+        for index, (row, rect) in enumerate(zip(found, geometry["rows"])):
+            if rect[1] + rect[3] > ly and rect[1] < ly + lh:
+                _row(view, state, popup, controller, index, row, rect, clip, width, height)
     if geometry["max_scroll"]:
         content = lh + geometry["max_scroll"]
         thumb = max(22, lh * lh / content)
@@ -162,19 +162,10 @@ def _field(view, rect, fs, placeholder, focused):
 
 @contextlib.contextmanager
 def _clip(view, rect):
-    """Scissor to ``rect`` (canvas layout units) inside the scissor already set, then put that one back."""
-    import gpu
-    previous = tuple(gpu.state.scissor_get())
-    x, y, w, h = view._scissor(*rect)
-    px, py, pw, ph = previous
-    if pw > 0 and ph > 0:
-        x0, y0 = max(x, px), max(y, py)
-        w, h, x, y = min(x + w, px + pw) - x0, min(y + h, py + ph) - y0, x0, y0
-    gpu.state.scissor_set(int(x), int(y), max(1, int(w)), max(1, int(h)))
-    try:
+    """Scissor to ``rect`` (canvas layout units) inside the scissor already set, an empty one included (a rename row
+    scrolled off draws nothing, never a pixel strip), then put that one back (``scissor_rect``)."""
+    with scissor_rect.clip(*view._scissor(*rect)):
         yield
-    finally:
-        gpu.state.scissor_set(*previous)
 
 
 def _button(view, state, popup, rect, action, value, label, width, height, clip=None, fill=None, ink=None):
@@ -196,16 +187,25 @@ def _focused(popup, action, value):
     return (action, value) == ("confirm", row["id"]) if row["kind"] == "confirm" else False
 
 
-def _banner(view, state, popup, rect, width, height):
-    bx, by, bw, bh = rect
-    kind, text, value = popup["banner"]
-    view.shape(bx, by, bw, bh, ui_tokens.CORAL_SOFT if kind == "error" else ui_tokens.TEAL_SOFT, 8)
-    room = bw - 24 - (70 if kind == "undo" else 0)
+def _banner_rows(view, banner, width):
+    if banner is None:
+        return ()
     from .display_text import shown
-    view.text(view.elide(shown(text), room, 12), bx + 10, by + bh / 2 - 4, 12, ui_tokens.TEXT)   # Translated as drawn.
+    kind, text, _ = banner
+    room = layout.panel_width(width) - 12 - 24 - (70 if kind == "undo" else 0)
+    return view.wrap(shown(text), max(1, room), 12, view._font)
+
+
+def _banner(view, state, popup, rect, rows, width, height):
+    bx, by, bw, bh = rect
+    kind, _, value = popup["banner"]
+    view.shape(bx, by, bw, bh, ui_tokens.CORAL_SOFT if kind == "error" else ui_tokens.TEAL_SOFT, 8)
+    top = by + (bh + (len(rows) - 1) * BANNER_LINE_HEIGHT) / 2 - 4
+    for index, (line, _) in enumerate(rows):
+        view.text(line.rstrip(), bx + 10, top - index * BANNER_LINE_HEIGHT, 12, ui_tokens.TEXT, shaped=False)
     if kind == "undo":
-        _button(view, state, popup, (bx + bw - 66, by + 5, 60, bh - 10), "undo", value, iface_(UNDO), width, height,
-                ink=ui_tokens.TEAL)
+        _button(view, state, popup, (bx + bw - 66, by + (bh - 24) / 2, 60, 24), "undo", value,
+                iface_(UNDO), width, height, ink=ui_tokens.TEAL)
 
 
 def _header(view, state, popup, rect, width, height):
@@ -327,10 +327,14 @@ def key(context, controller, state, event):
         return
     rows = popup.get("rows") or []
     cursor = popup.get("cursor")
+    text = "" if event.ctrl or event.oskey else getattr(event, "unicode", "") or ""
+    paste = composer_keys.clipboard_action(event) == "paste"
+    field_kind = 'V' if paste else event.type
+    command = paste or (field_kind != 'V' and composer_keys.primary_only(event))
+    clipboard = lambda: context.window_manager.clipboard
     if popup.get("rename"):
         identity, fs = popup["rename"]
-        outcome = field_key(fs, event.type, getattr(event, "unicode", "") or "", bool(event.ctrl or event.oskey),
-                            lambda: context.window_manager.clipboard)
+        outcome = field_key(fs, field_kind, text, command, clipboard)
         if outcome == "submit":
             dispatch(context, controller, state, PREFIX + "save", identity)
         elif outcome == "cancel":
@@ -375,8 +379,7 @@ def key(context, controller, state, event):
     if popup["page"] == "deleted":
         return
     before = popup["search"].text
-    field_key(popup["search"], event.type, getattr(event, "unicode", "") or "", bool(event.ctrl or event.oskey),
-              lambda: context.window_manager.clipboard)
+    field_key(popup["search"], field_kind, text, command, clipboard)
     popup["search"].editing = True   # Return and Esc never end the search field: they act on the list.
     if popup["search"].text != before:
         popup.update(scroll=0, keyboard=bool(popup["search"].text.strip()), banner=None)
@@ -419,7 +422,11 @@ def dispatch(context, controller, state, action, value):
         title = actions.title_of(value)
         entry, reason = actions.delete(value)
         popup["confirm"] = None
-        popup["banner"] = ("error", reason, None) if reason else ("undo", Text(DELETED, title=title), value)
+        if reason:
+            popup["banner"] = ("error", reason, None)
+        else:
+            message = Text(actions.delete_template(entry, DELETED), title=title)
+            popup["banner"] = ("undo", message, value)
         _follow(popup, ui)
     elif name in {"undo", "restore"}:
         record, reason = actions.restore(value)
@@ -463,7 +470,7 @@ def _tick():
     open_areas = []
     for window in live_windows.windows(bpy.context.window_manager):
         for area in live_windows.areas(window):
-            popup = chat_view._views.get(area.as_pointer(), {}).get("popover")
+            popup = chat_view._views.get(area.session_uid, {}).get("popover")
             if console.is_chat(area) and popup and popup.get("conversations"):
                 open_areas.append(area)
     if not open_areas or ui._sessions is None or rules.search_index(ui).complete:

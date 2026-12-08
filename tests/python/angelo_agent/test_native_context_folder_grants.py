@@ -68,8 +68,7 @@ class GrantTests(unittest.TestCase):
         the file alone never makes a folder readable."""
         from angelo_agent import grant_authority as ga
         self.assertIn(ga.CONTEXT_FOLDERS, angelo_guard_twin._STANDARD)
-        core = (Path(__file__).resolve().parents[3] / "source/blender/python/intern/bpy_angelo_guard_authority_core.cc")
-        self.assertIn("define(CONTEXT_FOLDERS, Value());", core.read_text())
+        self.assertIn("define(CONTEXT_FOLDERS, Value());", angelo_guard_twin.standard_defines())
         angelo_guard_twin.reset()
         self.addCleanup(angelo_guard_twin.reset)
         grants = cf.Grants(self.state)

@@ -1,16 +1,18 @@
 # SPDX-FileCopyrightText: 2026 Angelo Contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Fixed Windows Fab store directories, using the existing native directory owners.
+"""Held Windows Fab store, profile and scratch directories.
 
 Shared connections/scratch parents keep their existing ACLs. Only newly created app-owned
 components and the dedicated Fab leaves require the exact private DACL. No files, credentials,
 registry or browser are read here; the Store owns global-lock → private-lock transactions.
 """
 import ctypes
+import threading
 import time
 from pathlib import Path
 
 from . import private_roots, storage
+from .fab_browser_download_file_windows import _CreatedRoot
 from .fab_browser_profile_metadata_windows import _SessionAPI, ProfileUnavailable
 
 PRIVATE_LEAF = 'fab-browser-windows'
@@ -107,6 +109,86 @@ class _ParentPins:
         self._released = True
 
 
+class _PinnedRoot(_CreatedRoot):
+    """Reuse accepted held-tree verification/deletion, replacing ONLY root acquisition."""
+    def __init__(self, path, *, create, api=None, persistent=False):
+        self._lock = threading.RLock()
+        self._api = None
+        self._persistent, self._released = persistent, False
+        self.path, self.identity, self._sid = Path(path), None, None
+        self._deleted = self._marked = False
+        self._paths, self._handles = (), []
+        self._cleanup_handles = [None] * 65
+        if (type(persistent) is not bool or not self.path.is_absolute() or
+                not self.path.drive or str(self.path.drive).startswith('\\\\') or
+                len(self.path.parents) > 64):
+            raise ProfileUnavailable('PROFILE_ROOT_UNSAFE', owner=self)
+        self._paths = tuple(reversed(self.path.parents))
+        self._handles = [None] * (len(self._paths) + 1)
+        try:
+            if api is None:
+                self._api = _SessionAPI.__new__(_SessionAPI)
+                self._api.__init__()
+            else:
+                self._api = api
+            self._api.require_local_drive(self.path.anchor)  # Refuse known remote input BEFORE filesystem opens.
+            self._sid = self._api.current_sid()
+            for i, ancestor in enumerate(self._paths):
+                self._handles[i] = ctypes.c_void_p()
+                self._api.open_directory_into(ancestor, self._handles[i])
+                self._api.information(self._handles[i])
+            self._handles[-1] = ctypes.c_void_p()
+            if persistent and create:
+                observed = self._api.ensure_persistent_directory_into(self._handles[-2], self.path.name,
+                                                                      self._sid, self._handles[-1])
+                if type(observed) is not str or observed not in ('created', 'opened'):
+                    raise ProfileUnavailable('PROFILE_PERSISTENT_OPEN_UNPROVED', owner=self)
+            elif persistent:
+                self._api._open(self._handles[-2], self.path.name, self._handles[-1],
+                                directory=True, delete=False, no_reparse=True)
+            elif create:
+                if not self._api.create_directory_into(self._handles[-2], self.path.name, self._sid, self._handles[-1]):
+                    raise ProfileUnavailable('PROFILE_COLLISION', owner=self)
+            else:
+                self._api.open_relative_into(self._handles[-2], self.path.name, self._handles[-1])
+            self.identity = self._api.information(self._handles[-1])
+            self._api.verify_acl(self._handles[-1], self._sid)
+            self.path = Path(self._api.final_path(self._handles[-1]))
+        except BaseException as error:
+            _retain(error, self)
+            raise
+
+    def verify(self):
+        if self._released:
+            raise ProfileUnavailable('PROFILE_ROOT_CLOSED', owner=self)
+        if self._api.current_sid() != self._sid:
+            raise ProfileUnavailable('PROFILE_SID_CHANGED', owner=self)
+        self._api.known()
+        if self._api.final_path(self._handles[-1]) != str(self.path):
+            raise ProfileUnavailable('PROFILE_CANONICAL_PATH_CHANGED', owner=self)
+        return super().verify()
+
+    def release(self):
+        if self._released:
+            return
+        if self._api is None:
+            self._released = True
+            return
+        self._api.known()
+        for i in reversed(range(len(self._handles))):
+            handle = self._handles[i]
+            if handle is not None:
+                self._api.close(handle)  # Unknown-close is permanently latched by mutable HANDLE identity.
+                self._handles[i] = None
+        self._api.cleanup()
+        self._released = True
+
+    def remove(self, deadline):
+        if self._persistent:
+            raise ProfileUnavailable('PROFILE_PERSISTENT_ROOT_NOT_REMOVABLE', owner=self)
+        return super().remove(deadline)
+
+
 class _SetupRoots:
     """One setup lifetime retained by the Store; it owns the SAME two persistent root objects.
 
@@ -148,7 +230,6 @@ class _SetupRoots:
                 parent = _ParentPins.__new__(_ParentPins)
                 self._parents[index] = parent
                 _ParentPins.__init__(parent, path, allowed)
-            from .fab_browser_profile_session_windows import _PinnedRoot
             self._metadata = _PinnedRoot.__new__(_PinnedRoot)
             _PinnedRoot.__init__(self._metadata, self.binding_directory, create=True, persistent=True)
             self._scratch = _PinnedRoot.__new__(_PinnedRoot)
@@ -177,7 +258,7 @@ class _SetupRoots:
             _retain(error, self)
             raise
 
-    def refuse_legacy(self):
+    def refuse_legacy(self, *, reader):
         """Startup-only observation, under caller's global D → private P locks.
 
         No migration/deletion/fresh profile is allowed beside old-layout evidence. Do NOT call
@@ -207,7 +288,7 @@ class _SetupRoots:
             if present:
                 raise ProfileUnavailable('PROFILE_LEGACY_LAYOUT_REQUIRES_RECOVERY', owner=self)
             try:
-                records = private_roots.retained_profiles(self.directory)
+                records = private_roots.retained_profiles(self.directory, reader=reader)
             except private_roots.RetainedUnknown as error:
                 raise ProfileUnavailable('PROFILE_PRIVACY_REGISTRY_UNKNOWN', owner=self) from error
             for value in records:

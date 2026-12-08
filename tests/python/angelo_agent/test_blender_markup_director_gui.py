@@ -66,7 +66,7 @@ def viewer():
 def region():
     state_ = viewer()
     for area in window().screen.areas:
-        if state_ is not None and area.as_pointer() == state_.area:
+        if state_ is not None and area.session_uid == state_.area:
             return next(r for r in area.regions if r.type == 'WINDOW')
     area = max((a for a in window().screen.areas if a.type == 'VIEW_3D'), key=lambda a: a.width * a.height)
     return next(r for r in area.regions if r.type == 'WINDOW')
@@ -197,7 +197,7 @@ def chat_undo_over_the_picture():
         from angelo_agent import chat_view
         from qa_input import chat_point
         area = chat_area()
-        x, y = chat_point(area, chat_view._views[area.as_pointer()]["composer"])
+        x, y = chat_point(area, chat_view._views[area.session_uid]["composer"])
         send('MOUSEMOVE', x=x, y=y)   # Resting on the chat itself, never a click (N2).
         send('Z', 'PRESS', x=x, y=y, **COMMAND)
         send('Z', 'RELEASE', x=x, y=y, **COMMAND)
@@ -209,11 +209,11 @@ def outliner_beside_the_view():
     part becomes an Outliner), a visible editor the viewer doesn't cover."""
     from angelo_agent import markup_overlay
     shown = markup_overlay.current()
-    area = next(a for a in window().screen.areas if a.as_pointer() == shown.area)
-    before = {a.as_pointer() for a in window().screen.areas}
+    area = next(a for a in window().screen.areas if a.session_uid == shown.area)
+    before = {a.session_uid for a in window().screen.areas}
     with bpy.context.temp_override(window=window(), screen=window().screen, area=area):
         bpy.ops.screen.area_split(direction='VERTICAL', factor=0.8)
-    made = next(a for a in window().screen.areas if a.as_pointer() not in before)
+    made = next(a for a in window().screen.areas if a.session_uid not in before)
     made.type = 'OUTLINER'
 
 
@@ -253,7 +253,7 @@ def click_composer():
         from angelo_agent import chat_view
         from qa_input import chat_point
         area = chat_area()
-        x, y = chat_point(area, chat_view._views[area.as_pointer()]["composer"])
+        x, y = chat_point(area, chat_view._views[area.session_uid]["composer"])
         send('MOUSEMOVE', x=x, y=y)
         send('LEFTMOUSE', 'PRESS', x=x, y=y)
         send('LEFTMOUSE', 'RELEASE', x=x, y=y)

@@ -7,6 +7,7 @@ import suite_isolation  # noqa: F401  First: this test never sees a real provide
 from pathlib import Path
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -65,6 +66,110 @@ class FactorTests(unittest.TestCase):
         self.assertNotIn("bpy.data", source)
         self.assertNotIn("bpy.ops", source)
 
+
+class ThreadCpuClockTests(unittest.TestCase):
+    """qa_waits.thread_cpu_clock: the calling thread's own CPU time, also where Python lacks time.thread_time
+    (Blender's macOS build), so a perf check records main-thread CPU beside wall time on every platform; a clock that
+    can't be read is None, never an error in the check."""
+
+    WORK = 0.15   # Seconds of the process's CPU time each busy phase spends (time.process_time, independent of it).
+
+    def spin(self):
+        """Busy until the process has spent WORK of CPU time (or 10 s of wall time pass, on a starved host)."""
+        start, deadline = time.process_time(), time.perf_counter() + 10
+        while time.process_time() - start < self.WORK and time.perf_counter() < deadline:
+            pass
+        return time.process_time() - start
+
+    def check(self, clock):
+        import threading
+        start = clock()
+        spent = self.spin()
+        busy = clock() - start
+        start = clock()
+        time.sleep(0.2)
+        slept = clock() - start
+        worker = []
+        other = threading.Thread(target=lambda: worker.append(self.spin()))
+        start = clock()
+        other.start()
+        other.join()
+        elsewhere = clock() - start
+        self.assertGreaterEqual(spent, self.WORK, "the host gave the busy phase its CPU time")
+        self.assertGreater(busy, 0.6 * spent, "this thread's own work counts")
+        self.assertLess(slept, 0.05, "sleeping is no CPU time")
+        self.assertGreaterEqual(worker[0], self.WORK, "the other thread spent its CPU time")
+        self.assertLess(elsewhere, 0.05, "another thread's work is not this thread's")
+
+    def without_thread_time(self, platform=None):
+        """``thread_cpu_clock`` as in a Python built without ``time.thread_time`` (Blender's macOS build)."""
+        saved = getattr(qa_waits.time, "thread_time", None)
+        try:
+            if saved is not None:
+                del qa_waits.time.thread_time
+            return qa_waits.thread_cpu_clock(platform)
+        finally:
+            if saved is not None:
+                qa_waits.time.thread_time = saved
+
+    def test_the_clock_reads_this_threads_cpu(self):
+        clock = qa_waits.thread_cpu_clock()
+        self.assertIsNotNone(clock, "every platform Angelo ships on has a thread clock")
+        self.check(clock)
+
+    def test_without_time_thread_time_the_c_library_clock_is_used_where_there_is_one(self):
+        clock = self.without_thread_time()
+        if sys.platform in ("darwin", "linux"):
+            self.assertIsNotNone(clock)
+            self.check(clock)
+        else:   # Windows has time.thread_time in every build; it has no C library clock to fall back on.
+            self.assertIsNone(clock)
+        self.assertIsNone(self.without_thread_time(platform="plan9"), "no known thread clock: None")
+
+    def test_a_failed_read_is_none_never_an_error(self):
+        readings = [1.5]
+
+        def flaky():
+            if readings:
+                return readings.pop()
+            raise OSError(22, "clock_gettime")
+        read = qa_waits.guarded(flaky)
+        self.assertEqual(read(), 1.5, "the probe")
+        self.assertIsNone(read(), "a later read that fails")
+
+        def broken():
+            raise OSError(22, "clock_gettime")
+        readings[:] = [2.5]   # Through the factory: the probe works, the next read fails.
+        for reader, expected in ((flaky, None), (broken, "no clock")):
+            saved = qa_waits.time.thread_time if hasattr(qa_waits.time, "thread_time") else None
+            try:
+                qa_waits.time.thread_time = reader
+                clock = qa_waits.thread_cpu_clock()
+            finally:
+                if saved is None:
+                    del qa_waits.time.thread_time
+                else:
+                    qa_waits.time.thread_time = saved
+            if expected == "no clock":
+                self.assertIsNone(clock, "a clock whose probe fails is no clock")
+            else:
+                self.assertIsNotNone(clock, "its probe worked")
+                self.assertIsNone(clock(), "a read after the probe that fails is None")
+
+    def test_a_clock_that_cannot_be_set_up_is_none(self):
+        """ctypes' own import can raise SystemError (a native type size that disagrees with libffi): no clock."""
+        import ctypes
+        saved = ctypes.CDLL
+
+        def refuse(*args, **kwargs):
+            raise SystemError("ffi type size mismatch")
+        ctypes.CDLL = refuse
+        try:
+            self.assertIsNone(qa_waits._c_thread_clock(sys.platform if sys.platform in ("darwin", "linux")
+                                                       else "linux"))
+            self.assertIsNone(self.without_thread_time("linux"), "through thread_cpu_clock")
+        finally:
+            ctypes.CDLL = saved
 
 if __name__ == "__main__":
     unittest.main()

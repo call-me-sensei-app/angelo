@@ -36901,3 +36901,11 @@ msgstr "ﺩﺍﺮﻴﺘﺳﻻﺍ ﺕﺍﺩﺍﺪﻋﺇ"
 msgctxt "WindowManager"
 msgid "Search"
 msgstr "ﺚﺤﺑ"
+
+#. Angelo 2.2.0: Blender text its catalogue does not translate yet (doc/angelo/localization.rst)
+msgid "Cannot remove background image %d from camera '%s', as it is from the linked reference data"
+msgstr "ﺔﻄﺒﺗﺮﻤﻟﺍ ﻊﺟﺮﻤﻟﺍ ﺕﺎﻧﺎﻴﺑ ﻦﻣ ﺎﻬﻧﻷ ،'%2$s' ﺍﺮﻴﻣﺎﻜﻟﺍ ﻦﻣ %1$d ﺔﻴﻔﻠﺨﻟﺍ ﺓﺭﻮﺻ ﺔﻟﺍﺯﺇ ﻦﻜﻤﻳ ﻻ"
+
+#. Angelo 2.2.0: Blender text its catalogue does not translate yet (doc/angelo/localization.rst)
+msgid "Use objects as font characters (give font objects a common name followed by the character they represent, eg. 'family-a', 'family-b', etc, set this setting to 'family-', and turn on Vertex Instancing)"
+msgstr "(Vertex Instancing ﻞﻌّﻓﻭ ،'family-' ﻰﻠﻋ ﺩﺍﺪﻋﻹﺍ ﺍﺬﻫ ﻂﺒﺿﺍﻭ ،ﺦﻟﺇ 'family-b'ﻭ 'family-a' ﻞﺜﻣ ،ﻪﻠﺜﻤﺗ ﻱﺬﻟﺍ ﻑﺮﺤﻟﺎﺑ ﺎﻋًﻮﺒﺘﻣ ﺎﻛًﺮﺘﺸﻣ ﺎﻤًﺳﺍ ﻂﺨﻟﺍ ﺕﺎﻨﺋﺎﻛ ﻂِﻋﺃ) ﻂﺨﻠﻟ ﻑﺮﺣﺄﻛ ﺕﺎﻨﺋﺎﻜﻟﺍ ﻡﺪﺨﺘﺳﺍ"

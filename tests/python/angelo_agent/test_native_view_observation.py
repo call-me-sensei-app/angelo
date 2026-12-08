@@ -87,8 +87,11 @@ class ViewContractTests(unittest.TestCase):
         view_id = str(uuid.uuid4()).upper()
         checked = validate_call("angelo_view", {"views": ["FRONT", view_id]})
         self.assertEqual(checked, {"targets": [], "views": ["FRONT", view_id.lower()], "shading": "SOLID",
-                                   "resolution": 512})
+                                   "resolution": 384})
         self.assertEqual(validate_call("angelo_view", checked), checked)
+        self.assertEqual(validate_call("angelo_view", {"views": ["FRONT"], "shading": "MATERIAL"})["resolution"], 512)
+        with unittest.mock.patch.dict("os.environ", {"ANGELO_ADAPTIVE_VIEW_RESOLUTION": "0"}):
+            self.assertEqual(validate_call("angelo_view", {"views": ["FRONT"]})["resolution"], 512)
         self.assertEqual([framing_kind(v) for v in ["ISO", "FIT", "SCENE_CAMERA", view_id.lower()]],
                          ["AXIS", "FIT", "SCENE_CAMERA", "REUSE"])
         full = {"targets": [HANDLE, OTHER], "views": ["TOP", "FIT", "SCENE_CAMERA"], "shading": "MATERIAL",

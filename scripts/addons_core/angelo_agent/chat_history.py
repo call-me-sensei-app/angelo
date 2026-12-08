@@ -44,6 +44,9 @@ def move(state, direction):
               "later": min(latest, start + STEP), "latest": latest}[direction]
     state["history_start"] = None if target == latest else target
     state["history_transition"] = direction
+    state["transcript_scroll_gen"] = state.get("transcript_scroll_gen", 0) + 1
+    from . import chat_welcome_scroll
+    chat_welcome_scroll.cancel_band_arm(state, "transcript")
     state.pop("scroll_drag", None)
 
 
@@ -81,26 +84,36 @@ def height(state):
     return BAR_HEIGHT if state.get("history_range", (0, 0, 0))[2] > PAGE_SIZE else 0
 
 
+def controls(state):
+    start, end, count = state["history_range"]
+    scroll = state.get("history_scroll", 0)
+    return ((FIRST, "first", start > 0 or scroll < state.get("max_scroll", 0)), (EARLIER, "earlier", start > 0),
+            (LATER, "later", end < count), (LATEST, "latest", end < count or scroll > 0))
+
+
 def draw(view, state, width, top):
     if not height(state):
         return
+    from . import canvas_controls
     from .ui_text import iface_
-    start, end, count = state["history_range"]
     y = top - BAR_HEIGHT
     view.shape(0, y, width, BAR_HEIGHT, view.BG)
-    labels = ((FIRST, "first", start > 0 or state.get("history_scroll", 0) < state.get("max_scroll", 0)), (EARLIER, "earlier", start > 0),
-              (LATER, "later", end < count), (LATEST, "latest", end < count or state.get("history_scroll", 0) > 0))
     cell = width / 4
-    for index, (label, direction, enabled) in enumerate(labels):
+    inset = min(8, cell / 6)
+    for index, (label, direction, enabled) in enumerate(controls(state)):
         x = index * cell
-        view.text(iface_(label), x + 8, y + 10, 11, view.TEXT if enabled else view.MUTED)
+        label = iface_(label)
+        fitted = view.elide(label, cell - 2 * inset, 11)
+        view.text(fitted, x + inset, y + 10, 11, view.TEXT if enabled else view.MUTED)
         if enabled:
             state["hits"].append(((x, y, cell, BAR_HEIGHT), "history", direction))
+            if fitted != label:
+                canvas_controls.label(state, "history", direction, label)
 
 
 def scroll_key(area, session):
     """The page and its pixel offset belong to the same editor, never another window."""
-    return (area.as_pointer(), session)
+    return (area.session_uid, session)
 
 
 def prepare_scroll(state, scrolls, area, session):
@@ -114,7 +127,8 @@ def prepare_scroll(state, scrolls, area, session):
 def prune(views, scrolls, live_areas):
     for pointer in tuple(views):
         if pointer not in live_areas:
-            views.pop(pointer)
+            from .chat_covers import cancel_lapse
+            cancel_lapse(views.pop(pointer))   # Its pending lapse redraw goes with it.
     for key in tuple(scrolls):
         if not isinstance(key, tuple) or key[0] not in live_areas or views.get(key[0], {}).get("session") != key[1]:
             scrolls.pop(key)

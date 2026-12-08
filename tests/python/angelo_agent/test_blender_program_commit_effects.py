@@ -4,6 +4,9 @@
 
 Use the exact Angelo binary with --factory-startup (GUI, not --background).
 No provider process, account, user project, builds or paid calls are used.
+Stated limit (the anim_layer cases): layer snapshots round key coordinates and influence to six decimal places and
+cover Bezier handle coordinates through sampled playback only; Merge All compares playback at whole-frame bake
+samples, including both scene margins.
 """
 
 import os, sys  # noqa: E401  The suite's own folder, for its first import:
@@ -19,6 +22,7 @@ import tempfile
 import traceback
 from pathlib import Path
 from unittest.mock import patch
+from types import SimpleNamespace
 
 import bpy
 
@@ -32,9 +36,10 @@ sys.path.insert(0, str(ROOT/'scripts/addons_core'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from angelo_agent import native_programs as native, scene_queries as queries
 from angelo_agent import scene_settings  # noqa: E402
-from angelo_agent import program_commit
+from angelo_agent import program_commit, stage_links
 from angelo_agent.action_catalog import OPERATION_SCHEMAS
-from program_qa_helpers import args_for, FullStore, no_stages
+from program_qa_helpers import args_for, FullStore, no_stages, checked_settings_commit
+import program_commit_waves_cases as waves_cases  # noqa: E402  The Waves typed operations' cases.
 
 STORAGE_MODE = os.environ.get('ANGELO_QA_STAGE_STORAGE', 'native')
 assert STORAGE_MODE in {'native', 'file'}
@@ -42,9 +47,11 @@ report = {'binary': bpy.app.binary_path, 'storage': STORAGE_MODE, 'checks': {}, 
 seen = set()
 
 
-def check(name, value):
+def check(name, value, detail=None):
     report['checks'][name] = bool(value)
-    assert value, name
+    if detail is not None and not value:
+        report.setdefault('details', {})[name] = detail   # What the check looked for, in the report (ask-why).
+    assert value, (name, detail) if detail is not None else name
 
 
 def settle(job):
@@ -68,23 +75,192 @@ def curves(action):
             for bag in getattr(strip, 'channelbags', []) for curve in bag.fcurves]
 
 
+NODE_BASE_PROPERTIES = {prop.identifier for prop in bpy.types.Node.bl_rna.properties}
+
+
+def node_settings(node):
+    """A node's own enum settings (a Voronoi node's feature, a Math node's operation), its unlinked colour and vector
+    inputs (a Mix node's palette) and a colour ramp's stops, which decide what the node computes."""
+    settings = []
+    for prop in node.bl_rna.properties:
+        if prop.type == 'ENUM' and not prop.is_readonly and prop.identifier not in NODE_BASE_PROPERTIES:
+            value = getattr(node, prop.identifier)
+            settings.append([prop.identifier, sorted(value) if isinstance(value, set) else value])
+    for socket in node.inputs:
+        if socket.type in {'RGBA', 'VECTOR'} and not socket.is_linked and hasattr(socket, 'default_value'):
+            settings.append(['input:' + socket.identifier, [round(v, 5) for v in socket.default_value]])
+    ramp = getattr(node, 'color_ramp', None)
+    if ramp is not None:
+        settings.append(['ramp', ramp.interpolation,
+                         [[round(e.position, 5), [round(v, 5) for v in e.color]] for e in ramp.elements]])
+    return sorted(settings, key=repr)
+
+
 def graph(tree):
-    """A node tree's nodes (name, type, frame, mute, label, hide, value inputs) and links, by name."""
+    """A node tree's nodes (name, type, frame, mute, label, hide, own enum settings, value inputs) and links, by name."""
     if tree is None:
         return None
     nodes = sorted([node.name, node.bl_idname, node.parent.name if node.parent else None, node.mute, node.label, node.hide,
+                    node_settings(node),
                     [round(socket.default_value, 5) for socket in node.inputs if socket.type == 'VALUE' and not socket.is_linked]]
                    for node in tree.nodes)
-    links = sorted([link.from_node.name, link.from_socket.identifier, link.to_node.name, link.to_socket.identifier]
-                   for link in tree.links)
+    links = sorted([link.from_node.name, link.from_socket.identifier, link.to_node.name, link.to_socket.identifier,
+                    link.is_muted] for link in tree.links)
     return [nodes, links]
 
 
-def snapshot(obj, references=None):
+def stage_reference_uid(value):
+    """The live ID's session UID recorded on a staged reference copy or stand-in, else None."""
+    if value is None or not hasattr(value, 'get'):
+        return None
+    for marker in (stage_links.REFERENCE, stage_links.REFERENCE_STAND_IN):
+        uid = value.get(marker)
+        if uid is not None:
+            return int(uid)
+    return None
+
+
+def live_id(value, sources=None, owned=(), created=()):
+    """The live ID a staged reference copy or stand-in stands for (via ``stage_links.SOURCES``), else ``value``."""
+    if value is None or not sources or value.as_pointer() in created:
+        return value
+    uid = stage_reference_uid(value)
+    if uid is None:
+        return value
+    collection_name, name = sources.get(str(uid), (None, None))
+    items = getattr(bpy.data, collection_name, None) if collection_name else None
+    if items is None:
+        return value
+    found = items.get(name) if name is not None else None
+    if found is not None and int(found.session_uid) == uid and found.as_pointer() not in owned:
+        return found
+    return next((item for item in items if int(item.session_uid) == uid and item.as_pointer() not in owned), value)
+
+
+def id_ref(value, references, sources=None, owned=(), created=(), owner=None):
+    """An ID by what it stands for: the snapshotted ``owner`` object's own data or shape Key by its relationship
+    to ``owner`` (so a linked-duplicate split to ``FaceMesh.001`` matches staged ``self:data`` while a stale link
+    back to the original shared ``FaceMesh`` does not), another staged copy of a bound object or data by its
+    original's name, a marked reference copy or stand-in by the live ID resolved through ``stage_links.SOURCES``,
+    and any other shape Key (a staged Key and the live Key after commit are different IDs) by its owner (a mesh,
+    lattice or curve), resolved the same way."""
+    if value is None:
+        return None
+    own_data = getattr(owner, 'data', None) if owner is not None else None
+    own_key = getattr(own_data, 'shape_keys', None) if own_data is not None else None
+    if own_data is not None and value.as_pointer() == own_data.as_pointer():
+        return 'self:data'
+    if own_key is not None and value.as_pointer() == own_key.as_pointer():
+        return 'self:key'
+    if isinstance(value, bpy.types.Key) and value.user is not None:
+        if own_data is not None and value.user.as_pointer() == own_data.as_pointer():
+            return 'self:key'
+    if value.as_pointer() in references:
+        return references[value.as_pointer()]
+    value = live_id(value, sources, owned, created)
+    if isinstance(value, bpy.types.Key) and value.user is not None:
+        key_owner = live_id(value.user, sources, owned, created)
+        if own_data is not None and key_owner.as_pointer() == own_data.as_pointer():
+            return 'self:key'
+        return 'key:' + references.get(value.user.as_pointer(), key_owner.name)
+    return value.name
+
+
+def stage_reference_context(stage):
+    """Read-only reference-resolution context for a staged snapshot: (bound_map, sources, owned, created).
+
+    Known limit (file-backed comparison): bundle hydration (``program_stage_bundle.py``) constructs a fresh
+    ``StagedActionContext`` with an empty ``created_ids`` list, so the ``created`` exclusion for kernel-copied
+    IDs that inherit a reference marker is unproven through file hydration and is verified via host comparator
+    tests supplying ``created`` directly.
+    """
+    mapping = {obj.as_pointer(): stage.originals[handle].name for handle, obj in stage.objects.items()}
+    mapping.update({obj.data.as_pointer(): stage.originals[handle].data.name for handle, obj in stage.objects.items()
+                    if obj.data is not None and stage.originals[handle].data is not None})
+    sources = (getattr(stage, 'extras', None) or {}).get(stage_links.SOURCES, {})
+    owned = {block.as_pointer() for block in stage_links._blocks(stage)}
+    created_blocks = getattr(stage, 'created_ids', None)
+    if created_blocks is None:
+        created_blocks = getattr(getattr(stage, 'context', None), 'created_ids', ())
+    created = {block.as_pointer() for block in (created_blocks or ()) if block is not None}
+    return mapping, sources, owned, created
+
+
+def slot_curves(action, slot):
+    """The F-Curves of ``slot`` on ``action`` (Blender 5 layered channelbags); empty when ``slot`` is unassigned."""
+    if action is None or slot is None:
+        return []
+    result = []
+    for layer in action.layers:
+        for strip in layer.strips:
+            bag = strip.channelbag(slot) if hasattr(strip, 'channelbag') else None
+            if bag is not None:
+                result.extend(bag.fcurves)
+    return result
+
+
+def keyframe_signature(key):
+    """Everything on a keyframe that decides interpolation between keys, including easing parameters
+    (``back`` overshoot for BACK; ``amplitude`` and ``period`` for ELASTIC).
+
+    Known limit: fields such as ``easing``, Bézier handles, ``back``, ``amplitude`` and ``period`` are compared
+    verbatim even on segments whose interpolation mode ignores them (e.g., LINEAR or CONSTANT).
+    """
+    return [*vector(key.co), key.interpolation, key.easing,
+            *vector(key.handle_left), *vector(key.handle_right),
+            key.handle_left_type, key.handle_right_type,
+            round(float(getattr(key, 'back', 0.0)), 6),
+            round(float(getattr(key, 'amplitude', 0.0)), 6),
+            round(float(getattr(key, 'period', 0.0)), 6)]
+
+
+def curve_signature(curve):
+    """Everything on an F-Curve that decides playback (modifier types only, not their settings)."""
+    return [curve.data_path, curve.array_index, curve.mute, curve.extrapolation,
+            [m.type for m in curve.modifiers],
+            [keyframe_signature(key) for key in curve.keyframe_points]]
+
+
+def action_content(action, slot):
+    """An Action's assigned slot by what it plays (that slot's curves, including interpolation, easing and handles),
+    not the Action's name (a staged copy is published renamed)."""
+    if action is None:
+        return None
+    return sorted(curve_signature(curve) for curve in slot_curves(action, slot))
+
+
+def nla_strip_signature(strip):
+    """Everything on an NLA strip that decides playback: assigned slot curves, frame and action ranges, timing,
+    blend mode/extrapolation, blend-in/blend-out/auto-blend, animated influence/time controls and values, strip
+    control F-Curves, and strip modifier types (modifier types only, not their settings)."""
+    slot = getattr(strip, 'action_slot', None)
+    return [strip.name, strip.type, strip.mute,
+            action_content(strip.action, slot),
+            getattr(slot, 'identifier', None),
+            round(strip.frame_start, 5), round(strip.frame_end, 5),
+            round(getattr(strip, 'action_frame_start', 0.0), 5),
+            round(getattr(strip, 'action_frame_end', 0.0), 5),
+            round(getattr(strip, 'scale', 1.0), 5),
+            round(getattr(strip, 'repeat', 1.0), 5),
+            bool(getattr(strip, 'use_reverse', False)),
+            strip.blend_type, strip.extrapolation,
+            round(getattr(strip, 'blend_in', 0.0), 5),
+            round(getattr(strip, 'blend_out', 0.0), 5),
+            bool(getattr(strip, 'use_auto_blend', False)),
+            bool(getattr(strip, 'use_animated_influence', False)),
+            round(strip.influence, 5),
+            bool(getattr(strip, 'use_animated_time', False)),
+            bool(getattr(strip, 'use_animated_time_cyclic', False)),
+            round(getattr(strip, 'strip_time', 0.0), 5),
+            sorted(curve_signature(curve) for curve in getattr(strip, 'fcurves', ())),
+            [m.type for m in getattr(strip, 'modifiers', ())]]
+
+
+def snapshot(obj, references=None, sources=None, owned=(), created=()):
     if obj is None:
         return None
     references = references or {}
-    ref = lambda value: references.get(value.as_pointer(), value.name) if value is not None else None
+    ref = lambda value: id_ref(value, references, sources, owned, created, owner=obj)
     value = {'type': obj.type, 'mode': obj.rotation_mode, 'location': vector(obj.location),
              'euler': vector(obj.rotation_euler), 'quaternion': vector(obj.rotation_quaternion),
              'axis_angle': vector(obj.rotation_axis_angle), 'scale': vector(obj.scale),
@@ -107,6 +283,7 @@ def snapshot(obj, references=None):
                             ref(psys.settings.instance_object)] for psys in getattr(obj, 'particle_systems', ())]}
     if obj.type == 'MESH':
         value.update(vertices=[vector(vertex.co) for vertex in obj.data.vertices],
+                     edges=sorted(sorted(edge.vertices) for edge in obj.data.edges),
                      faces=[[list(face.vertices), face.material_index, face.use_smooth] for face in obj.data.polygons],
                      uv={layer.name: [vector(corner.uv) for corner in layer.data] for layer in obj.data.uv_layers},
                      weights=[[[obj.vertex_groups[group.group].name, round(group.weight, 6)] for group in vertex.groups]
@@ -114,6 +291,31 @@ def snapshot(obj, references=None):
                      materials=[None if slot.material is None else [slot.link, vector(slot.material.diffuse_color),
                                 sorted(node.bl_idname for node in slot.material.node_tree.nodes),
                                 graph(slot.material.node_tree)] for slot in obj.material_slots])
+        keys = obj.data.shape_keys
+        if keys is not None:   # Shape keys: each block's state, shape and the keys' own animation and drivers.
+            value['active_shape_key'] = [obj.active_shape_key_index,
+                                         obj.active_shape_key.name if obj.active_shape_key else None]
+            anim = keys.animation_data
+            slot = getattr(anim, 'action_slot', None) if anim else None
+            value['shape_keys'] = {
+                'blocks': [[block.name, round(block.value, 6), block.mute, block.relative_key.name,
+                            round(block.slider_min, 6), round(block.slider_max, 6),
+                            [vector(point.co) for point in block.data]] for block in keys.key_blocks],
+                'action': sorted(curve_signature(curve) for curve in slot_curves(anim.action, slot)) if anim else [],
+                'nla': [[track.name, track.mute, [nla_strip_signature(strip) for strip in track.strips]]
+                        for track in (anim.nla_tracks if anim else ())],
+                'action_slot': slot.identifier if slot is not None else None,
+                # Everything that decides a driver's value; its targets by identity (id_ref: own data/Key by
+                # relationship to ``obj``, staged copies/reference copies by what they stand for).
+                'drivers': sorted(([curve.data_path, curve.mute, curve.driver.type, curve.driver.expression,
+                                   curve.driver.use_self, [m.type for m in curve.modifiers],
+                                   [keyframe_signature(key) for key in curve.keyframe_points],
+                                   [[variable.name, variable.type,
+                                     [[target.id_type, ref(target.id), target.data_path,
+                                       target.transform_type, target.transform_space, target.rotation_mode,
+                                       target.bone_target] for target in variable.targets]]
+                                    for variable in curve.driver.variables]]
+                                   for curve in (anim.drivers if anim else ())), key=repr)}
     if obj.type == 'ARMATURE':
         value['bones'] = [[bone.name, vector(bone.head_local), vector(bone.tail_local),
                            bone.parent.name if bone.parent else None, vector(bone.matrix_local.col[2]),
@@ -141,6 +343,14 @@ class EffectCommit(bpy.types.Operator):
         return {'FINISHED'} if result.get('success') else {'CANCELLED'}
 
 
+def commit_effects(job):
+    from angelo_agent.program_preimages import written_settings
+
+    if written_settings(job.program):
+        return {'FINISHED'} if checked_settings_commit(job).get('success') else {'CANCELLED'}
+    return bpy.ops.angelo.commit_effects_qa('EXEC_DEFAULT', True, program_id=job.id)
+
+
 @contextlib.contextmanager
 def staged_snapshot(job, native_expected):
     """Read expected values without silently switching the native commit to a file.
@@ -163,7 +373,9 @@ def staged_snapshot(job, native_expected):
 
 
 def execute_case(label, operations, *, target='Cube', writes=(), reads=(), checks=(), intended=None,
-                 file_fallback=False):
+                 file_fallback=False, intended_after_redo=False, restored=None):
+    """``intended(target)`` checks the declared effect after commit (and after Redo with ``intended_after_redo``);
+    ``restored()`` checks state beyond the target (another object the program created) after Undo."""
     window = bpy.context.window_manager.windows[0]
     names = [obj.name for obj in writes]
     before = snapshot(window.scene.objects.get(target))
@@ -177,13 +389,13 @@ def execute_case(label, operations, *, target='Cube', writes=(), reads=(), check
     native_expected = STORAGE_MODE == 'native' and not file_fallback
     check(label + '_uses_expected_storage', (job.stage.native_owner is not None) == native_expected)
     with staged_snapshot(job, native_expected) as stage:
-        mapping = {obj.as_pointer(): stage.originals[handle].name for handle, obj in stage.objects.items()}
+        mapping, sources, owned, created = stage_reference_context(stage)
         obj = next((obj for handle, obj in stage.objects.items() if stage.originals[handle].name == target),
                    stage.scene.objects.get(target))
-        expected = snapshot(obj, mapping)
+        expected = snapshot(obj, mapping, sources, owned, created)
     native_commit = job.stage.native_owner is not None
     check(label + '_commits_through_requested_storage', native_commit == native_expected)
-    result = bpy.ops.angelo.commit_effects_qa('EXEC_DEFAULT', True, program_id=job.id)
+    result = commit_effects(job)
     actual = snapshot(window.scene.objects.get(target))
     report['cases'][label] = {'expected': expected, 'actual': actual, 'result': job.result.get('status'),
                               'native_commit': native_commit, 'poll_count': job.qa_poll_count}
@@ -194,13 +406,30 @@ def execute_case(label, operations, *, target='Cube', writes=(), reads=(), check
     queries.invalidate()
     window = bpy.context.window_manager.windows[0]
     check(label + '_one_undo_restores_original', snapshot(window.scene.objects.get(target)) == before and no_stages())
+    if restored:
+        check(label + '_one_undo_restores_the_rest', restored())
     bpy.ops.ed.redo()
     queries.invalidate()
     window = bpy.context.window_manager.windows[0]
     check(label + '_one_redo_restores_all_effects', snapshot(window.scene.objects.get(target)) == expected and no_stages())
+    if intended and intended_after_redo:
+        check(label + '_redo_keeps_the_requested_effect', intended(window.scene.objects[target]))
     bpy.ops.ed.undo()
     queries.invalidate()
     seen.update(operation['kind'] for operation in operations)
+
+
+def wrapped_kinds_ready():
+    """Before a case runs a wrapped kind (body_pose, rig_retarget, anime_*, ...): a wrapped kind runs only an operator
+    the add-on's own registration sealed (wrapped_op_seal: else NOT_SEALED), and this suite registers only what it
+    needs, so the add-on is enabled once, on the first such case, and the seal is checked. Native cases before it run
+    exactly as they did."""
+    import addon_utils
+    from angelo_agent import wrapped_op_seal
+    if not wrapped_op_seal.sealed():
+        addon_utils.enable('angelo_agent', default_set=False, persistent=False)
+        queries.invalidate()
+    check('wrapped_kinds_sealed', bool(wrapped_op_seal.sealed()), {'sealed': sorted(wrapped_op_seal.sealed())})
 
 
 def cube():
@@ -424,7 +653,7 @@ def custom_case(label, operations, applied, restored, *, writes=(), reads=(), sc
     settle(job)
     native_expected = STORAGE_MODE == 'native' and not file_fallback
     check(label + '_uses_expected_storage', (job.stage.native_owner is not None) == native_expected)
-    result = bpy.ops.angelo.commit_effects_qa('EXEC_DEFAULT', True, program_id=job.id)
+    result = commit_effects(job)
     check(label + '_commits_staged_effects', 'FINISHED' in result and job.result['success'] and applied() and no_stages())
     bpy.ops.ed.undo()
     queries.invalidate()
@@ -559,7 +788,9 @@ def native_coverage_effects():
                                                              'spline_type': 'POLY'}),
                            op('object_convert', None, {'source': handle(path), 'alias': 'wire', 'name': 'Commit wire'})],
                 lambda: 'Commit wire' in live() and live()['Commit wire'].type == 'MESH' and points() == 3,
-                lambda: 'Commit wire' not in live() and points() == 2, writes=[path], file_fallback=True)
+                # Curve data stages natively since Wave 4 (aebee0dca83 admits ID_CU_LEGACY and ID_CV to the native
+                # detach), so the case expects the run's storage like every other one.
+                lambda: 'Commit wire' not in live() and points() == 2, writes=[path])
     scene_handle = scene_settings.execute(window, {})['handle']
     source = cube()
     layer = lambda: bpy.context.window_manager.windows[0].view_layer.layer_collection.children['Collection']
@@ -630,6 +861,130 @@ def native_coverage_effects():
         target='Commit bone rig', writes=[rig],
         intended=lambda obj: vector(obj.data.bones['Bone'].tail_local) == [0, .5, 1.5] and not obj.data.bones['Bone'].use_deform
         and obj.pose.bones['Bone'].rotation_mode == 'XYZ' and abs(obj.pose.bones['Bone'].rotation_euler[0] - .3) < 1e-6)
+
+
+def hand_grab_prop_effects():
+    """hand_grab_prop in a program: the pose staged is the pose committed (the harness's snapshot of every bone's
+    pose), the grab happened (finger joints turned, and on the mesh Blender evaluates some finger is within the
+    contact band of the rod and no deeper in it than the clearance allows, measured here), one Undo puts the rig
+    back and Redo re-applies it (orchestrator 12-04: no committed-state case covered it). A skinned metaball hand bound with heat
+    weights and a rod across the fingers at an ordinary placement. Selection is isolated before the setup and the
+    fixture and its own datablocks removed after the case."""
+    import numpy as np
+    import hand_fixture_scenes as scenes
+    import hand_fixtures as fixtures
+    from mathutils import Vector
+    from angelo_agent import hand_prop_contact as P
+    from angelo_agent.rig_read import Rig
+    window = bpy.context.window_manager.windows[0]
+    selected = [obj.name for obj in window.view_layer.objects if obj.select_get(view_layer=window.view_layer)]
+    active = window.view_layer.objects.active.name if window.view_layer.objects.active else None
+    for obj in window.view_layer.objects:   # _metaball_hand converts the selection: nothing else may be in it
+        obj.select_set(False, view_layer=window.view_layer)
+    owned = ("meshes", "armatures", "metaballs", "materials")   # by name: Undo replaces Main and its collections
+    existing = {kind: {item.name for item in getattr(bpy.data, kind)} for kind in owned}
+    bones = fixtures.hand_bones(side="Right", roll_seed=1)
+    rig = scenes._armature([bones], name='Commit hand rig')
+    skin = scenes._metaball_hand(bones, 'Commit hand skin', 0.0075, 0.024)
+    bpy.ops.object.select_all(action='DESELECT')
+    skin.select_set(True)
+    rig.select_set(True)
+    bpy.context.view_layer.objects.active = rig
+    bpy.ops.object.parent_set(type='ARMATURE_AUTO')
+    bpy.context.view_layer.update()
+
+    class _Win:
+        scene = property(lambda self: window.scene)
+        view_layer = property(lambda self: window.view_layer)
+    read = Rig.of(_Win(), rig, skin, {})
+    hs = read.skins[0]
+    knuckles = [read.skeleton.heads[f.joints[0]] for f in hs.hand.fingers]
+    centre = np.mean(knuckles, axis=0)
+    across = (knuckles[-1] - knuckles[0]) / np.linalg.norm(knuckles[-1] - knuckles[0])
+    normal = hs.hand.palm_normal / np.linalg.norm(hs.hand.palm_normal)
+    along = hs.hand.axis() - normal * float(hs.hand.axis() @ normal)
+    along /= np.linalg.norm(along)
+    # Across the fingers, 0.44 middle-finger lengths off the palm and 0.39 along it, radius 1.37 finger radii.
+    world = rig.matrix_world
+    at = world @ Vector(centre + normal * 0.44 * 0.06 + along * 0.39 * 0.06)
+    turn = (world.to_3x3() @ Vector(across)).to_track_quat('Z', 'Y').to_euler()
+    bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=hs.finger_radius * 1.37 * world.to_scale()[0],
+                                        depth=0.24, location=at, rotation=turn)
+    rod = bpy.context.active_object
+    rod.name = 'Commit hand rod'
+    bpy.context.view_layer.update()
+    queries.invalidate()
+    fingers = [read.skeleton.names[j] for digit in hs.hand.digits for j in digit.joints]
+
+    def grabbed(obj):
+        turned = [name for name in fingers if obj.pose.bones[name].matrix_basis.to_quaternion().angle > 1e-3]
+        shown = Rig.of(_Win(), obj, window.scene.objects['Commit hand skin'], {})
+        hand = shown.skins[0]
+        positions = hand.skin.rest.copy()
+        positions[hand.vertices] = shown.blender_positions[hand.mesh_index[hand.vertices]]
+        live_rod = window.scene.objects['Commit hand rod']
+        to_rig = np.linalg.inv(np.array(obj.matrix_world)) @ np.array(live_rod.matrix_world)
+        co = np.array([v.co for v in live_rod.data.vertices]) @ to_rig[:3, :3].T + to_rig[:3, 3]
+        live_rod.data.calc_loop_triangles()
+        tris = np.array([t.vertices[:] for t in live_rod.data.loop_triangles])
+        measured = P.PropContact(hand, P.PropSurface([(co, tris)], strict=True)).measure_hand(positions)
+        # Touching: within the contact band (clearance 0.02 + 0.2 finger radii) and no deeper than the default
+        # clearance allows (0.02 + 0.05 bisection precision) plus 0.03 of measuring tolerance: a digit driven deep
+        # into the rod is not a grab.
+        touching = [m["role"] for m in measured.values()
+                    if m["contact_sd_radii"] <= 0.02 + 0.2 and m["max_vertex_depth_finger_radii"] <= 0.1]
+        deepest = max(m["max_vertex_depth_finger_radii"] for m in measured.values())
+        report.setdefault('details', {})['hand_grab_prop'] = {'turned': len(turned), 'touching': touching,
+                                                               'deepest_r': round(deepest, 4)}
+        return len(turned) >= 3 and bool(touching) and deepest <= 0.1
+    execute_case('hand_grab_prop', [op('hand_grab_prop', handle(rig), {
+        'props': [handle(rod)], 'mesh': handle(skin), 'side': 'RIGHT', 'mode': 'WRAP'})],
+        target=rig.name, writes=[rig], reads=[skin, rod], intended=grabbed)
+    for name in ('Commit hand rod', 'Commit hand skin', 'Commit hand rig'):   # live objects, after the final Undo
+        obj = bpy.data.objects.get(name)
+        if obj is not None:
+            bpy.data.objects.remove(obj)
+    for kind in owned:   # the fixture's own meshes, armature, metaball and materials, once nothing uses them
+        store = getattr(bpy.data, kind)
+        for item in [item for item in store if item.name not in existing[kind] and not item.users]:
+            store.remove(item)
+    for obj in window.view_layer.objects:
+        obj.select_set(obj.name in selected, view_layer=window.view_layer)
+    window.view_layer.objects.active = window.view_layer.objects.get(active) if active else None
+    queries.invalidate()
+
+
+BODY_ROLES = ["Hips", "Spine", "Chest", "Neck", "Head", "Root"] + [
+    side + part for side in ("Left", "Right")
+    for part in ("Shoulder", "UpperArm", "LowerArm", "Hand", "UpperLeg", "LowerLeg", "Foot", "Toes")]
+
+
+def body_pose_effects():
+    """body_pose (a wrapped kind) in a program: the pose staged is the pose committed (every bone's channels), it
+    reaches what it declared (the hand on its target, the planted feet where they were), one Undo puts the rig back
+    and Redo re-applies it (orchestrator 12-04: no committed-state case covered it)."""
+    from mathutils import Vector
+    from qa_humanoid import humanoid
+    from angelo_agent import wrapped_op_seal
+    wrapped_kinds_ready()
+    check('body_pose_operator_sealed', 'angelo.pose_body' in wrapped_op_seal.sealed())
+    names = {role: 'cbp_' + role for role in BODY_ROLES}
+    rig = humanoid('Commit body rig', names, 1.8, 0, clavicles=True, root=True)
+    bpy.context.view_layer.update()
+    queries.invalidate()
+    world = rig.matrix_world
+    aim = world @ rig.pose.bones[names['RightHand']].head + Vector((0.05, -0.2, 0.15))
+    feet = {side: (world @ rig.pose.bones[names[side + 'Foot']].head).copy() for side in ('Left', 'Right')}
+
+    def reached(obj):
+        bpy.context.view_layer.update()
+        hand = (obj.matrix_world @ obj.pose.bones[names['RightHand']].head - aim).length
+        planted = max((obj.matrix_world @ obj.pose.bones[names[side + 'Foot']].head - at).length
+                      for side, at in feet.items())
+        report.setdefault('details', {})['body_pose_reach'] = {'hand': round(hand, 5), 'feet': round(planted, 5)}
+        return hand < 0.01 * 1.8 and planted < 0.005 * 1.8
+    execute_case('body_pose', [op('body_pose', handle(rig), {'targets': ['RIGHT_HAND'], 'right_hand': list(aim)})],
+                 target=rig.name, writes=[rig], intended=reached)
 
 
 def node_edit_effects():
@@ -805,6 +1160,137 @@ def merged_track_effects():
         scene=True, file_fallback=True)
 
 
+def eased_at_5(location):
+    """X (subtracted, so negative) and Z both eased at frame 5 between keys at 1 and 20: X is -Z, Z above 0 and below
+    the linear 4/19."""
+    x, y, z = location
+    return abs(x + z) < 1e-4 and y == 0.0 and 0.0 < z < 4 / 19 - 0.01
+
+
+def anim_layer_effects():
+    """The anim_layer kind (doc/angelo/animation_layers.rst): a layer a program adds commits as it declared (its name,
+    mix mode, influence, keys, the active layer, what the stack plays); Merge All commits one layer playing what the
+    stack played; one Undo and one Redo each."""
+    window = bpy.context.window_manager.windows[0]
+    live = lambda: bpy.context.window_manager.windows[0].scene.objects['Cube']
+    source = cube()
+    source.animation_data_clear()
+    for frame, z in ((1, 0.0), (20, 1.0)):
+        source.location = (0.0, 0.0, z)
+        source.keyframe_insert('location', frame=frame)
+    window.scene.frame_set(1)
+    queries.invalidate()
+
+    def played_at(obj, frames):
+        """What ``obj`` plays at each frame (a float frame through its subframe), then back to frame 1."""
+        scene = bpy.context.window_manager.windows[0].scene
+        out = []
+        for frame in frames:
+            scene.frame_set(int(math.floor(frame)), subframe=frame - math.floor(frame))
+            out.append(tuple(round(v, 5) for v in obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).location))
+        scene.frame_set(1)   # Back to the frame the programs key at.
+        return out
+
+    def played(obj, frame):
+        return played_at(obj, [frame])[0]
+
+    def layer_state(obj):
+        """Every layer as a person edits it: name, mix mode, influence, mute, solo and each curve's keys, plus the
+        active layer (an Undo must bring all of it back, not only what plays). Stated limit: Bezier handle coordinates
+        are covered only through sampled playback (their types are compared)."""
+        action = obj.animation_data.action
+        slot = obj.animation_data.action_slot
+        layers = []
+        for layer in action.layers:
+            bag = layer.strips[0].channelbag(slot) if len(layer.strips) and slot is not None else None
+            curves = sorted((c.data_path, c.array_index,
+                             tuple((tuple(round(v, 6) for v in k.co), k.interpolation, k.handle_left_type,
+                                    k.handle_right_type) for k in c.keyframe_points))
+                            for c in (bag.fcurves if bag else ()))
+            layers.append((layer.name, layer.mix_mode, round(layer.influence, 6), layer.mute, layer.solo, curves))
+        return layers, action.layers.active.name if action.layers.active else None
+
+    base_names = [layer.name for layer in source.animation_data.action.layers]
+    base_state = layer_state(source)   # The existing layer as edited, before ADD: commit, Undo and Redo keep it.
+    # A mix mode other than ADD's default (Offset), so an adapter that dropped it fails: Subtract plays -X.
+    declared = {'operation': 'ADD', 'layer': 'Commit sway', 'mix_mode': 'SUBTRACT', 'influence': 0.5, 'keys': [
+        {'property': 'location', 'index': 0, 'frames': [{'frame': 1, 'value': 0.0}, {'frame': 20, 'value': 2.0}]}]}
+
+    def added():
+        action = live().animation_data.action
+        layer = action.layers.get('Commit sway')
+        if layer is None:
+            return False
+        slot = live().animation_data.action_slot
+        bag = layer.strips[0].channelbag(slot) if len(layer.strips) and slot is not None else None
+        # Exactly what was declared: one curve, location[0], with its two keys (nothing else committed).
+        keyed = sorted((c.data_path, c.array_index, tuple(tuple(k.co) for k in c.keyframe_points))
+                       for c in (bag.fcurves if bag else ()))
+        return (keyed == [('location', 0, ((1.0, 0.0), (20.0, 2.0)))]
+                # The existing layer exactly as it was (its X, Y and Z curves, keys and interpolation): base X is
+                # already keyed, so ADD writes no anchor there.
+                and layer_state(live())[0][:len(base_state[0])] == base_state[0]
+                and [item.name for item in action.layers] == base_names + ['Commit sway']
+                and action.layers.active.name == 'Commit sway' and layer.mix_mode == 'SUBTRACT'
+                and abs(layer.influence - 0.5) < 1e-6
+                # What the stack plays: the base's Z, and half the layer's X subtracted from the already-keyed base X
+                # (0), at the keys and between them. Both curves are two keys 19 frames apart with Blender's default
+                # easing (Bezier, auto-clamped: flat at both ends), the layer's 0 to 2 at half influence and the
+                # base's 0 to 1, so at frame 5 X plays minus Z's eased value, strictly between 0 and the linear 4/19
+                # (eased slower at the start); a linear or constant layer key, or a base Z that lost its easing,
+                # misses.
+                and played(live(), 20) == (-1.0, 0.0, 1.0) and played(live(), 1) == (0.0, 0.0, 0.0)
+                and eased_at_5(played(live(), 5)))
+
+    custom_case('anim_layer_add', [op('anim_layer', handle(cube()), declared)], added,
+                lambda: layer_state(live()) == base_state and played(live(), 20) == (0.0, 0.0, 1.0)
+                and 0.0 < played(live(), 5)[2] < 4 / 19 - 0.01, writes=[cube()])
+
+    anim_layers = __import__('angelo_agent.anim_layers', fromlist=['run'])
+    live_params = dict(declared, keys=[dict(declared['keys'][0], frames=[[1, 0.0], [20, 2.0]])])   # Operator shape.
+    anim_layers.run(bpy.context, cube(), live_params)   # The two-layer stack Merge All merges, live this time.
+    # A post-roll base X key past the scene's range (the bake interval ends at frame_end + 1), with a distinctive
+    # value: Merge All must keep it exactly, frame and value.
+    post_roll = (float(window.scene.frame_end + 50), 0.25)
+    merged = cube().animation_data.action
+    base_bag = merged.layers[0].strips[0].channelbag(cube().animation_data.action_slot)
+    base_bag.fcurves.find('location', index=0).keyframe_points.insert(*post_roll)
+    bpy.ops.ed.undo_push(message='Commit effect anim_layer stack')
+    queries.invalidate()
+    # Every whole frame Merge All bakes (with no frame_range, the scene's range and its margin: 0 to 251 for 1-250),
+    # so a wrong baked sample anywhere in it shows.
+    start, end = anim_layers.frame_range(window.scene, {})
+    frames = range(int(math.floor(start)), int(math.ceil(end)) + 1)
+    # The bake's frames themselves, from the scene's bounds (the doc's default: every whole frame from one before its
+    # start to one after its end), not from frame_range: X keyed at exactly those frames, and the base-only Y and Z
+    # curves kept as they were (only what the upper layer animates is baked).
+    expected_frames = [float(f) for f in range(window.scene.frame_start - 1, window.scene.frame_end + 2)]
+
+    def base_rows(obj):
+        layers, _active = layer_state(obj)
+        return [row for row in layers[0][5] if row[:2] in (('location', 1), ('location', 2))]
+    kept_rows = base_rows(cube())
+
+    def baked_exactly():
+        action = live().animation_data.action
+        slot = live().animation_data.action_slot
+        bag = action.layers[0].strips[0].channelbag(slot) if len(action.layers[0].strips) else None
+        x = bag.fcurves.find('location', index=0) if bag else None
+        keys = [tuple(k.co) for k in x.keyframe_points] if x else []
+        # The bake interval exactly, and the post-roll key past it kept, frame and value.
+        return [k[0] for k in keys] == expected_frames + [post_roll[0]] and keys[-1] == post_roll and \
+            base_rows(live()) == kept_rows
+
+    def plays(expected):
+        return all(max(abs(a - b) for a, b in zip(got, want)) < 1e-4
+                   for got, want in zip(played_at(live(), frames), expected))
+    stack = played_at(cube(), frames)
+    before = layer_state(cube())
+    custom_case('anim_layer_merge_all', [op('anim_layer', handle(cube()), {'operation': 'FLATTEN'})],
+                lambda: len(live().animation_data.action.layers) == 1 and baked_exactly() and plays(stack),
+                lambda: layer_state(live()) == before and plays(stack), writes=[cube()])
+
+
 def curve_moves_never_roll_back():
     """Regression: with the window's active depsgraph, moving a curve, lattice or text after an Undo,
     or while disabled or hidden, rolled back on stale cached bounds. Each commits and is checked live."""
@@ -853,6 +1339,117 @@ def curve_moves_never_roll_back():
     check('curve_lattice_and_text_moves_commit_with_the_active_depsgraph', all(outcomes.values()))
 
 
+def settings_refuse_outside_object_mode():
+    from angelo_agent import live_checks
+
+    window = bpy.context.window
+    scene = window.scene
+    active = window.view_layer.objects.active
+    bpy.ops.mesh.primitive_cube_add()
+    obj = window.view_layer.objects.active
+    mesh = obj.data
+    baseline = scene.render.resolution_percentage
+    window.view_layer.objects.active = obj
+    try:
+        for mode in ('EDIT', 'SCULPT', 'TEXTURE_PAINT', 'VERTEX_PAINT', 'WEIGHT_PAINT'):
+            observed = scene_settings.execute(window, {})
+            entry = {key: observed[key] for key in ('handle', 'revision')}
+            arguments = args_for(window, [op('property_set', entry['handle'], {
+                'values': {'render.resolution_percentage': 72 if baseline != 72 else 73}})])
+            arguments['write_set'] = [entry]
+            job = native.begin(window, 'angelo_scene_program', arguments)
+            try:
+                check(mode + '_settings_job_ready', settle(job).get('ready_to_commit'))
+                check(mode + '_entered', 'FINISHED' in bpy.ops.object.mode_set(mode=mode) and obj.mode == mode)
+                with patch.object(live_checks, 'verify_live') as verify:
+                    result = checked_settings_commit(job)
+                check(mode + '_settings_commit_refuses_before_live_write',
+                      result.get('error_code') == 'UNSUPPORTED' and 'Object or Pose Mode' in result.get('error', '')
+                      and result.get('scene_changed') is False and result.get('partial_changes_possible') is False
+                      and scene.render.resolution_percentage == baseline and not verify.called and no_stages())
+            finally:
+                if obj.mode != 'OBJECT':
+                    bpy.ops.object.mode_set(mode='OBJECT')
+                job.cancel()
+    finally:
+        window.view_layer.objects.active = active
+        bpy.data.objects.remove(obj, do_unlink=True)
+        bpy.data.meshes.remove(mesh)
+
+
+def anime_effects():
+    """Every anime_* kind commits what its program declared, through the same commit/Undo/Redo harness (2.3.0: the
+    coverage check named all twelve as uncovered). Character parts are made on a base made in the same program."""
+    wrapped_kinds_ready()
+    window = bpy.context.window_manager.windows[0]
+    live = lambda: bpy.context.window_manager.windows[0].scene.objects
+    scene = lambda: scene_settings.execute(bpy.context.window_manager.windows[0], {})['handle']
+    base = op('anime_character_base', None, {'name': 'QA Anime Base', 'alias': 'qab', 'subdiv_levels': 0})
+
+    def made(*names):
+        return lambda: all(name in live() for name in names)
+
+    def gone(*names):
+        return lambda: not any(name in live() for name in names)
+
+    custom_case('anime_character_base', [base], lambda: 'QA Anime Base' in live() and live()['QA Anime Base'].type == 'MESH',
+                gone('QA Anime Base'), scene=True)
+    custom_case('anime_eye_kit', [base, op('anime_eye_kit', '$qab', {'name_prefix': 'QA Eyes', 'alias': 'qae'})],
+                lambda: 'QA Anime Base' in live() and any(obj.name.startswith('QA Eyes') for obj in live()),
+                lambda: not any(obj.name.startswith('QA Eyes') for obj in live()) and 'QA Anime Base' not in live(),
+                scene=True)
+    custom_case('anime_hair_style', [base, op('anime_hair_style', '$qab', {'name': 'QA Hair', 'alias': 'qah', 'seed': 7})],
+                made('QA Anime Base', 'QA Hair'), gone('QA Anime Base', 'QA Hair'), scene=True)
+    custom_case('anime_garment_fit', [base, op('anime_garment_fit', '$qab', {'garment_preset': 'TUNIC_TOP',
+                                                                             'name': 'QA Top', 'alias': 'qat'})],
+                made('QA Anime Base', 'QA Top'), gone('QA Anime Base', 'QA Top'), scene=True)
+
+    def shadowed():
+        body = live().get('QA Anime Base')
+        return body is not None and any(
+            slot.material is not None and slot.material.name.endswith('_FaceSDF')
+            and slot.material.node_tree is not None
+            and slot.material.node_tree.nodes.get('AnimeFaceSDF') is not None
+            for slot in body.material_slots)
+    custom_case('anime_face_sdf_shader', [
+        base, op('light_create', None, {'name': 'QA Anime Sun', 'alias': 'qas', 'settings': {'light_type': 'SUN'},
+                                        'location': [2.0, -3.0, 3.0], 'look_at': [0.0, 0.0, 1.4]}),
+        op('anime_face_sdf_shader', '$qab', {'light_target': '$qas', 'sdf_resolution': 128})],
+        shadowed, gone('QA Anime Base', 'QA Anime Sun'), scene=True, file_fallback=True)
+    custom_case('anime_character_check', [base, op('anime_character_check', '$qab', {})],
+                made('QA Anime Base'), gone('QA Anime Base'), scene=True)
+    custom_case('anime_hair_strand', [op('anime_hair_strand', None, {'name': 'QA Strand', 'alias': 'qastr'})],
+                made('QA Strand'), gone('QA Strand'), scene=True)
+
+    source = cube()
+    slots = len(source.material_slots)
+    custom_case('anime_cel_shader', [op('anime_cel_shader', handle(source), {'base_color': [0.3, 0.5, 0.8, 1.0],
+                                                                              'material_name': 'QA Cel'})],
+                lambda: any(slot.material is not None and slot.material.name.startswith('QA Cel')
+                            for slot in live()['Cube'].material_slots),
+                lambda: len(live()['Cube'].material_slots) == slots
+                and not any(slot.material is not None and slot.material.name.startswith('QA Cel')
+                            for slot in live()['Cube'].material_slots), writes=[source])
+    source = cube()
+    custom_case('anime_outline', [op('anime_outline', handle(source), {'modifier_name': 'QA Outline'})],
+                lambda: live()['Cube'].modifiers.get('QA Outline') is not None,
+                lambda: live()['Cube'].modifiers.get('QA Outline') is None, writes=[source])
+    source = cube()
+    custom_case('anime_face_normals', [op('anime_face_normals', handle(source), {'apply': False})],
+                lambda: any(mod.type == 'DATA_TRANSFER' for mod in live()['Cube'].modifiers)
+                or live()['Cube'].data.has_custom_normals,
+                lambda: not any(mod.type == 'DATA_TRANSFER' for mod in live()['Cube'].modifiers)
+                and not live()['Cube'].data.has_custom_normals, writes=[source])
+    source = cube()
+    custom_case('anime_lineart', [op('anime_lineart', handle(source), {'name': 'QA Line Art', 'alias': 'qala'})],
+                made('QA Line Art'), gone('QA Line Art'), writes=[source], scene=True)
+    before = bpy.context.window_manager.windows[0].scene.view_settings.view_transform
+    other = 'Standard' if before != 'Standard' else 'AgX'
+    custom_case('anime_lighting', [op('anime_lighting', scene(), {'view_transform': other})],
+                lambda: bpy.context.window_manager.windows[0].scene.view_settings.view_transform == other,
+                lambda: bpy.context.window_manager.windows[0].scene.view_settings.view_transform == before, scene=True)
+
+
 def run():
     try:
         native.register(); bpy.utils.register_class(EffectCommit)
@@ -868,8 +1465,15 @@ def run():
             native_coverage_effects()
             animation_editing_effects()
             merged_track_effects()
+            anim_layer_effects()
             curve_moves_never_roll_back()
-        check('every_current_closed_kind_has_committed_state_coverage', seen == set(OPERATION_SCHEMAS))
+            hand_grab_prop_effects()
+            waves_cases.run(SimpleNamespace(**globals()))   # This script's own helpers (not sys.modules' __main__).
+            anime_effects()
+            body_pose_effects()
+            settings_refuse_outside_object_mode()
+        check('every_current_closed_kind_has_committed_state_coverage', seen == set(OPERATION_SCHEMAS),
+              {'missing': sorted(set(OPERATION_SCHEMAS) - seen), 'unknown': sorted(seen - set(OPERATION_SCHEMAS))})
         report['success'] = True
     except Exception:
         report.update(success=False, error=traceback.format_exc())

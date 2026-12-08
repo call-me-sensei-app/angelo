@@ -31,7 +31,11 @@ bool mark_id(ID *id);
  *
  * The preview image might be generated using a background thread.
  */
-void generate_preview(const bContext *C, ID *id);
+/**
+ * Angelo: false when the request's handlers or drivers freed \a id or its preview (#ui::icon_render_id):
+ * \a id must be found again before it is used.
+ */
+bool generate_preview(const bContext *C, ID *id);
 
 /**
  * Remove the asset metadata, turning the ID into a "normal" ID.

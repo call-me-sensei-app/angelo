@@ -91,11 +91,12 @@ class AccountCase(unittest.TestCase):
         self.addCleanup(managed_policy.reset)
 
     def account(self, vault=None, transport=http_transport, memory_only=False, grant_vault=None, lock_timeout=5,
-                record=False):
+                record=False, access_vault=None):
         """``record``: share the sign-in record in the test folder, as Angelo's processes do (team_refresh_marks)."""
         vault = None if memory_only else (self.vault if vault is None else vault)
         extra = {"record_directory": self.folder.name} if record else {}
-        account = TeamAccount(self.console.url, vault=vault, grant_vault=grant_vault, transport=transport,
+        account = TeamAccount(self.console.url, vault=vault, grant_vault=grant_vault, access_vault=access_vault,
+                              transport=transport,
                               process_lock=team_lock.factory(self.folder.name, lock_timeout),
                               clock=self.clock.time, monotonic=self.clock.monotonic, policy=lambda: self.policy,
                               **extra)
@@ -108,7 +109,7 @@ class AccountCase(unittest.TestCase):
         Windows refuses to delete (WinError 32) and POSIX reports as "Directory not empty" on a loaded machine."""
         account.close()
         self.assertTrue(account.join(CAP_S), "a team account thread outlived its test")
-        refresh = sys.modules.get("angelo_agent.team_account_refresh")
+        refresh = sys.modules.get("angelo_agent.team_account_handoff")
         if refresh is not None:  # A token a closed account handed off keeps a lock file open in the folder.
             with refresh._handoff_lock:
                 entries = list(refresh._handoff.values())
@@ -514,7 +515,8 @@ class OrganizationPolicyTests(AccountCase):
         self.sign_in(account)
         self.assertEqual(account.view().org_policy, {"allowPersonalConnections": False, "allowLocalCliAccess": True,
                                                      "allowVoice": False, "allowCollaborators": True,
-                                                     "adminContact": "it@northwind.example"})
+                                                     "allowExternalApps": True, "allowExternalAppSteering": True,
+                                                     "allowAddOnServers": True, "adminContact": "it@northwind.example"})
         org = OrganizationPolicy(account, self.folder.name)
         managed_policy.set_organization_source(org.current)
         policy = managed_policy.current()
@@ -567,12 +569,12 @@ class OrganizationPolicyTests(AccountCase):
 
 class SharedGrantKeyTests(AccountCase):
     def test_windows_share_one_key_and_a_refused_key_is_replaced(self):
-        shared = FakeVault()
-        first = self.account(grant_vault=shared)
+        shared = FakeVault()   # Windows share the store item of their sign-in (``team_grants``: one per sign-in id),
+        first = self.account(grant_vault=shared, record=True)   # and the record that names the sign-in.
         self.sign_in(first)
         first.tick(idle=True)
         wait_for(lambda: first.grant_key())
-        second = self.account(grant_vault=shared)
+        second = self.account(grant_vault=shared, record=True)
         self.assertTrue(second.restore())
         wait_for(lambda: second.view().signed_in and second.view().providers is not None)
         second.tick(idle=True)
@@ -596,12 +598,14 @@ class SharedGrantKeyTests(AccountCase):
 
     def test_sign_out_erases_the_shared_key(self):
         shared = FakeVault()
-        account = self.account(grant_vault=shared)
+        account = self.account(grant_vault=shared, record=True)
         self.sign_in(account)
         account.tick(idle=True)
         wait_for(lambda: account.grant_key())
+        self.assertEqual([item.token is not None for item in shared.items.values()], [True], "its own item")
         account.sign_out()
-        wait_for(lambda: shared.token is None)
+        wait_for(lambda: all(item.token is None for item in shared.items.values()))
+        self.assertIsNone(shared.token)
 
 
 _CHILD = """
@@ -799,6 +803,7 @@ class TokenVaultTests(unittest.TestCase):
             vault.read()
         self.assertEqual(caught.exception.kind, "timeout")
         release.set()
+        wait_for(lambda: not team_token_store._stalled())   # Calls wait for the hung one to return, then go on.
 
         class Unavailable(self.Backend):
             def probe(self):
@@ -823,6 +828,50 @@ class TokenVaultTests(unittest.TestCase):
         vault.write("rt_secret")
         self.assertTrue(vault.delete())
         self.assertIsNone(vault.read(), "an erased item reads as absent")
+
+    def test_mutation_certainty_for_queued_timeout_hung_write_and_readback_error(self):
+        # 1. Queued write cancelled before dispatch while STORE_CALLS is held -> MUTATION_NONE.
+        backend = self.Backend()
+        vault = team_token_store.TokenVault(backend, "https://console.angelo.studio", "p", timeout=0.1)
+        with key_store.STORE_CALLS:
+            with self.assertRaises(KeyStoreError) as caught:
+                vault.write("rt_queued")
+        self.assertEqual((caught.exception.kind, caught.exception.mutated), ("timeout", key_store.MUTATION_NONE))
+        self.assertEqual(vault.settle(), [])
+        self.assertFalse(team_token_store.mutations_running())
+        self.assertEqual(backend.calls, [], "a cancelled queued write never reached the backend")
+
+        # 2. Write hung after dispatch -> MUTATION_MAYBE and tracked as unsettled until it finishes.
+        entered, release = threading.Event(), threading.Event()
+
+        class HungWrite(self.Backend):
+            def write(self, account, secret, label, interactive=False):
+                entered.set()
+                release.wait(CAP_S)
+                return True
+
+        hung_vault = team_token_store.TokenVault(HungWrite(), "https://console.angelo.studio", "p", timeout=0.1)
+        self.addCleanup(release.set)
+        with self.assertRaises(KeyStoreError) as caught:
+            hung_vault.write("rt_hung")
+        self.assertTrue(entered.is_set())
+        self.assertEqual((caught.exception.kind, caught.exception.mutated), ("timeout", key_store.MUTATION_MAYBE))
+        self.assertTrue(hung_vault.settle())
+        self.assertTrue(team_token_store.mutations_running())
+        release.set()
+        wait_for(lambda: not hung_vault.settle() and not team_token_store.mutations_running()
+                 and not team_token_store._stalled())
+
+        # 3. Post-write read-back failure carrying MUTATION_CONFIRMED -> StoredSignIn preserves confirmed save.
+        class ReadBackFailed(self.Backend):
+            def write(self, account, secret, label, interactive=False):
+                self.items[(self.service, account)] = secret
+                raise KeyStoreError("failed", "readback error", mutated=key_store.MUTATION_CONFIRMED)
+
+        stored = team_token_store.StoredSignIn(
+            team_token_store.TokenVault(ReadBackFailed(), "https://console.angelo.studio", "p"))
+        self.assertEqual(stored.write("rt_saved"), ("unreadable", ""))
+        self.assertEqual(stored.last_mutation, key_store.MUTATION_CONFIRMED)
 
 
 if __name__ == "__main__":

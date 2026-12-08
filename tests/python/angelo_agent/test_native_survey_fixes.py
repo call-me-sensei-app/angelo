@@ -193,7 +193,9 @@ class TopologyBudgetTests(unittest.TestCase):
                 self.assertGreaterEqual(self.budget.bevel_factor(segments, True), (2 * segments + 1) * (segments + 1))
                 self.assertLess(self.budget.bevel_factor(segments, True), 8 * (segments + 1) ** 2)
         mitered = NS(type="BEVEL", segments=3, miter_outer="MITER_ARC", miter_inner="MITER_SHARP")
-        self.assertEqual(self.bound(_mesh(8, 12, 6, 24, [mitered])), 24 * 36)
+        # The derived arc/patch ceiling 3(s+1)^2 + 4 (collider reviews 2026-12-05: 2(s+1)^2 + 4 fell below the
+        # kernel's growth from 6 segments): 52 at 3 segments.
+        self.assertEqual(self.bound(_mesh(8, 12, 6, 24, [mitered])), 24 * 52)
         self.assertEqual(self.bound(_mesh(8, 12, 6, 24), {"type": "BEVEL", "settings": {"segments": 3}}), 24 * 20)
 
     def test_loops_count_when_ngons_dominate(self):

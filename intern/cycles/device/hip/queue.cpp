@@ -10,6 +10,9 @@
 #  include "device/hip/graphics_interop.h"
 #  include "device/hip/kernel.h"
 
+#  include "kernel/device/gpu/block_sizes.h"
+#  include "util/debug.h"
+
 CCL_NAMESPACE_BEGIN
 
 /* HIPDeviceQueue */
@@ -45,6 +48,23 @@ ConcurrentStatesParams HIPDeviceQueue::concurrent_states_params() const
 void HIPDeviceQueue::get_memory_info(size_t &total, size_t &free) const
 {
   hip_device_->get_device_memory_info(total, free);
+}
+
+int HIPDeviceQueue::num_sort_partitions(int max_num_paths, uint max_scene_shaders) const
+{
+  /* Sort partitioning becomes less effective when more shaders are in the wavefront. Also need to
+   * ensure the amount of shared memory required is within the limit. */
+  if (max_scene_shaders < min(300, hip_device_->max_shared_mem_bytes / (int)sizeof(int))) {
+    return max(max_num_paths / 65536, 1);
+  }
+  else {
+    return 1;
+  }
+}
+
+bool HIPDeviceQueue::supports_local_atomic_sort() const
+{
+  return DebugFlags().hip.use_local_atomic_sort && hip_device_->max_shared_mem_bytes > 0;
 }
 
 void HIPDeviceQueue::init_execution()
@@ -85,9 +105,7 @@ bool HIPDeviceQueue::enqueue(DeviceKernel kernel,
 
   /* Compute kernel launch parameters. */
   const HIPDeviceKernel &hip_kernel = hip_device_->kernels.get(kernel);
-  const int num_threads_per_block = hip_kernel.num_threads_per_block;
-  const int num_blocks = divide_up(work_size, num_threads_per_block);
-
+  int num_threads_per_block = hip_kernel.num_threads_per_block;
   int shared_mem_bytes = 0;
 
   switch (kernel) {
@@ -99,12 +117,21 @@ bool HIPDeviceQueue::enqueue(DeviceKernel kernel,
     case DEVICE_KERNEL_INTEGRATOR_COMPACT_PATHS_ARRAY:
     case DEVICE_KERNEL_INTEGRATOR_TERMINATED_SHADOW_PATHS_ARRAY:
     case DEVICE_KERNEL_INTEGRATOR_COMPACT_SHADOW_PATHS_ARRAY:
-      /* See parall_active_index.h for why this amount of shared memory is needed. */
+      /* See parallel_active_index.h for why this amount of shared memory is needed. */
       shared_mem_bytes = (num_threads_per_block + 1) * sizeof(int);
       break;
+
+    case DEVICE_KERNEL_INTEGRATOR_SORT_BUCKET_PASS:
+    case DEVICE_KERNEL_INTEGRATOR_SORT_WRITE_PASS:
+      num_threads_per_block = GPU_PARALLEL_SORT_BLOCK_SIZE;
+      shared_mem_bytes = hip_device_->scene_max_shaders_ * sizeof(int);
+      break;
+
     default:
       break;
   }
+
+  const int num_blocks = divide_up(work_size, num_threads_per_block);
 
   /* Launch kernel. */
   assert_success(hipModuleLaunchKernel(hip_kernel.function,

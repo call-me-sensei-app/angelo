@@ -1871,17 +1871,20 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
        * reliable if they differ between instances. But the OptiX visibility mask can only contain
        * 8 bits, so have to trade-off here and select just a few important ones.
        */
-      instance.visibilityMask = ob->visibility_for_tracing() & 0xFF;
+      const uint32_t low_visibility_mask = ob->visibility_for_tracing() & 0xFF;
+      instance.visibilityMask = low_visibility_mask;
 
       /* Have to have at least one bit in the mask, or else instance would always be culled. */
       if (0 == instance.visibilityMask) {
         instance.visibilityMask = 0xFF;
       }
 
+      bool is_custom_primitive = false;
       if (ob->get_geometry()->is_hair()) {
         const Hair *hair = static_cast<const Hair *>(ob->get_geometry());
         if (hair->curve_shape == CURVE_RIBBON) {
           instance.sbtOffset = PG_HITD_CURVE_RIBBON - PG_HITD;
+          is_custom_primitive = true;
 
           /* Also skip curve ribbons in local trace calls. */
           instance.visibilityMask |= 4;
@@ -1902,18 +1905,22 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
       else if (ob->get_geometry()->is_pointcloud()) {
         /* Use the hit group that has an intersection program for point clouds. */
         instance.sbtOffset = PG_HITD_POINTCLOUD - PG_HITD;
+        is_custom_primitive = true;
 
         /* Also skip point clouds in local trace calls. */
         instance.visibilityMask |= 4;
       }
       {
-        /* Can disable __anyhit__kernel_optix_visibility_test by default (except for thick curves,
-         * since it needs to filter out end-caps there).
+        /* Disable __anyhit__kernel_optix_visibility_test when the 8-bit hardware visibility mask
+         * is exact (or for custom primitives whose intersection program already filters
+         * visibility). Instances whose visibility only lives in high bits (> 0xFF) were broadened
+         * to 0xFF above and must keep any-hit enabled when rays run without ENFORCE_ANYHIT.
          *
-         * It is enabled where necessary (visibility mask exceeds 8 bits or the other any-hit
-         * programs like __anyhit__kernel_optix_shadow_all_hit) via OPTIX_RAY_FLAG_ENFORCE_ANYHIT.
-         */
-        instance.flags = OPTIX_INSTANCE_FLAG_DISABLE_ANYHIT;
+         * Rays requiring self-intersection skip, high-bit visibility, shadow-linking, or
+         * shadow-all/local/volume filtering enable any-hit via OPTIX_RAY_FLAG_ENFORCE_ANYHIT. */
+        instance.flags = (low_visibility_mask != 0 || is_custom_primitive) ?
+                             OPTIX_INSTANCE_FLAG_DISABLE_ANYHIT :
+                             OPTIX_INSTANCE_FLAG_NONE;
       }
 
       /* Insert motion traversable if object has motion. */

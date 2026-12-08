@@ -150,7 +150,7 @@ def init_vnodes(gltf):
     # Create needed scenes
     for idx_scene, scene in enumerate(gltf.data.scenes or []):
         # Create a new scene for all not default scenes
-        if idx_scene != (gltf.data.scene or 0):
+        if idx_scene != (gltf.data.scene or 0) and not gltf.import_settings.get('angelo_one_file'):
             new_scene = bpy.data.scenes.new(name=scene.name or "Scene %d" % idx_scene)
             gltf.blender_scenes[idx_scene] = new_scene
         else:

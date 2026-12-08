@@ -21,6 +21,14 @@ from .refusal_codes import RefusalError
 
 FOCUS_VARIABLE = "d"   # The breathing driver's variable: the camera's focus distance in scene units.
 ORDER = ("lens", "vignette", "glare", "halation", "film", "grain")
+# Film contrast is a power curve about scene-linear middle grey (``film_curve``): middle grey stays put and no value
+# turns negative, so a dark shot keeps its colour at any contrast.
+MIDDLE_GREY = 0.18
+MIN_FILM_POWER = 1e-3       # Contrast -1 flattens the frame to middle grey; the power never reaches zero.
+# White balance is colour management's: the temperature named is the light that renders neutral, so a setting above
+# Blender's 6,500 K warms the picture and one below cools it (measured: a 6,500 K sun's red/blue goes 1.00 -> 1.25 at
+# 11,000 K and 0.59 at 3,300 K). A photographer's "shade" balance on a daylit subject is the warm one.
+NEUTRAL_WHITE = 6500.0
 # Each stage's values: (lowest, highest, default). A stage a look leaves out is not built.
 STAGES = {
     "lens": {"distortion": (-0.3, 0.3, 0.0), "dispersion": (0.0, 0.1, 0.0)},
@@ -40,12 +48,12 @@ PRESETS = {
     "VINTAGE": {"camera": {"aperture_blades": 6, "breathing": 0.15},
                 "stages": {"lens": {"distortion": -0.03, "dispersion": 0.015}, "vignette": {"mechanical": 0.3},
                            "glare": {"bloom": 0.35, "threshold": 0.8}, "halation": {"amount": 0.25},
-                           "film": {"contrast": -0.1, "saturation": 0.85, "fade": 0.05, "temperature": 5600.0},
+                           "film": {"contrast": -0.1, "saturation": 0.85, "fade": 0.05, "temperature": 7700.0},
                            "grain": {"amount": 0.06}}},
     "ANAMORPHIC": {"camera": {"aperture_ratio": 2.0, "aperture_blades": 0, "breathing": 0.1},
                    "stages": {"lens": {"distortion": -0.05, "dispersion": 0.02}, "vignette": {"mechanical": 0.2},
                               "glare": {"streaks": 0.6, "bloom": 0.2, "threshold": 1.2},
-                              "film": {"contrast": 0.1, "temperature": 6000.0}, "grain": {"amount": 0.03}}},
+                              "film": {"contrast": 0.1, "temperature": 7100.0}, "grain": {"amount": 0.03}}},
     "DOCUMENTARY": {"camera": {"breathing": 0.2},
                     "stages": {"vignette": {"mechanical": 0.15}, "halation": {"amount": 0.1},
                                "film": {"contrast": 0.15, "saturation": 0.9},
@@ -53,7 +61,7 @@ PRESETS = {
     "WARM_PORTRAIT": {"camera": {"aperture_blades": 9},
                       "stages": {"vignette": {"mechanical": 0.15}, "glare": {"bloom": 0.2, "threshold": 1.0},
                                  "halation": {"amount": 0.15},
-                                 "film": {"temperature": 5200.0, "contrast": -0.05, "saturation": 0.95,
+                                 "film": {"temperature": 8700.0, "contrast": -0.05, "saturation": 0.95,
                                           "fade": 0.03},
                                  "grain": {"amount": 0.04, "size": 0.0008}}},
     "BLEACH_BYPASS": {"stages": {"vignette": {"mechanical": 0.2},
@@ -91,7 +99,12 @@ def breathing_expression(focal_mm, breathing, mm_per_unit):
     """``breathing_lens`` as a driver expression Blender evaluates without Python (simple expressions: arithmetic
     and its built-in functions), with the focus distance in scene units as ``FOCUS_VARIABLE``."""
     f, k, unit = _decimal(focal_mm), _decimal(breathing), _decimal(mm_per_unit)
-    return "%s * (1 + %s * %s / clamp(%s * %s - %s, 1, 1000000000000))" % (f, k, f, FOCUS_VARIABLE, unit, f)
+    return BREATHING_FORM % (f, k, f, FOCUS_VARIABLE, unit, f)
+
+
+# The breathing driver's expression: focal length, coefficient, focal length, FOCUS_VARIABLE, millimetres per scene
+# unit, focal length (``look_system`` also reads it to recognise the driver it made).
+BREATHING_FORM = "%s * (1 + %s * %s / clamp(%s * %s - %s, 1, 1000000000000))"
 
 
 def _decimal(value):
@@ -145,6 +158,18 @@ def exposure_stops(exposure, camera_f_stop):
         if key not in exposure:
             raise _error("exposure needs %s (f_stop, shutter in seconds, iso)" % key)
     return stops(_setting(exposure["reference"], "reference"), _setting(exposure["setting"], "setting", camera_f_stop))
+
+
+def film_curve(value, exposure, contrast):
+    """What the film stage does to one scene-linear channel ``value``: ``exposure`` stops, then contrast as a power
+    about middle grey, ``g * (v / g) ** (1 + contrast)``."""
+    exposed = max(value, 0.0) * 2.0 ** exposure
+    return MIDDLE_GREY * (exposed / MIDDLE_GREY) ** max(1.0 + contrast, MIN_FILM_POWER)
+
+
+def white_balance_warms(temperature):
+    """True when colour management's white balance at ``temperature`` warms a neutral picture."""
+    return temperature > NEUTRAL_WHITE
 
 
 def grain_pixels(size, height_px):

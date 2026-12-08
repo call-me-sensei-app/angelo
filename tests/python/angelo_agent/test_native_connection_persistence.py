@@ -218,6 +218,68 @@ class PersistentConnectionsTests(unittest.TestCase):
             store.path.write_text(json.dumps(data))
             self.assertIn(account["id"], ConnectionStore(root).records)
 
+    def test_mkstemp_enospc_rolls_back_in_memory_add_so_store_stays_unmodified(self):
+        """MUST 2: an early pre-commit OSError (full volume on mkstemp) rolls back self.records, active, and
+        ignored_native_modes instead of leaving an uncommitted record in memory."""
+        import errno
+        with tempfile.TemporaryDirectory() as root:
+            store = ConnectionStore(root)
+            store.dismiss_native("codex_subscription")
+            with patch.object(connections.tempfile, "mkstemp",
+                              side_effect=OSError(errno.ENOSPC, "No space left on device")):
+                with self.assertRaises(OSError) as caught:
+                    store.add("OPENAI", "SUBSCRIPTION", "Retryable", reuse_native=True)
+            self.assertEqual(caught.exception.errno, errno.ENOSPC)
+            self.assertEqual(store.records, {})
+            self.assertIsNone(store.active)
+            self.assertEqual(store.ignored_native_modes, {"codex_subscription"})
+            self.assertEqual(ConnectionStore(root).records, {})
+            committed = store.add("OPENAI", "API_KEY", "After Space Freed")
+            self.assertEqual(set(ConnectionStore(root).records), {committed["id"]})
+
+    def test_capture_added_reports_only_this_calls_committed_id_despite_concurrent_add(self):
+        """SHOULD 1: capture_added reports only the exact ID committed by this process's add(), never another
+        process's concurrently written record and never an uncommitted record on failure."""
+        import errno
+        with tempfile.TemporaryDirectory() as root:
+            local, other = ConnectionStore(root), ConnectionStore(root)
+            external = other.add("ANTHROPIC", "API_KEY", "Other Window")
+            with patch.object(connections.tempfile, "mkstemp",
+                              side_effect=OSError(errno.ENOSPC, "No space left on device")):
+                with connections.capture_added() as failed:
+                    with self.assertRaises(OSError):
+                        local.add("OPENAI", "API_KEY", "Failed Local")
+            self.assertEqual(failed, [])
+            self.assertEqual(local.records, {})
+            with connections.capture_added() as added:
+                committed = local.add("OPENAI", "API_KEY", "Local Window")
+            self.assertEqual(added, [committed["id"]])
+            self.assertNotIn(external["id"], added)
+            self.assertEqual(set(local.records), {external["id"], committed["id"]})
+
+    def test_post_commit_lock_release_error_still_publishes_committed_id_and_keeps_record(self):
+        """r14 SHOULD 1: if metadata replacement and reload succeed and releasing the lock then raises,
+        capture_added() must already have published the exact committed ID and the record must stay intact."""
+        import errno
+        from contextlib import contextmanager
+        with tempfile.TemporaryDirectory() as root:
+            store = ConnectionStore(root)
+            real_lock = connections.metadata_lock
+
+            @contextmanager
+            def failing_release(directory, name="connections.lock"):
+                with real_lock(directory, name):
+                    yield
+                raise OSError(errno.EIO, "Simulated lock release error")
+
+            with patch.object(connections, "metadata_lock", failing_release):
+                with connections.capture_added() as added:
+                    with self.assertRaises(OSError):
+                        store.add("OPENAI", "API_KEY", "Committed Before Unlock Error")
+            self.assertEqual(len(added), 1, "committed ID must be published at the atomic replace boundary")
+            self.assertEqual(set(store.records), {added[0]}, "post-commit cleanup error must not roll back")
+            self.assertEqual(set(ConnectionStore(root).records), {added[0]})
+
 
 if __name__ == "__main__":
     unittest.main()

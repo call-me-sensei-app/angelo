@@ -45,8 +45,10 @@ class RigGroup(unittest.TestCase):
 
     def test_every_rigging_row_is_a_member_with_a_real_operator(self):
         rows = menu_rows("rigging_ops") + menu_rows("ik_controls")
-        self.assertEqual(len(rows), 6)
-        operators = idnames("rigging_ops") | idnames("ik_controls")
+        self.assertEqual(len(rows), 9)   # Rig from Markers, pose body, retarget, game rig, root motion, clips, twist
+        #                                  limits, IK controls, IK/FK.
+        operators = (idnames("rigging_ops") | idnames("ik_controls") | idnames("rig_auto_markers")
+                     | idnames("rig_twist_ui"))
         for feature_id, operator in rows:
             with self.subTest(feature_id):
                 self.assertEqual(cd.PARENTS.get(feature_id), cd.RIG_GROUP)

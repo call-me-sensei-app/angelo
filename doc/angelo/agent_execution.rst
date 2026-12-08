@@ -153,11 +153,14 @@ operator kept from an earlier read. It never counts Angelo's own operators, a
 modal Angelo itself started (``input_policy.angelo_started``: matched by
 identity and window, never by address alone), a render whose job has ended, or
 the operator a file browser is open for (choosing a file is no half-made edit).
+The Pixel Pencil's native stroke also counts while ``_angelo_texels.is_open()``
+reports it open. That check follows the writer's Undo step across windows and
+also covers an open stroke without a Python modal handler.
 A window or operator that cannot be read counts as an operation in progress for
 at most 10 s, each kind of error reported once in the console; after that
 Angelo reads again although a tool may still run there (a broken add-on must
-not hold Angelo forever). A readable window keeps holding meanwhile. A window
-manager without windows (background mode) has none. Why: a Python read of the
+not hold Angelo forever). A readable window keeps holding meanwhile. With no
+windows, an open native stroke can still hold. Why: a Python read of the
 edited object, or a whole-document snapshot, under a running edit can drop the
 person's edit (stock Blender 5.3.0: a ``bmesh.from_edit_mesh`` read during an
 edge crease lost the crease; with the gate an external app's read of that
@@ -468,7 +471,14 @@ Correction after a changed scene
 --------------------------------
 
 Refusal results carry a closed ``error_code`` (``refusal_codes.py``); error
-wording never grants retry authority. A failed program's result also names the
+wording never grants retry authority. ``RefusalError`` refuses a code outside
+``CODES`` with a ``ValueError``, so such a refusal would fail the operator or
+tool instead of reaching the person and the agent, and a result's unknown
+``error_code`` reads as ``UNKNOWN``, which holds the request (below):
+``test_native_refusal_code_literals.py`` scans the add-on's every literal code
+(each ``RefusalError`` subclass's ``code=``/``refusal_code=``, ``coded``, the
+``_REFUSAL_CODES`` tables and result dicts' ``"error_code"``) and fails on any
+outside ``CODES``, apart from the named host decisions it lists with their reasons. A failed program's result also names the
 operation that failed (``failed_operation``: its index and kind, only when the
 failure came from applying it, never from a check between operations) and, at a bound
 (``LIMIT_EXCEEDED``), what works instead (``instead``: the script route, or
@@ -521,10 +531,15 @@ It raises no barrier, so the model corrects the program as for any refusal. A
 parallel-edit worker's turn ended this way (2026-10-25: a material appended
 after a Boolean apply). A failure at bind, at commit, or one whose bound
 revisions do not read back keeps its code and the barrier. A material
-appended (slot -1) after an earlier operation changed its object's slots (a
-Boolean apply adds an empty slot for its operand) is refused before it runs
-(``VALIDATION``, naming that operation): the planner places the material from
-the slots it knew, and the native operation appends at the count it finds. A suspended stage records the
+appended (slot -1) after an earlier operation added only empty slots to its
+object (a Boolean apply adds one for an operand without materials) fills the
+slot the planner placed it in, as Blender's material picker fills an empty
+active slot (``program_material_slots.FILL``; a cut garden bed given its wood
+lost both recorded Opus 5.5 build-accuracy trials to the refusal, 2026-11-26).
+Where an earlier operation added a slot that holds a material, the appended
+material is still refused before it runs (``VALIDATION``, naming that
+operation): the planner places the material from the slots it knew, and the
+native operation would append past them. A suspended stage records the
 Geometry Nodes parameters only of the graphs its scene still uses, so a graph
 a program applied or removed does not fail that resume (for example a
 Geometry Nodes apply beside a World edit).
@@ -1197,6 +1212,37 @@ format and its recovery are in ``session_journal``.
   byte cannot be read through any other handle there, and a held lease must
   stay a file anyone can read and copy (Angelo's own carry-over from an earlier
   version's folder, a backup, Blender's copy of the previous settings).
+  A store's lease is given up when its writer goes, by count, once the
+  records it queued are written (a closed chat's at once, in
+  ``session_lease.release``; a dropped store's by one lease-closer thread, so a
+  finalizer never takes a lock or closes a file wherever it happens to run):
+  the owner check a background batch runs is
+  held weakly (``GuardedWriter.watch_owner``), the group-commit queue holds its
+  writer and store only while it has records queued or being written, and a
+  failed batch's stored error keeps no frames, so no reference cycle keeps a
+  dropped chat's lease open until a garbage collection (limits, where memory
+  runs out at a precise instant: a share a finalizer could not queue stays
+  held until the process exits, since the finalizer has already run and no
+  later collection gives it up; an error whose frames could not be cleared
+  keeps the writer, and so its lease, until a garbage collection frees it; a
+  move refuses meanwhile, ``session_lease.moving``). A folder of state
+  moves (``folder_moves.move_all``: the state and user-folder migrations;
+  ``version_carry_over``'s move, its relink twin included) only inside
+  ``session_lease.moving``: every record queued for a chat under it is written
+  first (it waits, the worker writes, one batch at a time; a queue is idle once
+  it has let a dropped store's writer go, its lease handed to the closer, and the
+  move then waits for the closer to finish), then the move goes only
+  if this process holds, and is opening, no lease there, and no lease is opened
+  or released until it ends. One still held is a live store's,
+  and its lease is never closed under it (another Angelo could take the chat
+  in the middle of a save): the move is refused (``EBUSY``), as it is when a
+  write is still going at its deadline; nothing moves, and the move is tried
+  again at the next launch. This covers this process's chat writes and leases;
+  a file another process, or a passing read of this one, has open refuses the
+  rename itself, which the move's own failure path reports and retries. On
+  Windows an open file refuses a rename of every folder it is in, so a lease a
+  reference cycle kept open stopped the carry-over from an earlier version
+  ("Access is denied", 2.3.0; ``test_native_journal_handle_release``).
   A worker
   Blender's store of a hosted chat takes no lease (its ownership is the
   hand-off's, contract C7). Where no lock can be had there is no lease and the
@@ -1205,7 +1251,29 @@ format and its recovery are in ``session_journal``.
   admission refused every call until Angelo was started again (the showcase's
   Godot session, 2026-11-14, after each save through the engine link).
   Limit: an Angelo started second keeps its view of the active chat until the
-  first one closes it or quits; it can start another chat.
+  first one closes it or quits; it can start another chat. Known limits:
+  (1) if a compacting close times out waiting for its background group-commit
+  flush, the process's lease on that chat is still released on close (present
+  at release; tracked for the next release); (2) a dropped store that some
+  other reference cycle still holds releases its lease when Python collects
+  it; the pre-rename migration sweep (``session_lease.release_for_migration``,
+  run once right before an actual startup folder rename without holding any
+  journal lock) collects first and closes only unowned leases, and a share a
+  finalizer queued for the closer then releases nothing (``_release_locked``
+  releases only the lock its share was taken on);
+  (3) the sweep needs lease acquisition for the migrating folders to be
+  quiescent while it runs: between the sweep dropping an unowned lease's
+  record and closing its descriptor, a new lease on the same file in this
+  process is refused as if another process held it (startup migrations run
+  before ``ui.register()`` with no chat open);
+  (4) at process exit a dropped store's lease share can be released (its
+  finalizer, then the closer) before the shutdown ``flush_all``, depending on
+  which exit hook registered first, so a chat's last background appends can
+  be written after its lease was given up;
+  (5) where memory runs out at a precise instant in an explicit close
+  (``session_lease.release``), a ``detach()`` that fails after unregistering
+  the finalizer leaves that share held until a later migration sweep or the
+  process exits.
   A background Angelo does not get that far by itself: the add-on is never
   started from saved preferences there (``angelo_background_addons``, asked by
   ``addon_utils._initialize_once`` and ``reset_all``), so a command-line render
@@ -1554,8 +1622,11 @@ is another window. Residue for 1.1 (a native per-window id): between two
 surveys, however far apart, a closed window replaced at its address on another
 workspace, or showing a screen at the closed screen's address or named as its
 maximized area, is not seen; the binding then reads that live window. A scene's is its ``session_uid`` (one per ID per
-process), a view layer's its scene's and its address among that scene's
-layers. Held this way: the executor (a script it runs may load), the program
+process). A view layer's identity combines its scene and a native session UID
+assigned to the layer's runtime at creation, duplication or decode. Undo that
+reuses the existing layer retains the UID. A reconstructed layer gets a new
+UID, including when its address is reused. Held this way: the executor
+(a script it runs may load), the program
 backend (read again at each poll's ``check_context``), a job and its setting
 overrides (a look's restore ends cleanly with its scene deleted, and its render
 slot always comes back), the team library's jobs and download completions, the
@@ -2074,9 +2145,32 @@ benchmark grader's rules: the World Output the renderer evaluates for the
 scene's engine, the nodes its Surface reaches through links the renderer
 follows, then the Sky Texture's type and sun elevation (``SKY``), or the flat
 Background colour and its colour family (``COLOR``), or the nodes that drive a
-colour the host does not evaluate (``NODES``), or ``NOTHING``. A cheap digest
-of the graph's structure and input values before and after the script decides
-whether it changed (``world_surface.fingerprint``). Every finished script's
+colour the host does not evaluate (``NODES``), or ``NOTHING``. A digest before
+and after the script decides whether it changed (``world_surface.fingerprint``):
+every node with every setting its type adds to the shared Node ones (read from
+its RNA, so a Mix's ``factor_mode`` or Clamp Result, a ramp's or curve's every
+point and an image count with no list of node types), every socket's
+availability and value as stored (a threshold makes the smallest change
+visible), every link with whether the renderer follows it (the traversal's own
+rule), and node groups' graphs (a custom group's inherited one too), each group
+once by identity; moving a node is not a change. The values are compared
+exactly, never hashed: Python's numeric hash equates distinct floats. Settings
+an add-on defines in Python are never read, a socket's value or one registered
+under Blender's own name included: their getters are add-on code, and the
+digest runs outside the script's Undo step. Which definition counts is the one
+Blender reads (the type's own before its bases'), so an add-on's property on a
+base type, such as ``NodeSocket.default_value`` or ``Node.clamp_result``, leaves
+a socket's own value and a node's own setting read. Stated limit: the World is
+read from Python with ordinary attribute reads, so add-on code can still run
+outside the script's Undo step when the World holds a node or socket of a class
+an add-on defines in Python: its constructor when it defines one, and any
+Python attribute or ``__getattribute__`` of that class, including one that
+shadows a name Blender defines (``type``, ``identifier``, ``mute``). What each
+type defines is kept per class from its first read, by any World, and read
+again whenever the runtime RNA declarations change
+(``_bpy._rna_declaration_generation``): a property an add-on registers,
+removes or replaces later, even keeping the count, is seen at the next read. A reader in C that never creates Python objects for such nodes is
+planned for the release after 2.2.0. Every finished script's
 result also carries ``api_notes`` when its code uses an older Blender name that
 the release renamed or removed (``script_api_notes.RENAMED``: ``'NISHITA'``,
 ``'BLENDER_EEVEE_NEXT'``, ``dust_density`` and an Action's ``fcurves``),
@@ -2091,9 +2185,11 @@ catch a script that uses an old name anyway. Of
 ``dust_density``; 9 raised and the rest failed silently or were guarded.
 Against the grader on 140 recorded final scenes of ten scenario groups, the
 host's reading agreed on all 81 skies (type and elevation) and all 55 flat
-colour families; 4 node-driven worlds are named, not evaluated. Cost, measured
-in stock Blender 5.2 at ``nice 19``: a World fingerprint takes about 10 µs for
-the default World and 0.5 ms for 42 nodes, twice per script; the notes parse
+colour families; 4 node-driven worlds are named, not evaluated. Cost, the
+median of 21 in ``test_blender_script_api_notes`` on the Linux CI VM: a World
+fingerprint takes about 0.05 ms for the default World, 2.4 ms for 305 nodes and
+12 ms for three nested groups of 50 nodes with a 1,000-point curve, twice per
+script; the notes parse
 only a script whose text has a listed name, about 3 ms for 6.6 KB. A typed
 ``world_configure`` and a World ``node_edit`` report the same ``shows`` for the
 staged World. ``test_native_world_surface.py`` and
@@ -2388,7 +2484,40 @@ RNA subtype creation uses the same guard around ``__init_subclass__`` callbacks.
 factory validates again before publication and after releasing former shared
 wrappers, so unregistering a class inside its constructor raises safely.
 Collection iteration also rejects a cursor retired or advanced reentrantly by
-a custom element constructor before advancing native storage.
+a custom element constructor before advancing native storage. An iterator
+watches what its next step reads: the collection's owner, the item under its
+cursor (an ID too), and the memory the native iterator reads to reach that
+item: a ListBase link or the slot of a pointer array it does not own
+(``CollectionPropertyIterator::storage``, kept by the shared ListBase and array
+helpers and by ``ActionGroup.channels``; ``RNA_property_collection_next``
+clears it before any other iterator's own step). It advances past an item
+before returning it, so applying or removing the returned item inside the loop
+(``modifier_apply``, ``remove()``) lets the loop go on as in stock. When only
+that memory was replaced (a layered Action's F-Curve, group or slot array that
+``remove()`` reallocates, ``mesh.materials.pop()``) and the cursor item lives,
+the iterator finds the cursor item again in the live collection by address and
+type and continues. An iterator that does not track its storage (a custom one,
+or one that walks its own snapshot: ``SequenceEditor.strips_all``,
+``Scene.objects``) can read items ahead that a removal frees together with the
+returned item (an effect strip with its input), so it also watches the returned
+item, and when that is freed it finds the cursor item again the same way. Such
+an iterator does not notice an item ahead of its cursor that the loop body
+removes on its own (``Scene.objects`` has already read the next link,
+``strips_all`` holds it in its snapshot), as in stock; removing the returned
+item, and anything removed with it, is covered. It
+raises ``ReferenceError`` instead of reading retired memory when the cursor
+item itself is gone (a removed modifier, ID, or a material whose slot survives
+it), is no longer in the collection (an unlinked object), or, for an ID, is
+there twice (a material in two slots: which one comes next is ambiguous). An
+iteration that has already ended reads nothing more, so its owner being freed
+afterwards (an Action group removed with its last F-Curve) leaves it ended, as
+in stock. Finding the cursor again walks the collection from its start and
+stops at the cursor; a loop that removes every item therefore finds it near the
+start each time, except for ID collections, where the whole collection is
+checked for a second copy. Stated limit: index-addressed collections whose
+``remove()`` retires the cursor slot, custom-property collections and
+``material_slots``, raise there where stock goes on with shifted indices
+(``test_blender_collection_iter_removal.py``).
 Freed built-in IDProperty wrappers reuse at most 64 objects per type, after
 their dependent links and watches are cleared. Live views never enter that
 cache, and module teardown disables and drains it.
@@ -2658,7 +2787,50 @@ What such a gate is for keeps its place:
   (``script_errors.SCRIPT_CORRECTIONS``,
   ``plan_recovery.FAILED_EDIT_CORRECTIONS``; rejected plans have
   ``plan_recovery.CLAUDE_PLAN_REJECTIONS``); a failed lookup's note comes
-  first, then the checks'.
+  first, then the checks'. Past its budget the host ends the request with one
+  notice (``plan_recovery.ended_row``, ``stopped_request``) that says it stopped
+  before it was finished and whether anything in it changed the scene (the
+  controller's ``_turn_mutated``): "nothing changed, nothing was built" in amber,
+  or, in coral, that what it changed earlier stays and Undo reverses it; the
+  failure's own text is under Details. The model's last words came before the
+  failure and can read as done (2026-11-26, Opus 5.5 build-accuracy garden bed).
+  That account is history: it reads the same wherever the notice sits in the
+  chat (``stopped_request.account``). Only its ways out depend on its place:
+  Try Again, Show What Changed and Undo These Changes are offered while it is
+  the chat's latest row (``stopped_request.ways_out``), since an older
+  request's snapshot would undo later work too; Copy Technical Details stays.
+  Its details list each failed check in the person's words, by what it
+  measured and about the object they know (``stopped_request.check_line``): a
+  cross-section as the cross-section (a right mesh off the plane fails it too),
+  a clearance as too close or overlapping, a link an unlink naming its source left
+  in a node graph as its owner's (a material's, a geometry modifier's, the World's
+  as the scene's; one without a source selector is checked as the graph and reads
+  as a material's, as before). A check whose own object is gone (``target_exists:
+  false`` in the receipt, apart from a missing shape key's ``exists``) or whose
+  comparison object is gone (a failed row's ``other``) names that object as
+  missing; a clearance of an object against itself is unconfirmed. Only failed
+  rows carry this wording's fields, so passing checks are attributed in receipts
+  and handoffs as before.
+  When the person's own Decline ended it (``stopped_request.decision``: the
+  result's ``DECLINED`` code, or the Decline's own text on results saved before
+  it), the chat's last row says so as theirs on every route (Claude's typed
+  plans, scripts and cube batches, Codex's typed plans:
+  ``stopped_request.decision_row``): headline Declined, neutral, that the step
+  and anything after it didn't run and how to go on; never "Angelo couldn't"
+  nor the model-facing error (2026-11-26: 40 of 44 real declines ended with
+  only "The user declined this operation.", in English). It claims nothing
+  about earlier steps and offers only Copy Technical Details (the host's
+  words): which earlier edits are Angelo's is not known reliably there (a
+  script's own change report, a view observing the person's edit, a worker's
+  part snapshot), and no Try Again (it would ask for the declined step again).
+  An expiry is not said that way: an ``EXPIRED`` result is also a step that
+  started and ran out of time, and only the host knows which when it ends the
+  call (``call_ended``). The stored row keeps a Decline's notice facts
+  (``stopped_request.kept_fields``, every text redacted); every other stopped
+  request keeps its plain row.
+  The other notice cards (``chat_notices._card``) follow the same rule: on the
+  latest row only a pill's live status (a refused Resend, a sign-in in
+  progress) replaces the body; an older card shows its own stored text.
 * **No mandate, no failed ending, no hold.** The turn completes whatever the
   checks say, and a job (``angelo_job_start``) or a ``LAST_JOB`` look starts
   where the plan puts it; a job's approval lists the checks failing at that
@@ -3225,10 +3397,18 @@ datablock a destination writes). Where the stage-links routes are present
 (``stage_links.available()``), every link of a staged ID names its staged or
 reference copy and ``stage_routes.check`` makes this decision before every
 evaluation, so a shape key driven by its own mesh or by another mesh's key
-binds and commits; without them this check refuses it, fail-closed. Stated limit: an add-on getter a driver
-reaches still runs when Blender evaluates the person's own scene, as it does
-when the interface draws; the add-on's checks read no getter (a step is checked
-before it is read), and no stage evaluates one.
+(local or linked from a library, via an anchored private copy of its owner)
+binds and commits; without them this check refuses it, fail-closed. Known limit:
+a driver or custom property directly targeting ``Library`` datablock metadata
+cannot be kept separate across staged bundles and is refused (``UNSUPPORTED``;
+ordinary linked provenance on ``ID.lib`` is unaffected). Bundle hydration also
+checks persisted-link count parity (``_angelo_stage.persisted_link_counts``):
+the guard detects decreases in counted references by ``(owner_type, target_type)``
+(overall and per owner ID) and assumes target identity within each count rather
+than catching a same-type pointer substitution. Stated limit: an add-on
+getter a driver reaches still runs when Blender evaluates the person's own scene,
+as it does when the interface draws; the add-on's checks read no getter (a step
+is checked before it is read), and no stage evaluates one.
 
 Referring to objects, data and values
 =====================================
@@ -3344,7 +3524,10 @@ from the installed RNA), which it does not report: a change among them is an
 opaque recovery field (``generic_settings``) that the next observation cannot
 explain by value, so the model observes again. Digesting only the reported
 paths would let a stale binding overwrite a manual change to another admitted
-path. ``test_blender_property_set.py`` walks the
+path. Scene observation, binding and property verification resolve registered
+settings groups without allocating them. When a declared group is unset, reads
+use its RNA defaults. ``test_blender_property_set.py`` checks the live
+system-property map starting before the first Cycles settings observation and walks the
 scene and checks that every admitted path is covered, except the current
 frame. ``frame_current`` is a scene setting (``rna_rules.SCENE_ROOTS`` holds
 every writable top-level setting of Blender 5.2's Scene RNA but ``display``,
@@ -3425,12 +3608,171 @@ static judgment (``frame_independent``). A
 scene setting (``frame_current`` beside render settings is a scene edit, not
 an object's); one that is not, or an object's path with the scene handle as
 target, is refused naming those paths (``scene_binding.check_target``,
-``implicit_targets``), as ``MIXED_OWNERS`` names them. When a program binds the scene, staging copies every allow-listed
-setting of the live scene into the private stage scene (the active camera only
-when the program declares it), the kernel writes the stage scene, and commit
-copies exactly the written paths to the live scene inside the Undo operator,
-journaling each previous value for rollback. Object settings transfer path by
-path; data paths travel with the staged data copy under the shared-data policy.
+``implicit_targets``), as ``MIXED_OWNERS`` names them. When a program binds the
+scene, ``_angelo_stage.seed_scene_settings`` copies its stored settings into
+the private scene. It copies all of RenderData, render views and their saved
+selection, the two image formats, the motion blur and colour-management
+curves, the Scene's unit, physics, audio, safe-area, timeline, EEVEE, Grease
+Pencil and Hydra settings, and the system IDProperty group containing such
+settings as Cycles. The camera and bake cage map to declared staged objects.
+The stage owns a separate collection tree, view layer and tool settings.
+The stage also copies the Scene's custom properties for settings verification.
+After each successful kernel, ``record_settings`` logs every settings path the
+kernel declares writing (its ``resource_dependencies`` ``properties``), with the
+target, path and value, in kernel order. An authored value (``property_set``,
+``property_keyframe``) is logged as authored. A value the kernel computes
+(``scene_studio_setup``'s frame range, Look and framed camera, ``anime_lighting``'s
+Look) is logged as the staged owner holds it after the kernel. A new object
+without a program reference is logged as ``#<session uid>``, which replay
+resolves to that staged object. Commit refuses a log that differs from the
+program, and any written ``prop:`` path missing from the log, even an empty
+one. Commit replays those writes in order through the same RNA
+setters, resolving each path again at that write. The native engine right
+checks each approved engine transition as it happens. A repeated final value
+still runs its setter. A write can replace a holder or change other fields
+without adding anything to the replay log. Programs containing wrapped
+operators whose settings writes lack a log are refused during binding.
+
+The owning Scene, Object, object data, Material and World contribute saved
+storage to the verification. Object, data, Material and World owners are
+digested through an ID copy without caches, as the stage holds them, so
+simulation caches never count. The digest copy also clears the active
+depsgraph's write-backs (``bpy_angelo_settings_write_backs.hh``): the
+constraint inverse, pose-channel matrices, particle-system and modifier
+evaluation state, auto texture space and driver read-outs.
+``test_native_settings_write_backs.py`` fails when the evaluation sources
+gain a write-back into an original that is neither cleared nor exempted. The native reader uses Blender's DNA writers in
+memory and canonicalizes their pointers using the owned block order and the
+stage's correspondence to live IDs. An owned list includes its order and
+contents. Object, data, material and World writers include their owned
+substructures, embedded node trees and IDProperties. An ID link records its
+identity. Other datablocks have their own binding and verification. A Scene's
+projection includes RenderData and both image formats, FFmpeg options, render
+views and their active index, stored colour names and curves, timeline values,
+units, gravity, audio, safe areas, EEVEE, Grease Pencil, Hydra and the user and
+system IDProperty maps. The Scene's camera and bake cage relationships are
+checked against the bound objects, including an undeclared link that could not
+enter the stage. The private stage has its own collection tree, view layer and
+tool state. Programs that would require staging a sequencer or compositor
+graph are refused: a Scene write whose RNA setter or update can reach
+sequencer or compositor storage (a frame range invalidates the strips that use
+the scene) is refused while the scene has strips or compositor effects. The
+active camera and bake cage links write only the link, which the binding
+compares, so they are exempt and a camera-only Studio setup commits beside
+such data (``PROJECTION_LOCAL_SCENE_PATHS``; ``test_native_scene_setter_reach.py``
+reads each exempt setter and update in ``rna_scene.cc``). A Scene path whose RNA holder is outside the projection
+(Workbench ``display``, ``rigidbody_world``) is refused before staging
+(``PROJECTED_SCENE_STRUCTS``, pinned to the native projection by
+``test_native_settings_projection.py``). An engine update reaches compositor graphs across Main,
+so its admission also checks those other scenes.
+
+The same storage reader binds the original state, seals the stage at
+read-back, and checks that seal after hydration and the final live evaluation.
+An implicit change after preview or a different live effect fails the
+transaction. The property rows in the preview present readable values. A
+setting the program did not write is not listed while its ``<name>_mode``
+sibling is AUTO on either side, because its getter then reports a computed
+value, not stored state (``render.threads`` beside ``threads_mode``;
+``computed_by_mode``, ``test_native_settings_computed_reads.py``). Limit: a
+stored change to such a setting by another write is not listed while AUTO;
+the seal still compares it. The
+native seal compares the backing storage, including a saved colour alias or
+Look that the current menu cannot display. Simulation caches compare as their
+user settings: the digest copy clears every PointCache's bookkeeping (cached
+frames, info, last exact frame) and a soft body's last frame, so stepping the
+simulation or refreshing the Cache panel at the bound frame is no change; it
+also clears the library-override "local" flags of modifiers and constraints,
+which the copy paths disagree on and programs never write (override inputs are
+refused). Known limit: the cache normalisation covers the cache lists Blender's
+cache operators enumerate (``BKE_ptcache_ids_from_object``), not every list the
+writer serialises (some particle systems), and the cloth fixture does not yet
+require a cache difference at the bound frame (the soft body one does). Relative
+paths are digested as absolute against their owner's file, the form a retained
+preview's bundle stores (``absolute_paths``); the live owner keeps its ``//``
+path (known limit: a literal ``//`` path entered before the document's first
+save has no file base, so hydration from a private retained-preview bundle can
+reject it until the document is saved). The stage Scene is seeded from the bound Scene by byte copies, colour
+management included, and every side reads owners without staging's own ID
+property markers (``stage_private_keys``), so an unedited stage seals exactly
+as its Scene. A
+newly created owner travels with its staged result. Every object a program
+creates has one stage-local identity, its alias's or a persistent number given
+once, which the settings log (``#<number>``), its replay and the seal use; the
+load of a file-backed preview carries it over through the bundle's created-ID
+markers (``stage_new_objects``). An existing object-data owner whose data a separate
+kernel rebuilds or keys travels with that whole staged replacement. Other
+data settings replay on a private copy of the original object's data. A
+shared World likewise gets a private copy before replay.
+
+Settings commits require every object in Main to be in Object or Pose Mode.
+Pose Mode has no Undo type of its own and restores through memfile Undo. A
+program whose every operation is a settings edit (``property_set``,
+``property_keyframe``: ``SETTINGS_EDIT_KINDS``) also binds its objects in Pose
+Mode; any other kernel keeps requiring Object Mode. Bind and every recheck read
+the same policy from the program (``admitted_modes``). Edit
+Mode, Sculpt, the paint modes, particle edit and Grease Pencil edit keep
+mode-specific Undo steps or session state, which can omit Scene or other ID
+data written by a settings setter, so they are refused. The commit also
+requires Global Undo, a positive Undo Steps preference and an active Undo
+step. Blender defaults to Global Undo on and 32 steps. Changing either
+preference or using an ordinary background load without history triggers a
+refusal before live replay. The MCP headless child and parallel workers call
+``keep_background_document`` and give each loaded document its own original
+step, so they can apply settings.
+
+The Undo owner captures a fresh Before memfile while the stage is suspended,
+encoded against the active memfile step like any Undo push, so unchanged IDs
+share that step's chunks and a commit costs about what it changes. Undo of a
+commit always returns to its Before. Before is hidden in history (like the
+Sculpt boundary) only while the active MemFile step is the newest and holds
+the same document: every byte but each snapshot's own bookkeeping and
+non-restored UI/no-undo state (every ID's ``recalc`` fields, the file-level
+blocks' written-at pointers, ``FileGlobal.curscreen``, and
+``IDTYPE_FLAGS_NO_MEMFILE_UNDO`` local IDs such as WM, Screen, WorkSpace and
+Brush; ``angelo_undo_memfile_compare.hh``), so one commit is one Undo even after
+switching workspaces, changing viewport layout, or inspecting a duplicated mesh
+(read-only native mesh observation in ``_bpy._angelo_fingerprint`` reads stored
+attributes, Skin modifier layers, and polygon sizes without detaching
+``ImplicitSharingInfo`` or expanding ``SingleData`` — known limit: if a Skin
+flag attribute such as ``skin_modifier_loose`` has been converted to a
+non-Boolean type, ``skin_state`` falls back to RNA which can expand or detach
+the Skin radius array and leave Before visible — and Custom Sort Outliner
+redraws sort purely read-only without rewriting persistent ``sort_index`` ranks;
+``test_blender_settings_workspace_undo_gui.py``).
+A change Main took without an Undo push (Save As rebasing relative paths, a new
+file path, or a persistent custom sort rank change) leaves Before visible: Undo
+stops on it through Blender's normal in-place reread path, preserving editor
+state such as the 3D cursor across Undo and Redo (full-read memfile decodes such
+as checked asset-import adjunct steps also preserve live ``View3DCursor`` per
+Scene), and the next Undo then goes on to the older step, as for any operator
+(``save_as_remap_relative_undo`` and ``asset_import_cursor_undo`` in
+``test_blender_settings_owners.py``). A rollback
+restores Before itself. When
+Before is discarded instead of published, that step's future flags are
+cleared. Successful replay publishes an After step with that exact
+predecessor. After a failure that may have written, it cleans the stage, loads Before
+through the checked memfile decoder and reads back the original settings by
+session UID; a refusal before any write discards Before instead. A verified
+commit whose cleanup leaves a warning is kept and reports the warning. A
+restore whose read-back differs reports ``RECOVERY_REQUIRED`` in its own words.
+Undo and Redo history are preserved on a successful rollback. A failure to
+decode or verify the restored state requires checkpoint recovery. The
+whole-Main restore also covers other ID edits in a settings transaction.
+Commits without settings retain their existing journals for stack, animation,
+visibility, membership and other typed transfers, including commits in
+Sculpt Mode.
+
+Memfile Undo does not store preferences, window and workspace state, editor
+and screen controls, Render Results, unsaved image buffers, OCIO or renderer
+caches, linked library contents, external files, or IDs that Blender keeps
+outside memfile restore such as Brushes. Closed and open-map settings admit
+only document settings on the Scene, Object, data, Material and World, and
+Object pointer values with a declared target. RNA admission excludes Image
+data and pixels, preferences, editor and tool structures, animation and
+external paths. Camera changes resynchronize the viewports from the restored
+Scene camera. Render and colour caches derive their values from the restored
+document settings. This boundary does not certify stage-induced renderer
+effects outside the saved document.
 
 Every value passes the schema (type and the allow-list's bounds, which are
 tighter than RNA's), then the installed RNA definition (type, read-only, hard
@@ -3448,11 +3790,28 @@ users share or a library provides ``MATERIAL_SHARED``, ``SHARED_OUTSIDE_SCENE``,
 ``ALL_USERS_MATERIAL_ONLY``, ``SHARING_UNKNOWN``, ``LINKED_MATERIAL`` and
 ``ACTIVE_SLOT_CONFLICT``; see "Generic settings, modifiers, constraints and
 nodes"). The result lists each path's value
-before and after; the delta and commit result name the written paths; the
-committed ``live_revisions`` include a ``SCENE`` row whose ``object_revision``
+before and after. The delta includes changed implicit settings alongside the
+written paths. The committed ``live_revisions`` include a ``SCENE`` row whose ``object_revision``
 is the new settings revision, so a follow-up settings edit binds without a read.
-``test_native_property_set.py`` and ``test_blender_property_set.py`` cover
-acceptance, every rejection code, read-back, staging isolation, preview and
+Known limits (constructed cases): playing or scrubbing the timeline between
+preview and Accept changes values that animation and drivers write into
+stored settings, so such an owner is reported stale and is observed again. A
+Scene scalar is admitted as stored in the projected storage. Set Inverse,
+Bind and a constraint's first-evaluation rest length are one-shot results
+outside an ordinary settings edit. Anime Lighting can refuse a saved Look
+absent from the current OCIO configuration. Scene projection coverage is
+checked at the top-level holder; nested and scalar settings depend on the
+writer's coverage. A late refusal can reread the document before any settings
+setter runs, and an abandoned capture can make the next history traversal
+reread additional IDs. If native stage cleanup leaves IDs in Main, Redo can
+restore those IDs along with the checked edit. Large Scene custom properties
+can prevent settings observation, and changing Dope Sheet expansion can stale
+an outstanding settings preview.
+``test_native_property_set.py``, ``test_blender_property_set.py`` and
+``test_blender_settings_owners.py`` (cloth and soft body with cached frames,
+also after a cache-only change at the bound frame, hair, driven and Pose Mode
+owners, unaliased Studio cameras through a retained preview, camera-only
+Studio beside strips) cover acceptance, every rejection code, read-back, staging isolation, preview and
 accept, stale revisions, verification and Undo/Redo.
 
 ``world_configure`` sets the World background colour and strength and an
@@ -3506,6 +3865,8 @@ Each value is checked against the RNA definition (type, array length, hard
 range, enum items by assignment), written and read back.
 
 ``property_set`` and ``property_keyframe`` use these paths on their owner.
+The host resolves live settings through these same rules before reading
+their values for a preimage or change summary.
 Material paths (``active_material.``) write the live material in place at
 commit, as Blender edits a material, so they follow the material sharing rules
 ("A material is stated once and shared" below): binding records each such
@@ -4037,7 +4398,8 @@ temporary name, then gives every rename and claim its name, all journaled for
 rollback; a rename of an object the commit removes is skipped, and a name
 taken since staging fails the commit. The production commit scope approves
 exactly the deletions the program's own operations make (``object_delete``,
-``object_join``'s sources and ``object_convert`` without ``keep_original``).
+``object_join``'s sources and ``object_convert`` without ``keep_original``), each
+an existing object; an object the program made never reaches commit.
 Its native proof (``angelo_commit_rights.cc``, ``prove_deletion``) refuses a
 deletion that a surviving ID still depends on, but treats an editor cache that
 is never written to a file (``IDWALK_CB_WRITEFILE_IGNORE``, owned by a screen:
@@ -4150,10 +4512,32 @@ room: 32 operations or 64 inputs). ``test_native_typed_refusals.py`` and
 ``object_join`` merges declared source meshes into its target's private mesh
 in the target's local space (world placement is kept; a mirrored source's
 normals are flipped) and maps each source slot to the target slot holding the
-same live material, appending missing ones. Its sources are written, not read:
-they must be in the write set and are deleted by ``object_delete``'s commit
-path, so a source another declared object still uses, or one with children, is
-refused. Source modifiers are not applied, as in Blender's Join; vertex groups,
+same live material, appending missing ones. Its existing sources are written,
+not read: they must be in the write set and are deleted by ``object_delete``'s
+commit path, so a source another declared object still uses, or one with
+children, is refused. A source the program made (``$alias``) is *used up*, as
+is an ``object_delete`` target or a ``keep_original: false`` conversion source
+the program made: it leaves the stage at that point of the program, so commit
+never links it, no approval names it, its name is free again, and every later
+reference to it is refused, in the spec and on the stage
+(``program_temporaries.py``). That is how a person builds one object from
+parts or deletes a boolean cutter once its boolean is applied; refusing it cost
+recorded build-accuracy trials whole turns (2026-11-26, Opus 5.5 and Gemini 4
+Carbon). An object a surviving one still needs (a boolean operand not yet
+applied, the data a linked copy shares, children) is refused in words that say
+what to do instead. Whether anything still holds it is asked with the object
+out of its collections for the moment, so every holder Blender's user map
+still reports (a scene's or timeline marker's camera, any ID's pointer) is one
+Blender's delete would null; a holder only used-up objects keep, directly or
+through IDs between, is walked up once for all holders, with a visited set,
+and does not count (``program_holders.py``). A keeper no kernel can address is
+refused as one the program cannot clear. No refusal leaves a program with a
+private stage name: ``program_jobs`` rewrites them to the names the model knows
+(``stage_words.py``).
+``test_native_program_temporaries.py`` and
+``test_blender_program_temporaries.py`` cover it. A declaration may spell its
+alias as its references do (``"$lamp"`` declares ``lamp``,
+``declared_aliases.py``). Source modifiers are not applied, as in Blender's Join; vertex groups,
 shape keys and object-linked material slots are refused rather than merged
 approximately. ``mesh_separate`` splits its target by loose parts, material
 index or the selected faces: the target keeps the first part and each other
@@ -4170,7 +4554,8 @@ create kind: it evaluates a curve or text object on the stage and adds a new
 mesh object (``$alias``) with its source's transform and parent, linked into
 the collections the source had when it was converted, as Blender's Convert to
 Mesh with Keep Original does; ``keep_original: false`` also deletes the source,
-which is then written and must be in the write set. An estimate from the curve settings
+which is then written and must be in the write set (a source the program made is
+used up instead, as for ``object_join``). An estimate from the curve settings
 bounds the conversion before evaluation and the mesh limits after it. Curves
 with modifiers or bevel and taper objects are refused. ``test_native_curves.py``
 and ``test_blender_curves.py`` cover them.
@@ -4417,9 +4802,10 @@ collection has no other link.
 RNA subclasses are not stable ownership identities: changing a light's type
 refines its Python wrapper from, for example, PointLight to SpotLight. The
 kernel refreshes its owned wrapper without adding an ID to the creation ledger;
-cleanup and commit use the unchanged ``ID.id_type`` family, pointer and session
-UID. Repeated light configurations therefore retain authority, and suspension
-or cancellation cannot overlook a copied light after a subtype change.
+Python cleanup and commit membership use the session UID and the unchanged
+``ID.id_type`` family. Native deletion receipts also bind the exact allocation's
+address to that UID and family. Repeated light configurations therefore retain
+authority, and cleanup still finds a copied light after a subtype change.
 
 Exact program fingerprints hash fresh packed RNA bytes and homogeneous numeric
 attribute fields, with explicit field/type/shape/count tags and pre-allocation
@@ -4429,7 +4815,29 @@ buffer, still charged once per assignment. A program's bind shares two budgets:
 2,000,000 recursive RNA items and 256 MB of bytes hashed from single C copies
 (packed attributes and native buffers). Packed bytes are not charged against
 the item count, which would cap programs near 32,000 vertices, far below the
-100,000-vertex input limit. Unsupported layouts retain conservative recursive reads. Custom
+100,000-vertex input limit. Supported shape keys require a valid owner
+(``Key.from != nullptr``; Blender's RNA ``.points`` and ``.data`` iterators
+dereference the owner, and normal file loads repair or discard orphan keys).
+Legacy Curve (``ID_CU_LEGACY``) shape-key buffers carry a trailing 4-byte
+padding float per point (``fp[5]`` per ``BPoint``, ``fp[11]`` per
+``BezTriple``): when the owner curve's spline layout matches ``kb->totelem``,
+native closure fingerprinting hashes only the defined fields (coordinates,
+handles, tilt and radius), ignoring existing padding bytes in already-saved
+files so the closure stays native. When a Curve key block's stored element
+count does not match the owner curve's spline layout (such as after Object-Mode
+Join), Blender's evaluation resamples the buffer in three-float groups, so
+native fingerprinting hashes all ``kb->totelem * 3`` floats as three-float
+groups (keeping driven Mesh keys on the native packed path and refusing any
+non-finite slot that evaluation would turn into a coordinate; scripted removal
+of splines that changes a legacy Curve key's record layout can cause a refusal).
+In addition, a legacy Curve saved with invalid padding values can be refused
+after Join even when its evaluated geometry is finite; edit or re-save the
+Curve (or re-key it) to clear it.
+``BKE_keyblock_update_from_curve`` and ``BKE_keyblock_curve_data_transform``
+zero those padding slots when packing or transforming records (a ``Save As`` of
+an untouched legacy Curve keeps its existing bytes, and adding a key from
+``Basis`` can copy existing ``Basis`` bytes). Unsupported layouts retain
+conservative recursive reads. Custom
 properties have depth/work bounds, and every coordinate is still freshly checked
 for finite values and allowed bounds. This removes Python-per-element overhead;
 it does not replace content checks with pointer, count or depsgraph-only caches.
@@ -4451,6 +4859,11 @@ recomputing its inverse. Work/evaluated-geometry budgets are checked before
 evaluation and after topology/graph changes. Before commit, the backend checks
 fresh exact object/dependency state and repeats declared checks against the
 prospective live scene, including unrelated objects for global counts.
+
+For an object-only APPLY program, ``program_object_clones`` can give users of
+the same data block one private copy, keyed by the original data block's
+session number. Data with borrowed materials in its data slots uses the
+per-object copy path.
 
 Commit transfers only declared changes and their owned dependency closure.
 Keyframe insertion transfers its current transform effect as well as its private
@@ -4663,11 +5076,13 @@ long session").
 
 The bound objects' fingerprints already cover these materials (each is in its
 object's mutable closure), so a live edit to one fails verification.
-Borrowed references never leave a resident stage. Before every yield,
-``stage_borrowing.release`` clears each borrowed slot, so the detached Main or
-the bundle stays a closed private graph that holds no live material; hydration
-puts the same live material back, found by pointer and session UID, or refuses
-with ``STALE_DEPENDENCY`` when it was removed or replaced. Hydration then runs
+Borrowed references stay in a resident stage. Before every yield,
+``stage_borrowing.release`` clears the recorded slots after checking their
+identities. The native link walk substitutes the remaining references to
+those materials and checks that the borrowed IDs are absent from the outgoing
+edges. Hydration restores the slots and substituted edges to the same live
+material. It refuses with ``STALE_DEPENDENCY`` when the material was removed
+or replaced. Hydration then runs
 each material's eligibility walk again and requires the same family it
 recorded, so a material that gained animation, an object link or another node
 group while the job waited is refused (``STALE_DEPENDENCY``), never evaluated
@@ -4691,8 +5106,10 @@ and accepted outside the job, so before it is written its borrowed materials
 are replaced by private clones (``ProgramObjectsMixin.unborrow``): an
 inspection edit can never reach a live material. Both paths make one clone
 per live material of an object (``stage_borrowing.privatize``), as staging
-does, so a check over all of a material's faces reads one material in every
-slot; ``test_blender_borrowed_materials_shared_slots.py`` pins it for the
+does. If a material has other references, each of its borrowed slots and
+those references use a common private copy. A check over all of a
+material's faces therefore reads one material across the slots.
+``test_blender_borrowed_materials_shared_slots.py`` pins it for the
 inspection, the ``owns_animated`` unborrow and a DATA and an OBJECT slot
 holding the same material. Those clones count against
 the stage's ID budget (``MAX_STAGE_IDS``), so staging bounds them up front:
@@ -4734,6 +5151,19 @@ at bind, at the precondition and at commit, refuses shared Lattice data in
 Edit Mode and a shared mesh in Weight Paint, and commits beside two Object
 Mode users and beside a rig posing a shared armature.
 
+Worker merge evaluation
+-----------------------
+
+The approved merge tracks the IDs appended from worker files, including their
+indirect dependencies, and registers the copies, collections and variants it
+creates. It captures append allocations between Blender's pre-import and
+post-import callbacks. Placement and material checks can run dependency graph
+handlers. After evaluation, the merge resolves the current window, scene and
+view layer and verifies its allocations' Main membership and users before
+reading or writing them again. The part record is written after the checks.
+On refusal, cleanup resolves and removes only the merge's surviving allocations
+in the original document. IDs created independently by handlers stay in Main.
+
 Exact fences
 ------------
 
@@ -4762,14 +5192,46 @@ The fences:
   walk each closure once.
 * A staging job's ``bind`` shares its fence with the stage's borrowing plan;
   staging ends it before it creates its first ID.
-* In the commit operator, the fresh precondition, the journal's
-  ``commit_started`` record (a file write) and the job's own first
-  verification share a fence, which the job's hydration ends.
-* Commit's final checks (``ProgramVerificationMixin.final_checks``): the
-  stage's last evaluation comes first; then one fence holds stage validation,
-  the controller's preparation fence (a fresh precondition of every input), the
-  verification against the binding and the written settings' preimage check,
-  up to the first live write.
+* In the commit operator, the live window is settled first; then the fresh
+  precondition, the journal's ``commit_started`` record (a file write) and the
+  job's own first verification share a fence, which the job's hydration ends.
+  ``ProgramJob.commit`` settles the live window and verifies the binding
+  first, whoever calls it, before it hydrates a suspended stage (a stale
+  binding is refused with nothing hydrated; an unsettled scene is never read),
+  except for a fencing backend's resident stage: nothing is hydrated there, and
+  its final checks settle and verify it, the last read before its first live
+  write. The checks the poll validated are not validated
+  again, nor is the stage checked again in the final checks, while the poll's
+  stage proof holds (``program_context.stage_proof_holds``: the same resident
+  stage, no work of its own pending, no evaluation since); a hydrated or
+  re-evaluated stage is validated again.
+* Commit's final checks (``program_final_checks.final_checks``): the stage is
+  evaluated (with its evaluation proofs) and the live window settled; the stage
+  is evaluated and proved again whenever that settle changed it (new work on
+  its depsgraph, or a new evaluation generation, ``depsgraph_update_count``: a
+  handler changed and evaluated it), bounded by ``SETTLE_PASSES``, else a stale
+  refusal, so the last evaluation that can run callbacks comes first; then one
+  fence paired with that last settle (``program_context.paired_fence``) holds
+  stage validation, the controller's preparation fence (a fresh precondition of
+  every input), the verification against the binding and the written settings'
+  preimage check. ``require_proof_current`` checks, right before the first live
+  write (after the rollback journal's reads), that no callback-capable step
+  began since those proofs, else commit refuses with nothing written.
+
+A live settle (``program_context.settle``) runs ``view_layer.update`` only when
+a forced update would do work: ``_angelo_live.depsgraph_evaluated`` reads the
+depsgraph fully evaluated, no pending ID-type notification (which runs the
+depsgraph handlers even with nothing tagged), every view layer synced and the
+scene no agent stage. Otherwise it ends the fence and updates. Inside a
+fence paired with a settle of the same window (``paired_fence``, which the
+commit operator and final checks open right after their own settle), a settle
+with no callback-capable step since asks only about the graph's own work:
+that settle's handlers may leave type-level notifications, and honouring them
+there would run the handlers inside the read-only span, forever in a scene
+whose handlers write. Every other settle, an approval's precondition included,
+honours pending notifications. So the settle inside a commit fence (the
+precondition's) finds nothing to do and the fence stays whole; reads are never
+carried from one fence into another.
 
 Every callback-capable step (stage evaluation, kernels, hydration and
 suspension, stage creation, copying and cleanup, provenance stripping) calls
@@ -4779,17 +5241,93 @@ that list and the commit order. Blender's Python API is single-threaded: like
 every exact check, a fence trusts that no other thread writes Blender data
 while the main thread holds the interpreter.
 
-A walk inside a fence can still run Python: an add-on property's ``get=``
-callback, or a dynamic enum's ``items=``, runs when its value is read. Like
-every exact check, a fence trusts that reading a property does not change
-data. Blender treats getters as reads (it calls them from panel drawing with
-RNA writes refused), and a getter that writes anyway is not caught: the last
-walk before the first live write cannot see what its own
-getter calls wrote into a block it had already hashed. A fence moves which
-getter call that is, not whether one exists. Ending fences at Python-defined
-properties instead would end them at nearly every object, since Cycles and
-most add-ons register settings on objects and materials, and Python cannot
-tell a getter-backed property from a stored one.
+The fingerprint walks stored RNA and custom properties. Both the ordinary
+walk and its packed attribute reader omit a Python getter or read transform
+when its RNA declaration has no storage. The value and dependency walkers
+select the most derived declaration for each identifier before applying that
+rule. Blender lists base declarations first, and reading a field by name uses
+the derived declaration. Reading a field with a stored read transform still
+refuses. A stored enum with Python-generated items contributes its IDProperty
+integer or its declared default, without dispatching the items callback or
+creating storage. Static enums keep their identifiers, including enums
+registered at run time.
+
+The fingerprint and custom-link admission read custom properties through
+the native IDProperty mapping. A stored custom key contributes its raw value
+even when a registered getter uses the same identifier. The walks follow
+registered pointers through existing storage. The fingerprint represents an
+unallocated PropertyGroup and a group with only declared defaults by the
+same declaration digest. The digest includes defaults of nested group
+pointers and can represent recursive declarations. Settings preimages check
+each parent declaration before reading it and follow runtime group pointers
+through existing storage. An unset admitted group supplies its declared
+defaults. The settings replay creates a live group when a logged setter needs it.
+Declared default values, empty collections and null links do not contribute
+a separate backing value to the scene observation.
+Stored changes and arbitrary custom keys still contribute to the fingerprint.
+The value walk processes group rows in collection order, including rows
+whose fields are all at their defaults. Group rows use the recursive value
+walk so it includes their custom keys and nested groups. Each guarded value
+walk keeps its member classifications and default status by allocated group
+address and discards both tables when the walk returns. Dependency links and
+custom-link admission continue to inspect the stored links.
+
+The native closure digest, custom-link check and stage isolation check handle
+runtime declarations in place. They follow stored pointers and collection rows
+through system IDProperties and reuse effective declarations for each native
+walk. Stage validation checks every private owner, including detached
+creations, and its outgoing ID links in both user and system property storage.
+That includes retained links whose declaration has been removed. Embedded
+data follows its owning ID. Both inventory paths use the direct live or
+borrowed boundaries proved by stage routing, with borrowed slots rechecked
+before the walk. The inventory stops at those boundaries and requires other
+serialized dependencies to belong to the stage. Without the native relinker,
+the Python route check records its admitted live resources for the same
+inventory contract. It proves that each such resource is still and has no
+outgoing dependency before the inventory stops there.
+The closure digest binds a registered group's declaration and hashes
+stored overrides, giving unset, lazily allocated and explicitly stored defaults
+the same result. Static runtime enums delegate identifier conversion for that
+field to the callback-free Python RNA conversion. Stored dynamic enums use the
+declared default or stored integer. If existing storage is incompatible with
+its declaration, Angelo reports the RNA type and property and leaves the old
+value intact. Both walks use the effective declaration for a shadowed name.
+
+Graph and geometry layouts outside the native walk's supported coverage still
+use the guarded Python walk. The native bulk scene pass uses session numbers
+for its object, mesh and material tables and defers dynamic shader declarations
+to the guarded scene reader. An unsynced view layer rebuilds its bases under
+the callback guard before a retry, with a fresh read memo (``scene_intelligence.rst``).
+
+A direct commit can keep its stage resident within one poll. An ended read
+fence invalidates its memo even in that poll. The commit reads fresh revisions
+and checks the evaluated stage in its own fence before the first live write.
+
+An actual read of a computed value, such as a label on a rig's bone
+collections, raises ``UNSUPPORTED`` and names the type and property before
+the getter runs. The native guard covers the exact
+revision and staged verification reads and the RNA reads of staged kernels.
+That includes collection lookups that would call an item's name getter.
+The translated refusal keeps the original exception for local diagnosis and
+records the Angelo call site when it reaches a structured result.
+Kernel writes and evaluation end the read-only memo. Blender pauses the
+kernel's getter guard while dispatching app handlers, RNA setters and updates,
+message-bus notifications and app timers. The previous thread-local guard is
+restored when dispatch returns. A kernel's own reads and the exact-read memo
+keep their respective guards. Staged driver and
+animation paths are checked against their declarations before Blender resolves
+them for evaluation. A reader that needs a computed value would have to bind
+every dependency of the computation for exact use. An arbitrary add-on getter
+can read other datablocks or external state, so current typed programs refuse
+that read. Stored inputs that the program can reach remain bound through the
+normal closure and preimage checks.
+
+These checks also cover conversions that would construct a registered Python
+wrapper. A refusal names the wrapper type before its constructor runs.
+Compiled RNA and its bundled Python classes are trusted, including when
+``fixed_type`` or ``base`` wraps the class described by the metadata.
+Runtime wrappers may use the compiled base's attribute hooks and native
+construction. Custom runtime wrapper hooks are refused before dispatch.
 
 Commit evaluates the stage before every check, so no depsgraph handler can run
 between the verification against the binding and the first live write, and
@@ -4808,14 +5346,15 @@ only follow such a commit's writes: only the mixin's own write path can be
 checked before it writes. When stage validation and the verification would
 both refuse, the stage validation's refusal is the one reported.
 
-Within a fence the walkers read each RNA type's property declarations
-(identifier, type, read-only flag) once (``exact_fence.table``); outside one,
-each walk opens its own. They still read every value of every struct, without
-reading the same few dozen types' declarations again at every node and
-socket, where most of their time would otherwise go. A type's declarations
-change only when Python registers or removes a property, which nothing inside
-a fence does. Plain values (strings, numbers, booleans, None) are charged,
-bounded and checked exactly as the recursive call would, without the call.
+Within a fence ``exact_fence.table`` shares the declarations of a compiled RNA
+type for the current native declaration generation. Runtime structs can share
+an identifier while declaring different fields, so each supplies its own
+table. Checks for registered group types and their declared defaults use the
+declaration address and generation within the fence. Datablock memos use the
+original ID's ``session_uid``. The object revision memo uses the window's and
+object's session numbers. Plain values
+(strings, numbers, booleans, None) are charged and checked with the same
+bounds as a recursive read.
 
 Undo and Redo of a replaced World
 ---------------------------------
@@ -5141,6 +5680,54 @@ recorded and synced, the stored IDs and the walk's gate. Maintenance: if
 upstream adds its own decode-side guard, keep the GUI suites and drop the local
 ones.
 
+The window an Undo step records
+-------------------------------
+
+Each memfile Undo step stores the scene it was made in. An Undo or Redo that finds
+that scene shown in no window brings it into the current window (#43424). Blender
+takes that scene from the window with the operating system's focus
+(``current_screen_compat`` in ``writefile.cc``). For a person's own operator, that is
+the window they worked in; for work done in another window's context it is not.
+An agent's edit applied to the chat's window (``temp_override``) while a second
+window had the focus recorded the second window's scene. Once that window closed,
+Undo or Redo switched the chat's window to the closed window's scene, and the chat,
+now "away" from its own scene, held its next calls. The b6edc4dae33 Mac 1 rechecks
+show this in the attachment suite: an import approved in a second window, then
+Undo and Redo after it closed.
+
+The writer now takes the window it records explicitly (``BLO_UndoWindowScope`` and
+``BLO_undo_write_window`` in ``BLO_writefile.hh``): while a scope lives, an Undo write
+records that window when it is one of the written window manager's windows, and the
+focused window otherwise. Scopes nest, and a null window keeps the outer one. No focus
+mark is changed. ``BKE_undosys_step_push_with_type`` holds a scope for the whole push.
+That includes the implicit memfile steps before and after a non-memfile step (Edit
+Mode), which are written with a Main-only context. Every capture in
+``angelo_undo.cc`` holds one too, as does the memfile encode. A transaction's snapshots
+(its Before and its published After, for the program commit and the stock-asset
+import alike) take their window from the transaction, the context window it began
+in, through one helper (``capture_transaction_memfile``); no call site picks one, and
+a window closed since refuses the snapshot rather than recording another window's
+scene. ``AngeloCaptureWindowTest`` (GTest) captures real snapshots with a second
+window focused and reads back the scene each records: the transaction helper's,
+a real stock-asset import begun and finished in one window while the other holds
+the focus (the import is admitted only in its own window, commits, and both
+published snapshots record that window's scene), and a typed push through the
+undo system whose implicit memfiles before and after its own step (Edit Mode's)
+are written with a Main-only context. A Restore's own snapshot ("Snapshot Restored")
+records the window the Restore was asked in: the file read leaves the context on the
+first window before that snapshot is published, so the Restore owner carries its
+entry window (``BKE_undosys_checkpoint_restore_window_set`` in ``wm_files.cc``) and
+the snapshot uses it while it is still one of the window manager's windows
+(``CheckpointInitialWindowTest``);
+``test_native_angelo_undo_capture_sites.py`` checks every capture goes through the
+helper. ``WritefileUndoWindowTest``
+(GTest) writes a real Undo memfile with the focus marks set and reads the scene its
+``FileGlobal`` records: the focused window without a scope, the scope's window over
+the focus and over two focus marks (a drop marks its window without clearing the
+other), and nesting. The attachment suite checks that Undo and Redo keep the chat
+window's scene (``undo_and_redo_keep_the_chat_windows_scene``). Upstream main has the
+same focus-based choice.
+
 An ID read again at its old address
 -----------------------------------
 
@@ -5263,7 +5850,21 @@ closed family schemas. With ``names``, the ``ACTIONS``, ``CHECKS`` and ``TOOLS``
 families return the exact schemas of only those action kinds, check kinds or
 tools (``modifier`` names every modifier check, ``modifier:BEVEL`` one), and
 ``TOOLS`` adds the sculpt or Media Studio workflow guidance; unknown names are
-listed, never guessed. ``TOOLS`` without names lists what a Claude plan defers
+listed, never guessed, each with ``see``: where a name of that spelling does
+live, at most three pointers the model can look up as written (another family's
+name, an action kind and the property a ``kind:VALUE`` value belongs to, an enum
+value of an action or a tool, the feature whose script runs a
+``bpy.ops.angelo`` operator of those words; ``capability_where``). A feature's
+operators are the ones this build registers (``bpy.ops.angelo``, Python and C
+operators alike, read once per lookup) that its agent text writes as code (after
+``bpy.ops.angelo.``, in a "/", "," or "and" list after one, or called as ``name(``) plus those
+it requires; a prose word, a parameter (``frame_start``) or a library call
+(``json.loads``) is never one, and an operator unregistered is never pointed at.
+Without Blender (host tests) the add-on's declared idnames stand in. In 2.2.0
+sessions the model asked for ``modifier_add:DISPLACE``, ``BAKE_MAPS`` as a
+feature and Pose Body under seven guessed names, and gave up on the bare list.
+Only the tool's answer carries ``see``; hidden tools and features this build
+lacks are never pointed at. ``TOOLS`` without names lists what a Claude plan defers
 (``agent_integration.rst``, "Deferred plan schemas"). Results report this
 build's runtime features without repeating the action catalog, which only the
 ``ACTIONS`` family returns (``SUMMARY`` is about 5.7 KB; with the catalog it
@@ -5599,15 +6200,17 @@ shaders the scene still lacks to Blender's background compilation
 one offscreen mode with deferred compilation, its pixels unused;
 ``_angelo_live.shader_state`` reads which of the scene's materials have no GPU
 material yet or one still queued). The first time a look is not ready, the
-view waits for it up to ``GRACE_SECONDS`` (1 s), then answers with the same
+view waits for it up to ``GRACE_SECONDS`` (4 s), then answers with the same
 cameras drawn in Solid, labelled (``shaders_not_ready``: the look's shaders are
 still warming up, the picture is Solid, ask for the look again later), and its
 shaders go on compiling and get their first draws while the window is idle, as
 a merge's do: a recorded run spent 60 s on each of two such views and got no
 picture. A new material's EEVEE compile measured 262-392 ms median and at most
 421 ms over 97 cold background compiles of five common kinds (M4 Pro, Blender
-5.2, ``bench_shader_compile.py``), so the grace covers it there; a ready view
-answers with no wait. Asked again within ``WAIT_SECONDS`` of that Solid answer
+5.2, ``bench_shader_compile.py``), but the Windows bench VM needed about 1.3-3 s
+and a cold launch about 4 s: with a 1 s grace, 13 first MATERIAL and LIT views of
+the 2026-11-26 build-accuracy develop runs answered Solid and the model asked
+again, a round each, so the grace is 4 s; a ready view answers with no wait. Asked again within ``WAIT_SECONDS`` of that Solid answer
 and before the look was drawn or warmed (``view_warm.asked_again``; later,
 its first ask has its grace again, so a record left by warming that gave up
 never makes a later turn wait the whole bound), the tool call stays pending,
@@ -5768,11 +6371,10 @@ below.
   adopted by the next view of the same layer, which builds them in its draw
   (BREAKIT-lt-pa2 LT2-M-1).
 
-Identity residue (wrong target, never freed memory; needs native lifetime
-identifiers, 1.1): a view layer deleted and replaced at the same address
-between two polls, like a window replaced at its address on another workspace
-(``live_target``), can pass the wait's checks, so the view would capture the
-replacement's visibility (BREAKIT-lt-pa2 LT2-M-2, BREAKIT-lt-pa LT-M-3).
+The window survey can still miss a replacement at the same address between
+polls on another workspace (``live_target``). The view-layer lifetime check
+also covers a layer deleted and replaced between polls (BREAKIT-lt-pa2 LT2-M-2,
+BREAKIT-lt-pa LT-M-3).
 
 ``LIT`` is the MATERIAL draw with the viewport's scene lights and scene world
 turned on instead of the HDRI: EEVEE with the scene's own lights, and its world
@@ -5983,8 +6585,15 @@ each curve as a line as wide as its points' median radius, and particle hair
 radius; a curves object with no curves draws nothing. Targets that draw
 nothing are counted (``not_drawn``, ``outline_targets_not_drawn``). The
 triangle and segment bounds are checked before any geometry is copied, and the
-GPU depth state is put back as it was. The outline and the measures are worked
-out on the PNG worker thread with NumPy alone (``view_outline``: connected
+GPU depth state is put back as it was. The traversal copies each evaluated mesh
+or curves data block once. The batch key carries the original data block's
+session number and a capture-local ordinal so different evaluated shapes from
+one source keep their own batches. Generated geometry without a data block
+number uses the original object's number. Each capture has its own GPU batch
+cache, reused across cameras.
+
+The outline and the measures are worked out on the PNG worker thread with NumPy
+alone (``view_outline``: connected
 regions by runs, no SciPy). ``test_blender_view_outline`` checks them against
 Blender: a head drawn through a free camera matches itself within a pixel, a
 known move gives the centre offset ``world_to_camera_view`` gives and a known
@@ -6217,7 +6826,10 @@ settings. A region's picture is no camera a viewport view can reuse.
   strength (a flat colour's value; a Sky's sun as bearing and elevation), the
   Sun lights that render with each one's angle from the sky's sun, and how many
   other lights render, by type, so a model judging a dark or blue render knows
-  what lit it. No brightness reading:
+  what lit it. Rendered view layers whose World Overrides differ each draw their
+  own World: ``shows`` is then ``PER_LAYER`` with their Worlds' names (null for
+  a layer on a missing scene World) and no World's facts, while the lights
+  stay, without angles from a sky. No brightness reading:
   the picture is the evidence.
 
 **Refused before anything starts** (an ``error`` naming the reason): a scene
@@ -6270,7 +6882,7 @@ properties, and every object's transform and render visibility, read natively a
 collection at a time (about 0.8 ms of CPU per look on the factory scene and
 7 ms with 2,000 objects). When add-on Python ran, it also compares every scene
 object's data, parent, materials, modifiers and mesh positions and the native
-settings, data-block pointers and custom properties of every data-block
+settings, data-block pointers and stored user and system properties of every data-block
 (``doc/angelo/performance.rst``, "Scene check after views"), and first lets the
 depsgraph evaluate what the restore tagged, so handlers that update runs act
 inside the comparison (Blender runs handlers only in the first pass of an
@@ -6279,7 +6891,10 @@ data finds them). A difference sets ``scene_changed`` true and lists it
 (``changed_during_view``, uncertainty ``scene_changed_during_view``); with
 add-on Python and no difference found, ``scene_changed`` is null with
 ``scene_change_unverified``, never false, because animation, node links,
-pixels and add-on settings are not compared; a check past its bounds says
+pixels and computed add-on values fall outside the comparison. The native
+check skips dynamic arrays before reading their length. Both paths omit
+buffer-backed image settings, including resolution and format, so the check
+leaves unloaded image buffers alone. A check past its bounds says
 ``scene_check_partial``.
 
 **Delivery.** The image takes the path of every view: a Codex call's result
@@ -6674,11 +7289,29 @@ Host tests run without provider access::
   <bundled-python> tests/python/angelo_agent/run_host_tests.py [TEST_FILE ...]
 
 It runs every ``test_native_*.py`` file, or only the files named, and lists
-every skip; ``--shard K/N`` runs the Kth of N slices of the sorted files. The
-``Host tests`` GitHub workflow runs it on each pull request and push to
-``main`` with NumPy and jsonschema installed and ``--max-skips 0``, so a new
-skip fails the build: the whole suite in one process on Linux, and in four
-parallel shards on Windows. Platform skips (a POSIX-only feature, a tool only
+every skip; ``--shard K/N`` runs the Kth of N slices of the files, balanced by
+measured time on its own platform (``host_shards.py`` and
+``host_test_seconds.json``: per GitHub runner, every file's seconds and the
+whole suite's minutes). The ``Host tests``
+GitHub workflow runs it on each pull request and push to ``main`` with NumPy
+and jsonschema installed and ``--max-skips 0``, so a new skip fails the build,
+in parallel shards on Linux and on Windows. Each shard's ``--timeout`` is its
+time limit, a few minutes inside the job's cap: past it the run names the test
+it was in and the files that never started, prints every thread's stack and
+fails, instead of GitHub cancelling the job with only "The operation was
+canceled" (2.1.0's single Linux job, at 35 minutes, 2026-11-25). Past 60% of it
+the shard warns. ``test_native_host_ci_shards.py`` holds every job's slowest
+shard, predicted from the record and the files added since, to half its time
+limit, so a growing suite asks for another shard first. Each shard uploads its
+files' seconds (``--durations-out``); ``host_shards.py update`` turns a green
+run's into the record. Compile tests use ``host_cxx``'s compiler: the first that
+compiles its own standard library on the machine (on Windows, Visual Studio's
+own clang before an LLVM clang its MSVC STL refuses with STL1000), and a
+machine whose compilers all mismatch skips as an environment problem.
+Documentation may name a folder the published sources leave out
+(``source_release.EXCLUDED``, Blender's ``tests/files``): the source archive,
+the public snapshot and ``test_native_doc_paths.py`` read that one list.
+Platform skips (a POSIX-only feature, a tool only
 the macOS workstation has) carry ``host_test_policy.environment_skip`` and are
 listed and counted apart; every other skip fails. Those others (a dependency CI
 installs, code the branch must contain) carry ``required_skip``, which leaves
@@ -6700,9 +7333,33 @@ runs stay within 10 files per 10 minutes, every caller together, counted in
 loop over many files is refused like the suite it is. The holder's own work
 passes when ``ANGELO_BILLED_TOKEN`` equals the owner token (its slot scripts
 export it) or when it descends from the process whose PID the token names.
-Without the lock (CI, Windows, any machine that runs no benchmarks) nothing is
-checked or written. ``python -m unittest`` does not ask the guard, so run test
-files through ``run_host_tests.py``.
+Without the lock (CI, VMs, Windows, any machine that runs no benchmarks)
+nothing is checked or written.
+
+A machine that keeps a queue for the lock (``/tmp/angelo-billed.order``,
+``ANGELO_BILLED_ORDER`` names another) runs every test in a slot of its own,
+however short. The queue file is what marks such a machine; the guard names no
+user, host or folder. There, while another run holds the lock, a test process
+outside that run's slot is refused with exit 75, one named file as much as the
+suite (nothing is rationed), and the refusal names the owner and the slot
+command that runs the same command in its turn
+(``zsh <slot script> --name NAME --cap 15m --note '...' -- <command>``; the
+slot script is ``ANGELO_SLOT_RUN``, else the one a running slot uses). Every
+host test file asks as it starts: ``suite_isolation`` calls
+``load_guard.guard_process`` before anything else, so ``run_host_tests.py``,
+``python -m unittest`` and a file run by itself are refused alike, and a
+``unittest`` discovery over many files says it once. A run that went ahead
+while the lock was free starts no further test once another run takes the lock
+(``load_guard.Watch``, asked by ``run_host_tests.py`` after every test), and
+exits 75. ``run_native_suites.py`` asks the same watch before each suite starts:
+once another run takes the lock, no further suite starts (each is listed as
+``REFUSED``, not started), the suites already running end as they would, and the
+run exits 75 unless a suite that did run failed.
+The maintainer may go ahead anyway by setting ``ANGELO_LOAD_GUARD_OVERRIDE`` to
+the reason, from a terminal: an agent's command has none, so its override is
+ignored. Each override is logged in ``/tmp/angelo-billed.lock.overrides``. The
+guard lives in ``scripts/angelo`` and the test folder, never in the installed
+application.
 
 Native fixtures use the Angelo binary (not an older Blender.app in the build
 directory), factory startup, isolated config/state/accounts/recovery directories
@@ -6725,9 +7382,12 @@ A suite runs inside the app, which loads the add-on and startup modules bundled
 in it; many suites also import the checkout's modules, which read the assets
 beside them. So a checkout whose add-on holds Git LFS pointers (one made with
 ``GIT_LFS_SKIP_SMUDGE=1``) is refused first, with no override: the refusal
-names the pointer files and the fetch, ``git lfs pull --include
+names the pointer files, the local fix ``git lfs checkout
+scripts/addons_core/angelo_agent`` (from the local LFS store, no download) and,
+only for files the store lacks, the fetch ``git lfs pull --include
 "scripts/addons_core/angelo_agent/**"``, which is the operator's to run since
-LFS is metered. Without it a suite fails on pointer text the app
+LFS is metered. On Mac 1, ``slot_run.zsh`` runs the same check before a slot
+queues and before it takes the lock, so such a checkout never spends a turn. Without it a suite fails on pointer text the app
 never ships (2.0.0: ``chosen_tools`` drew no base-mesh picture, "not a PNG").
 A pointer is never the file it stands for, on either side. Before anything
 runs, the runner also compares the app's add-on and startup modules
@@ -6736,9 +7396,11 @@ with this checkout's (``native_addon_guard``: every file of
 that an install left in the app counts, and every Python module of
 ``scripts/startup`` one way) and refuses a mismatch, naming both folders, their
 digests and the differing files: install the checkout into the app first.
-``--allow-addon-mismatch`` runs anyway, deliberately, and its first output line
-is a warning that the results are the app's; the summary records the
-comparison (``bundled_addon``). Without the guard a suite would test whatever
+``--allow-addon-mismatch`` runs anyway, deliberately: the suites import this
+checkout's add-on on that app's binary and bundled startup modules, and the
+first output line is a warning saying so (``ANGELO_EVAL_ADDON=app`` as well
+runs the app's own add-on: the app as it ships). The summary records the
+comparison and which add-on ran (``bundled_addon``, ``imports``). Without the guard a suite would test whatever
 an earlier install left in the app, not the change under test.
 
 ``native_suite_manifest.py`` classifies every ``test_blender_*.py`` file, from its
@@ -6779,6 +7441,23 @@ machine cannot provide makes the suite a skip whose reason says what is missing
 and how to provide it: never a failure (1.0.10's runs reported the physics
 suite FAILED on every Mac with Godot installed, for want of the models) and
 never a pass.
+
+Files of the tree are not machine inputs. The two suites that read Blender's
+animation test files (``tests/files/animation``, Git LFS) take them from the
+checkout, or from the folder ``ANGELO_QA_ANIMATION_FILES`` names. The runner
+chooses that folder once per run, as an absolute path, and decides by directory
+identity whether it is the checkout's own (a case-only alias, ``..``, a trailing
+slash or a directory link is): the checkout's own keeps the checkout's
+``lfs:`` check of every tracked file there. A file a suite reads that is
+missing or still a Git LFS pointer fails the input in every case, the
+checkout's folder (with or without ``.git``) or another, and a variable that
+cannot be resolved (an unknown ``~user``) fails naming it: never a skip, which
+left a run green. Blender is given the folder the runner checked. Known limits:
+the check is of each file's presence and pointer status, not of which file it
+is: a file there, or a link to one, that is another valid ``.blend`` is
+accepted, and what the suite then checks depends on the files supplied; and the
+folder must stay as it is through the run (a link retargeted after the runner's
+choice is not seen).
 
 A suite may declare variants (``native_suite_manifest.Variant``): each is a run
 of its own, named ``<suite>@<variant>``, with the variant's environment set
@@ -6936,7 +7615,12 @@ two host drivers that refuse other fixture folders (external CLI and
 saved-project continuity) require a run directory under that root; outside
 macOS they also accept the QA folder the runner made for them. Suites run
 directly default to a folder under ``tempfile.gettempdir()`` when
-``ANGELO_QA_DIR`` is unset. A timed-out suite's whole process tree is killed:
+``ANGELO_QA_DIR`` is unset. On macOS, where Angelo's CLI socket defaults to
+``$TMPDIR/angelo-<uid>`` and a suite's TMPDIR is as deep as ``--output``, a
+suite whose default socket path would pass the limit gets its own
+``ANGELO_CLI_RUNTIME_DIR`` under that short root, removed when it ends
+(``native_suite_paths.suite_cli_runtime``), so AI Providers shows the state a
+person sees, never "socket path is longer than 103 bytes". A timed-out suite's whole process tree is killed:
 its process group on macOS and Linux, ``taskkill /T /F`` on Windows, where an
 unhandled exception's NTSTATUS exit code counts as a crash.
 ``--timeout-scale`` multiplies every suite timeout and reaches the suite as
@@ -7132,7 +7816,7 @@ and the default browser. The BACKGROUND and GUI native suites run against the
 Windows build, except those skipped by platform.
 
 Skipped on Windows, each with its reason: the Unix-socket CLI transport and
-its private paths (Windows refuses to listen; that refusal is tested), macOS and
+its private paths (Windows listens on its named pipe instead: external_cli.rst, "Windows named pipe"), macOS and
 Linux CLI discovery and the login-shell probe (Windows has its own, tested), POSIX
 mode bits, the POSIX stand-in of the NT API (the real backend runs instead),
 the macOS MCP comparison bench, and the native suites whose code is macOS-only
@@ -7185,8 +7869,8 @@ Python uses the existing reviewed executor with full Blender privileges, never
 a sandbox. Every agent script runs under the runtime confinement
 (``script_confinement.rst``): it cannot open Angelo's private state, call a grant,
 start other programs, load native code or take the guard off, in every review
-mode. The Approval Policy menu (the chat bar's + menu, Apps and settings, Approval policy…: its only way in, as
-every feature is reached from the + menu) offers a separate
+mode. The Approval Policy menu (chat bar :menuselection:`+ --> Apps and settings --> Approval policy…`: its only
+way in, as every feature is reached from the + menu) offers a separate
 ``Trust scripts for this chat`` dialog. Its explicit confirmation allows future
 Python calls in the current open chat/document to run without individual code
 review. This can access files, networks and the scene.
@@ -7207,7 +7891,8 @@ document/turn fences and consent again after precondition/checkpoint/journal
 work. Results for executed scripts include ``execution_mode=trusted_unconfined``,
 ``confined=false``, the consent source, ``external_effects_undoable=false`` and
 ``stop_interruptible=false``. These fields describe execution authority, not
-proof of task completion or recovery. Existing checkpoint/recovery owners remain
+proof of task completion or recovery, and stay out of every model's copy of
+the result, failed or not (``model_results.SCRIPT_AUTHORITY``). Existing checkpoint/recovery owners remain
 responsible for truthful recovery outcomes.
 
 **Worker chats** (parallel edit, ``worker_trust``; the maintainer's decisions of

@@ -1176,9 +1176,12 @@ static void rna_ID_user_clear(ID *id)
   id->us = 0; /* don't save */
 }
 
-static void rna_ID_user_remap(ID *id, Main *bmain, ID *new_id)
+static void rna_ID_user_remap(ID *id, Main *bmain, ReportList *reports, ID *new_id)
 {
   if ((GS(id->name) == GS(new_id->name)) && (id != new_id)) {
+    /* Angelo: what this remap removes to break a dependency cycle reaches `reports` as warnings
+     * through the scope #RNA_function_call installs (a Python caller gets them as RuntimeWarnings:
+     * #FUNC_PYTHON_WARNINGS). */
     /* For now, do not allow remapping data in linked data from here... */
     BKE_libblock_remap(
         bmain, id, new_id, ID_REMAP_SKIP_INDIRECT_USAGE | ID_REMAP_SKIP_NEVER_NULL_USAGE);
@@ -2307,8 +2310,13 @@ static void rna_def_ID_override_library(BlenderRNA *brna)
 
   func = RNA_def_function(srna, "destroy", "rna_ID_override_library_destroy");
   RNA_def_function_ui_description(
-      func, "Delete this override ID and remap its usages to its linked reference ID instead");
-  RNA_def_function_flag(func, FUNC_USE_MAIN | FUNC_USE_SELF_ID | FUNC_USE_REPORTS);
+      func,
+      "Delete this override ID and remap its usages to its linked reference ID instead. A dependency "
+      "cycle the remap would make is broken, and each removal is reported to Python as a "
+      "RuntimeWarning");
+  /* Angelo: its remap's cycle repairs reach a Python caller as RuntimeWarnings, as user_remap's do. */
+  RNA_def_function_flag(
+      func, FUNC_USE_MAIN | FUNC_USE_SELF_ID | FUNC_USE_REPORTS | FUNC_PYTHON_WARNINGS);
   RNA_def_boolean(func,
                   "do_hierarchy",
                   true,
@@ -2319,7 +2327,9 @@ static void rna_def_ID_override_library(BlenderRNA *brna)
   func = RNA_def_function(srna, "resync", "rna_ID_override_library_resync");
   RNA_def_function_ui_description(
       func, "Resync the data-block and its sub-hierarchy, or the whole hierarchy if requested");
-  RNA_def_function_flag(func, FUNC_USE_MAIN | FUNC_USE_SELF_ID | FUNC_USE_REPORTS);
+  /* Angelo: its cycle repairs reach a Python caller as RuntimeWarnings, as user_remap's do. */
+  RNA_def_function_flag(
+      func, FUNC_USE_MAIN | FUNC_USE_SELF_ID | FUNC_USE_REPORTS | FUNC_PYTHON_WARNINGS);
   parm = RNA_def_boolean(
       func, "success", false, "Success", "Whether the resync process was successful or not");
   RNA_def_function_return(func, parm);
@@ -2727,9 +2737,12 @@ static void rna_def_ID(BlenderRNA *brna)
                                   "on reload the data will be removed");
 
   func = RNA_def_function(srna, "user_remap", "rna_ID_user_remap");
-  RNA_def_function_ui_description(
-      func, "Replace all usage in the .blend file of this ID by new given one");
-  RNA_def_function_flag(func, FUNC_USE_MAIN);
+  RNA_def_function_ui_description(func,
+                                  "Replace all usage in the .blend file of this ID by new given one. "
+                                  "A collection or object link the remap would make part of a "
+                                  "dependency cycle is removed, and each removal is reported to "
+                                  "Python as a RuntimeWarning, after the remap");
+  RNA_def_function_flag(func, FUNC_USE_MAIN | FUNC_USE_REPORTS | FUNC_PYTHON_WARNINGS);
   parm = RNA_def_pointer(func, "new_id", "ID", "", "New ID to use");
   RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED);
 

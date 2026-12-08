@@ -22,6 +22,7 @@ bool manta_ensure_outflow(struct MANTA *fluid, struct FluidModifierData *fmd);
 bool manta_write_config(struct MANTA *fluid, struct FluidModifierData *fmd, int framenr);
 bool manta_write_data(struct MANTA *fluid, struct FluidModifierData *fmd, int framenr);
 bool manta_write_noise(struct MANTA *fluid, struct FluidModifierData *fmd, int framenr);
+const char *manta_last_failed_file(struct MANTA *fluid);
 bool manta_read_config(struct MANTA *fluid, struct FluidModifierData *fmd, int framenr);
 bool manta_read_data(struct MANTA *fluid,
                      struct FluidModifierData *fmd,

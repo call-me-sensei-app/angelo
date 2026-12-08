@@ -2,10 +2,20 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-from __future__ import annotations
-
-import angelo_identity
 import bpy
+
+
+class _LazyAngeloIdentity:
+    """Defer importing `angelo_identity` (and its JSON/urllib deps) until first use."""
+    __slots__ = ()
+
+    def __getattr__(self, name):
+        import angelo_identity as _mod
+        globals()["angelo_identity"] = _mod
+        return getattr(_mod, name)
+
+
+angelo_identity = _LazyAngeloIdentity()
 from bpy.types import (
     Menu,
     Operator,
@@ -1102,7 +1112,7 @@ class WM_OT_url_open_preset(Operator):
 
     type: EnumProperty(
         name="Site",
-        items=WM_OT_url_open_preset._wm_url_open_preset_type_items,
+        items=_wm_url_open_preset_type_items.__func__,
     )
 
     @staticmethod
@@ -1159,25 +1169,25 @@ class WM_OT_url_open_preset(Operator):
           tip_("The Blender Python API reference for this version of Angelo")),
          _url_from_api),
 
-        # Static URL's.
+        # Static URL's (resolved lazily on first use).
         (('SUPPORT', iface_("Support"),
           tip_("Get help with Angelo")),
-         angelo_identity.url("support")),
+         lambda: angelo_identity.url("support")),
         (('COMMUNITY', iface_("User Communities"),
           tip_("Meet other Angelo users")),
-         angelo_identity.url("community")),
+         lambda: angelo_identity.url("community")),
         (('ANGELO', "angelo.studio",
           tip_("Angelo's official web-site")),
-         angelo_identity.url("site")),
+         lambda: angelo_identity.url("site")),
         (('BLENDER', "blender.org",
           tip_("Blender's official web-site")),
-         angelo_identity.url("blender_website")),
+         lambda: angelo_identity.url("blender_website")),
         (('CREDITS', iface_("Credits"),
           tip_("Lists committers to Blender's source code")),
-         angelo_identity.url("credits")),
+         lambda: angelo_identity.url("credits")),
         (('EXTENSIONS', iface_("Extensions Platform"),
           tip_("Online directory of free and open source extensions")),
-         angelo_identity.url("blender_extensions")),
+         lambda: angelo_identity.url("blender_extensions")),
     ]
 
     @staticmethod
@@ -3532,7 +3542,8 @@ class WM_MT_splash_about(Menu):
         col.label(text="{:s} {:s}".format(angelo_identity.PRODUCT_NAME, angelo_identity.APP_VERSION_DISPLAY),
                   translate=False)
         col.label(
-            text=iface_("Based on {:s} {:s}").format(angelo_identity.BASED_ON, bpy.app.version_string),
+            text=iface_("Based on {product:s} {version:s}").format(
+                product=angelo_identity.BASED_ON, version=bpy.app.version_string),
             translate=False,
         )
         col.separator(factor=2.5)

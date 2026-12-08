@@ -104,7 +104,7 @@ def chat():
 
 
 def view():
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def check(name, value):
@@ -251,7 +251,8 @@ def step():
         check("approval_lists_each_view_and_file_output_item",
               "frame_0001_L.png · View left" in message["body"]
               and "Passes/Mask0001_R.png · File Output Passes: Mask · View right" in message["body"]
-              and "Writes renders/stereo in this chat's file workspace" in message["body"])
+              and any("Writes renders/stereo in %s" % place in message["body"]   # file_place: the person's words.
+                      for place in ("your .blend file's folder", "this chat's own folder")))
         controller.version += 1
         chat()[0].tag_redraw()
         state["phase"] = "approval_outputs"

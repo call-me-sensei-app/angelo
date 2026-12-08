@@ -521,30 +521,30 @@ def __fix_json(obj, export_settings, passthrough_extensions=[]):
     return fixed
 
 
-def __should_include_json_value(key, value, export_settings):
-    allowed_empty_collections = ["KHR_materials_unlit"]
-    allowed_empty_collections_if_animated = \
-        [
-            "KHR_materials_specular",
-            "KHR_materials_clearcoat",
-            "KHR_texture_transform",
-            "KHR_materials_emissive_strength",
-            "KHR_materials_ior",
-            "KHR_materials_iridescence",
-            "KHR_materials_sheen",
-            "KHR_materials_transmission",
-            "KHR_materials_volume",
-            "KHR_lights_punctual",
-            "KHR_materials_anisotropy",
-            "KHR_materials_dispersion",
-        ]
+_ALLOWED_EMPTY_COLLECTIONS = frozenset(("KHR_materials_unlit",))
+_ALLOWED_EMPTY_COLLECTIONS_IF_ANIMATED = frozenset((
+    "KHR_materials_specular",
+    "KHR_materials_clearcoat",
+    "KHR_texture_transform",
+    "KHR_materials_emissive_strength",
+    "KHR_materials_ior",
+    "KHR_materials_iridescence",
+    "KHR_materials_sheen",
+    "KHR_materials_transmission",
+    "KHR_materials_volume",
+    "KHR_lights_punctual",
+    "KHR_materials_anisotropy",
+    "KHR_materials_dispersion",
+))
 
+
+def __should_include_json_value(key, value, export_settings):
     if value is None:
         return False
-    elif __is_empty_collection(value) and key not in allowed_empty_collections:
+    elif __is_empty_collection(value) and key not in _ALLOWED_EMPTY_COLLECTIONS:
         # Empty collection is not allowed, except if it is animated
-        if key in allowed_empty_collections_if_animated:
-            if key in export_settings['gltf_animated_extensions'].keys():
+        if key in _ALLOWED_EMPTY_COLLECTIONS_IF_ANIMATED:
+            if key in export_settings['gltf_animated_extensions']:
                 # There is an animation, so we can keep this empty collection, and store
                 # that this extension declaration needs to be kept
                 # TODO: this should be detected material by material, not globally
@@ -559,7 +559,7 @@ def __should_include_json_value(key, value, export_settings):
         # If extensions is not empty, export it, always
         # This can be an official extension, or a user extension
         export_settings['gltf_need_to_keep_extension_declaration'].append(key)
-    elif __is_empty_collection(value) and key in allowed_empty_collections:
+    elif __is_empty_collection(value) and key in _ALLOWED_EMPTY_COLLECTIONS:
         # We can have this empty collection for this extension. So keeping it, and
         # store that this extension declaration needs to be kept
         export_settings['gltf_need_to_keep_extension_declaration'].append(key)

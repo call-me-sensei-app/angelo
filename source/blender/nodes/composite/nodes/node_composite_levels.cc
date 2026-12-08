@@ -57,31 +57,31 @@ class LevelsOperation : public NodeOperation {
       return;
     }
 
-    const float4 mean = this->compute_mean();
-
     Result &mean_result = this->get_result("Mean");
-    if (mean_result.should_compute()) {
-      mean_result.allocate_single_value();
-      this->set_output(mean, mean_result);
-    }
-
     Result &standard_deviation_result = this->get_result("Standard Deviation");
-    if (standard_deviation_result.should_compute()) {
-      const float4 standard_deviation = this->compute_standard_deviation(mean);
-      standard_deviation_result.allocate_single_value();
-      this->set_output(standard_deviation, standard_deviation_result);
+    if (mean_result.should_compute() || standard_deviation_result.should_compute()) {
+      const float4 mean = this->compute_mean();
+      if (mean_result.should_compute()) {
+        mean_result.allocate_single_value();
+        this->set_output(mean, mean_result);
+      }
+      if (standard_deviation_result.should_compute()) {
+        const float4 standard_deviation = this->compute_standard_deviation(mean);
+        standard_deviation_result.allocate_single_value();
+        this->set_output(standard_deviation, standard_deviation_result);
+      }
     }
 
-    const Color minimum = minimum_color(this->context(), this->get_input("Image"));
     Result &minimum_result = this->get_result("Minimum");
     if (minimum_result.should_compute()) {
+      const Color minimum = minimum_color(this->context(), this->get_input("Image"));
       minimum_result.allocate_single_value();
       this->set_output(float4(minimum), minimum_result);
     }
 
-    const Color maximum = maximum_color(this->context(), this->get_input("Image"));
     Result &maximum_result = this->get_result("Maximum");
     if (maximum_result.should_compute()) {
+      const Color maximum = maximum_color(this->context(), this->get_input("Image"));
       maximum_result.allocate_single_value();
       this->set_output(float4(maximum), maximum_result);
     }

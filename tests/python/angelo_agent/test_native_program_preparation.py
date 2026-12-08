@@ -507,6 +507,26 @@ class PreparationTests(AgentRuntimeFixture, unittest.TestCase):
         self.assertEqual(result["status"], "committed")
         self.assertEqual(job.backend.commits, 1)
 
+    def test_prepare_native_finish_preserves_document_kept_on_stop(self):
+        answers, call, job, preparation = self.prepared()
+        real_cancel = job.cancel
+
+        def cancel_with_kept():
+            result = real_cancel()
+            result.pop("scene_changed", None)
+            result.update(document_kept=["ACTION QA Adopted"], document_kept_count=1, partial_changes_possible=True)
+            return result
+        self.c.stop()
+        with patch.object(job, "cancel", side_effect=cancel_with_kept):
+            self.c.prepare_native_finish(call, preparation)
+        result = self.close(call, preparation)
+        self.assertEqual(result["error_code"], "CANCELLED")
+        self.assertEqual(result["document_kept"], ["ACTION QA Adopted"])
+        self.assertEqual(result["document_kept_count"], 1)
+        self.assertTrue(result["partial_changes_possible"])
+        self.assertNotIn("scene_changed", result)
+        self.assertEqual(len(answers), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

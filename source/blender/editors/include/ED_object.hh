@@ -134,9 +134,11 @@ void data_xform_container_destroy(XFormObjectData_Container *xds);
  * This may be called multiple times with the same data.
  * Each time, the original transformations are re-applied, instead of accumulating the changes.
  */
+/** Angelo: \a cancel (a cancelled transform) restores data that carries panels frames from its snapshot. */
 void data_xform_container_update_all(XFormObjectData_Container *xds,
                                      Main *bmain,
-                                     Depsgraph *depsgraph);
+                                     Depsgraph *depsgraph,
+                                     bool cancel = false);
 void data_xform_container_item_ensure(XFormObjectData_Container *xds, Object *ob);
 
 /** Object Skip-Child Container helper API. */
@@ -527,7 +529,37 @@ bool modifier_apply(Main *bmain,
                     bool keep_modifier,
                     bool do_all_keyframes);
 bool modifier_copy(ReportList *reports, Main *bmain, Scene *scene, Object *ob, ModifierData *md);
-void modifier_link(bContext *C, Object *ob_dst, Object *ob_src);
+/** Copy Modifiers (Ctrl+L): \a ob_dst's stack replaced by \a ob_src's. Angelo: false (nothing changed) when a panels
+ * modifier is refused for \a ob_dst (#modifier_angelo_frame_copy_check), placed from \a depsgraph (null for a
+ * destination shown in a scene other than the context's). */
+bool modifier_link(
+    bContext *C, ReportList *reports, Object *ob_dst, Object *ob_src, Depsgraph *depsgraph);
+/**
+ * Angelo (doc/angelo/detail_kit.rst, "Native frame"): whether the Detail Kit panels modifiers among \a mods may be
+ * copied from \a ob_src onto \a ob_dst, with the destination's world matrix for their frame in \a r_world: its
+ * evaluated matrix in \a depsgraph (the scene the copy is made for, evaluated once before the first copy), else (and
+ * always with no \a depsgraph) its own transform and plain parent chain. Refused before anything is copied, with Blender's own report, for a library override, an
+ * unplaceable or inadmissible destination, a panels modifier whose axis inputs are unusable, or a selected-faces mask
+ * the destination's mesh does not have. True when \a mods hold no panels modifier.
+ */
+bool modifier_angelo_frame_copy_check(ReportList *reports,
+                                      Object *ob_src,
+                                      Span<ModifierData *> mods,
+                                      Object *ob_dst,
+                                      Depsgraph *depsgraph,
+                                      float4x4 &r_world);
+/** Before a bake consumes \a objects' evaluated geometry (Apply Modifier, Convert, Visual Geometry to Objects):
+ * each pending panels modifier (\a md_only, or all) takes its pose in \a depsgraph, or its static world matrix, and
+ * the graph is evaluated again. All are resolved before any is written: false, with a report and nothing changed,
+ * when one cannot be placed. Without \a commit, only that check (nothing written). */
+bool modifier_angelo_frame_place_pending(Main *bmain,
+                                         Depsgraph *depsgraph,
+                                         Span<Object *> objects,
+                                         ModifierData *md_only,
+                                         ReportList *reports,
+                                         bool commit = true);
+/** The panels modifiers among \a copies (just copied onto \a ob_dst) take \a world's axes, as if added there. */
+void modifier_angelo_frame_enroll_copies(Object *ob_dst, Span<ModifierData *> copies, const float4x4 &world);
 ModifierData *modifier_copy_to_object(Main *bmain,
                                       const Scene *scene,
                                       const Object *ob_src,
@@ -615,6 +647,18 @@ void ui_template_modifier_asset_menu_items(const bContext &C,
                                            ui::Layout &layout,
                                            StringRef catalog_path,
                                            bool skip_essentials);
+
+/* `object_bake_api.cc` */
+
+using AngeloBakeCopyRestoreFn = bool (*)(const char *job);
+/** Register the direct Python copy-restorer used before copying staged bake inputs (no operator). */
+void angelo_bake_inputs_set_copy_restorer(AngeloBakeCopyRestoreFn fn);
+/** Control or query a guarded bake input watch directly on the main thread (no operator). */
+bool angelo_bake_inputs_control(Main *bmain,
+                                Scene *scene,
+                                StringRef job,
+                                StringRef action,
+                                StringRef nodes = "");
 
 }  // namespace ed::object
 }  // namespace blender

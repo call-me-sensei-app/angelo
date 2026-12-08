@@ -188,5 +188,225 @@ class Entries(Case):
         self.assertIsNone(provider_registry.registry_wire("grok-4.6"))
 
 
+class NonCatalogResponsesTests(Case):
+    """Non-catalog Responses models (MiniMax M4, Kimi K3, Grok 4.6) supply Responses metadata with both
+    context_window and max_context_window so Codex never clamps them to its 272K fallback maximum, while
+    preserving Codex's default 10,000-byte tool-output truncation policy."""
+
+    EXPECTED_WINDOWS = {
+        "MiniMax-M4": 1000000,
+        "kimi-k3.1-pro": 1048576,
+        "kimi-k3": 1048576,
+        "k3.1-pro": 262144,
+        "k3": 262144,
+        "grok-4.7": 500000,
+        "grok-4.6": 500000,
+    }
+
+    def test_every_non_openai_responses_model_gets_matching_context_and_max_context(self):
+        from angelo_agent import model_profiles
+        seen = set()
+        for mode, spec in provider_registry.SPECS.items():
+            if (spec["group"] != provider_registry.CODING or spec.get("runtime") != "codex"
+                    or spec.get("wire_api") or spec.get("provider") == "OPENAI"):
+                continue
+            for model in spec.get("models", ()):
+                identity = model["id"]
+                seen.add(identity)
+                with self.subTest(mode=mode, model=identity):
+                    self.assertEqual(model["context_window"], self.EXPECTED_WINDOWS[identity])
+                    canonical = model_profiles.resolve(identity)
+                    self.assertIsNotNone(canonical)
+                    if mode == "kimi_code_plan":
+                        # Unknown Kimi Code tier defaults to 262,144 (Plus/Moderato ceiling); Pro widens at check time.
+                        self.assertEqual(model["context_window"], 262144)
+                        self.assertLessEqual(model["context_window"], model_profiles.MODELS[canonical]["context_window"])
+                    else:
+                        self.assertGreater(model["context_window"], 272000)
+                        self.assertEqual(model["context_window"], model_profiles.MODELS[canonical]["context_window"])
+                    built = endpoint_catalog.responses_entry(identity)
+                    self.assertIsNotNone(built)
+                    self.assertEqual(built["slug"], identity)
+                    self.assertEqual(built["context_window"], model["context_window"])
+                    self.assertEqual(built["max_context_window"], model["context_window"])
+                    self.assertEqual(built["effective_context_window_percent"],
+                                     endpoint_catalog.RESPONSES_EFFECTIVE_PERCENT)
+                    self.assertFalse(built["use_responses_lite"])
+                    self.assertFalse(built["support_verbosity"])
+                    self.assertEqual(built["truncation_policy"], {"mode": "bytes", "limit": 10000})
+                    self.assertEqual([level["effort"] for level in built["supported_reasoning_levels"]],
+                                     model["efforts"])
+                    self.assertEqual(built["input_modalities"], ["text", "image"])
+        self.assertEqual(seen, set(self.EXPECTED_WINDOWS))
+        for other in ("gpt-6.2-sol", "gpt-6.1-sol", "gemini-4-carbon", "gemini-4-neon", "claude-opus-5-5", "unknown"):
+            with self.subTest(other=other):
+                self.assertIsNone(endpoint_catalog.responses_entry(other))
+
+    def test_codex_command_writes_responses_catalog_for_all_third_party_providers_without_spawning_codex(self):
+        import tomllib
+        from angelo_agent import runtime_launch
+        runtime = Runtime()
+        with patch.object(endpoint_catalog.child_process, "run", runtime):
+            for mode in ("minimax_api", "minimax_plan", "minimax_team",
+                         "kimi_api", "kimi_code_plan", "kimi_team",
+                         "grok_api", "grok_team"):
+                with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                    command, _env = runtime_launch.codex_command(
+                        "/official/codex", mode, directory, True, api_key="k-test")
+                    config = dict(v.split("=", 1) for i, v in enumerate(command) if i > 0 and command[i - 1] == "-c")
+                    catalog_path = Path(tomllib.loads("p = " + config["model_catalog_json"])["p"])
+                    self.assertTrue(catalog_path.is_file())
+                    written = {m["slug"]: m for m in self.written(catalog_path)}
+                    expected_ids = [m["id"] for m in provider_registry.SPECS[mode]["models"]]
+                    self.assertEqual(list(written), expected_ids)
+                    for model_id in expected_ids:
+                        expected_window = self.EXPECTED_WINDOWS[model_id]
+                        self.assertEqual(written[model_id]["context_window"], expected_window)
+                        self.assertEqual(written[model_id]["max_context_window"], expected_window)
+                    self.assertEqual(int(config["model_context_window"]),
+                                     max(self.EXPECTED_WINDOWS[m] for m in expected_ids))
+            self.assertEqual(runtime.calls, [], "registry Responses providers need not spawn debug models --bundled")
+
+        with tempfile.TemporaryDirectory() as directory:
+            command, _env = runtime_launch.codex_command(
+                "/official/codex", "codex_team", directory, True, api_key="k-test")
+            config = dict(v.split("=", 1) for i, v in enumerate(command) if i > 0 and command[i - 1] == "-c")
+            self.assertNotIn("model_catalog_json", config, "OpenAI team models use Codex's own bundled catalog")
+
+    def test_custom_endpoint_mapped_to_non_catalog_responses_profiles_gets_their_metadata(self):
+        from angelo_agent import custom_endpoints
+        parsed = custom_endpoints.endpoint({
+            "id": "a" * 32, "name": "Corp", "baseUrl": "https://corp.example",
+            "formats": {"openai-responses": {"path": "/v1"}},
+            "models": [{"id": "corp-legacy-m3", "format": "openai-responses", "profile": "MiniMax-M3"}],
+        })
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed.models[0].profile, "MiniMax-M4", "saved MiniMax-M3 policy profile migrates to M4")
+        spec = {"models": [
+            {"id": "corp-m4", "profile": "MiniMax-M4"},
+            {"id": "corp-legacy-m3", "profile": parsed.models[0].profile},
+            {"id": "corp-kimi31", "profile": "kimi-k3.1-pro"},
+            {"id": "corp-kimi", "profile": "kimi-k3"},
+            {"id": "corp-grok47", "profile": "grok-4.7"},
+            {"id": "corp-grok", "profile": "grok-4.6"},
+            {"id": "corp-sol", "profile": "gpt-6.1-sol"},
+            {"id": "corp-raw", "profile": None},
+        ]}
+        path = endpoint_catalog.write("codex", spec, self.home.name, Runtime(), wire=None, own=False)
+        written = {m["slug"]: m for m in self.written(path)}
+        self.assertEqual(written["corp-m4"]["context_window"], 1000000)
+        self.assertEqual(written["corp-m4"]["max_context_window"], 1000000)
+        self.assertEqual(written["corp-m4"]["truncation_policy"], {"mode": "bytes", "limit": 10000})
+        self.assertEqual(written["corp-legacy-m3"]["context_window"], 1000000)
+        self.assertEqual(written["corp-kimi31"]["context_window"], 1048576)
+        self.assertEqual(written["corp-kimi"]["context_window"], 1048576)
+        self.assertEqual(written["corp-grok47"]["context_window"], 500000)
+        self.assertEqual(written["corp-grok"]["context_window"], 500000)
+        self.assertTrue(written["corp-sol"]["use_responses_lite"])
+        self.assertIn("gpt-6.1-sol", written, "wire built-in entries remain appended for unmapped models")
+        self.assertNotIn("corp-raw", written)
+
+    def test_org_endpoint_omits_process_wide_context_window_while_personal_keeps_cap(self):
+        from angelo_agent import custom_endpoints, endpoint_connections, runtime_launch
+        org_ep = custom_endpoints.endpoint({
+            "id": "b" * 32, "name": "Org Proxy", "baseUrl": "https://org.example",
+            "formats": {"openai-responses": {"path": "/v1"}},
+            "models": [
+                {"id": "gpt-5.6-sol", "format": "openai-responses"},
+                {"id": "corp-m4", "format": "openai-responses", "profile": "MiniMax-M4"},
+            ],
+        })
+        self.assertIsNotNone(org_ep)
+        org_mode = endpoint_connections.mode_for(org_ep.id, "openai-responses")
+        personal_ep = custom_endpoints.endpoint({
+            "id": "c" * 32, "name": "Local Box", "baseUrl": "http://127.0.0.1:11434",
+            "credential": "none", "formats": {"openai-responses": {"path": "/v1"}},
+            "models": [{"id": "local-model", "format": "openai-responses"}],
+        }, source="personal")
+        self.assertIsNotNone(personal_ep)
+        personal_mode = endpoint_connections.mode_for(personal_ep.id, "openai-responses", personal=True)
+        endpoint_connections.set_current((org_ep,), True)
+        endpoint_connections.set_personal((personal_ep,), True)
+        self.addCleanup(endpoint_connections.set_current, (), False)
+        self.addCleanup(endpoint_connections.set_personal, (), False)
+        with patch.object(endpoint_catalog.child_process, "run", Runtime()), \
+                tempfile.TemporaryDirectory() as directory:
+            org_cmd, _ = runtime_launch.codex_command("/official/codex", org_mode, directory, True, api_key="k-org")
+            org_cfg = dict(v.split("=", 1) for i, v in enumerate(org_cmd) if i > 0 and org_cmd[i - 1] == "-c")
+            self.assertNotIn("model_context_window", org_cfg)
+            self.assertIn("model_catalog_json", org_cfg)
+            personal_cmd, _ = runtime_launch.codex_command("/official/codex", personal_mode, directory, True)
+            personal_cfg = dict(v.split("=", 1) for i, v in enumerate(personal_cmd) if i > 0 and personal_cmd[i - 1] == "-c")
+            self.assertEqual(personal_cfg["model_context_window"], str(endpoint_connections.PERSONAL_CONTEXT["codex"]))
+
+    def test_org_endpoint_mapped_gpt_row_uses_profile_window_bounded_by_runtime_max(self):
+        """Mapped org-endpoint rows take their profile's window, bounded by the runtime model maximum (872K for
+        gpt-6.2-astra -> 828,400 usable), while unmapped GPT rows keep Codex's unmodified baseline."""
+        from angelo_agent import custom_endpoints, endpoint_connections
+        astra = {
+            "slug": "gpt-6.2-astra", "use_responses_lite": True,
+            "context_window": 272000, "max_context_window": 872000, "effective_context_window_percent": 95,
+            "truncation_policy": {"mode": "tokens", "limit": 10000},
+        }
+        unmapped_gpt = {
+            "slug": "gpt-5.6-sol", "use_responses_lite": True,
+            "context_window": 272000, "max_context_window": 872000, "effective_context_window_percent": 95,
+            "truncation_policy": {"mode": "tokens", "limit": 10000},
+        }
+        org_ep = custom_endpoints.endpoint({
+            "id": "f" * 32, "name": "Org Mapped", "baseUrl": "https://org-mapped.example",
+            "formats": {"openai-responses": {"path": "/v1"}},
+            "models": [
+                {"id": "gpt-5.6-sol", "format": "openai-responses"},
+                {"id": "corp-astra", "format": "openai-responses", "profile": "gpt-6.2-astra"},
+                {"id": "corp-m4", "format": "openai-responses", "profile": "MiniMax-M4"},
+            ],
+        })
+        self.assertIsNotNone(org_ep)
+        spec = endpoint_connections.build_spec(org_ep, "openai-responses")
+
+        def fake_runtime(_argv, **_kwargs):
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"models": [astra, unmapped_gpt]}))
+
+        path = endpoint_catalog.write("codex", spec, self.home.name, fake_runtime, wire=None, own=False)
+        written = {m["slug"]: m for m in self.written(path)}
+        # Mapped GPT: profile 922,000 bounded by runtime max_context_window 872,000 -> 828,400 usable.
+        self.assertEqual(written["corp-astra"]["context_window"], 872000)
+        self.assertEqual(written["corp-astra"]["max_context_window"], 872000)
+        self.assertEqual(int(written["corp-astra"]["context_window"] * 0.95), 828400)
+        # Mapped M4: full 1,000,000 window.
+        self.assertEqual(written["corp-m4"]["context_window"], 1000000)
+        self.assertEqual(written["corp-m4"]["max_context_window"], 1000000)
+        # Unmapped GPT: keeps bundled 272,000 baseline untouched.
+        self.assertEqual(written["gpt-5.6-sol"]["context_window"], 272000)
+        # Profile window smaller than runtime max is preserved verbatim (never widened past profile).
+        tight = endpoint_catalog.entries(
+            {"models": [{"id": "tight-astra", "profile": "gpt-6.2-astra", "context_window": 500000}]},
+            {"gpt-6.2-astra": astra}, own=False,
+        )
+        self.assertEqual(tight[0]["context_window"], 500000)
+
+    def test_codex_command_encodes_non_bmp_catalog_path_as_valid_toml(self):
+        import tomllib
+        from angelo_agent import runtime_launch
+        for sample in (r"C:\Users\artist\AppData\Local\Angelo\angelo-endpoint-models.json",
+                       "/Users/\U0001F3A8/profile/angelo-endpoint-models.json"):
+            with self.subTest(sample=sample):
+                encoded = runtime_launch.toml_string(sample)
+                self.assertEqual(tomllib.loads("model_catalog_json = " + encoded)["model_catalog_json"], sample)
+        with tempfile.TemporaryDirectory() as base:
+            state_dir = Path(base) / "artist-\U0001F3A8-state"
+            state_dir.mkdir()
+            command, _env = runtime_launch.codex_command(
+                "/official/codex", "minimax_api", str(state_dir), True, api_key="k-test")
+            config = dict(v.split("=", 1) for i, v in enumerate(command) if i > 0 and command[i - 1] == "-c")
+            raw = config["model_catalog_json"]
+            self.assertIn(r"\U0001F3A8", raw, "must emit TOML \\UXXXXXXXX escape, not JSON UTF-16 surrogates")
+            parsed_path = Path(tomllib.loads("model_catalog_json = " + raw)["model_catalog_json"])
+            self.assertEqual(parsed_path.name, endpoint_catalog.FILE_NAME)
+            self.assertIn("artist-\U0001F3A8-state", str(parsed_path))
+            self.assertTrue(parsed_path.is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

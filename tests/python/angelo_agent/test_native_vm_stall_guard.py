@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 
 from host_test_policy import environment_skip
+from gcp_windows_fake_storage import install_fake_modules  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parents[2] / "scripts/angelo"
@@ -33,12 +34,21 @@ class StallGuardTests(unittest.TestCase):
 step="$(cat "$FAKE/step")"
 pick() { local n="$step"; while [[ ! -f "$FAKE/$1.$n" ]]; do n=$((n - 1)); done; cat "$FAKE/$1.$n"; }
 case "$*" in
+  *"gs://"*"/angelo-windows-operation"*|*"gs://"*"/angelo-windows-lease"*|*"gs://"*"/LOCK-"*)
+    python3 -c 'from pathlib import Path; import os, sys; from gcp_windows_fake_storage import handle_locks
+sys.exit(0 if handle_locks(Path(os.environ["FAKE"]), sys.argv[1:]) else 1)' "$@" ;;
+  # The VM lock (gcp_vm_lock.sh), as a real unlocked VM answers: its key is read, written and read back, cleared.
+  *"metadata.items.angelo-lock"*) cat "$FAKE/angelo-lock" 2>/dev/null || true ;;
+  *"add-metadata"*"angelo-lock="*) a="$*"; a="${a##*angelo-lock=}"; printf '%s' "${a%% --*}" > "$FAKE/angelo-lock" ;;
+  *"remove-metadata"*"angelo-lock"*) rm -f "$FAKE/angelo-lock" ;;
+  *"compute instances list"*) echo "[]" ;;   # no other VM shares the bucket
   *"compute instances describe"*"--format=json"*)
-    printf '{"metadata": {"items": [{"key": "angelo-src-nonce", "value": "%s"}]}}' "$(cat "$FAKE/nonce" 2>/dev/null)" ;;
+    state=TERMINATED; [[ -f "$FAKE/stops" ]] || state="$(pick vm)"
+    printf '{"name":"example-vm","zone":"example-zone-a","selfLink":"https://www.googleapis.com/compute/v1/projects/example-project/zones/example-zone-a/instances/example-vm","status":"%s","metadata":{"items":[]}}' "$state" ;;
   *"compute instances describe"*"maxRunDuration"*) cat "$FAKE/limit" 2>/dev/null || echo 28800 ;;
   *"compute instances describe"*) if [[ -f "$FAKE/stops" ]]; then echo TERMINATED; else pick vm; fi ;;
   *"compute instances set-scheduling"*) echo "$*" >> "$FAKE/scheduling" ;;
-  *"storage ls"*) for name in $(pick ls); do echo "gs://bucket/result/$name"; done; echo $((step + 1)) > "$FAKE/step" ;;
+  *"storage ls"*) for name in $(pick ls); do echo "${!#}$name"; done; echo $((step + 1)) > "$FAKE/step" ;;
   *"storage cat"*/result/DONE*) cat "$FAKE/DONE" ;;
   *"storage cat"*/result/FAILED*) cat "$FAKE/FAILED" ;;
   *"storage cat"*/live/HEARTBEAT*)
@@ -57,6 +67,7 @@ esac
             fake = Path(folder)
             (fake / "bin").mkdir()
             (fake / "bin/gcloud").write_text(self.FAKE)
+            install_fake_modules(fake / "bin")
             (fake / "bin/gcloud").chmod(0o755)
             (fake / "step").write_text("0")
             for index, (vm, objects) in enumerate(steps):
@@ -68,6 +79,7 @@ esac
                 if content is not None:
                     (fake / name).write_text(content)
             env = dict(os.environ, PATH="%s%s%s" % (fake / "bin", os.pathsep, os.environ["PATH"]), FAKE=str(fake),
+                       PYTHONPATH=str(fake / "bin"), TMPDIR=str(fake),
                        ANGELO_GCP_PROJECT="example-project", ANGELO_GCP_ZONE="example-zone-a",
                        ANGELO_GCP_NAME="example-vm", ANGELO_GCP_POLL_SECONDS="0",
                        ANGELO_GCP_READY_SETTLE_SECONDS="0", ANGELO_GCP_OFF_GRACE_MINUTES="0", **(env_extra or {}))
@@ -169,7 +181,8 @@ esac
 
     def test_the_tree_stages_are_loaded_after_the_proof_and_only_the_startup_script_restarts(self):
         boot, stages = text("windows_cloud_bootstrap.ps1"), text("windows_bootstrap_stages.ps1")
-        proof = boot.index("    Assert-SentTree $src\n    # The stages below")
+        sent = boot.index("Receive-Send $folder $src $gcloud $bucket $sentCommit")
+        proof = boot.index("    Assert-SentTree $src\n", sent)
         self.assertLess(proof, boot.index('. (Join-Path $src "scripts\\angelo\\windows_bootstrap_stages.ps1")'))
         for name in ("Invoke-ToolkitStage", "Invoke-DesktopStage", "Invoke-BenchStage"):
             self.assertIn("function %s([hashtable]$Reboot)" % name, stages)
@@ -248,13 +261,13 @@ esac
         runs = text("windows_final_runs.ps1")
         self.assertIn('Add-LocalGroupMember -Group $benchGroup -Member $benchUser', runs)
         self.assertIn('if (-not (Test-Path $granted))', runs)
-        self.assertIn('& icacls.exe $bench /grant "${benchGroup}:(OI)(CI)M" /T /C\n', runs)   # Listed: progress.
+        self.assertIn('& $BenchIcacls $bench /grant "${benchGroup}:(OI)(CI)M" /T /C\n', runs)   # Listed: progress.
         self.assertIn("if ($walkExit -eq 0) { Set-Content $granted", runs)   # Refused items: walked again.
         # Every send, every sign-in folder: connections and each <account>-connections. A folder a session creates
         # (bench_api_key.py's Gemini key folder, 11-17 on the Carbon gate VM) gets its creator's owner-only rights, and
         # the next send's new bench user was refused it; the group grant is what carries a folder across users.
         self.assertIn('Get-ChildItem $bench -Directory -Filter "*connections"', runs)
-        self.assertIn('& icacls.exe $_.FullName /grant "${benchGroup}:(OI)(CI)M" /T /C /Q', runs)
+        self.assertIn('& $BenchIcacls $_.FullName /grant "${benchGroup}:(OI)(CI)M" /T /C /Q', runs)
         self.assertNotIn('$connectionsDir = Join-Path $bench "connections"', runs)   # Not the one folder only.
         # The key folders the filter must reach are named <account>-connections, inside the bench.
         self.assertIn('$folder = Join-Path $Bench "$account-connections"', text("windows_bench_tools.ps1"))
@@ -270,21 +283,30 @@ esac
             fake = Path(folder)
             (fake / "bin").mkdir()
             (fake / "bin/gcloud").write_text(self.FAKE)
+            install_fake_modules(fake / "bin")
             (fake / "bin/gcloud").chmod(0o755)
             (fake / "step").write_text("0")
             (fake / "vm.0").write_text("TERMINATED\n")
             (fake / "ls.0").write_text("")
             (fake / "limit").write_text("1200\n")
             env = dict(os.environ, PATH="%s%s%s" % (fake / "bin", os.pathsep, os.environ["PATH"]), FAKE=str(fake),
+                       PYTHONPATH=str(fake / "bin"), TMPDIR=str(fake),
                        ANGELO_GCP_PROJECT="example-project", ANGELO_GCP_ZONE="example-zone-a",
                        ANGELO_GCP_NAME="example-vm", ANGELO_GCP_POLL_SECONDS="0")
             subprocess.run(["bash", str(SCRIPTS / "gcp_windows_validate.sh"), "wait-off"], env=env,
                            capture_output=True, text=True, timeout=60)
             self.assertIn("--max-run-duration=8h", (fake / "scheduling").read_text())
 
-    def test_a_start_that_fails_restores_the_limit(self):
-        gcp = text("gcp_windows_validate.sh")
-        self.assertIn('g compute instances start "$NAME" --zone="$ZONE" || { restore_limit; exit 1; }', gcp)
+    def test_start_is_recorded_and_an_unknown_outcome_is_not_restored_by_dispatch(self):
+        wait = text("gcp_windows_wait.sh")
+        dispatch = wait[wait.index("dispatch_redo() {"):wait.index("read_ownership_receipt() {")]
+        order = [dispatch.index(marker) for marker in (
+            "write_ownership_receipt", 'vm_lock_require "$VM_LOCK_VALUE" && '
+            'read_redo_request "$VM_LOCK_VALUE" verify "$commit" "$nonce" || exit 3\n  GCP_WAIT_BOUND=1',
+            'vm_pending "start VM $PROJECT/$ZONE/$NAME (lock [$VM_LOCK_VALUE], source $commit/$nonce, lease generation $VM_LEASE_GENERATION)"',
+            'instances start "$NAME"', "VM_STARTED=1", "vm_confirm || exit 3")]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn("restore_limit", dispatch)
 
     def test_a_stale_session_never_runs_beside_a_new_send(self):
         runs = text("windows_final_runs.ps1")
@@ -295,8 +317,11 @@ esac
     def test_each_start_sets_its_own_maximum_run_time_and_a_bench_its_hours_plus_one(self):
         gcp = text("gcp_windows_validate.sh")
         redo = gcp[gcp.index("redo() {"):gcp.index("status() {")]
-        self.assertLess(redo.index('set-scheduling "$NAME"'), redo.index('instances start "$NAME"'))
-        self.assertIn('--max-run-duration="${ANGELO_GCP_RUN_DURATION:-${RUN_HOURS}h}"', redo)
+        self.assertIn('dispatch_redo "$head_sha" "$nonce"', redo)
+        wait = text("gcp_windows_wait.sh")
+        dispatch = wait[wait.index("dispatch_redo() {"):wait.index("require_owned_wait() {")]
+        self.assertLess(dispatch.index('set-scheduling "$NAME"'), dispatch.index('instances start "$NAME"'))
+        self.assertIn('--max-run-duration="${ANGELO_GCP_RUN_DURATION:-${RUN_HOURS}h}"', dispatch)
         self.assertIn('"gs://$BUCKET/live/"', redo)   # An earlier send's heartbeat never counts for this one.
         self.assertIn('export ANGELO_GCP_RUN_SINCE="${nonce%%-*}"', redo)
         bench = gcp[gcp.index("bench() {"):]

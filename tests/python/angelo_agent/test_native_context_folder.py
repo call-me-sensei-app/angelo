@@ -177,6 +177,29 @@ class ActionTests(Tree):
         self.assertNotIn("dir-link", names)
         self.assertEqual(self.run_action(action="SEARCH", query="outside")[0]["hits"], [], "A walk never follows a link")
 
+    def test_a_hard_link_to_a_file_outside_is_never_read(self):
+        """A second name inside the folder for a file outside it (a private one included) reaches nothing: the copy's
+        read and the picture view refuse a file with more than one name at its lookup (``files._file_info``) and
+        again at the open, as the file tools do (round-1 review of attachment_file, item 4)."""
+        (self.outside / "wall.png").write_bytes(PNG)
+        try:
+            os.link(self.outside / "notes.txt", self.root / "notes-hard.txt")
+            os.link(self.outside / "wall.png", self.root / "art" / "hard.png")
+        except OSError as error:   # A filesystem without hard links has no such second name.
+            self.skipTest(environment_skip("no hard links on this filesystem (%s)" % error.strerror))
+        reads = (lambda: self.folder.read_file("notes-hard.txt"), lambda: self.folder.read_image("art/hard.png"))
+        for read in reads:   # The name's own check refuses it first.
+            with self.assertRaises(ValueError) as caught:
+                read()
+            self.assertNotIn(str(self.outside), str(caught.exception))
+        # A second name made between that lookup and the open is refused at the open itself (the opened file's own
+        # count), as the file tools refuse it.
+        with self.assertRaises(ValueError) as caught:
+            cf._one_name(SimpleNamespace(st_nlink=2))
+        self.assertEqual(str(caught.exception), cf.HARD_LINKED)
+        cf._one_name(SimpleNamespace(st_nlink=1))
+        self.assertEqual(self.folder.read_image("art/wall.png")[0], PNG)   # A file with one name reads as before.
+
     def test_huge_files_are_refused(self):
         huge = self.root / "huge.txt"
         with open(huge, "wb") as handle:

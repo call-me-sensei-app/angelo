@@ -8,10 +8,10 @@ Engine-contract preflight
 Before a scene goes to a game engine or the web, the preflight says what that engine's importer will do with it,
 offers a typed fix where one is safe, and after an export reads the written file back and compares it with the scene.
 Targets: ``GODOT``, ``UNITY``, ``UNREAL`` and ``WEB`` (Three.js). Modules: ``engine_rules`` (the rules, no Blender),
-``engine_facts`` (what the rules read), ``engine_fixes`` (the typed fixes), ``engine_reimport`` (the comparison),
-``engine_preflight`` (profiles, the check and reports), ``engine_preflight_link`` (the background run after an
-engine-link save), ``engine_check_spec`` and ``engine_check_host`` (the agent tools) and ``engine_fix_approvals``
-(the fix card).
+``engine_collision_rules`` (its collision rules and naming conventions), ``engine_facts`` (what the rules read),
+``engine_fixes`` (the typed fixes), ``engine_reimport`` (the comparison), ``engine_preflight`` (profiles, the check
+and reports), ``engine_preflight_link`` (the background run after an engine-link save), ``engine_check_spec`` and
+``engine_check_host`` (the agent tools) and ``engine_fix_approvals`` (the fix card).
 
 .. contents::
    :local:
@@ -61,7 +61,8 @@ Profiles
 The rules read the scene as the target's exporter will (``engine_preflight.profile``):
 
 * ``GODOT``: ``.glb`` with the glTF options Godot's own Blender import uses (``godot_link_assets.godot_options``),
-  from the asset's ``.import`` settings when the engine link has a Godot asset open.
+  from the asset's ``.import`` settings when the engine link has a Godot asset open; or ``.fbx`` (Godot 4.3 and
+  later read it with ufbx) with Blender's FBX exporter defaults.
 * ``UNITY``: ``.fbx`` (``AUTO``) with Unity's own ``Unity-BlenderToFBX.py`` profile (``unity_link_assets.UNITY_FBX``),
   or ``.glb`` with the shared glTF profile (``GLTF_DURABLE``).
 * ``UNREAL``: ``.glb`` (``AUTO``, the Unreal link's kind) with ``GLTF_DURABLE``, or ``.fbx`` with Blender's FBX
@@ -88,7 +89,8 @@ Code                      Targets (formats)                   Looks for         
 ``transform_unapplied``   all                                 an armature at rotation 0, scale 1 in the world   ``apply_transform``
                                                               (its own transform or its parents')               (no parent)
 ``collider_scale``        Godot                               uniform scale on a ``-col``/``-colonly`` mesh     ``apply_scale``
-``leaf_bones``            Unity, Unreal (.fbx)                ``add_leaf_bones`` off                            none (exporter)
+``leaf_bones``            Godot, Unity, Unreal (.fbx)         ``add_leaf_bones`` off (only checked while the    none (exporter)
+                                                              profile has it on)
 ``armature_extra_root``   Unreal (.fbx)                       an armature named ``armature``, top level, one    ``rename_armature``
                                                               root bone (else it becomes a bone)
 ``root_bones``            Unreal                              one root bone                                     none
@@ -96,9 +98,13 @@ Code                      Targets (formats)                   Looks for         
                                                               samples them (warn only where something
                                                               animates and nothing samples them)
 ``actions_one_take``      Unity (.fbx)                        one action per model (Unity's FBX profile writes  none
-                                                              one take)
+                                                              one take; not checked with a take per action)
+``clip_outside_range``    Godot, Unity, Unreal (.fbx)         every exported object's animation inside the      ``fit_scene_range``
+                                                              scene's frame range, where the profile writes
+                                                              one take of that range (animation on, no take
+                                                              per NLA strip or per action: Unity's)
 ``action_unsaved``        all                                 a user for every action of an exported object     ``stash_action``
-``loop_name``             Godot                               a ``-loop``/``_loop``/``-cycle`` suffix on an     ``loop_name``
+``loop_name``             Godot (.glb, .fbx)                  a ``-loop``/``_loop``/``-cycle`` suffix on an     ``loop_name``
                                                               action that ends where it starts
 ``smooth_modifier``       all                                 a shading modifier the export applies             ``apply_modifier``
 ``curve_no_surface``      all                                 faces on a curve, text, surface or metaball       none
@@ -106,10 +112,11 @@ Code                      Targets (formats)                   Looks for         
 ``hidden_exported``       Godot, Unity, Unreal                only objects the viewport shows (the glTF         none
                                                               exporter skips its importer's
                                                               ``glTF_not_exported`` collection)
-``absolute_paths``        Unity, Unreal (.fbx)                packed images (FBX writes each one's full path)   none
+``absolute_paths``        Godot, Unity, Unreal (.fbx)         packed images (FBX writes each one's full path;   none
+                                                              not checked with Strip Path, names only)
 ``path_properties``       where custom properties are         no local paths in exported custom properties      none
                           written                             (Angelo's own records are never exported: below)
-``collision_empty``       Godot (.glb)                        a mesh, not an empty, with a collision suffix     ``collision_mesh``
+``collision_empty``       Godot (.glb, .fbx)                  a mesh, not an empty, with a collision suffix     ``collision_mesh``
                                                               (an empty written as an OMI collider is fine)
 ``suffix_numbered``       Godot 4.0 (stated version)          a Godot suffix at the very end: 4.0 reads none    none
                                                               before Blender's ``.001``
@@ -122,6 +129,17 @@ Code                      Targets (formats)                   Looks for         
                                                               exporter 4 unless all are kept)
 ``colour_space``          all                                 sRGB for colour maps, Non-Color for data maps     ``colour_space``
 ========================  ==================================  ================================================  ====================
+
+Two Unreal rules come from importing Angelo's exports of 46 public FBX files in UE 5.8.2 (Interchange), where the
+engine's source left the behaviour open (``engine_export.rst``, "Engine proof"); both warn for Unreal's FBX, neither
+has a typed fix:
+
+* ``unreal_static_shape_keys``: a mesh with shape keys that no armature deforms arrives as a static mesh, which has no
+  morph targets (4 of 4 such meshes lost them). Looks for an armature deforming it; fix: deform it with an armature
+  (one bone is enough), or import it in Unreal as a skeletal mesh.
+* ``unreal_rigid_clips``: when the export writes a take per action or strip and two or more of them animate objects
+  with no armature at or above them, Unreal imports one animation of them (2 of 2 files). Looks for one such clip;
+  fix: parent the moving objects to an armature (a bone each), or one file per clip.
 
 ``colour_space`` judges the image's colour-space kind, which the facts record beside its name
 (``colorspace_kind``), so an ACES configuration's "sRGB - Texture" and "Raw" are judged as sRGB and Non-Color are
@@ -193,6 +211,8 @@ rename_armature     names the armature object ``Armature``               it is t
 stash_action        keeps the action in a new muted NLA track            the action has no user
                     ("[Action Stash]", as Blender's Stash)
 loop_name           renames the action ``<name>-loop``                   always (Godot's suffix)
+fit_scene_range     widens the scene's frame range to hold every         the frame range is still the checked one
+                    exported object's animation (never narrows it)
 apply_modifier      applies the flagged shading modifiers only (the      the mesh is single-user with no shape keys
                     ones the export wouldn't apply)
 link_data           every identical mesh object uses the first one's     the objects key equal: positions, topology,
@@ -219,6 +239,9 @@ colour_space        sets the image's colour space to sRGB or Non-Color   every u
 ==================  ===================================================  =============================================
 
 The approval card lists one translated line per fix with its subject (``engine_fix_approvals``).
+If only some fixes apply, the step keeps its failed state and shows the applied count. Blender can clamp a scene
+range at zero. A range fix checks the values Blender accepted and reports both spans if the result leaves out
+requested frames. Any partial change is covered by the same Undo step.
 
 Re-import comparison
 ====================
@@ -230,7 +253,8 @@ don't follow) and describes what arrived the same way, in metres. It compares:
 * hierarchy: objects missing from the file, objects the scene doesn't have, changed parents, and objects that arrive
   as another kind (``reimport_kind``: a mesh with no faces arrives as an empty). The source still exists while the
   file is read, so Blender renames every imported object (``Cube`` arrives as ``Cube.001``, ``Cube.001`` as
-  ``Cube.007``); objects are paired within each name stem, same kind first, by the nearest box centre;
+  ``Cube.007``); objects are paired within each name stem, same kind first, by the nearest box centre (an object
+  without geometry by its origin);
 * bounds: each object's world box within 1 % of its largest side (and 1 mm); a uniform factor is a units finding, the
   same sides on other axes a facing finding;
 * bones added (FBX leaf bones) or lost;
@@ -239,21 +263,30 @@ don't follow) and describes what arrived the same way, in metres. It compares:
   limit and the largest weight they lose (0.01 or more) are exact without pairing vertices, which compression moves
   (the web export's meshopt moved a character 40 m from the origin by up to 2.6 cm);
 * materials per object and each image's colour space as the importer reads it;
-* the written file's bytes: the home folder or the .blend's folder in it (``path_in_file``).
+* the written file's bytes: the home folder or the .blend's folder in it (``path_in_file``). An FBX names its .blend
+  by file name only (``ApplicationNativeFile``), never its folder. A texture's file reference follows the export's
+  Path Mode: under Auto it is written absolute so another app can re-link it, as FBX does; choose Strip Path or Copy
+  to leave folder names out of texture references.
 
 The read-back runs in Object Mode, or in Edit Mode, which it leaves and enters again as the web export does (the
 importers switch modes); in any other mode (Sculpt, Paint, Pose) it is skipped with ``reimport_skipped``. The glTF
 import draws no bone shapes (an operator would add them to a mesh in Edit Mode). After the comparison every data
 block the import made is removed (objects first), links the import added to existing objects are undone (the glTF
 importer's helper collection), the view layer is synced, and the selection, active object, active layer
-collection, frame, frame range and frame rate are restored. Operators called from Python push no Undo step, so the
-import leaves no history. An animated object's place is not compared, only its size: where it sits depends on the
-frame, on each format's curve sampling and on which action the importer activates. A file the importer can't read is a ``reimport_failed``
+collection, frame, subframe, frame range and frame rate are restored. Driven RNA values and the scene camera
+are restored after frame evaluation, including after an import failure. Operators called from Python push no Undo
+step, so the import leaves no history. The bounds check compares an animated object's size. Its position depends on
+the frame, each format's curve sampling and which action the importer activates. A file the importer can't read is a ``reimport_failed``
 finding, never a failed export. The web export's merge joins static objects, so for a merged web export objects are
 compared as one whole by their bounds, and one by one only where they arrived by name.
 
 Blender's importer stands in for the engine's: a finding here is a fact about the file, not about the engine's
 renderer.
+
+The game-engine export reads FBX take names from AnimationStack records. For each take it checks imported keyed
+slots, every source channel in each slot, and pose or channel samples. It checks the payload at each linked
+material input. GLB metallic, roughness and occlusion bindings can share an embedded image.
+See :doc:`engine_export` for the engine export's comparison and timing.
 
 Engine-link saves
 =================

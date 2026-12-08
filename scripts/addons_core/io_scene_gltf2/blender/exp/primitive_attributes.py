@@ -239,6 +239,28 @@ def __gather_attribute(blender_primitive, attribute, export_settings):
         return __gather_skins(blender_primitive, export_settings)
 
     else:
+        if '_gltf_fast_bytes' in data:
+            include_bounds = include_max_and_mins.get(attribute, False)
+            buffer_view = gltf2_io_binary_data.BinaryData(
+                data['_gltf_fast_bytes'],
+                gltf2_io_constants.BufferViewTarget.ARRAY_BUFFER,
+            )
+            return {
+                attribute: gltf2_io.Accessor(
+                    buffer_view=buffer_view,
+                    byte_offset=None,
+                    component_type=data['component_type'],
+                    count=data['count'],
+                    extensions=None,
+                    extras=None,
+                    max=data['max'] if include_bounds else None,
+                    min=data['min'] if include_bounds else None,
+                    name=None,
+                    normalized=data.get('normalized'),
+                    sparse=None,
+                    type=data['data_type'],
+                )
+            }
 
         export_user_extensions('gather_attribute_change', export_settings, attribute, data, False)
 

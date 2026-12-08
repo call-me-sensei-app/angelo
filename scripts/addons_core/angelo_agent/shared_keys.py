@@ -18,6 +18,7 @@ removing a source can strand only its direct dependents, which then need a key o
 Pure functions over the connection records and the in-memory key map; no ``bpy``, no I/O.
 """
 
+from . import credential_binding
 from .provider_registry import key_family
 
 
@@ -34,8 +35,8 @@ def can_share(record):
 
 
 def sources(records, mode, exclude=None):
-    """Stored connections whose own key a connection of ``mode`` may use: same key family, an API key of their
-    own (never a linked one), not ``exclude`` itself. Sorted by name so the choice list is stable."""
+    """Stored connections whose own key a connection of ``mode`` may use: same key family and compatible
+    destination + auth route, an API key of their own (never a linked one), not ``exclude`` itself."""
     try:
         family = key_family(mode)
     except ValueError:
@@ -44,13 +45,14 @@ def sources(records, mode, exclude=None):
         return []
     found = [record for identity, record in records.items()
              if identity != exclude and record.get("method") == "API_KEY" and not record.get("key_from")
-             and _family(record) == family]
+             and _family(record) == family
+             and credential_binding.routes_compatible_for_sharing(record["mode"], mode)]
     return sorted(found, key=lambda record: (str(record.get("name") or "").lower(), record["id"]))
 
 
 def source_of(records, record):
     """The connection whose key ``record`` uses, or None when it has its own key or its link no longer holds
-    (the source was removed, links to another, or is of another family)."""
+    (the source was removed, links to another, or is of another family/destination)."""
     identity = record.get("key_from")
     if not identity:
         return None
@@ -58,7 +60,8 @@ def source_of(records, record):
     if source is None or source is record or source.get("key_from") or source.get("method") != "API_KEY":
         return None
     family = _family(record)
-    return source if family is not None and _family(source) == family else None
+    return (source if family is not None and _family(source) == family
+            and credential_binding.routes_compatible_for_sharing(source["mode"], record["mode"]) else None)
 
 
 def dependents(records, source_id):

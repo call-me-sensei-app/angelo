@@ -104,6 +104,31 @@ def prefix_parts(start, turn):
     return parts
 
 
+def api_key_fingerprint(api_key, secret=None):
+    """One-way HMAC-SHA256 fingerprint of an OpenAI API key under the per-user secret.
+
+    Never stores, returns, or exposes the raw key (nor an unsalted digest of it).
+    """
+    if secret is None:
+        from .cache_affinity_secret import secret as stored
+        secret = stored()
+    key_digest = hashlib.sha256(str(api_key or "").encode("utf-8")).hexdigest()
+    material = json.dumps([DOMAIN, "api_key_fingerprint", key_digest], separators=(",", ":")).encode("utf-8")
+    return hmac.new(secret, material, hashlib.sha256).hexdigest()
+
+
+def api_key_identity(api_key, secret=None):
+    """One-way keyed identity for a ``codex_api`` account: HMAC-SHA256 of the API key's
+    SHA-256 digest under the per-user secret. Never embeds or leaks the raw API key, and
+    omits ``connection_id`` so connections sharing a key (``key_from``) share cache affinity."""
+    if secret is None:
+        from .cache_affinity_secret import secret as stored
+        secret = stored()
+    key_digest = hashlib.sha256(str(api_key or "").encode("utf-8")).hexdigest()
+    material = json.dumps([DOMAIN, "codex_api", key_digest], separators=(",", ":")).encode("utf-8")
+    return hmac.new(secret, material, hashlib.sha256).hexdigest()
+
+
 def account_digest(mode, identity, secret=None):
     """The account as a key input: HMAC-SHA256 of the mode and ``Runtime.account`` under the per-user secret."""
     if secret is None:
@@ -128,6 +153,15 @@ def inputs(account, start, turn, toolset_version, secret=None, digest=None):
 def derive(values):
     """The routing key for the chats ``inputs`` describes."""
     return PREFIX + _digest([DOMAIN, values])[:DIGITS]
+
+
+def retry_key(base_key, attempt=1):
+    """Per-turn fallback key ``<base_key>-r<attempt>`` within ``MAX_LENGTH`` visible ASCII chars, or None."""
+    if not valid(base_key) or type(attempt) is not int or attempt < 1:
+        return None
+    suffix = f"-r{attempt}"
+    candidate = base_key[:MAX_LENGTH - len(suffix)] + suffix
+    return candidate if valid(candidate) else None
 
 
 def trace(key, values, environ=None):

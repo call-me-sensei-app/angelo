@@ -14,6 +14,7 @@ stage held and waits for ``audit`` (the next check, a suspension, commit's last 
 from types import SimpleNamespace
 
 from .program_jobs import ProgramError
+from .render_extensions import frame_change_contract
 from .program_dependencies import _bpy
 
 _LAST = {}   # Stage scene marker -> the Router of its last complete check; dropped by ``forget``.
@@ -53,7 +54,7 @@ def _held(depsgraph, last):
     if depsgraph is None:
         return   # Never evaluated: nothing was built.
     blocks = stage_links._blocks(last.stage)
-    owned = {block.as_pointer() for block in blocks}
+    owned = {int(block.session_uid) for block in blocks}
     stage_routes._tripwire(depsgraph, SimpleNamespace(blocks=blocks, allowed=last.allowed | owned))
 
 
@@ -62,6 +63,7 @@ def _main_thread():
     return threading.current_thread() is threading.main_thread()
 
 
+@frame_change_contract()   # Acts on stage scenes only, which a native sampler refuses to evaluate.
 def _before(scene, *_args):
     """``depsgraph_update_pre`` / ``frame_change_pre`` of a stage scene: Blender rebuilds and evaluates its graph
     next unless it is held (it is, outside ``guarded``). Release it for this one evaluation only when a check of
@@ -96,6 +98,7 @@ def _before(scene, *_args):
                 reason="A staging check could not run (%s)." % type(error).__name__), 'INTERNAL_ERROR', False))
 
 
+@frame_change_contract()   # Acts on stage scenes only, which a native sampler refuses to evaluate.
 def _observed(scene, depsgraph=None, *_args):
     """``depsgraph_update_post`` / ``frame_change_post``: hold the stage again after an evaluation ``_before``
     released, and hold what it built to the last check (a violation waits for ``audit``)."""

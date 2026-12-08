@@ -540,6 +540,7 @@ class ShaderModule {
   StaticShader uv_edit_edge = {"overlay_edit_uv_edges"};
   StaticShader uv_edit_face = {"overlay_edit_uv_faces"};
   StaticShader uv_edit_facedot = {"overlay_edit_uv_face_dots"};
+  StaticShader uv_inspect = {"overlay_edit_uv_inspect"};
   StaticShader uv_edit_vert = {"overlay_edit_uv_verts"};
   StaticShader uv_image_borders = {"overlay_edit_uv_tiled_image_borders"};
   StaticShader uv_paint_mask = {"overlay_edit_uv_mask_image"};

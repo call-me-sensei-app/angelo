@@ -207,12 +207,19 @@ class AuthenticationAttemptTests(unittest.TestCase):
         """Execute the exact ui.pump authentication statements; no rewritten completion algorithm."""
         source = Path(__file__).resolve().parents[3] / 'scripts/addons_core/angelo_agent/ui.py'
         pump = next(n for n in ast.parse(source.read_text()).body if isinstance(n, ast.FunctionDef) and n.name == 'pump')
-        index = next(i for i, n in enumerate(pump.body) if isinstance(n, ast.Assign)
-                     and any(isinstance(t, ast.Name) and t.id == 'changes' for t in n.targets)
-                     and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Attribute)
-                     and n.value.func.attr == 'pump' and isinstance(n.value.func.value, ast.Name)
-                     and n.value.func.value.id == '_authentication')
-        block = ast.Module(body=pump.body[index:index+2], type_ignores=[])
+
+        def is_auth_pump(n):
+            return (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'changes' for t in n.targets)
+                    and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Attribute)
+                    and n.value.func.attr == 'pump' and isinstance(n.value.func.value, ast.Name)
+                    and n.value.func.value.id == '_authentication')
+        # The statement list that holds it, wherever pump nests it (its housekeeping branch inside the tick's try,
+        # Waves' UI pump fast path): exactly one, and the statements run are that list's own, never rewritten.
+        lists = [stmts for node in ast.walk(pump) for field in ('body', 'orelse', 'finalbody')
+                 for stmts in [getattr(node, field, None)] if isinstance(stmts, list) and any(map(is_auth_pump, stmts))]
+        self.assertEqual(len(lists), 1)
+        index = next(i for i, n in enumerate(lists[0]) if is_auth_pump(n))
+        block = ast.Module(body=lists[0][index:index+2], type_ignores=[])
         first = NS(state={'provider': 'codex_subscription', 'connection_id': 'shared', 'native_id': 'first-old'},
                    provider=None, connection_error=True, save=mock.Mock(side_effect=save_callback),
                    invalidate_runtime=mock.Mock(side_effect=lambda _: invalidate_callback()))

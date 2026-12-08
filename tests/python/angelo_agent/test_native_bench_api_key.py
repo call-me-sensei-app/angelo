@@ -33,6 +33,7 @@ for _path in (str(ROOT / "scripts/addons_core"), str(HERE)):
 import bench_api_key as gate_key  # noqa: E402
 import final_runs as runs  # noqa: E402
 import final_runs_plan as plan  # noqa: E402
+from angelo_agent import credential_binding  # noqa: E402
 from angelo_agent.connections import ConnectionStore  # noqa: E402
 from angelo_agent.provider_registry import CODING  # noqa: E402
 from angelo_agent.saved_keys import account_name, profile_id  # noqa: E402
@@ -180,8 +181,13 @@ class LoadTests(unittest.TestCase):
         identity = gate_key.load(self.folder, "gemini", SECRET, fetch=lambda secret: KEY, backend=store)
         record = ConnectionStore(self.folder).records[identity]
         self.assertEqual((record["mode"], record["group"], record["method"]), ("gemini_api", CODING, "API_KEY"))
-        self.assertEqual(store.items, {account_name(identity, profile_id(self.folder)): (KEY, "Gemini (bench)")})
-        self.assertEqual(gate_key.load(self.folder, "gemini", SECRET, fetch=lambda s: KEY, backend=store), identity)
+        expected_packed = credential_binding.pack_stored(credential_binding.provider_route("gemini_api"), KEY)
+        account = account_name(identity, profile_id(self.folder))
+        self.assertEqual(store.items, {account: (expected_packed, "Gemini (bench)")})
+        self.assertEqual(credential_binding.restore_saved(store.items[account][0], record), (KEY, False))
+        opaque = "AQ.Ab8RN6-non-AIza-valid-gemini-key-example-0123456789"
+        self.assertEqual(gate_key.load(self.folder, "gemini", SECRET, fetch=lambda s: opaque, backend=store), identity)
+        self.assertEqual(credential_binding.restore_saved(store.items[account][0], record), (opaque, False))
         self.assertTrue(gate_key.unload(self.folder, "gemini", backend=store))
         self.assertEqual(store.items, {})
         self.assertFalse(gate_key.unload(self.root / "never-made", "gemini", backend=store))
@@ -282,7 +288,9 @@ class SessionTests(unittest.TestCase):
     def test_the_launcher_writes_the_secret_name_on_every_send(self):
         main = (ROOT / "scripts/angelo/gcp_windows_validate.sh").read_text(encoding="utf-8")
         bench = main[main.index("\nbench() {"):]
-        self.assertIn('source "$ROOT/scripts/angelo/gcp_windows_bench_inputs.sh"', bench[:bench.index("\n}\n")])
+        stage = bench[:bench.index("\n}\n")]
+        blob = 'git -C "$ROOT" cat-file blob "$head_sha:scripts/angelo/gcp_windows_bench_inputs.sh" > "$work/bench-inputs.sh"'
+        self.assertLess(stage.index(blob), stage.index('source "$work/bench-inputs.sh"'))
         launcher = (ROOT / "scripts/angelo/gcp_windows_bench_inputs.sh").read_text(encoding="utf-8")   # Its inputs.
         self.assertIn(',angelo-bench-gemini-secret=$gemini_secret"', launcher)
         self.assertIn('local gemini_secret="${ANGELO_BENCH_GEMINI_SECRET_NAME:-}"', launcher)

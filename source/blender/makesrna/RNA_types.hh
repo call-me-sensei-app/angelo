@@ -699,6 +699,17 @@ struct CollectionPropertyIterator {
   /* external */
   PointerRNA ptr;
   bool valid;
+
+  /**
+   * Angelo: the memory this iterator's next step reads, or null: the current link of a ListBase walk, or the
+   * current slot of an array the iterator does not own. The shared ListBase and array helpers keep it current, and
+   * `ActionGroup.channels`; #RNA_property_collection_next resets it before every other iterator's own `next`, so
+   * custom iterators (snapshots they own, look-ahead walks) leave it null. Python's collection iterator watches it
+   * (`bpy_rna.cc`), so a loop body that frees or replaces it (a pointer array that `remove()` reallocates, an
+   * unlinked link) is noticed before the next step reads it; for an iterator that leaves it null it watches the
+   * returned item instead.
+   */
+  const void *storage;
 };
 
 struct CollectionVector {
@@ -1018,6 +1029,12 @@ enum FunctionFlag : int32_t {
    * Except for WindowManager and Screen currently, see rna_id_write_error() in `bpy_rna.cc`.
    */
   FUNC_ALLOW_WRITE = (1 << 12),
+  /**
+   * Angelo: the warnings the function reports reach a Python caller as `RuntimeWarning`s (Python
+   * API calls are otherwise silent below errors): for data a call changes beyond what it was asked
+   * to, such as the dependency-cycle repairs of `ID.user_remap`, which a script must not miss.
+   */
+  FUNC_PYTHON_WARNINGS = (1 << 14),
 
   /***** Internal flags. *****/
   /** UNUSED CURRENTLY? ??? */

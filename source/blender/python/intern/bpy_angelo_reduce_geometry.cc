@@ -91,6 +91,18 @@ static inline double edge(const double2 a, const double2 b, const double2 p)
   return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
 }
 
+/**
+ * The edge function of a triangle's edge a -> b, evaluated from one canonical end of that edge whichever triangle
+ * asks: two triangles sharing an edge get exactly opposite values (the same products, negated), so a pixel centre
+ * a rounding error away from the edge is inside exactly one of them and the top-left rule decides one exactly on it.
+ * Evaluated from each triangle's own start vertex, (b - a) x (p - a) and (a - b) x (p - b) round differently: a
+ * centre could then fall inside both (counted twice: a dense scan mesh's Make refused) or neither (a gap).
+ */
+static inline double shared_edge(const double2 a, const double2 b, const double2 p)
+{
+  return (a.x < b.x || (a.x == b.x && a.y < b.y)) ? edge(a, b, p) : -edge(b, a, p);
+}
+
 /** The top-left rule for a counter-clockwise triangle (y up): a left edge goes down, a top edge left. */
 static inline bool owns_boundary(const double2 a, const double2 b)
 {
@@ -135,7 +147,7 @@ static void rasterize_view(Span<float3> positions,
     for (int y = y0; y <= y1; y++) {
       for (int x = x0; x <= x1; x++) {
         const double2 p(x + 0.5, y + 0.5);
-        const double w0 = edge(a, b, p), w1 = edge(b, c, p), w2 = edge(c, a, p);
+        const double w0 = shared_edge(a, b, p), w1 = shared_edge(b, c, p), w2 = shared_edge(c, a, p);
         if ((w0 > 0.0 || (w0 == 0.0 && own_ab)) && (w1 > 0.0 || (w1 == 0.0 && own_bc)) &&
             (w2 > 0.0 || (w2 == 0.0 && own_ca)))
         {

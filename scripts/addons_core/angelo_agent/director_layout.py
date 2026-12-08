@@ -50,10 +50,10 @@ def build(window):
     if target is None:
         if not any(a.type == 'VIEW_3D' for a in live_windows.areas(window)):
             raise RuntimeError("Open a 3D Viewport before entering Director Mode")
-        before = {w.as_pointer() for w in bpy.data.workspaces}
+        before = {int(w.session_uid) for w in bpy.data.workspaces}
         with bpy.context.temp_override(window=window):
             result = bpy.ops.workspace.duplicate()
-        target = next((w for w in bpy.data.workspaces if w.as_pointer() not in before), None)
+        target = next((w for w in bpy.data.workspaces if int(w.session_uid) not in before), None)
         if result != {'FINISHED'} or target is None:
             raise RuntimeError("Could not create the Director workspace")
         from .tab_removal import drop_copied
@@ -80,13 +80,13 @@ def build(window):
         keep = max(areas, key=lambda a: a.width * a.height)
         from .editor_types import set_editor
         set_editor(window, keep, area_type='VIEW_3D')
-    pointer = keep.as_pointer()
+    pointer = keep.session_uid
     # Only operate on the duplicated workspace. Close native neighbors one at
     # a time and yield for geometry/notifiers; never hold a removed RNA area.
     while len(live_windows.areas(window)) > 1:
         closed = False
         for area in live_windows.areas(window):
-            if area.as_pointer() == pointer:
+            if area.session_uid == pointer:
                 continue
             with bpy.context.temp_override(window=window, area=area):
                 if bpy.ops.screen.area_close.poll():

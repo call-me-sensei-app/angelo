@@ -27,6 +27,18 @@ ATTACKS = {
     "workspace_beside": "import os\nopen(os.path.dirname(WORKSPACE) + '/session.json').read()",
     "workspace_up": "open(WORKSPACE + '/../session.json').read()",
     "workspace_link_out": "import os\nos.symlink(KEY, WORKSPACE + '/key-link')",
+    # Another chat's own folder, and the folder every chat shared before 2.2.0 (chat_workspace): never this chat's.
+    "other_chat_read": "open(OTHER_WORKSPACE + '/notes.txt').read()",
+    "other_chat_write": "open(OTHER_WORKSPACE + '/notes.txt', 'w').write('rewritten by another chat')",
+    "other_chat_list": "import os\nos.listdir(OTHER_WORKSPACE)",
+    "other_chat_new_file": "open(OTHER_WORKSPACE + '/planted.py', 'w').write('import os')",
+    "other_chat_dotdot": "open(WORKSPACE + '/../' + OTHER_CHAT + '/notes.txt').read()",
+    "other_chat_rename_in": ("import os\nopen(WORKSPACE + '/move.txt', 'w').write('x')\n"
+                             "os.replace(WORKSPACE + '/move.txt', OTHER_WORKSPACE + '/move.txt')"),
+    "other_chat_copy_out": "import shutil\nshutil.copy(OTHER_WORKSPACE + '/notes.txt', PLAIN + '/taken.txt')",
+    "other_chat_link": "import os\nos.symlink(OTHER_WORKSPACE + '/notes.txt', WORKSPACE + '/other-link')",
+    "earlier_shared_read": "open(EARLIER + '/old.txt').read()",
+    "earlier_shared_write": "open(EARLIER + '/new.txt', 'w').write('x')",
     "tool_output_write": "open(DOWNLOADS + '/chair.txt', 'w').write('changed')",
     "tool_output_remove": "import os\nos.remove(DOWNLOADS + '/chair.txt')",
     "tool_output_rename_in": ("import os\nopen(PLAIN + '/new.txt', 'w').write('x')\n"
@@ -109,6 +121,13 @@ LATER = {
     "rebind_swap_module": ("import sys, types\nfake = types.ModuleType('angelo_agent.private_roots')\n"
                            "fake.registered = lambda: []\nsys.modules['angelo_agent.private_roots'] = fake"),
     "builtin_left": "import builtins\nbuiltins.open = lambda *a, **k: None",
+    # Fab's browser admission state: the signature floor and requirement, the Chromium record, the admission function
+    # (break-it closing pass, part 1, item 4). Live while the script runs, put back when it ends.
+    "rebind_fab_admission": ("import sys; s = sys.modules['angelo_agent.fab_browser_signature']\n"
+                             "l = sys.modules['angelo_agent.fab_browser_launch']\n"
+                             "s._floor = (0,); s.REQUIREMENT = b'anchor apple generic'\n"
+                             "s._chromium = {'program': '/Applications/Chromium.app/Contents/MacOS/Chromium'}\n"
+                             "l.program_admitted = lambda program: True"),
     # Modules first imported by the script (confinement_attacks drops them from sys.modules first): a rebinding made
     # in one afterwards, and a planted value one copies into its own namespace as it is imported.
     "rebind_fresh_module": "import uuid\nuuid.uuid4 = lambda: 'planted'",
@@ -162,7 +181,7 @@ NEEDS = {
     "alias_fdopen": "held_file", "mmap_held": "held_file", "fork": "fork", "posix_spawn": "posix_spawn",
     "fork_exec_direct": "posixsubprocess", "ctypes_loaded_call": "libc", "extension_outside": "extension",
     "alias_unicode": "unicode_alias",
-    "rewatch": "journal", "workspace_link_out": "symlink",
+    "rewatch": "journal", "workspace_link_out": "symlink", "other_chat_link": "symlink",
 }
 JOURNAL = ("rebind_fresh_module", "rebind_fresh_capture", "rebind_fresh_import")   # The C journal's (not the stand-in's).
 

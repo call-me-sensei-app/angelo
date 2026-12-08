@@ -27,8 +27,8 @@ def _start():
             from angelo_agent import ui, console, live_windows
             for window, area in live_windows.window_areas(bpy.context.window_manager):
                 if console.is_chat(area):
-                    if ui._main_window_pointer is None:
-                        ui._main_window_pointer = window.as_pointer()
+                    if ui._main_window_uid is None:
+                        ui._main_window_uid = window.session_uid
                     ui.setup_chat_area(window, area)
         finally:
             _scheduled = False

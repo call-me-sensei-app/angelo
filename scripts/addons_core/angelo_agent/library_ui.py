@@ -276,7 +276,7 @@ def register():
     library_overlay.register()
     chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
         "library", LABEL, WHY, glyph="library", order=14, section=chat_destinations.CREATE,
-        operator="angelo.library_open", properties=(("mode", "BROWSE"),), owner="library_ui"))
+        operator="angelo.library_open", properties=(("mode", "BROWSE"),), owner="library_ui", opens="card"))
 
 
 def unregister():

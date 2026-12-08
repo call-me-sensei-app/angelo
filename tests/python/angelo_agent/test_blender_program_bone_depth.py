@@ -207,6 +207,33 @@ def nested_node_frames(levels=16):
     return obj
 
 
+def rigify_read_refusal(metarig):
+    """A stage would resolve an installed Rigify getter through an explicit driver input."""
+    bone = max(metarig.data.bones, key=depth).name
+    arguments = program(metarig, [bone_set(metarig, bone, settings={"bbone_segments": 3})])
+    collection = metarig.data.collections_all[0]
+    path = f'collections_all["{bpy.utils.escape_identifier(collection.name)}"].rigify_color_set_name'
+    curve = metarig.driver_add("scale", 0)
+    try:
+        curve.driver.type = "AVERAGE"
+        variable = curve.driver.variables.new()
+        variable.type = "SINGLE_PROP"
+        target = variable.targets[0]
+        target.id_type, target.id, target.data_path = "ARMATURE", metarig.data, path
+        job = native.begin(window, "angelo_scene_program", arguments)
+        try:
+            result = settle(job)
+            report["rigify_read_refusal"] = result.get("error")
+            check("Metarig_explicit_computed_color_read_is_refused",
+                  result.get("error_code") == "UNSUPPORTED" and result.get("scene_changed") is False
+                  and "BoneCollection.rigify_color_set_name" in result.get("error", "")
+                  and "type-level declaration" in result["error"] and no_stages())
+        finally:
+            job.cancel()
+    finally:
+        metarig.driver_remove("scale", 0)
+
+
 def run_checks():
     bpy.context.preferences.edit.use_global_undo = True
     native.register()
@@ -224,6 +251,7 @@ def run_checks():
     metarig = bpy.context.view_layer.objects.active
     metarig.name = "Metarig"
     prove("Metarig", metarig, max(metarig.data.bones, key=depth).name)
+    rigify_read_refusal(window.scene.objects["Metarig"])
     collections = nested_bone_collections()
     prove("Collections", collections, "C1")
     collections = window.scene.objects["Collections"]

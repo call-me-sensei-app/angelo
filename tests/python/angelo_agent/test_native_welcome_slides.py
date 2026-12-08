@@ -38,7 +38,7 @@ def fake_bpy():
 
 
 with mock.patch.dict(sys.modules, fake_bpy()):
-    from angelo_agent import ui_text, welcome_art, welcome_screen, welcome_slides
+    from angelo_agent import rtl_text, ui_text, welcome_art, welcome_screen, welcome_slides
 
 SIZES = ((1100, 860), (900, 700), (1100, 1400))   # A laptop, a small window (compact), a tall view.
 LANGUAGES = ("en", "de", "fr", "ru", "ar")
@@ -90,6 +90,10 @@ def plan(code, slide=0, width=1100, height=860):
 
 def ops(result, kind):
     return [op for op in result["ops"] if op[0] == kind]
+
+
+def reading_order(value):
+    return rtl_text.to_logical(value) if rtl_text.is_visual(value) else value
 
 
 def overlap(a, b):
@@ -157,7 +161,7 @@ class SlideTests(unittest.TestCase):
                 result = welcome_screen.layout(View(), 1100, 860, 1.0, hover=("slide_try", "assets"), here=here,
                                                slide=3)
             (button,) = ops(result, "slide_button")
-            return button[2], ops(result, "slide_tip")[-1][2], iface
+            return reading_order(button[2]), ops(result, "slide_tip")[-1][2], iface
         for code in ("en", "de", "ar"):
             with self.subTest(code=code):
                 label, tip, iface = shown(code, "director")
@@ -187,14 +191,15 @@ class SlideTests(unittest.TestCase):
                     with self.subTest(code=code, size=(width, height), slide=key):
                         result, iface = plan(code, slide, width, height)
                         heights.add(round(result["height"], 3))
-                        self.assertLessEqual(result["height"], height - 32 * result["scale"])
+                        self.assertTrue(result["height"] <= height - 32 * result["scale"] or result["scroll"]["most"] > 0,
+                                        "fits its view, or scrolls (welcome_screen.layout: never shrunk)")
                         s, box = result["scale"], result["slides"]
                         within = [op for op in ops(result, "text") if box[1] <= op[3] <= box[1] + box[3]]
                         title_rows = [op[1] for op in within if op[4] == 17 * s]
                         body_rows = [op[1] for op in within if op[4] == 13.5 * s]
                         self.assertEqual(" ".join(title_rows), iface(title), "the headline, whole")
                         expected = welcome_slides.DIRECTOR_ASSETS[0] if key == "assets" else pill   # In Director.
-                        self.assertEqual(ops(result, "slide_button")[0][2], iface(expected))
+                        self.assertEqual(reading_order(ops(result, "slide_button")[0][2]), iface(expected))
                         self.assertEqual(" ".join(body_rows).split(), iface(line).split(), "the line, whole")
                         pictures = ops(result, "slide_picture")
                         self.assertEqual(len(pictures), 0 if result["compact"] else 1)
@@ -240,7 +245,12 @@ class SlideTests(unittest.TestCase):
         draw = source.split('kind == "slide_button"', 1)[1].split("elif", 1)[0]
         self.assertNotIn("TEAL", draw.replace("kit.TEAL_SOFT if state == \"pressed\"", ""),
                          "Start creating stays the welcome's one teal button (pressed: the spec's TEAL_SOFT)")
-        self.assertIn(("start", None), {(action, value) for _, action, value in result["hits"]})
+        start, = [rect for rect, action, _ in result["focus_hits"] if action == "start"]
+        with english, mock.patch.object(welcome_screen, "iface_", lambda text, context="": text), \
+                mock.patch.object(welcome_screen, "shortcut_keys", lambda: ["Ctrl", "Alt", "M"]):
+            end = welcome_screen.layout(View(), 1100, 860, 1.0, slide=2, scroll=result["scroll"]["most"])
+        expected = (start[0], start[1] + end["shift"], *start[2:])
+        self.assertIn((expected, "start", None), end["hits"], "the footer's button is a whole drawn hit at the end")
 
     def test_arrow_keys_follow_the_layout_direction(self):
         with mock.patch.object(ui_text, "is_rtl", lambda: False):
@@ -306,7 +316,7 @@ class SlideTests(unittest.TestCase):
         self.assertLess(chat.index("if ui.connection_available():"), chat.index("bpy.ops.angelo.chat_example"),
                         "before a connection the waiting field takes no text")
         self.assertNotIn("send", chat.lower().replace("unsent", ""), "a pill never sends a message")
-        self.assertIn("bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer, run",
+        self.assertIn("bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), run",
                       bodies["open_feature"], "after the welcome's handler has ended")
 
 

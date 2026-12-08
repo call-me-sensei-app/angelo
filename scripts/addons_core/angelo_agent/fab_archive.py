@@ -116,7 +116,7 @@ def plan(archive, fmt):
             raise ArchiveRefused('This download unpacks to more than %d MB; choose a lower quality or a smaller part '
                                  'of the listing.' % (MAX_TOTAL // MiB))
         with archive.open(info) as member:
-            head = member.read(65536)
+            head = member.read(fab_formats.HEADER_BYTES)
         kind = fab_formats.kind_of_content(head, info.file_size)
         if kind in ('png', 'jpeg', 'webp'):
             from .team_library_files import image_size, MAX_SIDE, MAX_PIXELS

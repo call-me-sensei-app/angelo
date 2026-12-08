@@ -39,6 +39,9 @@ import bpy
 ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # eval_addon_source, beside this script.
+import eval_addon_source  # noqa: E402  The add-on this app imports: the checkout's, or on another app its own.
+eval_addon_source.install()
 STARTED = time.monotonic()
 
 
@@ -93,10 +96,14 @@ if not REASON:
     from angelo_agent.saved_keys import FAILURES
     from angelo_agent.studio_generation import checked_glb, validated_image
     import angelo_agent.studio_generation as _generation
-    if not Path(_generation.__file__).resolve().is_relative_to(ROOT.resolve()):
-        REASON = "angelo_agent was loaded from " + _generation.__file__ + ", not this checkout"
-    elif '"image/jpeg"' not in Path(_generation.__file__).read_text():
-        REASON = "This checkout lacks the Gemini JPEG fix; Gemini image requests would fail"
+    from eval_addon_source import verified_module_origin
+    try:   # The checkout's files, or the app's startup copy only when it is those files byte for byte.
+        verified_module_origin(_generation, require_checkout_match=True)
+    except AssertionError as error:
+        REASON = "angelo_agent is not this checkout's code: %s" % (error,)
+    else:
+        if '"image/jpeg"' not in Path(_generation.__file__).read_text():
+            REASON = "This checkout lacks the Gemini JPEG fix; Gemini image requests would fail"
 CONNECTIONS = {} if REASON else {"gemini": arg("--gemini-connection"), "tripo": arg("--tripo-connection")}
 
 

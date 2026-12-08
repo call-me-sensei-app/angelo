@@ -86,4 +86,12 @@ float maximum_float_in_range(Context &context,
                              const float lower_bound,
                              const float upper_bound);
 
+/* Computes both the minimum (x) and maximum (y) float of all pixels in the given float input,
+ * limited to the given range, in a single parallel reduction pass. If no pixels are in range,
+ * returns `float2(upper_bound, lower_bound)` matching separate min/max in-range reductions. */
+float2 min_max_float_in_range(Context &context,
+                              const Result &input,
+                              const float lower_bound,
+                              const float upper_bound);
+
 }  // namespace blender::compositor

@@ -1,16 +1,17 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""One GUI Angelo per state folder while a hidden-window session runs (``headless_window_lock``), on real ``flock``s
-and real processes: the lock fails closed and is never stale; the record is the one authority before any signal
-(``live_session``); the person's launch reveals a hidden session, never ends it on a timer, and asks the person when
-it can't. Contract: doc/angelo/mcp_headless_window.rst, "Hand-over"."""
+"""One GUI Angelo per state folder while a hidden-window session runs (``headless_window_lock``), on real locks
+(``flock``; ``LockFileEx`` on Windows) and real processes: the lock fails closed and is never stale; the record is the
+one authority before any request (``live_session``); the person's launch reveals a hidden session, never ends it on a
+timer, and asks the person when it can't. The requests themselves (signals, Windows events) are
+test_native_headless_window_signal's; here they are recorded by name. Contract: doc/angelo/mcp_headless_window.rst,
+"Hand-over"."""
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,7 @@ from test_native_process_identity import no_process_started
 ADDONS = Path(__file__).resolve().parents[3] / "scripts/addons_core"
 sys.path.insert(0, str(ADDONS))
 from angelo_agent import headless_window_lock as lock
+from angelo_agent import headless_window_signal as requests
 
 HOLDER = textwrap.dedent("""
     import sys, time
@@ -41,7 +43,9 @@ def YES(pid, start):
     return True
 
 
-@unittest.skipIf(sys.platform == "win32", environment_skip("no flock on Windows; the hidden session is macOS-only"))
+POSIX_PS = unittest.skipIf(sys.platform == "win32", environment_skip("ps -o lstart is POSIX's"))
+
+
 class LockTest(unittest.TestCase):
     def setUp(self):
         self.state = Path(tempfile.mkdtemp(prefix="shwl-"))
@@ -64,24 +68,56 @@ class LockTest(unittest.TestCase):
         record = dict(lock.holder(self.state), **fields)
         (self.state / lock.LOCK).write_text(json.dumps(record))
 
-    def hand_over(self, **options):
+    def hand_over(self, send=None, **options):
+        """``send(pid, request)``: each request the launch makes (REVEAL, CANCEL, END, KILL), the same on every
+        platform (through ``headless_window_signal.send``'s Windows hook, which every platform can take)."""
         options.setdefault("clock", lambda: self.clock[0])
         options.setdefault("sleep", self.sleep)
         options.setdefault("say", lambda text: None)
         options.setdefault("started_of", lambda pid: "me")
-        return lock.hand_over(self.state, "/A/Angelo", **options)
+        sender = send or (lambda *a: self.fail("signalled"))
+        return lock.hand_over(self.state, "/A/Angelo", platform="win32",
+                              windows=lambda pid, request, session, start: sender(pid, request) is not False,
+                              **options)
+
+    def end(self, process):
+        process.kill()   # A crash, or SIGKILL: whatever the platform, the kernel releases the lock.
+        process.wait()
 
     # The lock ------------------------------------------------------------------------------------------------------
+
+    @unittest.skipUnless(sys.platform == "win32",
+                         environment_skip("the record's access list is Windows' (POSIX: its mode)"))
+    def test_the_record_is_this_users_only_read_back_from_the_file(self):
+        """Break-it SHOULD-4: the record holds the events' secret; read back from the file, not the SDDL text."""
+        from angelo_agent import file_owner, windows_private
+        self.assertTrue(lock.take(self.state, "s9", started_of=lambda pid: "me"))
+        path = self.state / lock.LOCK
+        api = windows_private._api()
+        ctypes, wintypes, advapi32, kernel32 = api
+        dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p()
+        self.assertEqual(advapi32.GetNamedSecurityInfoW(str(path), 1, 0x4, None, None, ctypes.byref(dacl), None,
+                                                        ctypes.byref(descriptor)), 0)
+        advapi32.GetSecurityDescriptorControl.argtypes = (ctypes.c_void_p, ctypes.POINTER(wintypes.WORD),
+                                                          ctypes.POINTER(wintypes.DWORD))
+        control, revision = wintypes.WORD(), wintypes.DWORD()
+        advapi32.GetSecurityDescriptorControl(descriptor, ctypes.byref(control), ctypes.byref(revision))
+        aces = windows_private._ace_list(api, dacl)
+        kernel32.LocalFree(descriptor)
+        self.assertTrue(control.value & 0x1000, "protected: nothing inherited from the state folder")
+        self.assertEqual(sorted(ace[3] for ace in aces), sorted({file_owner._windows_own()[0], "S-1-5-18"}),
+                         "this user and SYSTEM, no other principal (one entry when this user is SYSTEM)")
+        lock.release()
 
     def test_a_held_lock_refuses_another_taker_and_its_end_frees_it(self):
         process = self.holder()
         self.assertFalse(lock.take(self.state, "s2", clock=lambda: self.clock[0], sleep=self.sleep),
                          "fails closed: another Angelo holds the state folder")
         self.assertEqual(lock.holder(self.state)["session"], "s1")
-        process.kill()   # A crash: the kernel releases its flock, so no lock is ever stale.
-        process.wait()
+        self.end(process)   # A crash: the kernel releases its lock, so no lock is ever stale.
         self.assertTrue(lock.take(self.state, "s2", started_of=lambda pid: "me"))
-        self.assertEqual(lock.holder(self.state), {"pid": os.getpid(), "start": "me", "session": "s2", "app": None})
+        self.assertEqual(lock.holder(self.state), {"pid": os.getpid(), "start": "me", "session": "s2", "app": None,
+                                                  "kind": None})
 
     def test_the_identity_is_read_before_the_lock_so_the_record_is_never_left_half_written(self):
         order = []
@@ -90,7 +126,7 @@ class LockTest(unittest.TestCase):
             order.append("identity")
             return "me"
         real = lock._try
-        with patch.object(lock, "_try", side_effect=lambda path: order.append("lock") or real(path)):
+        with patch.object(lock, "_try", side_effect=lambda path, *a: order.append("lock") or real(path)):
             lock.take(self.state, "s1", started_of=started_of)
         self.assertEqual(order, ["identity", "lock"])
 
@@ -120,80 +156,106 @@ class LockTest(unittest.TestCase):
     # The person's launch -----------------------------------------------------------------------------------------------
 
     def test_a_free_lock_is_taken_without_a_signal(self):
-        self.assertEqual(self.hand_over(kill=lambda *a: self.fail("signalled")), "free")
+        self.assertEqual(self.hand_over(), "free")
 
     def test_the_persons_other_window_is_left_alone(self):
         self.holder(session="")
-        self.assertEqual(self.hand_over(kill=lambda *a: self.fail("signalled"), is_verified=YES), "held")
+        self.assertEqual(self.hand_over(is_verified=YES), "held")
 
     def test_the_persons_launch_reveals_the_hidden_session_and_ends_nothing(self):
         self.holder()
         sent = []
 
-        def kill(pid, number):
-            sent.append(number)
+        def send(pid, request):
+            sent.append(request)
             self.rewrite(session=None)   # It came up for the person.
-        self.assertEqual(self.hand_over(kill=kill, is_verified=YES), "revealed")
-        self.assertEqual(sent, [signal.SIGUSR2], "only asked to come up: nothing ended, nothing declined")
+        self.assertEqual(self.hand_over(send, is_verified=YES), "revealed")
+        self.assertEqual(sent, [requests.REVEAL], "only asked to come up: nothing ended, nothing declined")
 
     def test_two_launches_the_second_finds_the_persons_window(self):
         self.holder()
-
-        def kill(pid, number):
-            self.rewrite(session=None)
-        self.assertEqual(self.hand_over(kill=kill, is_verified=YES), "revealed")
-        self.assertEqual(self.hand_over(kill=lambda *a: self.fail("signalled"), is_verified=YES), "held",
+        self.assertEqual(self.hand_over(lambda pid, request: self.rewrite(session=None), is_verified=YES), "revealed")
+        self.assertEqual(self.hand_over(is_verified=YES), "held",
                          "the revealed window is the person's: theirs, never signalled again")
 
     def test_a_session_that_doesnt_come_up_is_never_ended_on_a_timer(self):
         self.holder()
         sent, asked = [], []
-        self.assertEqual(self.hand_over(kill=lambda pid, number: sent.append(number), is_verified=YES,
+        self.assertEqual(self.hand_over(lambda pid, request: sent.append(request), is_verified=YES,
                                         asked=lambda app, busy: asked.append((app, busy)) or False), "kept")
-        self.assertEqual(sent, [signal.SIGUSR2, signal.SIGUSR1], "Quit withdraws the reveal it asked for")
-        self.assertEqual(asked, [("claude-code", True)], "the person decides, naming the app")
+        self.assertEqual(sent, [requests.REVEAL, requests.CANCEL], "Quit withdraws the reveal it asked for")
+        self.assertEqual(asked, [("Claude Code", True)], "the person decides, naming the app")
 
     def test_a_session_that_ends_instead_of_coming_up_frees_the_lock_without_a_dialog(self):
         process = self.holder()
-
-        def kill(pid, number):
-            os.kill(pid, signal.SIGKILL)   # It was ending anyway: it quits rather than coming up.
-            process.wait()
-        self.assertEqual(self.hand_over(kill=kill, is_verified=YES,
-                                        asked=lambda app, busy: self.fail("asked")), "free")
+        self.assertEqual(self.hand_over(lambda pid, request: self.end(process), is_verified=YES,
+                                        asked=lambda app, busy: self.fail("asked")), "free",
+                         "it was ending anyway: it quits rather than coming up")
 
     def test_end_it_is_graceful_first_and_harder_only_while_it_is_still_that_session(self):
         process = self.holder()
         sent = []
 
-        def kill(pid, number):
+        def send(pid, request):
             self.assertEqual(pid, process.pid)
-            sent.append(number)
-            if number == signal.SIGKILL:
-                os.kill(pid, signal.SIGKILL)
-                process.wait()
-        self.assertEqual(self.hand_over(kill=kill, is_verified=YES, asked=lambda app, busy: True), "ended")
-        self.assertEqual(sent, [signal.SIGUSR2, signal.SIGTERM, signal.SIGKILL])
+            sent.append(request)
+            if request == requests.KILL:
+                self.end(process)
+        self.assertEqual(self.hand_over(send, is_verified=YES, asked=lambda app, busy: True), "ended")
+        self.assertEqual(sent, [requests.REVEAL, requests.END, requests.KILL])
         self.assertGreaterEqual(self.clock[0], lock.REVEAL_SECONDS + lock.END_SECONDS, "time to stop and save first")
 
     def test_a_record_that_changed_since_is_never_signalled_again(self):
         self.holder()
         sent = []
 
-        def kill(pid, number):
-            sent.append(number)
+        def send(pid, request):
+            sent.append(request)
             self.rewrite(session="another")   # Another session's record now.
-        self.assertEqual(self.hand_over(kill=kill, is_verified=YES, asked=lambda app, busy: True), "kept")
-        self.assertEqual(sent, [signal.SIGUSR2], "the record is re-read before each signal")
+        self.assertEqual(self.hand_over(send, is_verified=YES, asked=lambda app, busy: True), "kept")
+        self.assertEqual(sent, [requests.REVEAL], "the record is re-read before each request")
 
     def test_a_pid_that_vanished_is_a_lock_to_take_not_a_crash(self):
         process = self.holder()
 
-        def kill(pid, number):
-            os.kill(pid, signal.SIGKILL)
-            process.wait()
-            raise ProcessLookupError
-        self.assertEqual(self.hand_over(kill=kill, is_verified=YES), "free")
+        def send(pid, request):
+            self.end(process)
+            return False   # Not sent: no such process.
+        self.assertEqual(self.hand_over(send, is_verified=YES), "free")
+
+    def test_a_live_session_the_reveal_cant_reach_is_told_never_a_silent_exit(self):
+        """Break-it SHOULD-2: its events can't be opened from here (another logon session, a failed listener)."""
+        self.holder()
+        sent, asked = [], []
+
+        def send(pid, request):
+            sent.append(request)
+            return False   # Not delivered; the session lives on.
+        self.assertEqual(self.hand_over(send, is_verified=YES, asked=lambda app, busy: asked.append((app, busy))),
+                         "kept")
+        self.assertEqual(asked, [("Claude Code", False)], "told it can't be reached, with the way out")
+        self.assertEqual(sent, [requests.REVEAL], "and nothing else is sent to a session it can't reach")
+
+    def test_deferred_the_launch_waits_on_nothing_and_follows_the_reveal(self):
+        """Break-it NIT-4: the person's launch never waits on its main thread for the reveal."""
+        self.holder()
+        sent = []
+        choice = self.hand_over(lambda pid, request: sent.append(request), is_verified=YES, defer=True)
+        self.assertIsInstance(choice, lock.Choice)
+        self.assertTrue(choice.revealing and choice.busy)
+        self.assertEqual((sent, self.clock[0]), ([requests.REVEAL], 0.0), "asked to come up, nothing waited")
+        self.assertIsNone(choice.reveal_step(), "still coming up")
+        self.rewrite(session=None)
+        self.assertEqual(choice.reveal_step(), "revealed")
+
+    def test_deferred_a_reveal_that_doesnt_land_asks_after_its_time(self):
+        self.holder()
+        choice = self.hand_over(lambda pid, request: True, is_verified=YES, defer=True)
+        self.clock[0] += lock.REVEAL_SECONDS
+        self.assertEqual(choice.reveal_step(), "ask")
+        self.assertFalse(choice.revealing)
+        unreachable = self.hand_over(lambda pid, request: False, is_verified=YES, defer=True)
+        self.assertFalse(unreachable.busy, "an undelivered reveal is told, never End That Work")
 
     def test_an_unverified_record_is_re_read_and_never_acted_on(self):
         self.holder()
@@ -202,16 +264,28 @@ class LockTest(unittest.TestCase):
         def check(pid, start):
             reads.append(pid)
             return False
-        self.assertEqual(self.hand_over(kill=lambda *a: self.fail("signalled"), is_verified=check,
-                                        asked=lambda app, busy: asked.append(busy) or True), "kept")
+        self.assertEqual(self.hand_over(is_verified=check, asked=lambda app, busy: asked.append(busy) or True), "kept")
         self.assertGreater(len(reads), 1, "re-read while its holder may be writing it")
         self.assertEqual(asked, [False], "the person is only told: nothing ends without a verified pid")
 
     def test_a_record_that_verifies_on_a_later_read_is_used(self):
         self.holder(session="")
         answers = iter([False, False, True])
-        self.assertEqual(self.hand_over(kill=lambda *a: self.fail("signalled"),
-                                        is_verified=lambda pid, start: next(answers, True)), "held")
+        self.assertEqual(self.hand_over(is_verified=lambda pid, start: next(answers, True)), "held")
+
+    def test_each_request_carries_the_session_and_its_recorded_start(self):
+        self.holder()
+        seen = []
+
+        def windows(pid, request, session, start):
+            seen.append((request, session, start))
+            self.rewrite(session=None)
+            return True
+        self.assertEqual(lock.hand_over(self.state, "/A/Angelo", clock=lambda: self.clock[0], sleep=self.sleep,
+                                        say=lambda text: None, is_verified=YES, platform="win32", windows=windows),
+                         "revealed")
+        self.assertEqual(seen, [(requests.REVEAL, "s1", "start-%d" % lock.holder(self.state)["pid"])],
+                         "Windows names the session's event and re-checks the start before a KILL")
 
     # The dialog ----------------------------------------------------------------------------------------------------
 
@@ -220,19 +294,21 @@ class LockTest(unittest.TestCase):
 
         def run(command, **options):
             seen.append(command[-1])
-            return SimpleNamespace(returncode=0, stdout="button returned:End it\n")
+            return SimpleNamespace(returncode=0, stdout="button returned:%s\n" % lock.END_LABEL)
         with patch("angelo_agent.ui_text.iface_", side_effect=lambda text, **fields: text.format(**fields)):
-            self.assertTrue(lock.ask('my "app" \\ x', busy=True, run=run))
+            self.assertTrue(lock.ask('my "app" \\ x', busy=True, run=run, platform="darwin"))
             self.assertIn('my \\"app\\" \\\\ x', seen[0])
-            self.assertFalse(lock.ask("codex", busy=False, run=run), "told only: never an End it")
-            self.assertNotIn("End it", seen[1])
-            quit_run = lambda command, **options: SimpleNamespace(returncode=0, stdout="button returned:Quit\n")
-            self.assertFalse(lock.ask("codex", busy=True, run=quit_run))
+            self.assertFalse(lock.ask("codex", busy=False, run=run, platform="darwin"), "told only: never an End it")
+            self.assertNotIn(lock.END_LABEL, seen[1])
+            quit_run = lambda command, **options: SimpleNamespace(
+                returncode=0, stdout="button returned:%s\n" % lock.QUIT_LABEL)
+            self.assertFalse(lock.ask("codex", busy=True, run=quit_run, platform="darwin"))
             cancelled = lambda command, **options: SimpleNamespace(returncode=1, stdout="")
-            self.assertFalse(lock.ask("codex", busy=True, run=cancelled))
+            self.assertFalse(lock.ask("codex", busy=True, run=cancelled, platform="darwin"))
 
     # The identity --------------------------------------------------------------------------------------------------
 
+    @POSIX_PS
     def test_the_start_identity_ignores_the_callers_time_zone(self):
         raw = lambda environ: " ".join(subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(os.getpid())],
                                                      capture_output=True, text=True, env=environ).stdout.split())
@@ -243,6 +319,7 @@ class LockTest(unittest.TestCase):
         with patch.dict(os.environ, {"TZ": "Asia/Tokyo"}):
             self.assertEqual(lock.started(os.getpid()), utc, "a caller in Tokyo reads the UTC identity")
 
+    @POSIX_PS
     def test_the_start_identity_ignores_the_callers_locale(self):
         installed = subprocess.run(["locale", "-a"], capture_output=True, text=True).stdout.split()
         german = next((name for name in installed if name.lower().startswith("de_de")), None)
@@ -281,17 +358,39 @@ class LockTest(unittest.TestCase):
     def test_the_persons_launch_starts_no_process_to_find_their_other_window(self):
         """Finding and verifying the holder is the claim; the person's dialog (``ask``) is never reached here. The
         holder runs this interpreter, so its binary is the executable it resolves to (VM CI linux 89edda38180: an
-        unresolved python3 link never verified and fell through to the dialog)."""
+        unresolved python3 link never verified and fell through to the dialog; macOS Framework Python re-execs
+        Resources/Python.app/Contents/MacOS/Python)."""
+        from angelo_agent import process_identity
         self.holder(session="", real=True)
         binary = Path(sys.executable).resolve()
+        actual = process_identity.executable_name(os.getpid())
+        if actual:
+            binary = binary.with_name(actual)
         with no_process_started(self):
             self.assertEqual(lock.hand_over(self.state, binary, say=lambda text: None,
                                             asked=lambda *a, **k: self.fail("the holder did not verify")), "held")
 
-    def test_the_dialog_is_macos_s_and_elsewhere_starts_nothing(self):
+    def test_the_dialog_is_macos_s_and_windows_s_and_elsewhere_starts_nothing(self):
         with patch.object(lock.sys, "platform", "linux"), no_process_started(self):
             self.assertFalse(lock.ask("codex", busy=True), "quit this launch: never an End it without a dialog")
             self.assertFalse(lock.ask("codex", busy=False))
+
+    def test_the_windows_dialog_names_the_app_and_offers_end_it_only_when_busy(self):
+        shown = []
+
+        def dialog(text, keep, end):
+            shown.append((text, keep, end))
+            return end is not None
+        with patch("angelo_agent.ui_text.iface_", side_effect=lambda text, **fields: text.format(**fields)), \
+                no_process_started(self):
+            self.assertTrue(lock.ask("codex", busy=True, platform="win32", dialog=dialog))
+            self.assertFalse(lock.ask("codex", busy=False, platform="win32", dialog=dialog), "told only")
+            self.assertFalse(lock.ask("codex", busy=True, platform="win32", dialog=lambda *a: 1 / 0),
+                             "a dialog that can't show is Quit")
+        self.assertEqual([(keep, end) for _text, keep, end in shown],
+                         [(lock.QUIT_LABEL, lock.END_LABEL), (lock.QUIT_LABEL, None)])
+        self.assertIn("Codex", shown[0][0], "the app's name, never its label")
+        self.assertIn("Task Manager", shown[1][0], "Windows names its own tool, never Activity Monitor")
 
     # A record anyone could have written (review S-1) ------------------------------------------------------------------
 
@@ -311,18 +410,29 @@ class LockTest(unittest.TestCase):
                 (self.state / lock.LOCK).write_text(record if isinstance(record, str) else json.dumps(record))
                 outcome = lock.hand_over(self.state, sys.executable, clock=lambda: self.clock[0], sleep=self.sleep,
                                          kill=lambda *a: self.fail("signalled"), asked=lambda *a, **k: False,
-                                         say=lambda text: None)
+                                         say=lambda text: None, windows=lambda *a: self.fail("signalled"))
                 self.assertEqual(outcome, "kept", "unverified: the person is told and this launch quits")
 
-    def test_a_signal_that_cannot_be_sent_is_not_sent(self):
-        for error in (ProcessLookupError(), PermissionError(), OverflowError("signed integer is greater than maximum")):
-            def kill(pid, number, error=error):
-                raise error
-            self.assertFalse(lock._signal(kill, 2 ** 40, signal.SIGUSR2))
+    # Windows' lock: a byte far past the record, so the record stays readable ---------------------------------------
+
+    def test_a_lock_another_process_holds_reads_as_held_and_any_other_failure_raises(self):
+        def held(descriptor):
+            raise OSError(13, "locked")   # Windows: EACCES from msvcrt.locking.
+
+        def broken(descriptor):
+            raise OSError(5, "I/O error")
+        self.assertIsNone(lock._try(self.state / lock.LOCK, lock=held))
+        with self.assertRaises(OSError):
+            lock._try(self.state / lock.LOCK, lock=broken)
+
+    def test_windows_locks_a_byte_past_any_record(self):
+        self.assertGreater(lock.WINDOWS_LOCK_OFFSET, 64 * 1024, "far past any record")
+        self.assertLess(lock.WINDOWS_LOCK_OFFSET, 2 ** 31, "a 32-bit offset")
 
 
 class RegisterTest(unittest.TestCase):
-    """Where a launch consults the lock: only where a hidden session can exist (``headless_window.supported``)."""
+    """Where a launch consults the lock: only where a hidden session can exist (``headless_window.supported``:
+    macOS and Windows)."""
 
     def test_the_persons_launch_takes_the_lock_only_where_a_hidden_session_can_exist(self):
         import ast
@@ -332,7 +442,7 @@ class RegisterTest(unittest.TestCase):
                           for statement in node.body for inner in ast.walk(statement))]
         self.assertEqual(guards[-1:], ["headless_window.supported()"], "the innermost guard (ast.walk is outside in)")
         self.assertFalse([guard for guard in guards if "sys.platform" in guard],
-                         "Linux and Windows have no hidden session, so no lock to take at launch")
+                         "Linux has no hidden session, so no lock to take at launch")
 
 
 if __name__ == "__main__":
